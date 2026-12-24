@@ -444,6 +444,26 @@ async function run(browser) {
     await shot("several-files-narrow");
     await p.setViewportSize({ width: 1366, height: 900 });
     await click("Previous test");
+    // Moving between notes keeps the numbering, and leaves visible code where it is.
+    const gutter = () =>
+        p.locator("[data-ref=port] .line").evaluateAll((all) =>
+            all.map((el) => el.querySelector("i").textContent + el.querySelector("span").textContent),
+        );
+    const port1 = p.locator("[data-ref=port] [data-line='6']");
+    const numbered = await gutter();
+    const source = fs.readFileSync(path.join(__dirname, "../fixtures/product/Analog.cs"), "utf8").split(/\r?\n/);
+    assert.deepEqual(numbered, source.slice(0, 12).map((line, i) => i + 1 + (line || " ")));
+    const at = await port1.boundingBox();
+    const arrow = await p.getByRole("button", { name: "Next note" }).boundingBox();
+    assert.match(await port1.getAttribute("class"), /lit/);
+    await click("Next note");
+    assert.deepEqual(await gutter(), numbered);
+    assert.match(await port1.getAttribute("class"), /other/);
+    assert.equal(await port1.getAttribute("title"), "Cited by note 1");
+    assert.equal((await port1.boundingBox()).y, at.y);
+    assert((await p.getByRole("button", { name: "Next note" }).boundingBox()).y >= arrow.y);
+    await shot("other-note");
+    await click("Previous note");
     await p.locator("#explain summary").click();
     await p.setViewportSize({ width: 390, height: 844 });
     await p.locator("#explain summary").click();
@@ -606,6 +626,65 @@ async function run(browser) {
     assert.match(await p.innerText("dialog"), /Previous draft/);
     assert.match(await p.innerText("dialog"), /2024\/analog.py @ py-24.3 L4–6/);
     await shot("prior-sources");
+    await close();
+    await back();
+    // Several HardwareTest functions from two files face one original.
+    const wide = structuredClone(example);
+    wide.project = "several-targets";
+    wide.tests = [wide.tests[1]];
+    const [only] = wide.tests;
+    only.name = "Several targets";
+    only.excerpts = only.excerpts.filter((e) => ["pair", "target"].includes(e.id));
+    only.excerpts.push({ ...example.tests[0].excerpts.find((e) => e.id === "port"), id: "loaded" });
+    only.excerpts.push({
+        id: "publish",
+        source: "ht",
+        file: "product/Results.cs",
+        symbol: "Publish",
+        from: 8,
+        to: 9,
+        text: "void Publish(string name, double value, string unit)\n    => Rows.Add(new(name, value, unit));",
+        sha256: "a".repeat(64),
+    });
+    only.notes = [
+        {
+            ...only.notes[1],
+            citations: [
+                { excerpt: "pair", from: 13, to: 14, match: 1 },
+                { excerpt: "target", from: 19, to: 20, match: 1 },
+                { excerpt: "publish", from: 9, to: 9, match: 1, quote: "Rows.Add" },
+            ],
+        },
+    ];
+    await refresh(wide);
+    await row("Several targets");
+    const right = p.locator("[data-version=ht] section");
+    assert.deepEqual(
+        await right.evaluateAll((all) => all.map((el) => [el.dataset.ref, !!el.querySelector("pre")])),
+        [
+            ["target", true],
+            ["loaded", false],
+            ["publish", true],
+        ],
+    );
+    assert.deepEqual(await right.locator(".file small").allInnerTexts(), [
+        "MeasurePair · L14–21",
+        "LoadedOutput · L1–12",
+        "Publish · L8–9",
+    ]);
+    assert.deepEqual(await p.locator("[data-ref=pair] .remark button").allInnerTexts(), [
+        "Analog.cs L19–20",
+        "Results.cs L9",
+    ]);
+    await shot("several-targets");
+    await click("Mark reviewed & next");
+    assert.deepEqual(await p.locator("dialog .signed li").allInnerTexts(), [
+        "2024/analog.py · measure_pair · L11–15",
+        "product/Analog.cs · MeasurePair · L14–21",
+        "product/Analog.cs · LoadedOutput · L1–12",
+        "product/Results.cs · Publish · L8–9",
+    ]);
+    await shot("sign-off");
     await close();
     await back();
     const stale = await ctx.newPage();

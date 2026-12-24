@@ -356,7 +356,16 @@ function createCollections(M) {
             for (const t of p.tests) {
                 const id = [name, t.id, t.name],
                     left = M.primary(t),
-                    right = M.target(t);
+                    right = M.target(t),
+                    // One line per excerpt, and one digest per file.
+                    lines = (side) => M.covered(t, side).map(where).join("\n"),
+                    digests = (side) => {
+                        const files = new Map(M.covered(t, side).map((e) => [e.file, e.sha256]));
+                        return [...files]
+                            .filter(([, sha]) => sha)
+                            .map(([file, sha]) => (files.size > 1 ? file + " " + sha : sha))
+                            .join("\n");
+                    };
                 tests.push([
                     ...id,
                     t.group,
@@ -370,11 +379,11 @@ function createCollections(M) {
                     t.depends.map((d) => "#" + d + " " + M.get(p, d).name).join("\n"),
                     left?.label,
                     left?.revision,
-                    where(left),
-                    left?.sha256,
+                    lines(M.primary),
+                    digests(M.primary),
                     right?.revision,
-                    where(right),
-                    right?.sha256,
+                    lines(M.target),
+                    digests(M.target),
                 ]);
                 for (const q of t.questions)
                     questions.push([

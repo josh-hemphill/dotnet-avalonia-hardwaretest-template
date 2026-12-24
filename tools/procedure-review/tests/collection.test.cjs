@@ -264,6 +264,12 @@ test("the workbook covers every suite and keeps hostile text inert", () => {
         assert.equal(head.length, s.widths.length, s.name);
         for (const r of s.rows) assert.ok(r.length <= head.length, s.name);
     }
+    // Every compared excerpt is listed, with one digest for each file.
+    const [head, , pair] = sheets[1].rows;
+    const cell = (name) => pair[head.indexOf(name)];
+    assert.equal(cell("Legacy lines"), "2024/analog.py L11–15\n2024/capture.py L1–4\n2024/results.py L1–2");
+    assert.match(cell("Legacy file SHA-256"), /^(2024\/\w+\.py [a-f0-9]{64}\n?){3}$/);
+    assert.match(cell("Implementation file SHA-256"), /^[a-f0-9]{64}$/);
     const parts = unzip(workbook.build(sheets));
     assert.equal(Object.keys(parts).length, 5 + sheets.length);
     const all = Object.values(parts).join("");

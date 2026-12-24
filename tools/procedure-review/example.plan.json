@@ -102,30 +102,35 @@
               "excerpt": "latest",
               "from": 4,
               "to": 6,
+              "quote": "station.wait_ms(200)",
               "comment": "Waits 200 ms before the reading."
             },
             {
               "excerpt": "port",
               "from": 6,
               "to": 8,
+              "quote": "WaitMs(250);",
               "comment": "Waits 250 ms before the reading."
             },
             {
               "excerpt": "middle",
               "from": 4,
               "to": 4,
+              "quote": "wait_ms(200);",
               "comment": "Also waits 200 ms."
             },
             {
               "excerpt": "first",
               "from": 5,
               "to": 5,
+              "quote": "CALL WaitMs(250)",
               "comment": "The only earlier version that waits 250 ms."
             },
             {
               "excerpt": "guide",
               "from": 2,
               "to": 3,
+              "quote": "J4 uses the 50 ohm load.",
               "comment": "A minimum, so 200 ms and 250 ms both satisfy it."
             }
           ]
@@ -140,22 +145,26 @@
             {
               "excerpt": "latest",
               "from": 8,
-              "to": 9
+              "to": 9,
+              "quote": "finally:"
             },
             {
               "excerpt": "port",
               "from": 10,
-              "to": 11
+              "to": 11,
+              "quote": "finally { OpenLoad(); }"
             },
             {
               "excerpt": "middle",
               "from": 5,
-              "to": 7
+              "to": 7,
+              "quote": "double v = read_rms();"
             },
             {
               "excerpt": "caller",
               "from": 18,
-              "to": 19
+              "to": 19,
+              "quote": "station.reset()"
             }
           ]
         },
@@ -169,17 +178,20 @@
             {
               "excerpt": "latest",
               "from": 5,
-              "to": 5
+              "to": 5,
+              "quote": "station.wait_ms(200)"
             },
             {
               "excerpt": "middle",
               "from": 4,
-              "to": 4
+              "to": 4,
+              "quote": "wait_ms(200);"
             },
             {
               "excerpt": "guide",
               "from": 3,
-              "to": 3
+              "to": 3,
+              "quote": "Minimum settling interval after load selection"
             }
           ]
         }
@@ -244,18 +256,21 @@
               "excerpt": "pair",
               "from": 13,
               "to": 15,
+              "quote": "station.record(\"left\", left, \"V\")",
               "comment": "Records three rows, ending with the signed difference."
             },
             {
               "excerpt": "target",
               "from": 19,
               "to": 20,
+              "quote": "Publish(\"left\", left, \"V\");",
               "comment": "Publishes two rows. No difference row is visible here."
             },
             {
               "excerpt": "spec",
               "from": 4,
               "to": 4,
+              "quote": "Record both channels and the signed left minus",
               "comment": "Requires the signed difference."
             }
           ]
@@ -271,6 +286,7 @@
               "excerpt": "capture",
               "from": 2,
               "to": 4,
+              "quote": "station.arm(\"left\", \"right\")",
               "match": 1,
               "comment": "Arms both channels and triggers once, so the readings are simultaneous."
             },
@@ -278,12 +294,14 @@
               "excerpt": "pair",
               "from": 13,
               "to": 14,
+              "quote": "station.record(\"left\", left, \"V\")",
               "match": 2
             },
             {
               "excerpt": "results",
               "from": 2,
               "to": 2,
+              "quote": "station.rows.append((name, round(value, 3),",
               "match": 2,
               "comment": "Rounds every value to three decimals before storing it."
             },
@@ -291,6 +309,7 @@
               "excerpt": "target",
               "from": 16,
               "to": 18,
+              "quote": "Arm(Left, Right);",
               "match": 1,
               "comment": "Replaces the capture helper with the same order of operations."
             },
@@ -298,6 +317,7 @@
               "excerpt": "target",
               "from": 19,
               "to": 20,
+              "quote": "Publish(\"left\", left, \"V\");",
               "match": 2,
               "comment": "Replaces both the recording calls and the record function. No rounding is visible here."
             }

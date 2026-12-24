@@ -52,6 +52,14 @@ function createModel(validateReview, schema) {
     function short(e) {
         return e ? e.label + " · " + e.file + " @ " + e.revision + " L" + e.from + "–" + e.to : "Missing";
     }
+    // Everything a sign-off covers, in the order it is shown.
+    function covered(t, side) {
+        const lead = side(t);
+        return lead ? versions(t).find((v) => v.refs.includes(lead)).refs : [];
+    }
+    function span(refs) {
+        return [short(refs[0]), ...refs.slice(1).map((e) => e.file + " " + where(e))].join(" + ");
+    }
     function blocked(p, t) {
         const question = t.questions.find((q) => !q.answer);
         if (question) return question.text;
@@ -333,9 +341,25 @@ function createModel(validateReview, schema) {
                 break;
             }
             case "review": {
+                requireValue(
+                    cmd.excerpts === undefined || Array.isArray(cmd.excerpts),
+                    "Invalid sign-off excerpts.",
+                );
                 const why = obstacle(p, t);
                 requireValue(!why && !t.review, why || "Already reviewed.");
                 const actor = single(cmd.actor);
+                // Sign-offs made before excerpts were listed keep their original wording.
+                const sides = [primary, target].map((side) => {
+                    const lead = side(t);
+                    if (cmd.excerpts === undefined) return [lead];
+                    const refs = covered(t, side).filter((e) => cmd.excerpts.includes(e.id));
+                    requireValue(refs.includes(lead), "The sign-off omits the compared code.");
+                    return refs;
+                });
+                requireValue(
+                    cmd.excerpts === undefined || sides.flat().length === cmd.excerpts.length,
+                    "The sign-off lists an unknown excerpt.",
+                );
                 t.review = { actor, at, rev: t.rev };
                 t.past = true;
                 t.reason = "";
@@ -344,9 +368,9 @@ function createModel(validateReview, schema) {
                     "Reviewed by " +
                         actor +
                         " · " +
-                        short(primary(t)) +
+                        span(sides[0]) +
                         " → " +
-                        short(target(t)) +
+                        span(sides[1]) +
                         t.depends.map((id) => " · setup #" + id + " r" + get(p, id).rev).join(""),
                 );
                 break;
@@ -477,6 +501,7 @@ function createModel(validateReview, schema) {
         target,
         versionOf,
         versions,
+        covered,
         where,
         short,
         blocked,

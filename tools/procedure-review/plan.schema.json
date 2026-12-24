@@ -155,7 +155,8 @@
                     "inference",
                     "question",
                     "conflict"
-                  ]
+                  ],
+                  "description": "observation: a fact visible in the cited code. inference: an interpretation the code does not prove. question: something missing or unclear that a person must decide. conflict: two cited sources that contradict each other. Questions and conflicts block sign-off. No kind is required."
                 },
                 "title": {
                   "type": "string",
@@ -215,6 +216,13 @@
                         "maxLength": 500,
                         "pattern": "\\S",
                         "description": "Shown under the cited lines."
+                      },
+                      "quote": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 200,
+                        "pattern": "\\S",
+                        "description": "A short piece of code copied from the cited lines. Extraction fails when it is not there. Spacing is ignored."
                       }
                     },
                     "required": [
@@ -233,7 +241,8 @@
                 "next",
                 "citations"
               ]
-            }
+            },
+            "description": "One note per finding. Leave empty when there is nothing to report."
           }
         },
         "required": [

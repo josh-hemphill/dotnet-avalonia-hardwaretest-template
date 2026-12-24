@@ -241,20 +241,41 @@ function saveFile(name, content, type) {
 function focusControl(selector) {
     main.querySelector(selector)?.focus({ preventScroll: true });
 }
-function redrawReader(control = "", repositioned = false) {
-    expanded = !!main.querySelector("#explain")?.open;
-    const places = new Map(
-        Array.from(main.querySelectorAll("[data-version]"), (el) => [
-            el.dataset.version,
-            el.querySelector(".code").scrollTop,
-        ]),
+// The first line showing in each pane, so the same code can stay put after a redraw.
+function places() {
+    return new Map(
+        Array.from(main.querySelectorAll("[data-version]"), (el) => {
+            const code = el.querySelector(".code");
+            const line = [...code.querySelectorAll(".line")].find((x) => x.offsetTop - 40 >= code.scrollTop);
+            return [
+                el.dataset.version,
+                {
+                    ref: line?.closest("[data-ref]").dataset.ref,
+                    number: line?.dataset.line,
+                    offset: line ? line.offsetTop - code.scrollTop : 0,
+                    scroll: code.scrollTop,
+                },
+            ];
+        }),
     );
+}
+function redrawReader(control = "", { note = false } = {}) {
+    expanded = !!main.querySelector("#explain")?.open;
+    const before = places(),
+        height = main.querySelector(".panes").offsetHeight;
     reader();
-    // Only the pane being sent somewhere moves. A new note repositions them all.
-    if (!repositioned)
-        for (const el of main.querySelectorAll("[data-version]"))
-            if (places.has(el.dataset.version) && !el.querySelector(".chosen"))
-                el.querySelector(".code").scrollTop = places.get(el.dataset.version);
+    // Comments differ between notes. Keep the note controls from moving up and down.
+    if (note) main.querySelector(".panes").style.minHeight = height + "px";
+    for (const el of main.querySelectorAll("[data-version]")) {
+        const place = before.get(el.dataset.version),
+            code = el.querySelector(".code");
+        if (!place || code.querySelector(".chosen")) continue;
+        const line =
+            place.ref &&
+            code.querySelector(`[data-ref="${place.ref}"] [data-line="${place.number}"]`);
+        code.scrollTop = line ? line.offsetTop - place.offset : place.scroll;
+        if (note) showHit(code, false);
+    }
     if (control) focusControl(control);
 }
 function act(action, arg) {
@@ -344,8 +365,11 @@ function act(action, arg) {
             const n = selected().notes.length;
             noteIndex = (noteIndex + n + (action === "prevNote" ? -1 : 1)) % n;
             jump = null;
+            // Open files stay open. Closed ones open when the next note cites them.
             folds.clear();
-            return redrawReader('[data-action="' + action + '"]', true);
+            for (const el of main.querySelectorAll("[data-ref]"))
+                if (el.querySelector("pre")) folds.set(el.dataset.ref, true);
+            return redrawReader('[data-action="' + action + '"]', { note: true });
         }
         case "cite": {
             const t = selected();

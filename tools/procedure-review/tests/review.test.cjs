@@ -262,6 +262,54 @@ test("one version groups its files and inline comments never duplicate a questio
         ],
     );
 });
+test("a quote catches miscounted lines and says where the code is", () => {
+    const wrong = plan();
+    const [first, second] = wrong.tests[0].notes[0].citations;
+    // Off by one, and a quote that belongs to another version.
+    Object.assign(first, { from: 6, to: 7, quote: "station.wait_ms( 200 )" });
+    second.quote = "WaitMs(999)";
+    assert.throws(
+        () => extract(wrong, fixtures),
+        (err) =>
+            /analog\.py · “station\.wait_ms\( 200 \)” is not on L6–7\. Found on L5/.test(err.message) &&
+            /Analog\.cs · “WaitMs\(999\)” is not on L6–8 or elsewhere in the excerpt/.test(err.message),
+    );
+    const several = plan().tests[0].notes[0].citations[0];
+    several.quote = "station.set_load(50)\n station.wait_ms(200)".replace("\n", "");
+    const spanning = plan();
+    spanning.tests[0].notes[0].citations[0] = several;
+    assert.ok(extract(spanning, fixtures));
+    // The app applies the same check to a draft it opens.
+    const edited = packet();
+    edited.tests[0].notes[0].citations[0].quote = "elsewhere";
+    assert.throws(() => validate(edited, schema, true), /is not on L4–6/);
+});
+test("a sign-off lists every excerpt it covers on both sides", () => {
+    const d = packet();
+    const row = d.tests[1];
+    const other = d.tests[0].excerpts.find((e) => e.id === "port");
+    row.excerpts.push({ ...other, id: "loaded" });
+    const p = M.project("Several targets");
+    M.apply(p, { type: "import", data: d });
+    answer(p, 2);
+    const t = p.tests[1];
+    assert.deepEqual(M.covered(t, M.target).map((e) => e.id), ["target", "loaded"]);
+    const excerpts = ["pair", "capture", "results", "target", "loaded"];
+    const sign = (list) => M.apply(p, { type: "review", id: 2, actor: "Mel", excerpts: list });
+    for (const bad of [[], ["pair"], ["capture", "target"], [...excerpts, "spec"], [...excerpts, "pair"], "pair"])
+        assert.throws(() => sign(bad), /sign-off/);
+    assert.equal(t.review, null);
+    sign(excerpts);
+    const message = t.history.at(-1).message;
+    assert.match(message, /analog\.py @ py-24\.3 L11–15 \+ 2024\/capture\.py L1–4 \+ 2024\/results\.py L1–2 → /);
+    assert.match(message, /Analog\.cs @ product-r7 L14–21 \+ product\/Analog\.cs L1–12/);
+    assert.deepEqual(M.replay(M.record(p)), p);
+    // An earlier sign-off never claims more than it showed at the time.
+    M.apply(p, { type: "reopen", id: 2 });
+    answer(p, 2);
+    approve(p, 2);
+    assert.doesNotMatch(t.history.at(-1).message, /capture|L1–12/);
+});
 test("omitted concerns retain the last cited file and revision when excerpt IDs move", () => {
     const p = sample();
     const next = packet();

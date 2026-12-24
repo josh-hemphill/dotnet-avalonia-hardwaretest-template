@@ -212,20 +212,34 @@ function badge(c) {
         ? `<b class="match" role="img" aria-label="Match ${c.match}" title="Sections marked ${c.match} in this note belong together">${c.match}</b>`
         : "";
 }
+const hint = (cited) =>
+    cited.length
+        ? "Cited by note " + [...new Set(cited.map((c) => c.note))].join(", ")
+        : "";
+const meanings = {
+    observation: "A fact visible in the cited code.",
+    inference: "The agent's interpretation. The code does not prove it.",
+    question: "Something is missing or unclear and a person must decide. Blocks sign-off.",
+    conflict: "Two cited sources contradict each other. Blocks sign-off.",
+};
 function excerpt(t, v, e, note, shown) {
     const cited = note?.citations.filter((c) => c.excerpt === e.id) || [];
     const directed = note?.citations.some((c) => v.refs.some((r) => r.id === c.excerpt));
     const several = v.refs.length > 1;
     // The note directs which files open. The entry point always does.
     const open = !several || (folds.get(e.id) ?? (!directed || cited.length > 0 || e === v.refs[0]));
+    const others = t.notes.flatMap((n, i) =>
+        n === note ? [] : n.citations.filter((c) => c.excerpt === e.id).map((c) => ({ ...c, note: i + 1 })),
+    );
     const lines = e.text
         .split("\n")
         .map((line, i) => {
             const number = e.from + i;
+            const also = hint(others.filter((c) => number >= c.from && number <= c.to));
             const hit = cited.some((c) => number >= c.from && number <= c.to);
             const chosen = jump?.excerpt === e.id && number >= jump.from && number <= jump.to;
             return (
-                `<span data-line="${number}" class="line ${hit ? "lit" : ""} ${chosen ? "chosen" : ""}"><i>${number}</i><span>${esc(line || " ")}</span></span>` +
+                `<span data-line="${number}" class="line ${hit ? "lit" : also ? "other" : ""} ${chosen ? "chosen" : ""}" ${also && !hit ? `title="${also}"` : ""}><i>${number}</i><span>${esc(line || " ")}</span></span>` +
                 cited
                     .filter((c) => c.to === number)
                     .map((c) => remark(t, note, c, shown))
@@ -235,7 +249,7 @@ function excerpt(t, v, e, note, shown) {
         .join("");
     return `<section data-ref="${esc(e.id)}"><div class="between filehead"><div class="flex">
  ${several ? button("fold", icon("down"), "square", e.id, `aria-expanded="${open}" aria-label="Code from ${esc(e.file + " " + M.where(e))}" title="${open ? "Hide" : "Show"} code"`) : ""}
- ${button("ref", esc(e.file) + " <small>" + M.where(e) + "</small>", "quiet file", e.id, 'title="' + esc(M.short(e)) + '"')}</div>
+ ${button("ref", esc(e.file) + " <small>" + (e.symbol ? esc(e.symbol) + " · " : "") + M.where(e) + "</small>", "quiet file", e.id, 'title="' + esc(M.short(e)) + '"')}</div>
  ${several && directed && !cited.length ? "<small>Not in this note</small>" : ""}</div>${open ? `<pre>${lines}</pre>` : ""}</section>`;
 }
 function versionPane(t, v, note, shown, title, controls = "") {
@@ -284,7 +298,7 @@ function panes(t, note) {
 function explain(t, n) {
     if (!n) return "";
     const many = t.notes.length > 1;
-    return `<div class="between"><span class="caption">Agent ${esc(n.kind)}</span>
+    return `<div class="between"><span class="caption" title="${esc(meanings[n.kind])}">Agent ${esc(n.kind)}</span>
  ${many ? `<div class="flex">${glyph("prevNote", "left", "Previous note")}<small>${noteIndex + 1} of ${t.notes.length}</small>${glyph("nextNote", "right", "Next note")}</div>` : ""}</div>
  <h2>${esc(n.title)}</h2><p>${esc(n.explanation)}</p><details id="explain" ${expanded ? "open" : ""}><summary>Evidence and next steps</summary>
  <p><b>Why it matters</b> · ${esc(n.impact)}</p><p><b>Check next</b> · ${esc(n.next)}</p><div class="flex cites">
@@ -305,6 +319,16 @@ function explain(t, n) {
      .join(
          "",
      )}</div><small>${esc(t.generator)} · Verify against the full implementation.</small></details>`;
+}
+function showHit(code, always = true) {
+    const hit = code.querySelector(".chosen") || code.querySelector(".lit");
+    if (!hit) return;
+    // File headers stay on top, so lines directly beneath one are not visible.
+    const top = hit.offsetTop - 84;
+    const seen =
+        hit.offsetTop - 40 >= code.scrollTop &&
+        hit.offsetTop + hit.offsetHeight <= code.scrollTop + code.clientHeight;
+    if (always || !seen) code.scrollTop = Math.max(0, top);
 }
 function reader() {
     const t = selected(),
@@ -359,9 +383,6 @@ function reader() {
  ${t.evidence.length ? button("evidence", plural(t.evidence.length, "finding or evidence entry", "findings and evidence entries") + (t.evidence.some((e) => e.rev !== t.rev) ? " · check earlier entries" : ""), "link") : ""}
  </div><footer class="between"><small>${esc(progress)} · r${t.rev}${open.length ? " · " + esc(open[0].owner) : t.review ? " · " + esc(t.review.actor) : ""}</small>${action}</footer>
  </div>`;
-    for (const code of main.querySelectorAll(".code")) {
-        const hit = code.querySelector(".chosen") || code.querySelector(".lit");
-        if (hit) code.scrollTop = Math.max(0, hit.offsetTop - 84);
-    }
+    for (const code of main.querySelectorAll(".code")) showHit(code);
     if (jump) main.querySelector(".chosen")?.scrollIntoView({ block: "center" });
 }
