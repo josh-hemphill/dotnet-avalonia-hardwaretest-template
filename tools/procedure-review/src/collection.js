@@ -420,11 +420,12 @@ function createCollections(M) {
                 for (const e of t.evidence)
                     findings.push([
                         ...id,
-                        e.kind === "Finding" ? "Finding" : e.kind + " evidence",
+                        M.title(e),
                         e.text,
                         e.actor,
                         date(e.at),
                         e.rev === t.rev ? "Yes" : "No, recorded at r" + e.rev,
+                        e.about,
                     ]);
                 for (const n of t.notes)
                     notes.push([
@@ -434,6 +435,10 @@ function createCollections(M) {
                         n.explanation,
                         n.impact,
                         n.next,
+                        n.ask,
+                        M.responses(t, n)
+                            .map((e) => e.actor + " · " + e.text)
+                            .join("\n"),
                         n.citations
                             .map((c) => {
                                 const e = t.refs.find((r) => r.id === c.excerpt);
@@ -499,18 +504,18 @@ function createCollections(M) {
             {
                 name: "Findings and evidence",
                 rows: [
-                    [...id, "Type", "Text", "Recorded by", "Recorded (UTC)", "For current revision"],
+                    [...id, "Type", "Text", "Recorded by", "Recorded (UTC)", "For current revision", "About note"],
                     ...findings,
                 ],
-                widths: [24, 6, 34, 20, 80, 18, 18, 22],
+                widths: [24, 6, 34, 20, 80, 18, 18, 22, 40],
             },
             {
                 name: "Agent notes",
                 rows: [
-                    [...id, "Kind", "Title", "Explanation", "Impact", "Check next", "Cited lines", "Generator"],
+                    [...id, "Kind", "Title", "Explanation", "Impact", "Check next", "Clarification requested", "Responses", "Cited lines", "Generator"],
                     ...notes,
                 ],
-                widths: [24, 6, 34, 13, 40, 60, 40, 40, 44, 24],
+                widths: [24, 6, 34, 13, 40, 60, 40, 40, 40, 50, 44, 24],
             },
             {
                 name: "History",

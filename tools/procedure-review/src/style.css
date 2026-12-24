@@ -725,7 +725,8 @@ pre {
     border-left-style: dotted;
     border-left-color: var(--lit-edge);
 }
-.signed {
+.signed,
+.asks {
     margin: 4px 0 12px;
     padding-left: 20px;
 }
@@ -785,6 +786,30 @@ pre {
     color: var(--body);
     margin: 6px 0;
     white-space: pre-line;
+}
+.reply {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 10px;
+    margin: 8px 0;
+    padding: 8px 12px;
+    border-left: 3px solid var(--accent);
+    background: var(--soft);
+}
+.context .reply p {
+    flex-basis: 100%;
+    margin: 0;
+}
+.reply button {
+    min-height: 24px;
+    padding: 0 3px;
+}
+.context .ask {
+    color: var(--ink);
+}
+.respond {
+    margin: 8px 0;
 }
 .context details {
     margin: 8px 0;

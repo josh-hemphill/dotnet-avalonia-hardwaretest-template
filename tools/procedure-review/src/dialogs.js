@@ -102,7 +102,7 @@ function entries(t) {
         else if (!q.agent) list.push(["question", i, "Question", q.owner + " · " + q.text]);
     });
     t.evidence.forEach((e, i) =>
-        list.push(["evidence", i, e.kind === "Finding" ? "Finding" : e.kind + " evidence", e.text]),
+        list.push(["evidence", i, M.title(e), e.text]),
     );
     return list;
 }
@@ -124,7 +124,7 @@ function amendDialog(arg) {
         index = Number(position);
     const q = t.questions[index],
         e = t.evidence[index];
-    const finding = e?.kind === "Finding";
+    const signed = e && ["Finding", "Response"].includes(e.kind);
     const [title, fields] = {
         review: () => ["sign-off", input("name", "Reviewer", t.review.actor)],
         answer: () => [
@@ -139,11 +139,11 @@ function amendDialog(arg) {
                 area("text", "What needs a decision?", q.text, 'required maxlength="2000"'),
         ],
         evidence: () => [
-            finding ? "finding" : "evidence",
-            (finding
-                ? input("name", "Recorded by", e.actor)
+            signed ? e.kind.toLowerCase() : "evidence",
+            (signed
+                ? (e.about ? `<p>About “${esc(e.about)}”</p>` : "") + input("name", "Recorded by", e.actor)
                 : `<label>Basis<select name="kind">${["Mock", "Physical", "Document", "Unknown"].map((k) => option(k, k, e.kind)).join("")}</select></label>`) +
-                area("text", finding ? "Finding" : "Reference and observations", e.text),
+                area("text", signed ? e.kind : "Reference and observations", e.text),
         ],
     }[type]();
     const removable = type === "question" || type === "evidence";
@@ -156,7 +156,7 @@ function amendDialog(arg) {
                 : ""),
         "Save correction",
         ({ withdraw, ...d }) =>
-            commit({ type: "amend", id: t.id, item: type, index, ...d, ...(withdraw ? { withdraw: true } : {}) }),
+            commit({ type: "amend", id: t.id, item: type, index, ...d, ...(withdraw ? { withdraw: true } : {}) }, "note"),
     );
 }
 function humanAction(action, arg) {
@@ -182,8 +182,22 @@ function humanAction(action, arg) {
                 (d) => commit({ type: "flag", id: t.id, ...d }),
             );
             break;
+        case "respond": {
+            const note = t.notes[Number(arg)];
+            modal(
+                "Respond to this note",
+                `<p><b>${esc(note.title)}</b></p>${note.ask ? "<p>" + esc(note.ask) + "</p>" : ""}` +
+                    actor() +
+                    area("text", "Response") +
+                    '<p class="sub">This is saved with the note and in the audit export. It does not block the test or change a sign-off. If someone else must decide, flag a question instead.</p>',
+                "Save response",
+                (d) => commit({ type: "evidence", kind: "Response", id: t.id, note: Number(arg), ...d }, "note"),
+            );
+            break;
+        }
         case "resolve": {
-            const q = pending(t)[0];
+            // The button on a note answers that note. The main one takes the next in line.
+            const q = arg ? t.questions[Number(arg)] : pending(t)[0];
             modal(
                 "Resolve question",
                 `<p>${esc(M.concern(q))}</p><small>Owner · ${esc(q.owner)}</small>` +
@@ -194,7 +208,7 @@ function humanAction(action, arg) {
                         : "") +
                     '<p class="sub">This records one answer. Review each implementation separately.</p>',
                 "Save decision",
-                (d) => commit({ type: "resolve", id: t.id, index: t.questions.indexOf(q), ...d }),
+                (d) => commit({ type: "resolve", id: t.id, index: t.questions.indexOf(q), ...d }, arg ? "note" : "stay"),
             );
             break;
         }
@@ -211,6 +225,13 @@ function humanAction(action, arg) {
                    .join("")}</ul>`,
        )
        .join("")}
+   ${
+       M.unanswered(t).length
+           ? `<p class="problem">The agent asked for clarification that nobody has given. You can still sign off.</p><ul class="asks">${M.unanswered(t)
+                 .map((n) => `<li>${esc(n.ask)}</li>`)
+                 .join("")}</ul>`
+           : ""
+   }
    <p>I reviewed the implementation, configuration, failure behavior and required outputs for this test.</p>` +
                     actor(),
                 "Confirm review",
@@ -243,10 +264,10 @@ function humanAction(action, arg) {
         case "evidence":
             modal(
                 "Findings and evidence",
-                t.evidence
+                unattached(t)
                     .map(
                         (e, i) =>
-                            `<div class="between card"><p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b>${e.corrected ? "<small>Corrected by " + esc(e.corrected) + "</small>" : ""}<br>${esc(e.text)}</p>${button("amend", "Edit", "link", "evidence:" + i, `aria-label="Edit ${e.kind === "Finding" ? "finding" : "evidence"} ${i + 1}"`)}</div>`,
+                            `<div class="between card"><p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b>${e.about ? "<small>About “" + esc(e.about) + "”</small>" : ""}${e.corrected ? "<small>Corrected by " + esc(e.corrected) + "</small>" : ""}<br>${esc(e.text)}</p>${button("amend", "Edit", "link", "evidence:" + t.evidence.indexOf(e), `aria-label="Edit ${e.actor ? e.kind.toLowerCase() : "evidence"} ${i + 1}"`)}</div>`,
                     )
                     .join("") +
                     '<p class="sub">Record a run ID, artifact path or document reference. Raise a question separately for discrepancies. Evidence alone never marks a test reviewed.</p>' +

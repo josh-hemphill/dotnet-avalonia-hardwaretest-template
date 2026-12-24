@@ -660,6 +660,21 @@ async function run(browser, part) {
     await submit("Save decision");
     assert.equal(await p.locator("[data-action=review]").count(), 1);
     await shot("resolved");
+    // A plain observation takes a response, and the reader stays on its note.
+    await click("Next note");
+    await click("Respond");
+    await fill("actor", "Mel");
+    await fill("text", "The C version also released it on failure");
+    await submit("Save response");
+    const reply = p.locator(".context .reply");
+    assert.match(await reply.innerText(), /released it on failure[^]*Response by Mel/);
+    assert.match(await p.innerText(".context"), /2 of 3[^]*Cleanup moved/);
+    await click("Edit this response");
+    await fill("text", "Intended");
+    await submit("Save correction");
+    assert.match(await reply.innerText(), /^Intended/);
+    assert.match(await p.innerText(".context"), /2 of 3/);
+    assert.equal(await p.locator("[data-action=evidence]").count(), 0);
     await confirm();
     await back();
     await refresh(example);
@@ -836,6 +851,9 @@ async function run(browser, part) {
     assert.match(await p.innerText("dialog"), /finally/);
     await shot("second-question");
     await close();
+    await click("Answer this conflict");
+    assert.match(await p.innerText("dialog"), /finally/);
+    await close();
     assert.equal(await p.locator("[data-action=review]").count(), 0);
     await back();
     duplicate.tests[0].notes = [];
@@ -964,7 +982,17 @@ async function run(browser, part) {
         "product/Analog.cs · LoadedOutput · L1–12",
         "product/Results.cs · Publish · L8–9",
     ]);
+    assert.match(await p.innerText("dialog .asks"), /owner of capture\.py/);
     await shot("sign-off");
+    await close();
+    await click("Respond");
+    await shot("respond");
+    await fill("actor", "Mel");
+    await fill("text", "Confirmed with the owner");
+    await submit("Save response");
+    await shot("responded");
+    await click("Mark reviewed & next");
+    assert.equal(await p.locator("dialog .asks").count(), 0);
     await close();
     await back();
     const stale = await ctx.newPage();

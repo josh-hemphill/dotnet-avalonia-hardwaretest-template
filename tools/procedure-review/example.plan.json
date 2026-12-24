@@ -279,6 +279,7 @@
           "kind": "observation",
           "title": "Three Python files became one C# method",
           "explanation": "MeasurePair replaces the capture helper, the recording calls and the shared record function. Sections with the same number correspond.",
+          "ask": "Can the owner of capture.py confirm that no other procedure relied on it?",
           "impact": "The rounding in the shared record function has no visible counterpart in the method.",
           "next": "Check whether Publish rounds to three decimals and compare a stored result from each version.",
           "citations": [

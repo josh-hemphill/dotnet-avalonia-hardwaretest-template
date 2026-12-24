@@ -91,6 +91,10 @@ function validateReview(data, schema, packed) {
             t.id + " · missing legacy source",
         );
         for (const n of t.notes) {
+            check(
+                !n.ask || ["observation", "inference"].includes(n.kind),
+                t.id + " · " + n.title + " · a " + n.kind + " already asks for an answer, so leave out ask",
+            );
             const matches = n.citations.map((c) => c.match).filter(Boolean);
             for (const m of matches)
                 check(

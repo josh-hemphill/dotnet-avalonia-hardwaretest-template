@@ -126,6 +126,20 @@ function createModel(validateReview, schema) {
             "}"
         );
     }
+    // Rewording an inline comment or a request does not make it a different note.
+    function identify({ ask, ...note }) {
+        return canonical({
+            ...note,
+            citations: note.citations.map(({ excerpt, from, to }) => ({ excerpt, from, to })),
+        });
+    }
+    // Responses stay with their note while a refreshed draft still contains it.
+    const responses = (t, note) => {
+        const identity = identify(note);
+        return t.evidence.filter((e) => e.kind === "Response" && e.note === identity);
+    };
+    // Clarifications an agent asked for that nobody has given. They never block.
+    const unanswered = (t) => t.notes.filter((n) => n.ask && !responses(t, n).length);
     function manualRef(id, role, file, revision, from, text) {
         requireValue(Number.isInteger(from) && from >= 1 && from <= 10000000, "Invalid first line.");
         single(file, 300);
@@ -152,6 +166,8 @@ function createModel(validateReview, schema) {
     }
     // Corrects what someone saved without changing the decision it belongs to, so a
     // sign-off stands. The history keeps the earlier wording.
+    const title = (e) =>
+        e.kind === "Finding" ? "Finding" : e.kind === "Response" ? "Response" : e.kind + " evidence";
     function amend(t, cmd, log) {
         const by = single(cmd.actor);
         const list = { answer: t.questions, question: t.questions, evidence: t.evidence }[cmd.item];
@@ -177,14 +193,14 @@ function createModel(validateReview, schema) {
             [what, was, now] = ["question", x.owner + " · " + x.text, next.owner + " · " + next.text];
             save = () => Object.assign(x, next);
         } else {
-            const finding = x.kind === "Finding";
+            const signed = ["Finding", "Response"].includes(x.kind);
             requireValue(
-                finding ? cmd.kind === undefined : ["Mock", "Physical", "Document", "Unknown"].includes(cmd.kind),
+                signed ? cmd.kind === undefined : ["Mock", "Physical", "Document", "Unknown"].includes(cmd.kind),
                 "Select an evidence basis.",
             );
-            const next = { text: field(cmd.text, 3000), ...(finding ? { actor: single(cmd.name) } : { kind: cmd.kind }) };
-            const line = (e) => (finding ? e.actor : e.kind) + " · " + e.text;
-            [what, was, now] = [finding ? "finding" : "evidence", line(x), line(next)];
+            const next = { text: field(cmd.text, 3000), ...(signed ? { actor: single(cmd.name) } : { kind: cmd.kind }) };
+            const line = (e) => (signed ? e.actor : e.kind) + " · " + e.text;
+            [what, was, now] = [title(x).toLowerCase(), line(x), line(next)];
             save = () => Object.assign(x, next, { corrected: by });
         }
         if (cmd.withdraw) {
@@ -260,11 +276,7 @@ function createModel(validateReview, schema) {
                     const outstanding = new Set(row.questions.filter((q) => q.agent));
                     for (const [index, note] of row.notes.entries()) {
                         if (!["question", "conflict"].includes(note.kind)) continue;
-                        // Rewording an inline comment does not make it a different question.
-                        const identity = canonical({
-                            ...note,
-                            citations: note.citations.map(({ excerpt, from, to }) => ({ excerpt, from, to })),
-                        });
+                        const identity = identify(note);
                         // Capture the last supporting snapshot while the note is present.
                         // A future packet may reuse this excerpt ID for a different file.
                         const provenance = note.citations
@@ -440,7 +452,7 @@ function createModel(validateReview, schema) {
                 break;
             case "evidence": {
                 requireValue(
-                    ["Mock", "Physical", "Document", "Unknown", "Finding"].includes(cmd.kind),
+                    ["Mock", "Physical", "Document", "Unknown", "Finding", "Response"].includes(cmd.kind),
                     "Select an evidence basis.",
                 );
                 const text = field(cmd.text, 3000);
@@ -449,6 +461,22 @@ function createModel(validateReview, schema) {
                     const actor = single(cmd.actor);
                     t.evidence.push({ kind: cmd.kind, text, actor, rev: t.rev, at });
                     log(t, "Finding by " + actor + " · " + text);
+                    break;
+                }
+                if (cmd.kind === "Response") {
+                    // Answers an agent note of any kind. Decisions on blocking notes use resolve.
+                    const note = Number.isInteger(cmd.note) && t.notes[cmd.note];
+                    requireValue(note, "That note no longer exists. Reopen the test and try again.");
+                    requireValue(
+                        !["question", "conflict"].includes(note.kind),
+                        "Answer this question instead of responding to it.",
+                    );
+                    const actor = single(cmd.actor);
+                    t.evidence.push({
+                        ...{ kind: cmd.kind, text, actor, rev: t.rev, at },
+                        ...{ note: identify(note), about: note.title },
+                    });
+                    log(t, "Response by " + actor + " to “" + note.title + "” · " + text);
                     break;
                 }
                 t.evidence.push({ kind: cmd.kind, text, rev: t.rev, at });
@@ -518,6 +546,7 @@ function createModel(validateReview, schema) {
                 lines.push(
                     "Agent " + n.kind + " · " + n.title,
                     n.explanation,
+                    n.ask && "Clarification requested · " + n.ask,
                     n.impact,
                     n.next,
                     n.citations
@@ -544,7 +573,7 @@ function createModel(validateReview, schema) {
                         (q.answer || ""),
                 );
             for (const e of t.evidence)
-                lines.push((e.rev !== t.rev ? "Previous " : "") + e.kind + " · " + e.text + " · " + e.at);
+                lines.push((e.rev !== t.rev ? "Previous " : "") + e.kind + (e.about ? " by " + e.actor + " to “" + e.about + "”" : "") + " · " + e.text + " · " + e.at);
             for (const h of t.history) lines.push(h.at + " · r" + h.rev + " · " + h.message);
         }
         return lines.filter((x) => x != null).join("\n");
@@ -568,6 +597,9 @@ function createModel(validateReview, schema) {
         obstacle,
         handoff,
         concern,
+        responses,
+        unanswered,
+        title,
         size,
         maxBytes,
     };
