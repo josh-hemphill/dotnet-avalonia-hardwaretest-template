@@ -101,27 +101,32 @@
             {
               "excerpt": "latest",
               "from": 4,
-              "to": 6
+              "to": 6,
+              "comment": "Waits 200 ms before the reading."
             },
             {
               "excerpt": "port",
               "from": 6,
-              "to": 8
+              "to": 8,
+              "comment": "Waits 250 ms before the reading."
             },
             {
               "excerpt": "middle",
               "from": 4,
-              "to": 4
+              "to": 4,
+              "comment": "Also waits 200 ms."
             },
             {
               "excerpt": "first",
               "from": 5,
-              "to": 5
+              "to": 5,
+              "comment": "The only earlier version that waits 250 ms."
             },
             {
               "excerpt": "guide",
               "from": 2,
-              "to": 3
+              "to": 3,
+              "comment": "A minimum, so 200 ms and 250 ms both satisfy it."
             }
           ]
         },
@@ -195,12 +200,28 @@
           "to": 15
         },
         {
+          "id": "capture",
+          "source": "py24",
+          "file": "2024/capture.py",
+          "symbol": "capture_pair",
+          "from": 1,
+          "to": 4
+        },
+        {
+          "id": "results",
+          "source": "py24",
+          "file": "2024/results.py",
+          "symbol": "record",
+          "from": 1,
+          "to": 2
+        },
+        {
           "id": "target",
           "source": "ht",
           "file": "product/Analog.cs",
           "symbol": "MeasurePair",
           "from": 14,
-          "to": 19
+          "to": 21
         },
         {
           "id": "spec",
@@ -222,17 +243,63 @@
             {
               "excerpt": "pair",
               "from": 13,
-              "to": 15
+              "to": 15,
+              "comment": "Records three rows, ending with the signed difference."
             },
             {
               "excerpt": "target",
-              "from": 14,
-              "to": 19
+              "from": 19,
+              "to": 20,
+              "comment": "Publishes two rows. No difference row is visible here."
             },
             {
               "excerpt": "spec",
               "from": 4,
-              "to": 4
+              "to": 4,
+              "comment": "Requires the signed difference."
+            }
+          ]
+        },
+        {
+          "kind": "observation",
+          "title": "Three Python files became one C# method",
+          "explanation": "MeasurePair replaces the capture helper, the recording calls and the shared record function. Sections with the same number correspond.",
+          "impact": "The rounding in the shared record function has no visible counterpart in the method.",
+          "next": "Check whether Publish rounds to three decimals and compare a stored result from each version.",
+          "citations": [
+            {
+              "excerpt": "capture",
+              "from": 2,
+              "to": 4,
+              "match": 1,
+              "comment": "Arms both channels and triggers once, so the readings are simultaneous."
+            },
+            {
+              "excerpt": "pair",
+              "from": 13,
+              "to": 14,
+              "match": 2
+            },
+            {
+              "excerpt": "results",
+              "from": 2,
+              "to": 2,
+              "match": 2,
+              "comment": "Rounds every value to three decimals before storing it."
+            },
+            {
+              "excerpt": "target",
+              "from": 16,
+              "to": 18,
+              "match": 1,
+              "comment": "Replaces the capture helper with the same order of operations."
+            },
+            {
+              "excerpt": "target",
+              "from": 19,
+              "to": 20,
+              "match": 2,
+              "comment": "Replaces both the recording calls and the record function. No rounding is visible here."
             }
           ]
         }

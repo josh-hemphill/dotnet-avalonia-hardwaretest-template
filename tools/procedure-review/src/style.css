@@ -482,13 +482,16 @@ body:has(.reader) {
     display: block;
     margin-top: 5px;
 }
-.subject select {
+.panes select {
     border: 0;
+    background-color: transparent;
     color: var(--accent);
     font-weight: 600;
     font-size: 14px;
     width: fit-content;
-    max-width: min(330px, 100%);
+    max-width: 100%;
+    min-width: 0;
+    margin-left: -4px;
 }
 .panes {
     display: grid;
@@ -514,6 +517,32 @@ body:has(.reader) {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
+}
+.panes header .flex {
+    flex-shrink: 0;
+}
+.filehead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 0 14px;
+    background: #f7f9fb;
+    border-bottom: 1px solid #e6edf1;
+    flex-wrap: nowrap;
+}
+.filehead > .flex {
+    flex-wrap: nowrap;
+    min-width: 0;
+}
+.filehead [aria-expanded="false"] svg {
+    transform: rotate(-90deg);
+}
+section + section .filehead {
+    border-top: 1px solid #dce5ea;
+}
+.filehead > small {
+    flex-shrink: 0;
 }
 .file {
     color: #1e354b;
@@ -536,14 +565,16 @@ pre {
         Consolas,
         monospace;
     tab-size: 4;
-    overflow: auto;
-    max-height: 55vh;
-    position: relative;
-    padding: 15px 0 20px;
+    padding: 10px 0 14px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
-pre:focus-visible {
+.code {
+    overflow: auto;
+    max-height: 60vh;
+    position: relative;
+}
+.code:focus-visible {
     outline-offset: -3px;
 }
 .line {
@@ -571,6 +602,41 @@ pre:focus-visible {
 .chosen {
     background: #ffedc1;
     border-color: #c28519;
+}
+.remark {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 6px 10px 7px 12px;
+    border-left: 3px solid #2a9581;
+    background: #eef9f6;
+    color: #1f4a42;
+    font:
+        14px/1.45 system-ui,
+        sans-serif;
+    white-space: normal;
+}
+.remark button {
+    font-size: 13px;
+    padding: 0 3px;
+    min-height: 24px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    overflow-wrap: anywhere;
+}
+.match {
+    display: inline-block;
+    flex-shrink: 0;
+    min-width: 20px;
+    padding: 0 6px;
+    margin-right: 2px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 12px;
+    line-height: 20px;
+    text-align: center;
 }
 .missing {
     padding: 24px;
@@ -785,9 +851,6 @@ dialog summary {
         margin: 14px 0;
         gap: 4px;
     }
-    .subject select {
-        padding: 6px 0;
-    }
     .panes {
         grid-template-columns: 1fr;
     }
@@ -799,6 +862,8 @@ dialog summary {
     }
     pre {
         font-size: 12px;
+    }
+    .code {
         max-height: 46vh;
     }
     .line i {

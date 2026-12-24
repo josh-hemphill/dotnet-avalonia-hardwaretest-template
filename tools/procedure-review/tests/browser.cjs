@@ -319,7 +319,9 @@ async function run(browser) {
         const e = refs.find((x) => x.id === id);
         const loc = example.tests[0].notes[id === "caller" ? 1 : 0].citations.find((c) => c.excerpt === id);
         const source = example.sources.find((x) => x.id === e.source);
-        const name = source.name + " · L" + loc.from + (loc.to === loc.from ? "" : "–" + loc.to);
+        const several = refs.filter((x) => x.source === e.source).length > 1;
+        const lines = "L" + loc.from + (loc.to === loc.from ? "" : "–" + loc.to);
+        const name = [source.name, several && path.basename(e.file), lines].filter(Boolean).join(" · ");
         await click(name);
         const panel = p.locator('[data-ref="' + id + '"]');
         const expected = fs
@@ -345,7 +347,24 @@ async function run(browser) {
         assert(title.includes(e.file) && title.includes(source.revision));
         console.log("verified", title, name);
     };
+    const shownVersions = () =>
+        p.locator(".panes article").evaluateAll((all) => all.map((el) => el.dataset.version));
     for (const id of ["latest", "port", "middle", "first"]) await checkCitation(id);
+    // Another version replaces the primary unless the reviewer keeps both.
+    assert.deepEqual(await shownVersions(), ["bas12", "ht"]);
+    assert.match(await p.innerText("[data-ref=first] .remark"), /only earlier version that waits 250 ms/);
+    await click("+ Primary");
+    assert.deepEqual(await shownVersions(), ["py24", "bas12", "ht"]);
+    await checkCitation("latest");
+    assert.deepEqual(await shownVersions(), ["py24", "bas12", "ht"]);
+    await p.selectOption("#compare", "c18");
+    assert.deepEqual(await shownVersions(), ["py24", "c18", "ht"]);
+    await shot("three");
+    await click("Hide primary source");
+    assert.deepEqual(await shownVersions(), ["c18", "ht"]);
+    await p.selectOption("#compare", "py24");
+    assert.deepEqual(await shownVersions(), ["py24", "ht"]);
+    await checkCitation("first");
     await shot("older");
     await checkCitation("guide");
     await shot("guide");
@@ -353,7 +372,32 @@ async function run(browser) {
     await checkCitation("caller");
     await shot("second-excerpt");
     await click("Previous note");
-    await click("Hide additional source");
+    await p.selectOption("#compare", "py24");
+    // Several old files face the one method that replaced them.
+    await click("Next test");
+    const files = () => p.locator("[data-version=py24] section").evaluateAll((all) =>
+        all.filter((el) => el.querySelector("pre")).map((el) => el.dataset.ref),
+    );
+    assert.deepEqual(await files(), ["pair"]);
+    await click("Code from 2024/capture.py L1–4");
+    assert.deepEqual(await files(), ["pair", "capture"]);
+    await click("Next note");
+    assert.deepEqual(await files(), ["pair", "capture", "results"]);
+    await shot("several-files");
+    const port = p.locator("[data-ref=target] .remark");
+    assert.equal(await port.count(), 2);
+    assert.deepEqual(await port.nth(1).locator("button").allInnerTexts(), [
+        "analog.py L13–14",
+        "results.py L2",
+    ]);
+    await port.nth(1).getByRole("button", { name: "results.py L2" }).click();
+    assert.match(await p.innerText("[data-ref=results] .chosen"), /round\(value, 3\)/);
+    assert.equal(await p.locator(".chosen").count(), 1);
+    await p.setViewportSize({ width: 390, height: 844 });
+    await shot("several-files-narrow");
+    await p.setViewportSize({ width: 1366, height: 900 });
+    await click("Previous test");
+    await p.locator("#explain summary").click();
     await p.setViewportSize({ width: 390, height: 844 });
     await p.locator("#explain summary").click();
     await shot("narrow");
@@ -374,11 +418,11 @@ async function run(browser) {
     await row("Check loaded");
     await p.reload();
     await p.waitForSelector("[data-action=reopen]");
-    await p.selectOption("#compare", "first");
+    await p.selectOption("#compare", "bas12");
     assert.equal(await p.locator("[data-action=reopen]").count(), 1);
     await p.locator("[data-ref=first] .file").click();
     await submit("Make primary");
-    assert.equal(await p.locator("article").first().getAttribute("data-ref"), "first");
+    assert.deepEqual(await shownVersions(), ["bas12", "ht"]);
     await shot("changed-primary");
     await p.locator("#explain summary").click();
     await checkCitation("latest");
@@ -421,7 +465,7 @@ async function run(browser) {
     await fill("extraRevision", "2012");
     await fill("extraText", "WAIT 250");
     await submit("Add reference");
-    await p.selectOption("#compare", { label: "2012 · old.bas" });
+    await p.selectOption("#compare", { label: "2012" });
     await shot("manual-mobile-extra");
     await p.setViewportSize({ width: 1366, height: 900 });
     await action("Flag a question");

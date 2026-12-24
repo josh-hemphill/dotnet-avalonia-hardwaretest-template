@@ -32,6 +32,23 @@ function createModel(validateReview, schema) {
     function target(t) {
         return t.refs.find((e) => e.role === "target");
     }
+    // One version can span several files. Pasted code has no source list, so its
+    // revision identifies the version instead.
+    function versionOf(e) {
+        return e.sha256 ? e.source : e.role + " " + e.revision;
+    }
+    function versions(t) {
+        const map = new Map();
+        for (const e of t.refs) {
+            const key = versionOf(e);
+            if (!map.has(key)) map.set(key, { key, label: e.label, role: e.role, refs: [] });
+            map.get(key).refs.push(e);
+        }
+        return [...map.values()];
+    }
+    function where(c) {
+        return "L" + c.from + (c.to !== c.from ? "–" + c.to : "");
+    }
     function short(e) {
         return e ? e.label + " · " + e.file + " @ " + e.revision + " L" + e.from + "–" + e.to : "Missing";
     }
@@ -180,7 +197,11 @@ function createModel(validateReview, schema) {
                     const outstanding = new Set(row.questions.filter((q) => q.agent));
                     for (const [index, note] of row.notes.entries()) {
                         if (!["question", "conflict"].includes(note.kind)) continue;
-                        const identity = canonical(note);
+                        // Rewording an inline comment does not make it a different question.
+                        const identity = canonical({
+                            ...note,
+                            citations: note.citations.map(({ excerpt, from, to }) => ({ excerpt, from, to })),
+                        });
                         // Capture the last supporting snapshot while the note is present.
                         // A future packet may reuse this excerpt ID for a different file.
                         const provenance = note.citations
@@ -416,7 +437,18 @@ function createModel(validateReview, schema) {
                     n.explanation,
                     n.impact,
                     n.next,
-                    n.citations.map((c) => c.excerpt + " L" + c.from + "–" + c.to).join(", "),
+                    n.citations
+                        .map(
+                            (c) =>
+                                c.excerpt +
+                                " L" +
+                                c.from +
+                                "–" +
+                                c.to +
+                                (c.match ? " · match " + c.match : "") +
+                                (c.comment ? " · " + c.comment : ""),
+                        )
+                        .join("\n"),
                 );
             for (const q of t.questions)
                 lines.push(
@@ -443,6 +475,9 @@ function createModel(validateReview, schema) {
         get,
         primary,
         target,
+        versionOf,
+        versions,
+        where,
         short,
         blocked,
         status,

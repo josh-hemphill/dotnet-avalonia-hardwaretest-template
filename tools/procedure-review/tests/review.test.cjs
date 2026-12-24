@@ -92,6 +92,10 @@ test("reject invalid input, conflicts, unknown fields, ranges and escaping paths
                 to: 1,
                 text: "other",
             }),
+        (d) => (d.tests[1].notes[1].citations[0].match = 3),
+        (d) => (d.tests[1].notes[1].citations[0].match = 0),
+        (d) => (d.tests[1].notes[1].citations[0].comment = " "),
+        (d) => (d.tests[1].notes[1].citations[0].comment = "two\nlines"),
         (d) => (d.sources[0].role = "target"),
         (d) => (d.sources[0].revision = "x".repeat(1000)),
     ]) {
@@ -214,6 +218,49 @@ test("two prompts with the same title require separate answers across refresh an
     M.apply(copy, { type: "resolve", index: 1, id: 1, actor: "Sam", answer: "Checked cleanup" });
     approve(copy);
     assert.equal(M.status(copy, copy.tests[0]), "Reviewed");
+});
+test("one version groups its files and inline comments never duplicate a question", () => {
+    const old = packet();
+    for (const t of old.tests)
+        for (const n of t.notes)
+            for (const c of n.citations) {
+                delete c.comment;
+                delete c.match;
+            }
+    const p = M.project("Older draft");
+    M.apply(p, { type: "import", data: old });
+    answer(p, 2);
+    approve(p, 2);
+    M.apply(p, { type: "import", data: packet() });
+    const t = p.tests[1];
+    assert.deepEqual(
+        M.versions(t).map((v) => [v.key, v.refs.map((e) => e.id)]),
+        [
+            ["py24", ["pair", "capture", "results"]],
+            ["ht", ["target"]],
+            ["sop", ["spec"]],
+        ],
+    );
+    // New commentary reopens the review but stays with the question already raised.
+    assert.equal(t.questions.length, 1);
+    assert.equal(t.questions[0].index, 0);
+    assert.equal(M.status(p, t), "Blocked");
+    assert.match(M.handoff(p), /results L2–2 · match 2 · Rounds every value/);
+    assert.deepEqual(M.replay(M.record(p)), p);
+    // Pasted code has no source list, so matching revisions share a pane.
+    const m = M.project("Manual");
+    M.apply(m, { type: "add", names: ["A"], group: "Rack" });
+    M.apply(m, manual(1));
+    for (const revision of ["v3", "v1"])
+        M.apply(m, { type: "older", id: 1, file: "relay.py", from: 1, text: "open()", revision });
+    assert.deepEqual(
+        M.versions(m.tests[0]).map((v) => [v.label, v.refs.length]),
+        [
+            ["v3", 2],
+            ["HardwareTest", 1],
+            ["v1", 1],
+        ],
+    );
 });
 test("omitted concerns retain the last cited file and revision when excerpt IDs move", () => {
     const p = sample();
