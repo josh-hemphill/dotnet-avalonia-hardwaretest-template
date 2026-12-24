@@ -2,6 +2,7 @@ const fs = require("node:fs"),
     path = require("node:path"),
     crypto = require("node:crypto");
 const validate = require("./validate.js");
+const files = require("./src/files.js");
 const limit = 4 * 1024 * 1024;
 function read(file, max = limit) {
     const stat = fs.statSync(file);
@@ -46,11 +47,11 @@ if (require.main === module)
         const [plan, dir, flag, file] = process.argv.slice(2);
         if (!dir || (flag && (flag !== "--verify" || !file)))
             throw Error("Usage: node extract.cjs PLAN.json SOURCE_ROOT [--verify REVIEW.json]");
-        const built = construct(JSON.parse(decode(read(plan))), dir);
+        const built = construct(JSON.parse(files.decode(read(plan))), dir);
         if (!flag) process.stdout.write(built);
         else {
             require("node:assert/strict").deepEqual(
-                JSON.parse(decode(read(file))),
+                JSON.parse(files.decode(read(file))),
                 JSON.parse(built),
                 "Review differs from re-extraction",
             );

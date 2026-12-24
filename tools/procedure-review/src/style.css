@@ -373,6 +373,38 @@ svg {
     margin: 8px 0 18px;
     color: var(--sub);
 }
+.sample {
+    background: #fff7e8;
+    border: 1px solid #ecd9b4;
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 26px;
+}
+.start {
+    display: grid;
+    gap: 12px;
+    max-width: 640px;
+    margin: 22px 0;
+}
+.choice {
+    justify-content: space-between;
+    text-align: left;
+    padding: 16px 18px;
+}
+.choice small {
+    display: block;
+    font-weight: 400;
+}
+.saved {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+}
+dialog .saved button.item {
+    border-bottom: 0;
+    flex: 1;
+    min-width: 0;
+}
 body:has(.reader) {
     background: white;
 }

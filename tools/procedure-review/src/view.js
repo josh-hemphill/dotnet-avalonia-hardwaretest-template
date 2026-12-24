@@ -17,6 +17,7 @@ const icons = {
     close: "m6 6 12 12M6 18 18 6",
     search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
     more: "M5 12h.1m6.9 0h.1m6.9 0h.1",
+    trash: "M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3",
     save: "M5 12l4 4L19 6",
     download: "M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5",
     upload: "M4 15v5h16v-5M12 15V3m-5 5 5-5 5 5",
@@ -108,15 +109,35 @@ function rows() {
     document.querySelector("#showing").textContent = "Showing " + total + " of " + project.tests.length;
     document.querySelector('[data-action="resume"]').disabled = !total;
 }
+const brand = `<svg aria-hidden="true" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#006b60"/><path d="M7 10l2 2 4-5m-6 13 2 2 4-5M17 10h8m-8 10h8" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>`;
+const isExample = () =>
+    project.name === exampleName && project.events[0]?.cmd.data?.project === example.project;
+function startPage(saved) {
+    main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div></div></header>
+ <div class="page"><div class="title"><h1>Start a review</h1></div>
+ <div class="start">${[
+     ["create", "New project", "Paste test names, then add the code for each one."],
+     ["openfile", "Open a draft or backup", "Load a JSON file from an agent or another reviewer."],
+     ["example", "Explore the example", "See how a comparison works. You can delete it at any time."],
+ ]
+     .map(([action, label, text]) =>
+         button(action, `<span><b>${label}</b><small>${text}</small></span>${icon("next")}`, "choice"),
+     )
+     .join("")}</div>
+ ${saved ? button("projects", saved + (saved === 1 ? " saved project" : " saved projects") + icon("right"), "link") : ""}</div>`;
+}
 function checklist() {
     const all = project.tests,
         n = all.length,
         done = count(all);
-    const brand = `<svg aria-hidden="true" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#006b60"/><path d="M7 10l2 2 4-5m-6 13 2 2 4-5M17 10h8m-8 10h8" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>`;
     main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>
  <div class="actions"><small>${icon("save")}${offline ? "File mode" : "Saved locally"}</small>
  ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}</div></div></header>
- <div class="page"><div class="between title"><div><div class="caption">Migration checklist</div><h1>${esc(project.name)}</h1></div>
+ <div class="page">${
+     isExample()
+         ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${button("delete", "Delete example", "", projectId)}</div></div>`
+         : ""
+ }<div class="between title"><div><div class="caption">Migration checklist</div><h1>${esc(project.name)}</h1></div>
  <div class="actions">${button("import", icon("upload") + "Import agent draft")}${button("add", icon("add") + "Add tests", "primary")}</div></div>
  ${
      n

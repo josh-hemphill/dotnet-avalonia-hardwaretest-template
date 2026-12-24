@@ -15,6 +15,7 @@ function build(dir) {
     const scripts = [
         "validate.js",
         "src/model.js",
+        "src/files.js",
         "src/storage.js",
         "src/view.js",
         "src/dialogs.js",

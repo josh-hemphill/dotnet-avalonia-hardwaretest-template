@@ -62,6 +62,7 @@ async function run(browser) {
     });
     async function refresh(data, success = true) {
         await click("Import agent draft");
+        await p.selectOption("[name=into]", "current");
         await p.setInputFiles("[name=file]", pack(data));
         await click("Import draft");
         await p
@@ -73,13 +74,76 @@ async function run(browser) {
         const [dl] = await Promise.all([p.waitForEvent("download"), click(name)]);
         return fs.readFileSync(await dl.path(), "utf8");
     }
+    const inDialog = (name) => p.locator("dialog").getByRole("button", { name, exact: true }).click();
+    const groups = async () =>
+        (await p.locator("details.group summary").allInnerTexts()).map((s) => s.split("\n")[0]);
     async function restore(data) {
         await click("Projects");
-        await click("Restore trusted backup");
+        await inDialog("Open a draft or backup");
         await p.setInputFiles("[name=file]", pack(data));
+        await inDialog("Open");
         await submit("Restore as copy");
     }
+    // First launch offers a choice. Nothing is stored until the reviewer makes one.
     await p.goto(url);
+    await p.waitForSelector("button.choice");
+    assert.equal(await p.locator("button.choice").count(), 3);
+    assert.equal((await p.evaluate(() => store.read())).length, 0);
+    await shot("start");
+    const own = structuredClone(example);
+    own.project = "customer-psu";
+    own.tests = [{ ...own.tests[0], name: "Check PSU ripple", group: "Customer PSU" }];
+    await p.locator("[data-action=openfile]").click();
+    // Windows PowerShell 5.1 redirection produces UTF-16 with a byte order mark.
+    await p.setInputFiles("[name=file]", {
+        name: "draft.json",
+        mimeType: "application/json",
+        buffer: Buffer.from("\ufeff" + JSON.stringify(own), "utf16le"),
+    });
+    await submit("Open");
+    assert.equal(await p.innerText("h1"), "customer-psu");
+    assert.deepEqual(await groups(), ["Customer PSU"]);
+    assert.equal(await p.locator(".sample").count(), 0);
+    // A draft imported while the example is open also gets its own project.
+    await click("Projects");
+    await inDialog("Open a new example");
+    await p.waitForSelector(".sample");
+    await shot("example");
+    const plan = structuredClone(own);
+    for (const e of plan.tests[0].excerpts) {
+        delete e.text;
+        delete e.sha256;
+    }
+    await click("Import agent draft");
+    assert.equal(await p.inputValue("[name=into]"), "new");
+    await p.setInputFiles("[name=file]", pack(plan));
+    await click("Import draft");
+    await p.locator(".dialogError").waitFor({ state: "visible" });
+    assert.match(await p.innerText(".dialogError"), /This is a plan/);
+    await shot("plan-error");
+    await p.setInputFiles("[name=file]", pack(own));
+    await submit("Import draft");
+    assert.deepEqual(await groups(), ["Customer PSU"]);
+    // Delete the other projects from the list, then the open one.
+    await click("Projects");
+    await shot("projects");
+    const open = await p.evaluate(() => projectId);
+    const stored = await p.evaluate(async () => (await store.read()).map((x) => x.id));
+    assert.equal(stored.length, 3);
+    const others = stored.filter((id) => id !== open);
+    for (const id of [...others, open]) {
+        const trash = p.locator('dialog [data-action=delete][data-arg="' + id + '"]');
+        await trash.click();
+        await click("Delete project");
+        await trash.waitFor({ state: "detached" });
+        await p.waitForFunction(() => !busy);
+        assert.equal(await p.locator("dialog[open]").count(), id === open ? 0 : 1);
+    }
+    await p.waitForSelector("button.choice");
+    assert.equal((await p.evaluate(() => store.read())).length, 0);
+    await p.reload();
+    await p.waitForSelector("button.choice");
+    await p.locator("[data-action=example]").click();
     await p.waitForSelector("button.row");
     await shot("checklist");
     await row("Check loaded");
@@ -157,7 +221,7 @@ async function run(browser) {
     await checkCitation("latest");
     await back();
     await click("Projects");
-    await click("New project");
+    await inDialog("New project");
     await fill("name", "Customer fixture");
     await submit("Create project");
     await shot("empty");
