@@ -19,6 +19,8 @@ const icons = {
     more: "M5 12h.1m6.9 0h.1m6.9 0h.1",
     note: "M6 3h9l4 4v14H6zM9 11h7m-7 4h7",
     trash: "M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3",
+    dark: "M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z",
+    light: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 3v1.5m0 15V21M3 12h1.5m15 0H21M5.6 5.6l1.1 1.1m10.6 10.6 1.1 1.1m0-12.8-1.1 1.1M6.7 17.3l-1.1 1.1",
     save: "M5 12l4 4L19 6",
     download: "M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5",
     upload: "M4 15v5h16v-5M12 15V3m-5 5 5-5 5 5",
@@ -41,6 +43,23 @@ const glyph = (action, name, title, arg = "", disabled = false) =>
         arg,
         `aria-label="${title}" title="${title}" ${disabled ? "disabled" : ""}`,
     );
+// Follows the system until the reviewer picks the other theme. Picking the
+// system's own theme again goes back to following it.
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const systemTheme = () => (systemDark.matches ? "dark" : "light");
+const otherTheme = () => (document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+function themeButton() {
+    const next = otherTheme();
+    return glyph("theme", next, "Switch to " + next + " mode");
+}
+function applyTheme() {
+    document.documentElement.dataset.theme = themeChoice || systemTheme();
+    for (const el of main.querySelectorAll("[data-action=theme]")) {
+        const focused = el === document.activeElement;
+        el.outerHTML = themeButton();
+        if (focused) main.querySelector("[data-action=theme]").focus();
+    }
+}
 const option = (value, label, pick) =>
     `<option value="${esc(value)}" ${value === pick ? "selected" : ""}>${esc(label)}</option>`;
 const states = {
@@ -114,7 +133,7 @@ const brand = `<svg aria-hidden="true" viewBox="0 0 32 32"><rect width="32" heig
 const isExample = () =>
     project.name === exampleName && project.events[0]?.cmd.data?.project === example.project;
 function startPage(saved) {
-    main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div></div></header>
+    main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>${themeButton()}</div></header>
  <div class="page"><div class="title"><h1>Start a review</h1></div>
  <div class="start">${[
      ["create", "New project", "Paste test names, then add the code for each one."],
@@ -134,7 +153,7 @@ function checklist() {
         done = count(all);
     main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>
  <div class="actions"><small>${icon("save")}${offline ? "File mode" : "Saved locally"}</small>
- ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}</div></div></header>
+ ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
  <div class="page">${
      isExample()
          ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${button("delete", "Delete example", "", projectId)}</div></div>`
@@ -318,7 +337,7 @@ function reader() {
     const nav = `<nav class="between">${button("back", icon("left") + "Checklist", "quiet")}
  <div class="flex"><small>${idx + 1} of ${order.length}${order.length !== project.tests.length ? " filtered" : ""}</small>
  ${glyph("open", "left", "Previous test", order[idx - 1]?.id, idx < 1)}${glyph("open", "right", "Next test", order[idx + 1]?.id, idx === order.length - 1)}
- ${glyph("more", "more", "Test actions")}</div></nav>`;
+ ${themeButton()}${glyph("more", "more", "Test actions")}</div></nav>`;
     main.innerHTML = `<div class="reader">${nav}
  <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
  ${panes(t, n)}

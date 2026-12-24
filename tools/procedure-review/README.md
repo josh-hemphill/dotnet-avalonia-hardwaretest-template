@@ -12,7 +12,7 @@ node tools/procedure-review/build.cjs
 
 Open `artifacts/procedure-review/index.html`. The build also writes `example.review.json`. For the standalone source package, run `node build.cjs dist` from this directory and open `dist/index.html`. No network access or .NET installation is required. If local HTML is restricted, serve only the generated output directory on loopback with an approved static server, for example `python -m http.server 4141 --bind 127.0.0.1 --directory dist`, and open http://127.0.0.1:4141/. Keep the same path, browser profile and origin for autosave.
 
-The start page offers **New project**, **New collection**, **Open a file** and **Explore the example**. Nothing is stored until you choose one. The app opens JSON review files. It does not read source code files directly, so paste code into a test or have an agent prepare a draft.
+The start page offers **New project**, **New collection**, **Open a file** and **Explore the example**. Nothing is stored until you choose one. The app follows the system's light or dark setting. The sun or moon button switches it for this browser, and switching back follows the system again. Printing always uses the light colors. The app opens JSON review files. It does not read source code files directly, so paste code into a test or have an agent prepare a draft.
 
 The example is synthetic. Open **Check loaded output**, expand **Evidence and next steps** and select **2012 · BASIC**. The port waits 250 ms where the Python rewrite waits 200 ms. The guide specifies a minimum. The reviewer decides whether the sampling instant matters. Example code and reviewer entries are illustrative.
 

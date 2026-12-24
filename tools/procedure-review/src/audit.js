@@ -81,7 +81,7 @@ function auditPage() {
     ].filter(Boolean);
     main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>
  <div class="actions"><small>${icon("save")}Saved locally</small>
- ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}</div></div></header>
+ ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
  <div class="page"><div class="between title"><div><div class="caption">Audit collection</div><h1>${esc(col.name)}</h1>
  ${col.auditor ? "<small>Auditor · " + esc(col.auditor) + "</small>" : ""}</div>
  <div class="actions">${button("describe", "Notes and details")}${button("expect", icon("add") + "Add suites")}${button("loadsuites", icon("upload") + "Import files", "primary")}</div></div>
