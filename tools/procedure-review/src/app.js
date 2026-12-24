@@ -41,12 +41,16 @@ function render() {
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
 }
+// Open on what needs a person: a blocking question, then a requested clarification.
+const firstNote = (t) =>
+    pending(t).find((q) => Number.isInteger(q.index))?.index ??
+    Math.max(0, t.notes.indexOf(M.unanswered(t)[0]));
 function navigate(id = 0) {
     if (id && !view.id) view.scroll = window.scrollY;
     view.id = id;
     peek = "";
     folds.clear();
-    noteIndex = id ? (pending(selected()).find((q) => Number.isInteger(q.index))?.index ?? 0) : 0;
+    noteIndex = id ? firstNote(selected()) : 0;
     expanded = false;
     jump = null;
     render();
@@ -221,6 +225,9 @@ async function commit(cmd, after = "stay") {
             .map((t) => M.get(project, t.id));
         const row = following.find((t) => matches(t) && !t.review && !M.obstacle(project, t));
         navigate(row?.id || 0);
+    } else if (after === "note") {
+        dialog.close();
+        redrawReader();
     } else navigate(view.id);
     toast(offline ? "Updated in memory · export before closing" : "Saved locally");
 }

@@ -310,6 +310,45 @@ test("a sign-off lists every excerpt it covers on both sides", () => {
     approve(p, 2);
     assert.doesNotMatch(t.history.at(-1).message, /capture|L1–12/);
 });
+test("anyone can respond to a note, and a requested clarification never blocks", () => {
+    const p = sample(),
+        t = p.tests[1];
+    const respond = (note, text = "Nobody else used it", actor = "Mel") =>
+        M.apply(p, { type: "evidence", kind: "Response", id: 2, note, actor, text });
+    const wanted = t.notes.findIndex((n) => n.ask);
+    assert.equal(t.notes[wanted].kind, "observation");
+    assert.deepEqual(M.unanswered(t), [t.notes[wanted]]);
+    assert.throws(() => respond(t.notes.findIndex((n) => n.kind === "conflict")), /Answer this question/);
+    assert.throws(() => respond(9), /no longer exists/);
+    assert.throws(() => respond(wanted, "x", " "));
+    // Sign-off works without a response, and a response leaves the sign-off alone.
+    answer(p, 2);
+    approve(p, 2);
+    respond(wanted);
+    assert.ok(t.review);
+    assert.equal(M.unanswered(t).length, 0);
+    M.apply(p, {
+        ...{ type: "amend", id: 2, item: "evidence", index: 0, actor: "Lee" },
+        ...{ name: "Mel", text: "Nobody else uses it" },
+    });
+    assert.equal(M.responses(t, t.notes[wanted])[0].text, "Nobody else uses it");
+    assert.match(t.history.at(-1).message, /Corrected by Lee · response · was: Mel · Nobody else used it/);
+    assert.match(M.handoff(p), /Response by Mel to “Three Python files[^]*Nobody else uses it/);
+    // Rewording the request keeps the response. Rewriting the note detaches it.
+    const refresh = (change) => {
+        const data = packet();
+        change(data.tests[1].notes[wanted]);
+        M.apply(p, { type: "import", data });
+        return M.responses(p.tests[1], p.tests[1].notes[wanted]).length;
+    };
+    assert.equal(refresh((n) => (n.ask = "Who used it?")), 1);
+    assert.equal(refresh((n) => (n.explanation = "Something else")), 0);
+    assert.equal(p.tests[1].evidence.length, 1);
+    assert.deepEqual(M.replay(M.record(p)), p);
+    const data = packet();
+    data.tests[1].notes.find((n) => n.kind === "conflict").ask = "Why?";
+    assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /leave out ask/);
+});
 test("saved entries can be corrected without losing the sign-off or the earlier wording", () => {
     const p = sample(),
         t = p.tests[0];

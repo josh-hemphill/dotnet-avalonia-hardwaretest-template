@@ -296,12 +296,43 @@ function panes(t, note) {
  }
  ${target ? versionPane(t, target, note, shown, name(target)) : '<article><header><b>HardwareTest</b></header><div class="missing">No implementation supplied.</div></article>'}</div>`;
 }
+// Responses show under their note, so list one here only when its note is gone.
+function unattached(t) {
+    const attached = t.notes.flatMap((note) => M.responses(t, note));
+    return t.evidence.filter((e) => !attached.includes(e));
+}
+// What people said about this note, and the button to say something.
+function replies(t, n) {
+    const card = (text, by, arg) =>
+        `<div class="reply"><p>${esc(text)}</p><small>${by}</small>${button("amend", "Edit", "link", arg, 'aria-label="Edit this response"')}</div>`;
+    const index = t.questions.findIndex((q) => q.agent && q.index === noteIndex);
+    if (index >= 0) {
+        const q = t.questions[index];
+        return q.answer
+            ? card(q.said.answer, "Answered by " + esc(q.said.name), "answer:" + index)
+            : `<div class="respond">${button("resolve", "Answer this " + esc(n.kind === "conflict" ? "conflict" : "question"), "", index)}</div>`;
+    }
+    const given = M.responses(t, n);
+    return (
+        (n.ask ? `<p class="ask"><b>Clarification requested</b> · ${esc(n.ask)}</p>` : "") +
+        given
+            .map((e) =>
+                card(
+                    e.text,
+                    "Response by " + esc(e.actor) + (e.rev === t.rev ? "" : " · recorded at r" + e.rev),
+                    "evidence:" + t.evidence.indexOf(e),
+                ),
+            )
+            .join("") +
+        `<div class="respond">${button("respond", given.length ? "Add another response" : "Respond", n.ask && !given.length ? "" : "link", noteIndex)}</div>`
+    );
+}
 function explain(t, n) {
     if (!n) return "";
     const many = t.notes.length > 1;
     return `<div class="between"><span class="caption" title="${esc(meanings[n.kind])}">Agent ${esc(n.kind)}</span>
  ${many ? `<div class="flex">${glyph("prevNote", "left", "Previous note")}<small>${noteIndex + 1} of ${t.notes.length}</small>${glyph("nextNote", "right", "Next note")}</div>` : ""}</div>
- <h2>${esc(n.title)}</h2><p>${esc(n.explanation)}</p><details id="explain" ${expanded ? "open" : ""}><summary>Evidence and next steps</summary>
+ <h2>${esc(n.title)}</h2><p>${esc(n.explanation)}</p>${replies(t, n)}<details id="explain" ${expanded ? "open" : ""}><summary>Evidence and next steps</summary>
  <p><b>Why it matters</b> · ${esc(n.impact)}</p><p><b>Check next</b> · ${esc(n.next)}</p><div class="flex cites">
  ${n.citations
      .map((c, i) => {
@@ -388,6 +419,7 @@ function reader() {
     const left = M.primary(t),
         right = M.target(t),
         n = t.notes[noteIndex];
+    const recorded = unattached(t);
     const why = M.blocked(project, t),
         open = pending(t),
         progress = status(t);
@@ -441,7 +473,7 @@ function reader() {
            "</details>"
          : ""
  }
- ${t.evidence.length ? button("evidence", plural(t.evidence.length, "finding or evidence entry", "findings and evidence entries") + (t.evidence.some((e) => e.rev !== t.rev) ? " · check earlier entries" : ""), "link") : ""}
+ ${recorded.length ? button("evidence", plural(recorded.length, "finding or evidence entry", "findings and evidence entries") + (recorded.some((e) => e.rev !== t.rev) ? " · check earlier entries" : ""), "link") : ""}
  </div><footer class="between"><small>${esc(progress)} · r${t.rev}${open.length ? " · " + esc(open[0].owner) : t.review ? " · " + esc(t.review.actor) : ""}</small>${action}</footer>
  </div>`;
     railWatch.disconnect();
