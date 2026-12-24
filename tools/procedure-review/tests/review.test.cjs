@@ -310,6 +310,56 @@ test("a sign-off lists every excerpt it covers on both sides", () => {
     approve(p, 2);
     assert.doesNotMatch(t.history.at(-1).message, /capture|L1–12/);
 });
+test("saved entries can be corrected without losing the sign-off or the earlier wording", () => {
+    const p = sample(),
+        t = p.tests[0];
+    const amend = (item, fields, index = 0) =>
+        M.apply(p, { type: "amend", id: 1, item, index, actor: "Lee", ...fields });
+    answer(p);
+    M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Typo hear" });
+    M.apply(p, { type: "evidence", kind: "Mock", id: 1, text: "Run 1" });
+    approve(p);
+    amend("answer", { name: "Sam", text: "Reviewed CR-13" });
+    amend("review", { name: "Melanie" });
+    amend("evidence", { name: "Mel", text: "Typo here" });
+    amend("evidence", { kind: "Physical", text: "Run 2" }, 1);
+    assert.equal(M.status(p, t), "Reviewed");
+    assert.deepEqual([t.review.actor, t.review.rev], ["Melanie", t.rev]);
+    assert.equal(t.questions[0].answer, "Sam · Reviewed CR-13");
+    assert.deepEqual(t.evidence.map((e) => [e.kind, e.text, e.corrected]), [
+        ["Finding", "Typo here", "Lee"],
+        ["Physical", "Run 2", "Lee"],
+    ]);
+    assert.match(M.handoff(p), /Corrected by Lee · answer to .* was: Sam · Reviewed CR-12 · now: Sam · Reviewed CR-13/);
+    assert.equal(amend("review", { name: "Melanie" }), false);
+    // Evidence can be withdrawn, but a decision must be reopened.
+    amend("evidence", { name: "Mel", text: "Typo here", withdraw: true });
+    assert.deepEqual(t.evidence.map((e) => e.text), ["Run 2"]);
+    assert.match(M.handoff(p), /Withdrawn by Lee · finding · Mel · Typo here/);
+    assert.throws(() => amend("review", { name: "Melanie", withdraw: true }), /Reopen the review/);
+    assert.throws(() => amend("answer", { name: "Sam", text: "x", withdraw: true }), /Reopen the review/);
+    for (const bad of [
+        () => amend("question", { name: "Sam", text: "Changed" }),
+        () => amend("evidence", { name: "Mel", text: "x" }, 5),
+        () => amend("evidence", { kind: "Finding", text: "x" }),
+        () => amend("tests", { text: "x" }),
+        () => amend("answer", { name: "Sam", text: " " }),
+        () => amend("review", { name: "Mel", actor: "" }),
+    ])
+        assert.throws(bad);
+    // Reopening clears the decisions and keeps the last wording to confirm.
+    M.apply(p, { type: "reopen", id: 1 });
+    assert.equal(t.questions[0].answer, null);
+    assert.deepEqual(t.questions[0].said, { name: "Sam", answer: "Reviewed CR-13" });
+    assert.throws(() => amend("answer", { name: "Sam", text: "x" }), /open again/);
+    assert.throws(() => amend("review", { name: "Mel" }), /no longer exists/);
+    M.apply(p, { type: "flag", id: 1, owner: "Pat", text: "Chek callback" });
+    amend("question", { name: "Pat", text: "Check callback" }, 1);
+    assert.equal(t.questions[1].text, "Check callback");
+    amend("question", { name: "Pat", text: "Check callback", withdraw: true }, 1);
+    assert.equal(t.questions.length, 1);
+    assert.deepEqual(M.replay(M.record(p)), p);
+});
 test("omitted concerns retain the last cited file and revision when excerpt IDs move", () => {
     const p = sample();
     const next = packet();

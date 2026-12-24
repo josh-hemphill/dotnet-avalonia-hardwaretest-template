@@ -434,6 +434,6 @@ async function auditAction(action, arg) {
                 "application/json",
             );
         default:
-            return humanAction(action);
+            return humanAction(action, arg);
     }
 }

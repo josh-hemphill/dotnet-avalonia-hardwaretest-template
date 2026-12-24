@@ -89,13 +89,85 @@ function testMenu() {
             item("flag", "Flag a question") +
             item("finding", "Record a finding") +
             item("evidence", "Record or inspect evidence") +
+            (entries(t).length ? item("saved", "Edit saved entries") : "") +
             item("history", "Sources and decision history") +
             '<p class="sub">Manual code review and physical qualification are separate. Flag unavailable code or an unexplained difference before accepting a test.</p>',
     );
 }
-function humanAction(action) {
+// Everything a person saved on this test that can still be corrected.
+function entries(t) {
+    const list = t.review ? [["review", 0, "Sign-off", t.review.actor]] : [];
+    t.questions.forEach((q, i) => {
+        if (q.answer) list.push(["answer", i, "Answer", q.answer + " · " + q.text]);
+        else if (!q.agent) list.push(["question", i, "Question", q.owner + " · " + q.text]);
+    });
+    t.evidence.forEach((e, i) =>
+        list.push(["evidence", i, e.kind === "Finding" ? "Finding" : e.kind + " evidence", e.text]),
+    );
+    return list;
+}
+function savedDialog() {
+    const t = selected();
+    modal(
+        "Edit saved entries",
+        `<p>Corrections keep the sign-off, and the history keeps the earlier wording. ${t.review ? "If the decision itself changed, reopen the review instead." : ""}</p>` +
+            entries(t)
+                .map(([type, index, label, text]) =>
+                    button("amend", `<span><b>${esc(label)}</b><small>${esc(text)}</small></span>`, "item", type + ":" + index),
+                )
+                .join(""),
+    );
+}
+function amendDialog(arg) {
+    const t = selected(),
+        [type, position] = arg.split(":"),
+        index = Number(position);
+    const q = t.questions[index],
+        e = t.evidence[index];
+    const finding = e?.kind === "Finding";
+    const [title, fields] = {
+        review: () => ["sign-off", input("name", "Reviewer", t.review.actor)],
+        answer: () => [
+            "answer",
+            `<p>${esc(M.concern(q))}</p>` +
+                input("name", "Answered by", q.said.name) +
+                area("text", "Decision, approver and reference", q.said.answer),
+        ],
+        question: () => [
+            "question",
+            input("name", "Owner", q.owner) +
+                area("text", "What needs a decision?", q.text, 'required maxlength="2000"'),
+        ],
+        evidence: () => [
+            finding ? "finding" : "evidence",
+            (finding
+                ? input("name", "Recorded by", e.actor)
+                : `<label>Basis<select name="kind">${["Mock", "Physical", "Document", "Unknown"].map((k) => option(k, k, e.kind)).join("")}</select></label>`) +
+                area("text", finding ? "Finding" : "Reference and observations", e.text),
+        ],
+    }[type]();
+    const removable = type === "question" || type === "evidence";
+    modal(
+        "Edit " + title,
+        fields +
+            input("actor", "Corrected by", reviewer || t.review?.actor || "") +
+            (removable
+                ? `<label class="tick"><input name="withdraw" type="checkbox">Withdraw this ${title}. The history keeps a record of it.</label>`
+                : ""),
+        "Save correction",
+        ({ withdraw, ...d }) =>
+            commit({ type: "amend", id: t.id, item: type, index, ...d, ...(withdraw ? { withdraw: true } : {}) }),
+    );
+}
+function humanAction(action, arg) {
     const t = selected();
     switch (action) {
+        case "saved":
+            savedDialog();
+            break;
+        case "amend":
+            amendDialog(arg);
+            break;
         case "older":
             modal("Add earlier rewrite", snapshot("extra", "Additional reference"), "Add reference", (d) =>
                 commit({ type: "older", id: t.id, ...snap(d, "extra") }),
@@ -116,7 +188,10 @@ function humanAction(action) {
                 "Resolve question",
                 `<p>${esc(M.concern(q))}</p><small>Owner · ${esc(q.owner)}</small>` +
                     actor() +
-                    area("answer", "Decision, approver and reference") +
+                    area("answer", "Decision, approver and reference", q.said?.answer) +
+                    (q.said
+                        ? `<p class="sub">Filled in from the earlier answer by ${esc(q.said.name)}. Check that it still holds.</p>`
+                        : "") +
                     '<p class="sub">This records one answer. Review each implementation separately.</p>',
                 "Save decision",
                 (d) => commit({ type: "resolve", id: t.id, index: t.questions.indexOf(q), ...d }),
@@ -150,7 +225,7 @@ function humanAction(action) {
         case "reopen":
             modal(
                 "Reopen review?",
-                "<p>Recheck this test and all tests that depend on it. Previous answers remain in history.</p>",
+                "<p>Use this when the decision changed. You will recheck this test and all tests that depend on it. Earlier answers are filled in for you to confirm. To fix a name or wording, choose Edit review instead.</p>",
                 "Reopen",
                 () => commit({ type: "reopen", id: t.id }),
             );
@@ -170,8 +245,8 @@ function humanAction(action) {
                 "Findings and evidence",
                 t.evidence
                     .map(
-                        (e) =>
-                            `<p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b><br>${esc(e.text)}</p>`,
+                        (e, i) =>
+                            `<div class="between card"><p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b>${e.corrected ? "<small>Corrected by " + esc(e.corrected) + "</small>" : ""}<br>${esc(e.text)}</p>${button("amend", "Edit", "link", "evidence:" + i, `aria-label="Edit ${e.kind === "Finding" ? "finding" : "evidence"} ${i + 1}"`)}</div>`,
                     )
                     .join("") +
                     '<p class="sub">Record a run ID, artifact path or document reference. Raise a question separately for discrepancies. Evidence alone never marks a test reviewed.</p>' +

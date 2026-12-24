@@ -69,7 +69,7 @@ function createCollections(M) {
             counts,
             open,
             findings,
-            started: p.events.some((e) => ["review", "resolve", "flag", "evidence"].includes(e.cmd.type)),
+            started: p.events.some((e) => ["review", "resolve", "flag", "evidence", "amend"].includes(e.cmd.type)),
             reviewers: [...reviewers],
             last,
         };
