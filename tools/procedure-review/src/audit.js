@@ -311,12 +311,12 @@ function suiteMenu(index) {
             item("suiteremove", "Remove from collection", index),
     );
 }
-function suiteAction(action, index) {
+async function suiteAction(action, index) {
     const s = audit.data.suites[index];
-    const changed = async (change) => {
+    const changed = async (change, records = []) => {
         const data = edited();
         change(data.suites);
-        await saveCollection(data);
+        await saveCollection(data, records);
         await openCollection(data.id);
     };
     if (action === "suitefile")
@@ -333,11 +333,20 @@ function suiteAction(action, index) {
             "Rename",
             ({ name }) => changed((suites) => (suites[index].name = C.suiteName(name))),
         );
+    const [review] = await ownReviews(audit.data.id, [s]);
     return modal(
         "Remove suite?",
-        `<p><b>${esc(s.name)}</b> leaves this collection.${audit.projects.has(s.project) ? " Its review stays under Projects." : ""}</p>`,
+        `<p><b>${esc(s.name)}</b> leaves this collection.</p>
+ ${review ? '<label class="tick"><input name="all" type="checkbox">Also delete its draft and review</label><p class="sub">Leave this clear to keep them under Projects. Deletion cannot be undone.</p>' : ""}`,
         "Remove",
-        () => changed((suites) => suites.splice(index, 1)),
+        async ({ all }) => {
+            const gone = all ? await ownReviews(audit.data.id, [s]) : [];
+            await changed(
+                (suites) => suites.splice(index, 1),
+                gone.map((x) => ({ id: x.id, expected: review.version, data: null })),
+            );
+            for (const x of gone) store.forget(x.id);
+        },
     );
 }
 function describeCollection() {
@@ -391,17 +400,18 @@ async function renameCollection(id) {
         },
     );
 }
+// The reviews behind these suites that no other collection lists.
+async function ownReviews(id, suites) {
+    const all = await store.read();
+    const others = new Set(
+        all.filter((x) => x.kind && x.id !== recordId(id)).flatMap((x) => x.data.suites.map((s) => s.project)),
+    );
+    const mine = new Set(suites.map((s) => s.project));
+    return all.filter((x) => !x.kind && mine.has(x.id) && !others.has(x.id));
+}
 async function deleteCollection(id) {
     const saved = await storedCollection(id);
-    // Reviews that another collection also lists always stay.
-    const owned = async () => {
-        const all = await store.read();
-        const others = new Set(
-            all.filter((x) => x.kind && x.id !== saved.id).flatMap((x) => x.data.suites.map((s) => s.project)),
-        );
-        const mine = new Set(saved.data.suites.map((s) => s.project));
-        return all.filter((x) => !x.kind && mine.has(x.id) && !others.has(x.id));
-    };
+    const owned = () => ownReviews(id, saved.data.suites);
     const reviews = await owned();
     modal(
         "Delete collection?",

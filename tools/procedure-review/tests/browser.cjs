@@ -343,6 +343,16 @@ async function run(browser, part) {
         await inDialog("Add suites");
         await p.locator("dialog").waitFor({ state: "hidden" });
         assert.equal((await table()).length, 3);
+        // A removed suite can take its review with it.
+        await load(suite("extra"));
+        await results();
+        const total = await p.evaluate(async () => (await store.read()).length);
+        await click("Actions for extra");
+        await inDialog("Remove from collection");
+        await p.check("[name=all]");
+        await submit("Remove");
+        assert.equal((await table()).length, 3);
+        assert.equal(await p.evaluate(async () => (await store.read()).length), total - 1);
         // Rename the open collection, then manage others from the Projects list.
         const idle = () => p.waitForFunction(() => !busy);
         const rename = async (name) => {
@@ -406,13 +416,44 @@ async function run(browser, part) {
         await p.reload();
         await heading("Power Supply, kept");
         await click("Projects");
-        for (const id of await p.evaluate(async () => (await store.read()).map((x) => x.id))) {
-            if (!(await p.locator("dialog[open]").count()))
-                await p.locator("[data-action=projects]").click();
-            await p.locator('dialog [data-action=delete][data-arg="' + id + '"]').click();
-            await inDialog("Delete project");
-            await idle();
-        }
+        // Clean up what the deleted collection left behind. Nothing starts selected.
+        await p.evaluate(async () => {
+            const p = M.project("Unreviewed");
+            M.apply(p, { type: "import", data: example });
+            await store.put("left-1", 0, M.record(p));
+            await store.put("left-2", 0, M.record(p));
+        });
+        await inDialog("Clean up");
+        await p.locator("dialog fieldset").first().waitFor();
+        await shot("clean-up");
+        assert.equal(await p.locator("dialog input:checked").count(), 0);
+        await inDialog("Delete selected");
+        await p.locator(".dialogError", { hasText: "Select at least one" }).waitFor();
+        await p.getByLabel("Drafts without review work").check();
+        assert.equal(await p.locator("[name=project]:checked").count(), 3);
+        await p.locator("[name=project]:checked").first().uncheck();
+        assert.equal(await p.getByLabel("Drafts without review work").isChecked(), false);
+        await p.getByLabel("Drafts without review work").check();
+        await inDialog("Delete selected");
+        await p.locator("dialog", { hasText: "Delete 3 projects?" }).waitFor();
+        assert.match(await p.innerText("dialog"), /None of them has review work/);
+        // A change in another tab stops the whole deletion.
+        await p.evaluate(async () => {
+            const x = await store.read("left-2");
+            await store.put(x.id, x.version, x.data);
+        });
+        await inDialog("Delete");
+        await p.locator(".dialogError", { hasText: "Another tab" }).waitFor();
+        assert.equal((await p.evaluate(() => store.read())).length, 4);
+        await close();
+        await click("Projects");
+        await inDialog("Clean up");
+        await p.locator("dialog fieldset").first().waitFor();
+        for (const box of await p.locator("dialog [data-all]").all()) await box.check();
+        await inDialog("Delete selected");
+        await p.locator("dialog", { hasText: "Delete 4 projects?" }).waitFor();
+        assert.match(await p.innerText("dialog"), /1 of them has review work or edits:/);
+        await inDialog("Delete");
         await p.waitForSelector("button.choice");
         assert.equal((await p.evaluate(() => store.read())).length, 0);
     }
@@ -807,6 +848,65 @@ async function run(browser, part) {
     assert.match(await p.innerText("dialog"), /2024\/analog.py @ py-24.3 L4–6/);
     await shot("prior-sources");
     await close();
+    await back();
+    // Marks beside the scroll bar lead to every cited section of a long file.
+    const long = structuredClone(example);
+    long.project = "long-file";
+    long.tests = [long.tests[0]];
+    const [spread] = long.tests;
+    spread.name = "Long file";
+    const wideText = Array.from({ length: 280 }, (_, i) => "Step(" + (i + 1) + ");").join("\n");
+    const side = spread.excerpts.find((e) => e.source === "ht");
+    Object.assign(side, { from: 1, to: 280, text: wideText });
+    const cites = (...ranges) => ranges.map(([from, to]) => ({ excerpt: side.id, from, to }));
+    spread.notes = [
+        { ...spread.notes[0], citations: cites([20, 24], [150, 150], [260, 270]) },
+        { ...spread.notes[0], title: "Another", citations: cites([200, 205]) },
+    ];
+    await refresh(long);
+    await row("Long file");
+    const rail = p.locator("[data-version=ht] .rail");
+    const spots = () =>
+        rail.locator("button").evaluateAll((all) => all.map((el) => [el.className, el.title]));
+    assert.deepEqual(await spots(), [
+        ["mark-lit", "Go to L20–24"],
+        ["mark-lit", "Go to L150"],
+        ["mark-other", "Go to L200–205 · Cited by note 2"],
+        ["mark-lit", "Go to L260–270"],
+    ]);
+    const inView = (number) =>
+        p.locator('[data-version=ht] [data-line="' + number + '"]').evaluate((el) => {
+            const code = el.closest(".code").getBoundingClientRect(),
+                line = el.getBoundingClientRect();
+            return line.top >= code.top && line.bottom <= code.bottom;
+        });
+    assert.deepEqual([await inView(20), await inView(260)], [true, false]);
+    await shot("scroll-marks");
+    await rail.locator("button").last().click();
+    assert.deepEqual([await inView(20), await inView(260)], [false, true]);
+    // Each mark sits at the same share of the strip as its lines have of the code.
+    const drift = () =>
+        rail.evaluate((el) => {
+            const code = el.previousElementSibling,
+                box = el.getBoundingClientRect();
+            return Math.max(
+                ...[...el.children].map((mark) => {
+                    const line = code.querySelector('[data-line="' + mark.dataset.arg.split(" ")[1] + '"]');
+                    const share = (mark.getBoundingClientRect().top - box.top) / box.height;
+                    return Math.abs(share - line.offsetTop / code.scrollHeight);
+                }),
+            );
+        });
+    assert((await drift()) < 0.005);
+    await p.setViewportSize({ width: 700, height: 600 });
+    await p.waitForTimeout(100);
+    assert((await drift()) < 0.005);
+    await p.setViewportSize({ width: 1366, height: 900 });
+    await click("Next note");
+    assert.equal((await spots()).filter(([kind]) => kind === "mark-lit").length, 1);
+    assert.equal(await inView(200), true);
+    // Panes that show everything have no strip.
+    assert.equal(await p.locator("[data-version]:not([data-version=ht]) .rail").isVisible(), false);
     await back();
     // Several HardwareTest functions from two files face one original.
     const wide = structuredClone(example);

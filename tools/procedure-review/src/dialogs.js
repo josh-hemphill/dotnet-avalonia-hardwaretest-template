@@ -368,6 +368,53 @@ async function deleteDialog(id) {
         },
     );
 }
+// Projects outside every collection. Some were left by a deleted collection and
+// some were always separate, so the reviewer picks and nothing starts selected.
+async function cleanDialog() {
+    const saved = (await loose()).sort((a, b) => a.data.name.localeCompare(b.data.name));
+    const worked = (x) => x.data.events.some((e) => e.cmd.type !== "import");
+    const group = (title, list) =>
+        list.length
+            ? `<fieldset><label class="tick"><input type="checkbox" data-all>${title} (${list.length})</label>${list
+                  .map(
+                      (x) =>
+                          `<label class="tick"><input type="checkbox" name="project" value="${esc(x.id)}"><span>${esc(x.data.name)}<small>${x.id === projectId ? "Open now · " : ""}Last saved ${esc(new Date(x.updated).toLocaleString())}</small></span></label>`,
+                  )
+                  .join("")}</fieldset>`
+            : "";
+    modal(
+        "Clean up projects",
+        "<p>These projects are not in any collection. Deleting or changing a collection can leave them behind. Select the ones you no longer need.</p>" +
+            group(
+                "Drafts without review work",
+                saved.filter((x) => !worked(x)),
+            ) +
+            group("With review work or edits", saved.filter(worked)),
+        "Delete selected",
+        (_, form) => {
+            const ids = new Set(form.getAll("project"));
+            const chosen = saved.filter((x) => ids.has(x.id));
+            if (!chosen.length) throw Error("Select at least one project.");
+            const kept = chosen.filter(worked);
+            modal(
+                "Delete " + plural(chosen.length, "project") + "?",
+                `<p>This cannot be undone.${kept.length ? ` <b>${kept.length} of them ${kept.length === 1 ? "has" : "have"} review work or edits:</b>` : " None of them has review work."}</p>${kept.map((x) => `<div class="card">${esc(x.data.name)}</div>`).join("")}`,
+                "Delete",
+                async () => {
+                    // Another tab may have put one into a collection since.
+                    const still = new Set((await loose()).map((x) => x.id));
+                    if (chosen.some((x) => !still.has(x.id)))
+                        throw Error("These projects changed in another tab. Reopen Projects and try again.");
+                    await store.save(chosen.map((x) => ({ id: x.id, expected: x.version, data: null })));
+                    for (const x of chosen) store.forget(x.id);
+                    if (chosen.some((x) => x.id === projectId)) await welcome();
+                    else await projectMenu();
+                    toast(plural(chosen.length, "project") + " deleted");
+                },
+            );
+        },
+    );
+}
 async function renameDialog(id) {
     const saved = await store.read(id);
     if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
@@ -417,7 +464,9 @@ async function projectMenu() {
                     ),
                 )
                 .join("") +
-            (saved.length ? '<p class="sub">Projects in this browser</p>' : "") +
+            (saved.length
+                ? `<div class="between"><p class="sub">Projects in this browser</p>${button("clean", "Clean up", "link")}</div>`
+                : "") +
             saved
                 .sort((a, b) => b.updated.localeCompare(a.updated))
                 .map((x) =>
