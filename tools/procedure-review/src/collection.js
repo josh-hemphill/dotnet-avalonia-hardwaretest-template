@@ -112,8 +112,14 @@ function createCollections(M) {
             problems = [],
             touched = new Map();
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
-        for (const { file, kind, data, id, name } of inputs) {
+        for (const { file, kind, data, id, name, unread } of inputs) {
             try {
+                if (unread)
+                    throw Error(
+                        "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
+                            unread.join(", ") +
+                            ".",
+                    );
                 const restored = kind === "backup" ? M.replay(data) : null;
                 const key = restored ? keyOf(restored) : data.project;
                 const names = [name, restored?.name, key, file.replace(/(\.\w+)+$/, "")]
@@ -264,6 +270,7 @@ function createCollections(M) {
                     id: known?.id ?? s.id,
                     name: s.name,
                 });
+            else if (s.unread) queued.push({ file: s.name, unread: s.unread });
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return queued;

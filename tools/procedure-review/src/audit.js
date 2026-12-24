@@ -191,7 +191,7 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
     auditFilter = "";
     await openCollection(result.next.id);
     const bare = inputs.some(
-        (x) => x.kind === "collection" && x.data.suites.length && !x.data.suites.some((s) => s.project || s.draft),
+        (x) => x.kind === "collection" && x.data.suites.length && !x.data.suites.some((s) => s.project || s.draft || s.unread),
     );
     report(result, [...problems, ...result.problems], ignored, bare, carried);
 }

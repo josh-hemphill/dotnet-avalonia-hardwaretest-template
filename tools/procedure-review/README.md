@@ -46,7 +46,7 @@ The easiest way to hand a collection to others is one file that already contains
 node collect.cjs "Rack 4 audit" suites --source SOURCE_FOLDER --out rack4.collection.json
 ```
 
-`--source` is needed only for plans. A plan is extracted again even if its draft is in the same folder. A hand-written collection file that only names its suites has no code to review, and the app says so when you open it. Rebuild with the same name to refresh drafts. Reviews, suite names and notes in the browser are kept. Collections hold up to 200 suites, each within the project limits, and files up to 200 MiB. They need browser storage and do not work in file mode.
+`--source` is needed only for plans. A plan is extracted again even if its draft is in the same folder. Avoid writing collection files by hand. The app looks for drafts under any field name, but a file that only names its suites has no code to review. The import results say which suites have no draft and why. Rebuild with the same name to refresh drafts. Reviews, suite names and notes in the browser are kept. Collections hold up to 200 suites, each within the project limits, and files up to 200 MiB. They need browser storage and do not work in file mode.
 
 ## Save and share
 
