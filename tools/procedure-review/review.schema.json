@@ -214,6 +214,19 @@
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 10000000
+                      },
+                      "match": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "Citations in one note with the same number cover the same behavior. Use each number at least twice."
+                      },
+                      "comment": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500,
+                        "pattern": "\\S",
+                        "description": "Shown under the cited lines."
                       }
                     },
                     "required": [

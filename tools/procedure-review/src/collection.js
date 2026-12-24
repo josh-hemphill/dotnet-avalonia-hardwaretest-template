@@ -406,7 +406,17 @@ function createCollections(M) {
                         n.citations
                             .map((c) => {
                                 const e = t.refs.find((r) => r.id === c.excerpt);
-                                return e.label + " · " + e.file + " L" + c.from + "–" + c.to;
+                                return (
+                                    e.label +
+                                    " · " +
+                                    e.file +
+                                    " L" +
+                                    c.from +
+                                    "–" +
+                                    c.to +
+                                    (c.match ? " · match " + c.match : "") +
+                                    (c.comment ? " · " + c.comment : "")
+                                );
                             })
                             .join("\n"),
                         t.generator,

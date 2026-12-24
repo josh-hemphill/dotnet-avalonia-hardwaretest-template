@@ -13,7 +13,9 @@ void LoadedOutput()
 
 void MeasurePair()
 {
-    var (left, right) = CapturePair();
+    Arm(Left, Right);
+    Trigger();
+    double left = Read(Left), right = Read(Right);
     Publish("left", left, "V");
     Publish("right", right, "V");
 }

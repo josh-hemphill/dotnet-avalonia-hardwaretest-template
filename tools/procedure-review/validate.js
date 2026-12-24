@@ -23,7 +23,7 @@ function validateReview(data, schema, packed) {
                 break;
             case "integer":
                 if (!Number.isInteger(x) || x < rule.minimum || x > rule.maximum)
-                    fail("Invalid line number");
+                    fail("Expected a whole number from " + rule.minimum + " to " + rule.maximum);
                 break;
             case "string":
                 if (
@@ -89,7 +89,13 @@ function validateReview(data, schema, packed) {
             t.excerpts.some((e) => sources.get(e.source).role === "legacy"),
             t.id + " · missing legacy source",
         );
-        for (const n of t.notes)
+        for (const n of t.notes) {
+            const matches = n.citations.map((c) => c.match).filter(Boolean);
+            for (const m of matches)
+                check(
+                    matches.indexOf(m) !== matches.lastIndexOf(m),
+                    t.id + " · " + n.title + " · match " + m + " is used only once",
+                );
             for (const c of n.citations) {
                 const e = excerpts.get(c.excerpt);
                 check(
@@ -97,6 +103,7 @@ function validateReview(data, schema, packed) {
                     t.id + " · unresolved or out-of-range citation " + c.excerpt,
                 );
             }
+        }
     }
     return data;
 }

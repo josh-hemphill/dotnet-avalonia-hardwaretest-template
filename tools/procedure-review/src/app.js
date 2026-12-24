@@ -4,6 +4,7 @@ let project,
     reviewer = "",
     view,
     peek = "",
+    folds = new Map(),
     noteIndex = 0,
     expanded = false,
     jump = null;
@@ -43,6 +44,7 @@ function navigate(id = 0) {
     if (id && !view.id) view.scroll = window.scrollY;
     view.id = id;
     peek = "";
+    folds.clear();
     noteIndex = id ? (pending(selected()).find((q) => Number.isInteger(q.index))?.index ?? 0) : 0;
     expanded = false;
     jump = null;
@@ -238,9 +240,20 @@ function saveFile(name, content, type) {
 function focusControl(selector) {
     main.querySelector(selector)?.focus({ preventScroll: true });
 }
-function redrawReader(control = "") {
+function redrawReader(control = "", repositioned = false) {
     expanded = !!main.querySelector("#explain")?.open;
+    const places = new Map(
+        Array.from(main.querySelectorAll("[data-version]"), (el) => [
+            el.dataset.version,
+            el.querySelector(".code").scrollTop,
+        ]),
+    );
     reader();
+    // Only the pane being sent somewhere moves. A new note repositions them all.
+    if (!repositioned)
+        for (const el of main.querySelectorAll("[data-version]"))
+            if (places.has(el.dataset.version) && !el.querySelector(".chosen"))
+                el.querySelector(".code").scrollTop = places.get(el.dataset.version);
     if (control) focusControl(control);
 }
 function act(action, arg) {
@@ -309,24 +322,34 @@ function act(action, arg) {
             return editTest();
         case "ref":
             return refDialog(arg);
-        case "hide":
-            peek = "";
+        case "keep":
+            view.keep = !view.keep;
             jump = null;
+            remember();
             return redrawReader("#compare");
+        case "fold": {
+            const section = main.querySelector('[data-ref="' + arg + '"]');
+            folds.set(arg, !section.querySelector("pre"));
+            return redrawReader('[data-ref="' + arg + '"] [data-action=fold]');
+        }
         case "prevNote":
         case "nextNote": {
             const n = selected().notes.length;
             noteIndex = (noteIndex + n + (action === "prevNote" ? -1 : 1)) % n;
             jump = null;
-            return redrawReader('[data-action="' + action + '"]');
+            folds.clear();
+            return redrawReader('[data-action="' + action + '"]', true);
         }
         case "cite": {
             const t = selected();
             jump = t.notes[noteIndex].citations[Number(arg)];
             const ref = t.refs.find((e) => e.id === jump.excerpt);
-            if (ref !== M.primary(t) && ref !== M.target(t)) peek = ref.id;
+            const { primary, target, left, beside } = layout(t);
+            const key = M.versionOf(ref);
+            if (![left, target, beside && primary].some((v) => v && v.key === key)) peek = key;
+            folds.delete(ref.id);
             redrawReader();
-            main.querySelector(".chosen")?.closest("pre").focus({ preventScroll: true });
+            main.querySelector(".chosen")?.closest(".code").focus({ preventScroll: true });
             break;
         }
         default:

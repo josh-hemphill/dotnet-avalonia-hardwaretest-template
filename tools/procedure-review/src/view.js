@@ -168,24 +168,99 @@ function checklist() {
  <small>Review tracks human decisions for listed tests. Verify station behavior separately.</small></div>`;
     if (n) rows();
 }
-function codePane(t, e, note, detail = false) {
-    if (!e)
-        return `<article><header><b>HardwareTest</b></header><div class="missing">No implementation supplied.</div></article>`;
-    const citations = note?.citations.filter((c) => c.excerpt === e.id) || [];
-    const fileLabel = t.refs.some((ref) => ref !== e && ref.source === e.source && ref.file === e.file)
-        ? e.file + " · L" + e.from + "–" + e.to
-        : e.file;
+function remark(t, note, c, shown) {
+    // Sits under the cited lines and points to the matching sections on screen.
+    const here = t.refs.find((e) => e.id === c.excerpt);
+    const links = !c.match
+        ? []
+        : note.citations.flatMap((other, i) => {
+              const e = t.refs.find((e) => e.id === other.excerpt);
+              if (other.match !== c.match || M.versionOf(e) === M.versionOf(here)) return [];
+              if (!shown.includes(M.versionOf(e))) return [];
+              return button(
+                  "cite",
+                  esc(e.file.split("/").at(-1)) + " " + M.where(other),
+                  "link",
+                  i,
+                  'title="Go to ' + esc(M.short(e)) + '"',
+              );
+          });
+    if (!c.comment && !c.match) return "";
+    return `<span class="remark">${badge(c)}<span>${c.comment ? "<span>" + esc(c.comment) + "</span> " : ""}<small>${M.where(c)}${links.length ? " ↔ " : ""}</small>${links.join(" ")}</span></span>`;
+}
+function badge(c) {
+    return c.match
+        ? `<b class="match" role="img" aria-label="Match ${c.match}" title="Sections marked ${c.match} in this note belong together">${c.match}</b>`
+        : "";
+}
+function excerpt(t, v, e, note, shown) {
+    const cited = note?.citations.filter((c) => c.excerpt === e.id) || [];
+    const directed = note?.citations.some((c) => v.refs.some((r) => r.id === c.excerpt));
+    const several = v.refs.length > 1;
+    // The note directs which files open. The entry point always does.
+    const open = !several || (folds.get(e.id) ?? (!directed || cited.length > 0 || e === v.refs[0]));
     const lines = e.text
         .split("\n")
         .map((line, i) => {
             const number = e.from + i;
-            const hit = citations.find((c) => number >= c.from && number <= c.to);
+            const hit = cited.some((c) => number >= c.from && number <= c.to);
             const chosen = jump?.excerpt === e.id && number >= jump.from && number <= jump.to;
-            return `<span data-line="${number}" class="line ${hit ? "lit" : ""} ${chosen ? "chosen" : ""}"><i>${number}</i><span>${esc(line || " ")}</span></span>`;
+            return (
+                `<span data-line="${number}" class="line ${hit ? "lit" : ""} ${chosen ? "chosen" : ""}"><i>${number}</i><span>${esc(line || " ")}</span></span>` +
+                cited
+                    .filter((c) => c.to === number)
+                    .map((c) => remark(t, note, c, shown))
+                    .join("")
+            );
         })
         .join("");
-    return `<article data-ref="${esc(e.id)}"><header>${button("ref", "<b>" + esc(e.label) + "</b><small>" + esc(fileLabel) + "</small>", "quiet file", e.id, 'title="' + esc(M.short(e)) + '"')}
- ${detail ? glyph("hide", "close", "Hide additional source") : ""}</header><pre tabindex="0" aria-label="${esc(e.label)} code">${lines}</pre></article>`;
+    return `<section data-ref="${esc(e.id)}"><div class="between filehead"><div class="flex">
+ ${several ? button("fold", icon("down"), "square", e.id, `aria-expanded="${open}" aria-label="Code from ${esc(e.file + " " + M.where(e))}" title="${open ? "Hide" : "Show"} code"`) : ""}
+ ${button("ref", esc(e.file) + " <small>" + M.where(e) + "</small>", "quiet file", e.id, 'title="' + esc(M.short(e)) + '"')}</div>
+ ${several && directed && !cited.length ? "<small>Not in this note</small>" : ""}</div>${open ? `<pre>${lines}</pre>` : ""}</section>`;
+}
+function versionPane(t, v, note, shown, title, controls = "") {
+    return `<article data-version="${esc(v.key)}"><header>${title}<div class="flex">${v.refs.length > 1 ? "<small>" + v.refs.length + " excerpts</small>" : ""}${controls}</div></header>
+ <div class="code" tabindex="0" role="group" aria-label="${esc(v.label)} code">${v.refs.map((e) => excerpt(t, v, e, note, shown)).join("")}</div></article>`;
+}
+function layout(t) {
+    // Two versions by default. The primary stays beside another one only on request.
+    const all = M.versions(t),
+        find = (e) => e && all.find((v) => v.refs.includes(e));
+    const primary = find(M.primary(t)),
+        target = find(M.target(t));
+    const choices = all.filter((v) => v !== target);
+    const left = choices.find((v) => v.key === peek) || primary;
+    const beside = !!view.keep && !!primary && left !== primary;
+    return { primary, target, choices, left, beside };
+}
+function panes(t, note) {
+    const { primary, target, choices, left, beside } = layout(t);
+    const shown = [beside && primary, left, target].filter(Boolean).map((v) => v.key);
+    const name = (v) => "<b>" + esc(v.label) + "</b>";
+    const picker =
+        choices.length > 1
+            ? `<select id="compare" aria-label="Version to compare">${choices
+                  .map((v) => option(v.key, v.label + (v === primary ? " · primary" : ""), left.key))
+                  .join("")}</select>`
+            : left && name(left);
+    return `<div class="panes ${beside ? "three" : ""}">
+ ${beside ? versionPane(t, primary, note, shown, name(primary), glyph("keep", "close", "Hide primary source")) : ""}
+ ${
+     left
+         ? versionPane(
+               t,
+               left,
+               note,
+               shown,
+               picker,
+               left !== primary && !beside
+                   ? button("keep", "+ Primary", "link", "", 'title="Also show the primary source"')
+                   : "",
+           )
+         : '<article><header><b>Legacy source</b></header><div class="missing">Add a reference and code when available.</div></article>'
+ }
+ ${target ? versionPane(t, target, note, shown, name(target)) : '<article><header><b>HardwareTest</b></header><div class="missing">No implementation supplied.</div></article>'}</div>`;
 }
 function explain(t, n) {
     if (!n) return "";
@@ -197,9 +272,12 @@ function explain(t, n) {
  ${n.citations
      .map((c, i) => {
          const e = t.refs.find((e) => e.id === c.excerpt);
+         const file = t.refs.some((r) => r !== e && M.versionOf(r) === M.versionOf(e))
+             ? " · " + esc(e.file.split("/").at(-1))
+             : "";
          return button(
              "cite",
-             esc(e.label) + " · L" + c.from + (c.to !== c.from ? "–" + c.to : ""),
+             badge(c) + esc(e.label) + file + " · " + M.where(c),
              "link",
              i,
              'title="' + esc(M.short(e)) + '"',
@@ -216,8 +294,6 @@ function reader() {
     const left = M.primary(t),
         right = M.target(t),
         n = t.notes[noteIndex];
-    const choices = t.refs.filter((e) => e !== left && e !== right);
-    const other = choices.find((e) => e.id === peek);
     const why = M.blocked(project, t),
         open = pending(t),
         progress = status(t);
@@ -244,16 +320,8 @@ function reader() {
  ${glyph("open", "left", "Previous test", order[idx - 1]?.id, idx < 1)}${glyph("open", "right", "Next test", order[idx + 1]?.id, idx === order.length - 1)}
  ${glyph("more", "more", "Test actions")}</div></nav>`;
     main.innerHTML = `<div class="reader">${nav}
- <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([t.group, t.config].filter(Boolean).join("　/　"))}</small></div>
- ${
-     choices.length
-         ? `<select id="compare" aria-label="Compare source">${option("", other ? "Primary + target" : "+ Compare source", peek)}
- ${choices.map((e) => option(e.id, e.label + " · " + (e.symbol || e.file), peek)).join("")}</select>`
-         : ""
- }</div>
- <div class="panes ${other ? "three" : ""}">
- ${left ? codePane(t, left, n) : '<article><header><b>Legacy source</b></header><div class="missing">Add a reference and code when available.</div></article>'}
- ${other ? codePane(t, other, n, true) : ""}${codePane(t, right, n)}</div>
+ <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
+ ${panes(t, n)}
  <div class="context">${explain(t, n)}
  ${t.intent ? "<p><b>Expected behavior</b> · " + esc(t.intent) + "</p>" : ""}
  ${why && why !== n?.title ? '<p class="problem">' + esc(why) + "</p>" : ""}
@@ -272,9 +340,9 @@ function reader() {
  ${t.evidence.length ? button("evidence", plural(t.evidence.length, "finding or evidence entry", "findings and evidence entries") + (t.evidence.some((e) => e.rev !== t.rev) ? " · check earlier entries" : ""), "link") : ""}
  </div><footer class="between"><small>${esc(progress)} · r${t.rev}${open.length ? " · " + esc(open[0].owner) : t.review ? " · " + esc(t.review.actor) : ""}</small>${action}</footer>
  </div>`;
-    for (const pre of main.querySelectorAll("pre")) {
-        const hit = pre.querySelector(".chosen") || pre.querySelector(".lit");
-        if (hit) pre.scrollTop = Math.max(0, hit.offsetTop - 48);
+    for (const code of main.querySelectorAll(".code")) {
+        const hit = code.querySelector(".chosen") || code.querySelector(".lit");
+        if (hit) code.scrollTop = Math.max(0, hit.offsetTop - 84);
     }
     if (jump) main.querySelector(".chosen")?.scrollIntoView({ block: "center" });
 }
