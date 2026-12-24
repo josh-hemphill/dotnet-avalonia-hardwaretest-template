@@ -151,6 +151,26 @@ test("one collection file creates and later updates the whole collection", () =>
     assert.equal(other.col.summary, "Two suites accepted");
     assert.equal(C.stats(other.project("Bench B")).reviewed, 1);
 });
+test("a copy takes drafts the file omits from the stored collection", () => {
+    const w = world(C.expect(C.create("Audit"), ["Power Supply", "Signals", "Calibration"]));
+    w.load([file(draft("power-supply")), file(draft("signals"))]);
+    review(w.project("Signals"));
+    const bare = w.file();
+    for (const s of bare.suites) if (s.name !== "Power Supply") delete s.project;
+    // An agent's own list can use other suite IDs, so names match too.
+    bare.suites[1].id = "other";
+    const { data, carried } = C.fill(bare, w.col, w.projects);
+    assert.deepEqual(carried, ["Signals"]);
+    assert.equal(bare.suites[1].project, undefined);
+    const copy = world({ ...C.read(data), id: "copy" });
+    assert.deepEqual(actions(copy.load([file(data, "c.json", "collection")])), [
+        "Power Supply new",
+        "Signals new",
+    ]);
+    assert.equal(C.stats(copy.project("Signals")).reviewed, 1);
+    assert.notEqual(copy.project("Signals"), w.project("Signals"));
+    assert.equal(copy.col.suites[2].project, null);
+});
 test("collection files with invalid structure are rejected as a whole", () => {
     const w = world();
     w.load([file(draft("a"))]);

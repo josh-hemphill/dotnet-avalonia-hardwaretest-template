@@ -268,6 +268,21 @@ function createCollections(M) {
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return queued;
     }
+    // A separate copy of a file that omits some drafts takes them from the collection
+    // already stored here, with the review work done on them.
+    function fill(data, col, projects) {
+        const held = col.suites.filter((s) => projects.has(s.project));
+        const carried = [];
+        const suites = data.suites.map((s) => {
+            if (s.project || s.draft) return s;
+            const from =
+                held.find((x) => x.id === s.id) ?? held.find((x) => plain(x.name) === plain(s.name));
+            if (!from) return s;
+            carried.push(s.name);
+            return { ...s, project: M.record(projects.get(from.project)) };
+        });
+        return { data: { ...data, suites }, carried };
+    }
     // True when a file carries approvals that somebody else recorded.
     const trusted = ({ kind, data }) =>
         kind === "backup" || (kind === "collection" && data.suites?.some((s) => s?.project));
@@ -509,6 +524,7 @@ function createCollections(M) {
         plan,
         read,
         record,
+        fill,
         trusted,
         pack,
         sheets,

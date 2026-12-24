@@ -164,7 +164,7 @@ async function openAll(form) {
 }
 // Backups carry approvals, so confirm the source before any of them is loaded.
 async function confirmLoad(base, chosen, target = null) {
-    const backups = chosen.inputs.filter(C.trusted);
+    const backups = chosen.inputs.filter((x) => C.trusted(x.source ?? x));
     if (!backups.length) return load(base, chosen, target);
     modal(
         "Load recorded decisions?",
@@ -173,7 +173,7 @@ async function confirmLoad(base, chosen, target = null) {
         () => load(base, chosen, target),
     );
 }
-async function load(base, { inputs, problems, ignored = 0 }, target) {
+async function load(base, { inputs, problems, ignored = 0, carried = [] }, target) {
     const result = C.plan(base.data, base.projects, inputs, target);
     const records = [];
     for (const change of result.changes) {
@@ -193,9 +193,9 @@ async function load(base, { inputs, problems, ignored = 0 }, target) {
     const bare = inputs.some(
         (x) => x.kind === "collection" && x.data.suites.length && !x.data.suites.some((s) => s.project || s.draft),
     );
-    report(result, [...problems, ...result.problems], ignored, bare);
+    report(result, [...problems, ...result.problems], ignored, bare, carried);
 }
-function report({ changes, without }, problems, ignored, bare) {
+function report({ changes, without }, problems, ignored, bare, carried) {
     const of = (action) => changes.filter((c) => c.action === action);
     const describe = (c) =>
         [
@@ -215,6 +215,7 @@ function report({ changes, without }, problems, ignored, bare) {
         "Import results",
         `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}${ignored ? " · " + plural(ignored, "other file") + " ignored" : ""}</p>
  ${bare ? "<p><b>This collection file lists suite names only. It has no drafts inside.</b> Import the drafts here to fill it in. Next time, build the file with collect.cjs so that everything arrives together.</p>" : ""}
+ ${carried.length ? `<p>The file has no draft for ${plural(carried.length, "suite")}: ${esc(carried.join(", "))}. ${carried.length === 1 ? "It was" : "They were"} copied from the collection already in this browser, with any review work.</p>` : ""}
  ${section(
      "Not loaded",
      problems.map((p) => [p.file, p.message]),
@@ -240,7 +241,14 @@ async function openCollectionFile(file, data) {
             if (into === "update")
                 return confirmLoad(await readCollection(fresh.id), { inputs, problems: [] });
             const name = fresh.name.slice(0, 150) + " (copy)";
-            return confirmLoad(start({ ...fresh, id: crypto.randomUUID(), name }), { inputs, problems: [] });
+            const chosen = { inputs, problems: [] };
+            if (data.suites.some((s) => !s.project && !s.draft)) {
+                const here = await readCollection(fresh.id);
+                const filled = C.fill(data, here.data, here.projects);
+                chosen.inputs = [{ ...inputs[0], data: filled.data, source: inputs[0] }];
+                chosen.carried = filled.carried;
+            }
+            return confirmLoad(start({ ...fresh, id: crypto.randomUUID(), name }), chosen);
         },
     );
 }

@@ -274,6 +274,31 @@ async function run(browser, part) {
                 ["signals", "Not started"],
             ],
         );
+        // The same file as a copy takes the imported drafts along, then stands alone.
+        const original = await p.evaluate(() => [audit.data.id, ...audit.projects.keys()]);
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", pack(bare));
+        await inDialog("Open");
+        await p.selectOption("[name=into]", "copy");
+        await inDialog("Continue");
+        assert.match(await results(), /no draft for 2 suites: Power Supply, signals\. They were copied/);
+        await heading("Rack 4 audit (copy)");
+        assert.deepEqual(
+            (await table()).map((r) => r[1]),
+            ["Not started", "No draft yet", "Not started"],
+        );
+        const copied = await p.evaluate(() => [audit.data.id, ...audit.projects.keys()]);
+        assert.equal(new Set([...original, ...copied]).size, 6);
+        await click("Projects");
+        await inDialog("Delete Rack 4 audit");
+        await p.check("[name=all]");
+        await inDialog("Delete collection");
+        await p.waitForFunction(() => !busy);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.equal((await table()).filter((r) => r[1] === "Not started").length, 2);
         await remove();
         await openFile();
         await inDialog("Load decisions");
