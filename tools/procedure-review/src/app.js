@@ -8,6 +8,7 @@ let project,
     noteIndex = 0,
     expanded = false,
     jump = null;
+let themeChoice = ["light", "dark"].find((name) => name === store.recall("theme"));
 let dirty = false,
     busy = false,
     offline = false,
@@ -260,6 +261,12 @@ function act(action, arg) {
     switch (action) {
         case "close":
             return dialog.close();
+        case "theme": {
+            const next = otherTheme();
+            themeChoice = next === systemTheme() ? null : next;
+            store.remember("theme", themeChoice);
+            return applyTheme();
+        }
         case "projects":
             return projectMenu();
         case "switch":
@@ -432,4 +439,6 @@ window.addEventListener("beforeunload", (event) => {
         event.returnValue = true;
     }
 });
+systemDark.addEventListener("change", applyTheme);
+applyTheme();
 run(start);

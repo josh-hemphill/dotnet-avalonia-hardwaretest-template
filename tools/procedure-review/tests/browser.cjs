@@ -9,6 +9,33 @@ const output = path.resolve(
 const app = path.resolve(process.argv[3] || path.join(__dirname, "../../../artifacts/procedure-review"));
 const example = JSON.parse(fs.readFileSync(path.join(app, "example.review.json")));
 fs.mkdirSync(output, { recursive: true });
+// Runs in the page. Lists visible text below the 4.5 to 1 contrast minimum.
+function faint() {
+    const rgb = (value) => value.match(/[\d.]+/g).map(Number);
+    const level = (value) => {
+        const [r, g, b] = rgb(value).map((c) =>
+            c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4,
+        );
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const failures = new Set();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+        const el = walker.currentNode.parentElement;
+        if (!walker.currentNode.data.trim() || !el.checkVisibility() || el.closest(":disabled,script")) continue;
+        let under = el;
+        while (under && rgb(getComputedStyle(under).backgroundColor)[3] === 0) under = under.parentElement;
+        const pair = [
+            getComputedStyle(el).color,
+            getComputedStyle(under || document.documentElement).backgroundColor,
+        ];
+        const [low, high] = pair.map(level).sort((a, b) => a - b);
+        const ratio = (high + 0.05) / (low + 0.05);
+        if (ratio < 4.5)
+            failures.add([ratio.toFixed(2), ...pair, el.tagName, el.className, walker.currentNode.data.trim()].join(" | "));
+    }
+    return [...failures];
+}
 async function run(browser) {
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, offline: true });
     const p = await ctx.newPage();
@@ -35,6 +62,13 @@ async function run(browser) {
             style: "#toast{visibility:hidden}",
         });
         assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name);
+        // Every captured screen must stay readable in both themes.
+        for (const theme of ["dark", "light"]) {
+            await p.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+            if (theme === "dark")
+                await p.screenshot({ path: path.join(output, name + "-dark.png"), fullPage: true });
+            assert.deepEqual(await p.evaluate(faint), [], name + " · " + theme);
+        }
         console.log(name, await p.locator("h1").innerText());
     }
     const click = async (name, page = p) => page.getByRole("button", { name, exact: true }).click();
@@ -252,6 +286,19 @@ async function run(browser) {
     assert.equal(await p.locator("button.choice").count(), 4);
     assert.equal((await p.evaluate(() => store.read())).length, 0);
     await shot("start");
+    const theme = () => p.evaluate(() => document.documentElement.dataset.theme);
+    assert.equal(await theme(), "light");
+    await p.emulateMedia({ colorScheme: "dark" });
+    await p.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+    await click("Switch to light mode");
+    await p.reload();
+    await p.waitForSelector("button.choice");
+    assert.equal(await theme(), "light");
+    // Returning to the system's theme follows the system again.
+    await click("Switch to dark mode");
+    assert.equal(await p.evaluate(() => store.recall("theme")), null);
+    await p.emulateMedia({ colorScheme: "light" });
+    await p.waitForFunction(() => document.documentElement.dataset.theme === "light");
     const own = structuredClone(example);
     own.project = "customer-psu";
     own.tests = [{ ...own.tests[0], name: "Check PSU ripple", group: "Customer PSU" }];

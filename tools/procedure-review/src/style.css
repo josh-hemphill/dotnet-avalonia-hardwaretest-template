@@ -5,14 +5,100 @@
         "Segoe UI",
         system-ui,
         sans-serif;
-    color: #192738;
-    background: #f8fafc;
-    --ink: #152537;
-    --sub: #53667a;
-    --accent: #006b60;
-    --line: #dce3ea;
+    color: var(--text);
+    --bg: #f8fafc;
+    --surface: #ffffff;
     --soft: #edf3f6;
+    --hover: #edf4f6;
+    --bar: #f0f4f7;
+    --text: #192738;
+    --ink: #152537;
+    --strong: #243f51;
+    --body: #344e61;
+    --sub: #53667a;
+    --faint: #5f7282;
+    --line: #dce3ea;
+    --line-soft: #e4ebf1;
+    --field: #cbd5df;
+    --accent: #006b60;
+    --accent-hover: #00534b;
+    --on-accent: #ffffff;
+    --meter: #128777;
+    --focus: #2378b9;
     --gold: #95500b;
+    --done: #006a58;
+    --done-bg: #ddf5ef;
+    --warn: #854504;
+    --warn-bg: #fff0dc;
+    --warn-edge: #db932a;
+    --again: #644499;
+    --again-bg: #eeeaff;
+    --sample: #fff7e8;
+    --sample-line: #ecd9b4;
+    --code: #fafcfe;
+    --code-bar: #f7f9fb;
+    --lit: #def4ef;
+    --lit-edge: #2a9581;
+    --lit-number: #247263;
+    --chosen: #ffedc1;
+    --chosen-edge: #c28519;
+    --remark: #eef9f6;
+    --remark-text: #1f4a42;
+    --toast: #18314b;
+    --on-toast: #ffffff;
+    --backdrop: #13263c55;
+    --shadow: #172c4326;
+}
+/* The page script sets the theme. Until then the browser's own canvas shows. */
+:root[data-theme] {
+    background: var(--bg);
+}
+/* Screen only, so a printed review stays dark on light. */
+@media screen {
+    :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #10171e;
+        --surface: #18212a;
+        --soft: #22303b;
+        --hover: #263540;
+        --bar: #1e2933;
+        --text: #d7e0e8;
+        --ink: #e8eef3;
+        --strong: #d3e0ea;
+        --body: #bccbd7;
+        --sub: #9db0c0;
+        --faint: #94a7b6;
+        --line: #2f3d49;
+        --line-soft: #283540;
+        --field: #4a5b6a;
+        --accent: #4fc3ae;
+        --accent-hover: #72d8c5;
+        --on-accent: #06231e;
+        --meter: #35a794;
+        --focus: #6db5ee;
+        --gold: #e8a758;
+        --done: #7fdcc8;
+        --done-bg: #143b35;
+        --warn: #f2bd77;
+        --warn-bg: #43300f;
+        --warn-edge: #c9852f;
+        --again: #cdbbf7;
+        --again-bg: #332c52;
+        --sample: #2c2515;
+        --sample-line: #57461f;
+        --code: #131b23;
+        --code-bar: #1a242d;
+        --lit: #153a35;
+        --lit-edge: #3aa892;
+        --lit-number: #86d3c3;
+        --chosen: #4d3a10;
+        --chosen-edge: #dca03a;
+        --remark: #172c2b;
+        --remark-text: #c3e6de;
+        --toast: #34495d;
+        --backdrop: #000000a0;
+        --shadow: #00000080;
+    }
 }
 * {
     box-sizing: border-box;
@@ -36,8 +122,8 @@ textarea {
     color: inherit;
     max-width: 100%;
     border-radius: 7px;
-    border: 1px solid #cbd5df;
-    background: white;
+    border: 1px solid var(--field);
+    background: var(--surface);
     padding: 9px 12px;
 }
 button,
@@ -58,7 +144,7 @@ button {
 }
 button:hover:not(:disabled),
 summary:hover {
-    background: #edf4f6;
+    background: var(--hover);
     color: var(--accent);
 }
 button:disabled {
@@ -66,12 +152,12 @@ button:disabled {
     cursor: default;
 }
 :focus-visible {
-    outline: 3px solid #2378b9;
+    outline: 3px solid var(--focus);
     outline-offset: 2px;
 }
 input:focus,
 textarea:focus {
-    border-color: #25877d;
+    border-color: var(--accent);
 }
 textarea {
     display: block;
@@ -87,7 +173,7 @@ label {
     font-weight: 600;
     display: block;
     margin: 15px 0;
-    color: #304458;
+    color: var(--body);
 }
 label input,
 label select,
@@ -159,12 +245,12 @@ svg {
 }
 .primary {
     background: var(--accent);
-    color: white;
+    color: var(--on-accent);
     border-color: var(--accent);
 }
 .primary:hover:not(:disabled) {
-    color: white;
-    background: #00534b;
+    color: var(--on-accent);
+    background: var(--accent-hover);
 }
 .quiet,
 .link,
@@ -195,7 +281,7 @@ svg {
     height: 30px;
 }
 .mast {
-    background: #fff;
+    background: var(--surface);
     border-bottom: 1px solid var(--line);
 }
 .mast > div,
@@ -231,7 +317,7 @@ svg {
     font-size: 16px;
     max-width: 100%;
     padding-left: 0;
-    color: #243f51;
+    color: var(--strong);
 }
 .title {
     margin: 8px 0 19px;
@@ -241,12 +327,12 @@ svg {
     gap: 2px;
     height: 5px;
     border-radius: 6px;
-    background: #e4ebf1;
+    background: var(--line-soft);
     overflow: hidden;
     margin: 10px 0 24px;
 }
 .meter span {
-    background: #128777;
+    background: var(--meter);
 }
 .metrics {
     color: var(--sub);
@@ -263,11 +349,11 @@ svg {
     display: flex;
     align-items: center;
     gap: 8px;
-    background: #fff;
-    border: 1px solid #cbd5df;
+    background: var(--surface);
+    border: 1px solid var(--field);
     border-radius: 7px;
     padding: 0 12px;
-    color: #697c8f;
+    color: var(--faint);
     width: 320px;
     margin: 0;
     font-weight: 400;
@@ -294,10 +380,10 @@ svg {
     border: 1px solid var(--line);
     margin-bottom: 16px;
     overflow: hidden;
-    background: #fff;
+    background: var(--surface);
 }
 .group summary {
-    background: #edf2f6;
+    background: var(--soft);
     padding: 11px 17px;
     font-weight: 640;
     font-size: 14px;
@@ -317,7 +403,7 @@ svg {
     text-align: left;
     gap: 13px;
     border: 0;
-    border-top: 1px solid #e5ebf0;
+    border-top: 1px solid var(--line-soft);
     border-radius: 0;
     padding: 14px 17px;
     font-size: 15px;
@@ -328,10 +414,10 @@ svg {
     margin-top: 3px;
 }
 .row > svg:last-child {
-    color: #8395a7;
+    color: var(--faint);
 }
 .row .mark {
-    color: #8296aa;
+    color: var(--faint);
     display: flex;
 }
 .row .mark.done {
@@ -345,37 +431,37 @@ svg {
     font-size: 12px;
     padding: 4px 10px;
     border-radius: 999px;
-    background: #f1f4f7;
-    color: #466077;
+    background: var(--bar);
+    color: var(--sub);
     font-weight: 600;
     white-space: nowrap;
 }
 .tag.done {
-    background: #ddf5ef;
-    color: #006a58;
+    background: var(--done-bg);
+    color: var(--done);
 }
 .tag.block {
-    background: #fff0dc;
-    color: #854504;
+    background: var(--warn-bg);
+    color: var(--warn);
 }
 .tag.again {
-    background: #eeeaff;
-    color: #644499;
+    background: var(--again-bg);
+    color: var(--again);
 }
 .empty {
     padding: 48px 15px;
     text-align: center;
-    border: 1px dashed #b9cbd4;
+    border: 1px dashed var(--field);
     border-radius: 10px;
-    background: white;
+    background: var(--surface);
 }
 .empty p {
     margin: 8px 0 18px;
     color: var(--sub);
 }
 .sample {
-    background: #fff7e8;
-    border: 1px solid #ecd9b4;
+    background: var(--sample);
+    border: 1px solid var(--sample-line);
     border-radius: 10px;
     padding: 10px 14px;
     margin-bottom: 26px;
@@ -397,7 +483,7 @@ svg {
     overflow-x: auto;
     border: 1px solid var(--line);
     border-radius: 10px;
-    background: white;
+    background: var(--surface);
     margin-bottom: 16px;
 }
 .suites {
@@ -458,7 +544,7 @@ dialog .saved button.item {
     min-width: 0;
 }
 body:has(.reader) {
-    background: white;
+    background: var(--surface);
 }
 .reader {
     max-width: 1740px;
@@ -467,7 +553,7 @@ body:has(.reader) {
 }
 .reader nav {
     padding: 9px 0;
-    border-bottom: 1px solid #e4ebf1;
+    border-bottom: 1px solid var(--line-soft);
 }
 .reader nav .quiet {
     padding-left: 0;
@@ -506,14 +592,14 @@ body:has(.reader) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .panes article {
-    background: #fafcfe;
+    background: var(--code);
     min-width: 0;
 }
 .panes header {
     padding: 0 14px;
     min-height: 45px;
-    background: #f0f4f7;
-    border-bottom: 1px solid #dce5ea;
+    background: var(--bar);
+    border-bottom: 1px solid var(--line);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -527,8 +613,8 @@ body:has(.reader) {
     top: 0;
     z-index: 1;
     padding: 0 14px;
-    background: #f7f9fb;
-    border-bottom: 1px solid #e6edf1;
+    background: var(--code-bar);
+    border-bottom: 1px solid var(--line-soft);
     flex-wrap: nowrap;
 }
 .filehead > .flex {
@@ -539,13 +625,13 @@ body:has(.reader) {
     transform: rotate(-90deg);
 }
 section + section .filehead {
-    border-top: 1px solid #dce5ea;
+    border-top: 1px solid var(--line);
 }
 .filehead > small {
     flex-shrink: 0;
 }
 .file {
-    color: #1e354b;
+    color: var(--strong);
     justify-content: flex-start;
     padding: 7px 0;
     flex-wrap: wrap;
@@ -590,18 +676,18 @@ pre {
     font-size: 13px;
     padding: 1px 12px 0 5px;
     text-align: right;
-    color: #667989;
+    color: var(--faint);
 }
 .lit {
-    background: #def4ef;
-    border-color: #2a9581;
+    background: var(--lit);
+    border-color: var(--lit-edge);
 }
 .lit i {
-    color: #247263;
+    color: var(--lit-number);
 }
 .chosen {
-    background: #ffedc1;
-    border-color: #c28519;
+    background: var(--chosen);
+    border-color: var(--chosen-edge);
 }
 .remark {
     display: flex;
@@ -609,9 +695,9 @@ pre {
     gap: 8px;
     margin-bottom: 6px;
     padding: 6px 10px 7px 12px;
-    border-left: 3px solid #2a9581;
-    background: #eef9f6;
-    color: #1f4a42;
+    border-left: 3px solid var(--lit-edge);
+    background: var(--remark);
+    color: var(--remark-text);
     font:
         14px/1.45 system-ui,
         sans-serif;
@@ -633,7 +719,7 @@ pre {
     margin-right: 2px;
     border-radius: 10px;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     font-size: 12px;
     line-height: 20px;
     text-align: center;
@@ -652,7 +738,7 @@ pre {
     margin-bottom: 5px;
 }
 .context p {
-    color: #344e61;
+    color: var(--body);
     margin: 6px 0;
     white-space: pre-line;
 }
@@ -671,9 +757,9 @@ pre {
     text-underline-offset: 3px;
 }
 .context .problem {
-    color: #854504;
+    color: var(--warn);
     padding-left: 12px;
-    border-left: 3px solid #db932a;
+    border-left: 3px solid var(--warn-edge);
 }
 .reader footer {
     padding-top: 16px;
@@ -687,11 +773,12 @@ dialog {
     max-width: 95vw;
     max-height: 90dvh;
     padding: 22px 25px;
+    background: var(--surface);
     color: var(--ink);
-    box-shadow: 0 20px 80px #172c4326;
+    box-shadow: 0 20px 80px var(--shadow);
 }
 dialog::backdrop {
-    background: #13263c55;
+    background: var(--backdrop);
 }
 dialog p {
     margin: 10px 0;
@@ -729,8 +816,8 @@ dialog .cols {
 }
 .dialogError,
 #notice {
-    color: #843609;
-    background: #fff0dd;
+    color: var(--warn);
+    background: var(--warn-bg);
     border-radius: 6px;
     padding: 12px;
     margin: 10px 0;
@@ -747,8 +834,8 @@ dialog .cols {
     bottom: 14px;
     left: 50%;
     transform: translateX(-50%);
-    background: #18314b;
-    color: white;
+    background: var(--toast);
+    color: var(--on-toast);
     border-radius: 9px;
     padding: 12px 17px;
     font-size: 14px;
@@ -839,7 +926,7 @@ dialog summary {
         position: sticky;
         top: 0;
         z-index: 2;
-        background: #fff;
+        background: var(--surface);
     }
     .reader nav .flex {
         gap: 3px;
