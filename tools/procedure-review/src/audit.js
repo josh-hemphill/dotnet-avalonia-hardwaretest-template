@@ -84,7 +84,7 @@ function auditPage() {
  ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
  <div class="page"><div class="between title"><div><div class="caption">Audit collection</div><h1>${esc(col.name)}</h1>
  ${col.auditor ? "<small>Auditor · " + esc(col.auditor) + "</small>" : ""}</div>
- <div class="actions">${button("describe", "Notes and details")}${button("expect", icon("add") + "Add suites")}${button("loadsuites", icon("upload") + "Import files", "primary")}</div></div>
+ <div class="actions">${button("describe", "Notes and details")}${button("expect", icon("add") + "Add suites")}${button("loadsuites", icon("upload") + "Import files", "primary")}${glyph("collectionmenu", "more", "Collection actions")}</div></div>
  ${
      suites.length
          ? `<div class="between metrics"><div class="flex"><b>${done} of ${total} tests reviewed</b>${more.map((x) => "<span>· " + x + "</span>").join("")}</div>${
@@ -100,7 +100,7 @@ function auditPage() {
          ? `<select id="suiteFilter" aria-label="Suite state">${option("", "All suites", auditFilter)}${C.states.map((s) => option(s, s, auditFilter)).join("")}</select>`
          : ""
  }</div>${auditTab === "suites" ? suiteTable(suites) : auditList(suites)}`
-         : `<div class="empty"><h2>Import your drafts</h2><p>Choose one collection file, or select many drafts and backups together. Each becomes a suite. Add suite names first if you want missing drafts to show.</p>
+         : `<div class="empty"><h2>Import your drafts</h2><p>Choose one collection file, or a folder of drafts and backups. Each becomes a suite. Add suite names first if you want missing drafts to show.</p>
  <div class="flex center">${button("loadsuites", "Import files", "primary")}${button("expect", "Add suites")}</div></div>`
  }
  <small>Progress counts human decisions for listed tests. Verify station behavior separately.</small></div>`;
@@ -138,31 +138,42 @@ function auditList(suites) {
         .join("")}</div>`;
 }
 
-const manyFiles = (multiple = true) =>
-    `<label>${multiple ? "JSON files" : "JSON file"}<input name="file" type="file" accept=".json,application/json" ${multiple ? "multiple" : ""} required></label>`;
-async function openAll(chosen) {
+async function openAll(form) {
+    // An empty file field still submits one nameless file.
+    const files = form.getAll("file").filter((f) => f.name);
+    const folder = form.getAll("folder").filter((f) => /\.json$/i.test(f.name));
+    if (!files.length && !folder.length)
+        throw Error(
+            form.getAll("folder").some((f) => f.name)
+                ? "This folder has no JSON files."
+                : "Choose files or a folder first.",
+        );
     const inputs = [],
-        problems = [];
-    for (const file of chosen)
+        failed = [];
+    for (const file of [...files, ...folder])
         try {
             inputs.push({ file: file.name, ...(await readChosen(file)) });
         } catch (err) {
-            problems.push({ file: file.name, message: err.message });
+            failed.push({ file: file.name, message: err.message, err, listed: folder.includes(file) });
         }
-    return { inputs, problems };
+    // A folder often holds plans beside their drafts, and unrelated JSON. Only
+    // report what the reviewer picked or what leaves a suite without its code.
+    const drafts = new Set(inputs.filter((x) => x.kind === "draft").map((x) => x.data.project));
+    const problems = failed.filter((x) => !x.listed || !(x.err.unrelated || drafts.has(x.err.plan)));
+    return { inputs, problems, ignored: failed.length - problems.length };
 }
 // Backups carry approvals, so confirm the source before any of them is loaded.
-async function confirmLoad(base, { inputs, problems }, target = null) {
-    const backups = inputs.filter(C.trusted);
-    if (!backups.length) return load(base, inputs, problems, target);
+async function confirmLoad(base, chosen, target = null) {
+    const backups = chosen.inputs.filter((x) => C.trusted(x.source ?? x));
+    if (!backups.length) return load(base, chosen, target);
     modal(
         "Load recorded decisions?",
         `<p>These files include review decisions made by people. Only load them if you trust who sent them.</p>${backups.map((x) => `<div class="card">${esc(x.file)}</div>`).join("")}`,
         "Load decisions",
-        () => load(base, inputs, problems, target),
+        () => load(base, chosen, target),
     );
 }
-async function load(base, inputs, problems, target) {
+async function load(base, { inputs, problems, ignored = 0, carried = [] }, target) {
     const result = C.plan(base.data, base.projects, inputs, target);
     const records = [];
     for (const change of result.changes) {
@@ -179,9 +190,12 @@ async function load(base, inputs, problems, target) {
     auditTab = "suites";
     auditFilter = "";
     await openCollection(result.next.id);
-    report(result, [...problems, ...result.problems]);
+    const bare = inputs.some(
+        (x) => x.kind === "collection" && x.data.suites.length && !x.data.suites.some((s) => s.project || s.draft || s.unread),
+    );
+    report(result, [...problems, ...result.problems], ignored, bare, carried);
 }
-function report({ changes, without }, problems) {
+function report({ changes, without }, problems, ignored, bare, carried) {
     const of = (action) => changes.filter((c) => c.action === action);
     const describe = (c) =>
         [
@@ -199,14 +213,16 @@ function report({ changes, without }, problems) {
     const list = (action) => of(action).map((c) => [c.name, describe(c)]);
     modal(
         "Import results",
-        `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}</p>
+        `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}${ignored ? " · " + plural(ignored, "other file") + " ignored" : ""}</p>
+ ${bare ? "<p><b>This collection file lists suite names only. It has no drafts inside.</b> Import the drafts here to fill it in. Next time, build the file with collect.cjs so that everything arrives together.</p>" : ""}
+ ${carried.length ? `<p>The file has no draft for ${plural(carried.length, "suite")}: ${esc(carried.join(", "))}. ${carried.length === 1 ? "It was" : "They were"} copied from the collection already in this browser, with any review work.</p>` : ""}
  ${section(
      "Not loaded",
      problems.map((p) => [p.file, p.message]),
  )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
      "Still without a draft",
      without.map((name) => [name, ""]),
- )}`,
+ )}${without.length ? `<div class="actions">${button("loadsuites", icon("upload") + "Import drafts", "primary")}</div>` : ""}`,
     );
 }
 async function openCollectionFile(file, data) {
@@ -225,7 +241,14 @@ async function openCollectionFile(file, data) {
             if (into === "update")
                 return confirmLoad(await readCollection(fresh.id), { inputs, problems: [] });
             const name = fresh.name.slice(0, 150) + " (copy)";
-            return confirmLoad(start({ ...fresh, id: crypto.randomUUID(), name }), { inputs, problems: [] });
+            const chosen = { inputs, problems: [] };
+            if (data.suites.some((s) => !s.project && !s.draft)) {
+                const here = await readCollection(fresh.id);
+                const filled = C.fill(data, here.data, here.projects);
+                chosen.inputs = [{ ...inputs[0], data: filled.data, source: inputs[0] }];
+                chosen.carried = filled.carried;
+            }
+            return confirmLoad(start({ ...fresh, id: crypto.randomUUID(), name }), chosen);
         },
     );
 }
@@ -299,9 +322,9 @@ function suiteAction(action, index) {
     if (action === "suitefile")
         return modal(
             "Load " + s.name,
-            `<p>Choose an agent draft or a project backup for this suite. Reviews carry over where the draft is unchanged.</p>${manyFiles(false)}`,
+            `<p>Choose an agent draft or a project backup for this suite. Reviews carry over where the draft is unchanged.</p>${chosenFile()}`,
             "Load",
-            async (_, form) => confirmLoad(audit, await openAll(form.getAll("file")), index),
+            async (_, form) => confirmLoad(audit, await openAll(form), index),
         );
     if (action === "suiterename")
         return modal(
@@ -324,8 +347,7 @@ function describeCollection() {
         input("name", "Collection name", name, 'required maxlength="160"') +
             input("auditor", "Auditor", auditor, 'maxlength="160"') +
             area("summary", "Scope and conclusions", summary, 'maxlength="12000"', 9) +
-            '<p class="sub">These appear on the first sheet of the Excel workbook.</p>' +
-            `<div class="actions">${button("deletecollection", "Delete collection", "link")}</div>`,
+            '<p class="sub">These appear on the first sheet of the Excel workbook.</p>',
         "Save",
         async (d) => {
             const data = edited(C.details(d.name, d.auditor, d.summary.replaceAll("\r\n", "\n")));
@@ -334,26 +356,74 @@ function describeCollection() {
         },
     );
 }
-function deleteCollection() {
-    const n = audit.projects.size;
+// Rename and delete work from the stored record, so a collection that cannot be
+// opened can still be managed.
+async function storedCollection(id) {
+    const saved = await store.read(recordId(id));
+    if (!saved) throw Error("Collection unavailable. Reopen Projects to see the current list.");
+    return saved;
+}
+function collectionMenu() {
+    const { id, name } = audit.data;
+    modal(
+        name,
+        item("renamecollection", "Rename collection", id) + item("deletecollection", "Delete collection", id),
+    );
+}
+async function renameCollection(id) {
+    const saved = await storedCollection(id);
+    modal(
+        "Rename collection",
+        input("name", "Collection name", saved.data.name, 'required maxlength="160"'),
+        "Rename",
+        async ({ name }) => {
+            const data = { ...saved.data, name: C.details(name).name, edited: new Date().toISOString() };
+            await saveCollection(data, [], saved);
+            if (audit?.data.id === id) {
+                if (!project) await openCollection(id);
+                else {
+                    audit = await readCollection(id);
+                    render();
+                    await projectMenu();
+                }
+            } else await projectMenu();
+            toast("Collection renamed");
+        },
+    );
+}
+async function deleteCollection(id) {
+    const saved = await storedCollection(id);
+    // Reviews that another collection also lists always stay.
+    const owned = async () => {
+        const all = await store.read();
+        const others = new Set(
+            all.filter((x) => x.kind && x.id !== saved.id).flatMap((x) => x.data.suites.map((s) => s.project)),
+        );
+        const mine = new Set(saved.data.suites.map((s) => s.project));
+        return all.filter((x) => !x.kind && mine.has(x.id) && !others.has(x.id));
+    };
+    const reviews = await owned();
     modal(
         "Delete collection?",
-        `<p><b>${esc(audit.data.name)}</b></p><p>This cannot be undone. Export the collection file first to keep a copy.</p>
- ${n ? `<label class="tick"><input name="all" type="checkbox">Also delete the reviews for ${plural(n, "suite")}</label><p class="sub">Leave this clear to keep them under Projects.</p>` : ""}`,
+        `<p><b>${esc(saved.data.name)}</b></p><p>This cannot be undone. To keep a copy, cancel and use Export while the collection is open.</p>
+ ${reviews.length ? `<label class="tick"><input name="all" type="checkbox">Also delete the reviews for ${plural(reviews.length, "suite")}</label><p class="sub">Leave this clear to keep them under Projects.</p>` : ""}`,
         "Delete collection",
         async ({ all }) => {
-            const others = new Set(
-                (await store.read())
-                    .filter((x) => x.kind && x.id !== recordId(audit.data.id))
-                    .flatMap((x) => x.data.suites.map((s) => s.project)),
+            const still = new Set(all ? (await owned()).map((x) => x.id) : []);
+            const gone = reviews.filter((x) => still.has(x.id));
+            await store.save(
+                [saved, ...gone].map((x) => ({ id: x.id, expected: x.version, data: null })),
             );
-            const gone = all ? [...audit.versions].filter(([id]) => !others.has(id)) : [];
-            await store.save([
-                { id: recordId(audit.data.id), expected: audit.version, data: null },
-                ...gone.map(([id, expected]) => ({ id, expected, data: null })),
-            ]);
-            for (const [id] of gone) store.forget(id);
-            await welcome();
+            for (const x of gone) store.forget(x.id);
+            const current = audit?.data.id === id;
+            if (project ? gone.some((x) => x.id === projectId) : current) await welcome();
+            else {
+                if (current) {
+                    leaveCollection();
+                    render();
+                }
+                await projectMenu();
+            }
             toast("Collection deleted");
         },
     );
@@ -391,16 +461,22 @@ async function auditAction(action, arg) {
         case "loadsuites":
             return modal(
                 "Import files",
-                `<p>Choose one collection file, or several drafts and backups together. Matching suites are updated. Reviews carry over where nothing changed.</p>${manyFiles()}`,
+                `<p>Choose one collection file, or several drafts and backups together. Matching suites are updated. Reviews carry over where nothing changed.</p>
+ <label>JSON files<input name="file" type="file" accept=".json,application/json" multiple></label>
+ <label>Or a folder, including its subfolders<input name="folder" type="file" webkitdirectory></label>`,
                 "Import",
-                async (_, form) => confirmLoad(audit, await openAll(form.getAll("file"))),
+                async (_, form) => confirmLoad(audit, await openAll(form)),
             );
         case "expect":
             return addSuites();
         case "describe":
             return describeCollection();
         case "deletecollection":
-            return deleteCollection();
+            return deleteCollection(arg);
+        case "renamecollection":
+            return renameCollection(arg);
+        case "collectionmenu":
+            return collectionMenu();
         case "opensuite": {
             const [id, test] = arg.split(" ");
             await loadProject(id);

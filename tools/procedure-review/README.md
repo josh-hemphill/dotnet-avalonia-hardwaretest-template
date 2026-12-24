@@ -31,22 +31,22 @@ The example is synthetic. Open **Check loaded output**, expand **Evidence and ne
 A collection tracks many test suites together. Each suite is an ordinary project with its own history.
 
 1. Choose **New collection**. Name the auditor and list the suites you expect. A listed suite shows **No draft yet** until its draft arrives, so gaps stay visible.
-2. Choose **Import files** and select all drafts and backups together, or one collection file. A draft matches a suite by its project ID, then by name. Give every suite's draft its own project ID and keep it across regenerations.
+2. Choose **Import files** and pick one collection file, several drafts and backups, or the folder that holds them. A folder includes its subfolders. Plans whose draft is also there and unrelated JSON are ignored. A draft matches a suite by its project ID, then by name. Give every suite's draft its own project ID and keep it across regenerations.
 3. The results list new, updated and unchanged suites, reopened reviews and any file that could not be loaded. One bad file does not stop the others.
 4. The overview shows progress, open questions, tests to recheck and findings for each suite. **Open questions** and **Findings** list them across all suites and open the test they belong to. **Resume review** goes to the next test that is ready.
 5. Use **••• → Record a finding** on a test to document something without blocking it. Flag a question instead when someone must decide. Put the scope and conclusions under **Notes and details**.
 
 **Export → Download Excel workbook** writes sheets for the summary, tests, questions, findings and evidence, agent notes and history. It omits code excerpts. A single project exports the same workbook.
 
-**Export → Download collection file** writes the whole collection to one JSON file, including suites that still have no draft. **Open a file** recreates the collection from it elsewhere. If that collection is already in the browser, you can update it instead. The newest names and notes win. A suite moves forward when the file continues the review stored here, and an older file changes nothing. If both copies contain different review work, the stored one is kept and the suite is reported. Have one person review each suite at a time.
+**Export → Download collection file** writes the whole collection to one JSON file, including suites that still have no draft. **Open a file** recreates the collection from it elsewhere. If that collection is already in the browser, you can update it or open a separate copy. A copy has its own drafts and reviews. Any draft missing from the file is copied from the collection already here, with its review work. The newest names and notes win. A suite moves forward when the file continues the review stored here, and an older file changes nothing. If both copies contain different review work, the stored one is kept and the suite is reported. Have one person review each suite at a time.
 
-To prepare one file for a whole collection from a folder of plans, drafts or project backups, run this from the app's directory:
+The easiest way to hand a collection to others is one file that already contains every draft. Whoever prepares the drafts runs this once from the app's directory, on a folder of plans, drafts or project backups. Everyone else only opens the result with **Open a file**:
 
 ```sh
 node collect.cjs "Rack 4 audit" suites --source SOURCE_FOLDER --out rack4.collection.json
 ```
 
-`--source` is needed only for plans. Rebuild with the same name to refresh drafts. Reviews, suite names and notes in the browser are kept. Collections hold up to 200 suites, each within the project limits, and files up to 200 MiB. They need browser storage and do not work in file mode.
+`--source` is needed only for plans. A plan is extracted again even if its draft is in the same folder. Avoid writing collection files by hand. The app looks for drafts under any field name, but a file that only names its suites has no code to review. The import results say which suites have no draft and why. Rebuild with the same name to refresh drafts. Reviews, suite names and notes in the browser are kept. Collections hold up to 200 suites, each within the project limits, and files up to 200 MiB. They need browser storage and do not work in file mode.
 
 ## Save and share
 
@@ -54,7 +54,7 @@ Submitted changes are stored in IndexedDB in the current browser. Navigation pre
 
 **Export → Download project backup** writes a versioned JSON history including source excerpts and decisions. **Projects → Open a file** replays a trusted backup as a new copy after you confirm it. Reviewer names are self-reported and backups are unsigned. Use your team's controls for attribution, release approval and file integrity. **Download full checklist handoff** includes every test, current references, unanswered questions and history even under a filter. It omits the code fields. Notes may contain proprietary text.
 
-Keep the browser profile, exports and drafts on an approved workstation. Storage and files are unencrypted by this app. Browser data may be cleared or evicted. Back up before changing browsers or moving the app. The trash button beside a project under **Projects** deletes it from this browser. Deletion cannot be undone, so export a backup first if you need one. After you delete the open project the start page returns. Clear site data for the dedicated origin when finished. Projects support up to 2,000 tests and 20,000 operations within 24 MiB of serialized history. Split larger migrations into suites.
+Keep the browser profile, exports and drafts on an approved workstation. Storage and files are unencrypted by this app. Browser data may be cleared or evicted. Back up before changing browsers or moving the app. Use the buttons beside each project and collection under **Projects** to rename it or delete it from this browser. An open collection has the same choices under **•••**. Deleting a collection keeps its reviews under **Projects** unless you choose to delete them too. A review that another collection also lists always stays. Deletion cannot be undone, so export a backup or collection file first if you need one. The start page returns after you delete what is open. Clear site data for the dedicated origin when finished. Projects support up to 2,000 tests and 20,000 operations within 24 MiB of serialized history. Split larger migrations into suites.
 
 ## Build agent drafts
 

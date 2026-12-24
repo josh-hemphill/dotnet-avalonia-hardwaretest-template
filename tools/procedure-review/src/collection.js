@@ -112,8 +112,14 @@ function createCollections(M) {
             problems = [],
             touched = new Map();
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
-        for (const { file, kind, data, id, name } of inputs) {
+        for (const { file, kind, data, id, name, unread } of inputs) {
             try {
+                if (unread)
+                    throw Error(
+                        "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
+                            unread.join(", ") +
+                            ".",
+                    );
                 const restored = kind === "backup" ? M.replay(data) : null;
                 const key = restored ? keyOf(restored) : data.project;
                 const names = [name, restored?.name, key, file.replace(/(\.\w+)+$/, "")]
@@ -264,9 +270,25 @@ function createCollections(M) {
                     id: known?.id ?? s.id,
                     name: s.name,
                 });
+            else if (s.unread) queued.push({ file: s.name, unread: s.unread });
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return queued;
+    }
+    // A separate copy of a file that omits some drafts takes them from the collection
+    // already stored here, with the review work done on them.
+    function fill(data, col, projects) {
+        const held = col.suites.filter((s) => projects.has(s.project));
+        const carried = [];
+        const suites = data.suites.map((s) => {
+            if (s.project || s.draft) return s;
+            const from =
+                held.find((x) => x.id === s.id) ?? held.find((x) => plain(x.name) === plain(s.name));
+            if (!from) return s;
+            carried.push(s.name);
+            return { ...s, project: M.record(projects.get(from.project)) };
+        });
+        return { data: { ...data, suites }, carried };
     }
     // True when a file carries approvals that somebody else recorded.
     const trusted = ({ kind, data }) =>
@@ -509,6 +531,7 @@ function createCollections(M) {
         plan,
         read,
         record,
+        fill,
         trusted,
         pack,
         sheets,

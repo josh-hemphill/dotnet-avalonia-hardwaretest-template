@@ -151,6 +151,71 @@ test("one collection file creates and later updates the whole collection", () =>
     assert.equal(other.col.summary, "Two suites accepted");
     assert.equal(C.stats(other.project("Bench B")).reviewed, 1);
 });
+test("drafts are found wherever a collection file keeps them", () => {
+    const names = ["Power Supply", "Signals"];
+    const drafts = [draft("power-supply"), draft("signals")];
+    const backups = drafts.map((d) => {
+        const p = M.project(d.project);
+        M.apply(p, { type: "import", data: d });
+        return M.record(p);
+    });
+    const load = (suites, extra = {}) => {
+        const data = {
+            ...{ format: "hardwaretest-review-collection/1", id: "hand", edited: new Date(0).toISOString() },
+            ...{ name: "Hand", auditor: "", summary: "", ...extra },
+            suites: names.map((name, i) => ({ id: "s" + i, name, ...suites(i) })),
+        };
+        const opened = files.open(Buffer.from(JSON.stringify(data)));
+        const w = world(C.read(opened.data));
+        return { ...w.load([file(opened.data, "c.json", opened.kind)]), trusted: C.trusted(opened) };
+    };
+    const both = ["Power Supply new", "Signals new"];
+    for (const [suites, extra] of [
+        [(i) => ({ draft: drafts[i] })],
+        [(i) => ({ review: drafts[i], order: i })],
+        [(i) => ({ project: drafts[i] })],
+        [(i) => ({ draft: backups[i] })],
+        [(i) => ({ draft: JSON.stringify(drafts[i]) })],
+        [() => ({}), { drafts }],
+        [() => ({}), { drafts: { "signals.json": drafts[1], "power-supply.json": drafts[0] } }],
+        [() => ({}), { projects: backups }],
+        [(i) => ({ project: ["signals", "power-supply"][i] }), { drafts }],
+    ]) {
+        const r = load(suites, extra);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r).sort(), both);
+        assert.equal(r.next.suites.length, 2);
+    }
+    // Decisions still need confirmation, whatever field they arrive in.
+    assert.equal(load((i) => ({ draft: backups[i] })).trusted, true);
+    assert.equal(load((i) => ({ project: drafts[i] })).trusted, false);
+    const unread = load((i) => ({ file: "drafts/" + i + ".json", order: i }));
+    assert.equal(unread.changes.length, 0);
+    assert.match(unread.problems[1].message, /cannot read, under: file, order/);
+    assert.deepEqual(unread.without, names);
+    // Drafts that match no listed suite become suites of their own.
+    assert.equal(load(() => ({}), { drafts: [draft("extra")] }).next.suites.length, 3);
+});
+test("a copy takes drafts the file omits from the stored collection", () => {
+    const w = world(C.expect(C.create("Audit"), ["Power Supply", "Signals", "Calibration"]));
+    w.load([file(draft("power-supply")), file(draft("signals"))]);
+    review(w.project("Signals"));
+    const bare = w.file();
+    for (const s of bare.suites) if (s.name !== "Power Supply") delete s.project;
+    // An agent's own list can use other suite IDs, so names match too.
+    bare.suites[1].id = "other";
+    const { data, carried } = C.fill(bare, w.col, w.projects);
+    assert.deepEqual(carried, ["Signals"]);
+    assert.equal(bare.suites[1].project, undefined);
+    const copy = world({ ...C.read(data), id: "copy" });
+    assert.deepEqual(actions(copy.load([file(data, "c.json", "collection")])), [
+        "Power Supply new",
+        "Signals new",
+    ]);
+    assert.equal(C.stats(copy.project("Signals")).reviewed, 1);
+    assert.notEqual(copy.project("Signals"), w.project("Signals"));
+    assert.equal(copy.col.suites[2].project, null);
+});
 test("collection files with invalid structure are rejected as a whole", () => {
     const w = world();
     w.load([file(draft("a"))]);
@@ -213,6 +278,18 @@ test("the collect command builds one file and rebuilding it keeps the audit note
     assert.equal(C.stats(w.project("Signal paths")).reviewed, 1);
     fs.writeFileSync(path.join(input, "3.json"), JSON.stringify(draft("signals")));
     assert.match(run("c.json", ...source).stderr.toString(), /repeats the suite ID signals/);
+    // A draft kept beside its plan counts once. The plan wins when it can be extracted.
+    fs.rmSync(path.join(input, "3.json"));
+    const stale = { ...draft("fixture-demo"), generator: "Old extraction" };
+    fs.writeFileSync(path.join(input, "4.json"), JSON.stringify(stale));
+    const suites = (out) => files.open(fs.readFileSync(path.join(dir, out))).data.suites;
+    assert.match(run("d.json", ...source).stdout.toString(), /Skipped .*4\.json · extracted again/);
+    assert.deepEqual(suites("d.json"), again.suites);
+    assert.match(run("e.json").stdout.toString(), /Skipped .*1\.json · its draft is here too/);
+    assert.deepEqual(
+        suites("e.json").map((s) => s.draft.generator === "Old extraction"),
+        [false, true],
+    );
 });
 test("a finding is attributed, replays and leaves the test reviewable", () => {
     const p = M.project("Bench");
