@@ -9,6 +9,11 @@ public static class BasicExecutionLimits
     public const int MaximumRepeatCount = 1_000;
     public const long MaximumAcquisitionDwellMilliseconds = 10 * 60 * 1_000;
 
+    public const double MaximumWaitSeconds = 30 * 60;
+
+    public static bool IsValidWait(double seconds)
+        => seconds is > 0 and <= MaximumWaitSeconds;
+
     public static bool IsValidSampleCount(int value)
         => value is >= 1 and <= MaximumSampleCount;
 
@@ -49,6 +54,17 @@ public static class BasicExecutionLimits
                 parameterName,
                 value,
                 $"The value must be between 1 and {MaximumSampleCount}.");
+        }
+    }
+
+    public static void ValidateWait(double seconds, string parameterName)
+    {
+        if (!IsValidWait(seconds))
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                seconds,
+                $"The wait must be greater than 0 and at most {MaximumWaitSeconds} seconds.");
         }
     }
 

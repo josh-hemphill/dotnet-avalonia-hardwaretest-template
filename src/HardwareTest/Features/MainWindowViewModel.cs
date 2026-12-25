@@ -15,6 +15,7 @@ using HardwareTest.Features.RunTest;
 using HardwareTest.Features.Settings;
 using HardwareTest.Features.Shell;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.Shell;
 using HardwareTest.UiThreading;
 using ReactiveUI;
@@ -159,6 +160,10 @@ public partial class MainWindowViewModel : ReactiveObject
     public bool IsRunning => RunControl.IsRunning;
     public bool IsSafetyStopping => RunControl.IsSafetyStopping;
     public bool IsAwaitingOperator => _openTap.IsAwaitingOperator;
+    private WaitPausePolicy? RunningWait => IsAwaitingOperator && _openTap.PendingInteraction?.Wait is { Running: true } wait ? wait.Pause : null;
+    private bool IsTimedWait => RunningWait == WaitPausePolicy.Never;
+    /// A prompt takes over the transport button unless it is a wait that the author made pausable.
+    private bool PromptOwnsTransport => IsAwaitingOperator && RunningWait is null or WaitPausePolicy.Never;
 
     /// Footer Pause/Continue stays available during a prompt; both stay off while Stop is in progress.
     public bool CanPauseResume => !IsSafetyStopping && (IsAwaitingOperator
@@ -168,20 +173,20 @@ public partial class MainWindowViewModel : ReactiveObject
     public bool CanSafetyStop => IsRunning || IsAwaitingOperator;
 
     /// Pause glyph when not soft-paused and not awaiting (including idle affordance).
-    public bool ShowPauseIcon => !IsPaused && !IsAwaitingOperator;
+    public bool ShowPauseIcon => !IsPaused && !PromptOwnsTransport;
     /// Resume (play) when soft-paused and not awaiting operator input.
-    public bool ShowResumeIcon => IsPaused && !IsAwaitingOperator;
+    public bool ShowResumeIcon => IsPaused && !PromptOwnsTransport;
     /// Continue when the host is waiting on an operator interaction.
-    public bool ShowContinueIcon => IsAwaitingOperator;
+    public bool ShowContinueIcon => PromptOwnsTransport;
 
     /// Single glyph for the Pause/Resume/Continue footer button (always visible).
     public FASymbol PauseResumeSymbol
     {
         get
         {
-            if (IsAwaitingOperator)
+            if (PromptOwnsTransport)
             {
-                return FASymbol.Accept;
+                return IsTimedWait ? FASymbol.Clock : FASymbol.Accept;
             }
 
             return IsPaused ? FASymbol.PlayFilled : FASymbol.PauseFilled;
@@ -192,11 +197,15 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         get
         {
-            if (IsAwaitingOperator)
+            if (IsTimedWait) return "View wait";
+
+            if (PromptOwnsTransport)
             {
                 return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true ? "Continue" : "Review prompt";
             }
 
+            // Nothing is held yet, so there is nothing to resume.
+            if (IsPaused && RunningWait == WaitPausePolicy.AfterWait) return "Don't pause";
             return IsPaused ? "Resume" : "Pause";
         }
     }
@@ -205,7 +214,11 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         get
         {
-            if (IsAwaitingOperator)
+            if (IsTimedWait) return "Show the timed wait on Run";
+
+            if (RunningWait == WaitPausePolicy.AfterWait) return IsPaused ? "Continue without pausing after this wait" : "Pause the run when this wait ends";
+            if (RunningWait == WaitPausePolicy.FreezeCountdown) return IsPaused ? "Resume the countdown" : "Pause the countdown";
+            if (PromptOwnsTransport)
             {
                 return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true
                     ? "Continue the operator prompt" : "Review the waiting prompt on Run";
@@ -250,12 +263,13 @@ public partial class MainWindowViewModel : ReactiveObject
 
         if (IsAwaitingOperator)
         {
+            if (IsPaused && !PromptOwnsTransport) return RunningWait == WaitPausePolicy.AfterWait ? "Pausing after wait" : "Countdown paused";
             if (includePrompt && !string.IsNullOrWhiteSpace(_openTap.OperatorPromptMessage))
             {
                 return _openTap.OperatorPromptMessage;
             }
 
-            return "Awaiting operator";
+            return RunningWait is not null ? "Timed wait" : "Awaiting operator";
         }
 
         if (RunControl.IsPaused)
@@ -504,7 +518,7 @@ public partial class MainWindowViewModel : ReactiveObject
             return;
         }
 
-        if (IsAwaitingOperator)
+        if (PromptOwnsTransport)
         {
             await ContinueOperatorAsync().ConfigureAwait(true);
             return;
@@ -535,14 +549,14 @@ public partial class MainWindowViewModel : ReactiveObject
 
     private void Pause()
     {
-        if (!CanPauseResume || IsAwaitingOperator) return;
+        if (!CanPauseResume || PromptOwnsTransport) return;
         RunControl.Pause();
         _openTap.Pause();
     }
 
     private void Resume()
     {
-        if (!CanPauseResume || IsAwaitingOperator) return;
+        if (!CanPauseResume || PromptOwnsTransport) return;
         RunControl.Resume();
         _openTap.ResumeTransport();
     }

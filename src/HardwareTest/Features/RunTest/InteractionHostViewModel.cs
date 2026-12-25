@@ -14,12 +14,13 @@ using ReactiveUI.SourceGenerators;
 namespace HardwareTest.Features.RunTest;
 
 /// Mid-run operator interaction card: prompt, typed fields and response validation.
-public partial class InteractionHostViewModel(Func<string?>? planPath = null) : ReactiveObject
+public partial class InteractionHostViewModel(Func<string?>? planPath = null, Func<bool>? isPaused = null) : ReactiveObject
 {
     public ObservableCollection<InteractionFieldViewModel> InteractionFields { get; } = [];
 
     private long _readoutSequence = -1;
     private static readonly IBrush NormalBrush = new SolidColorBrush(Color.Parse("#FB8C00"));
+    private static readonly IBrush WaitBrush = new SolidColorBrush(Color.Parse(ChipPalette.Running));
     private static readonly IBrush SafetyBrush = new SolidColorBrush(Color.Parse("#C62828"));
 
     [Reactive] private bool _continueOnly;
@@ -35,6 +36,15 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
     [Reactive] private LimitReadout? _readoutGauge;
     [Reactive] private bool _readoutReady = true;
     private InteractionFieldViewModel? _invalidChoice;
+
+    [Reactive] private bool _isWaitRunning;
+    [Reactive] private bool _canSkipWait;
+    [Reactive] private string? _waitRemainingText;
+    [Reactive] private double _waitPercent;
+    private WaitPausePolicy _waitPause;
+    [Reactive] private bool _canPauseWait;
+    [Reactive] private string _pauseWaitLabel = string.Empty;
+    [Reactive] private string? _waitPauseNote;
 
     internal string? RequestId { get; private set; }
     internal Guid? ProducerStepId { get; private set; }
@@ -61,12 +71,20 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
 
         _severity = request?.Severity ?? OperatorPromptSeverity.Normal;
         RequiresDeliberateConfirmation = request?.RequiresDeliberateConfirmation == true;
-        ContinueLabel = RequiresDeliberateConfirmation ? "Acknowledge and continue" : "Continue";
+        ContinueLabel = request?.Wait is not null ? "Start wait"
+            : RequiresDeliberateConfirmation ? "Acknowledge and continue" : "Continue";
+        IsWaitRunning = request?.Wait?.Running == true;
+        CanSkipWait = request?.Wait?.CanSkip == true;
+        _waitPause = IsWaitRunning ? request!.Wait!.Pause : WaitPausePolicy.Never;
+        RefreshWaitPause();
+        WaitRemainingText = null;
+        WaitPercent = 0;
         RequestId = request?.Id;
         ResetReadout();
         if (request is not null) ApplyReadout(request);
         ContinueOnly = request?.ContinueOnly == true;
-        PromptBorder = request?.Severity == OperatorPromptSeverity.Safety ? SafetyBrush : NormalBrush;
+        PromptBorder = request?.Severity == OperatorPromptSeverity.Safety ? SafetyBrush
+            : IsWaitRunning ? WaitBrush : NormalBrush;
         SeverityLabel = request?.Severity switch
         {
             OperatorPromptSeverity.Safety => "Safety instruction",
@@ -109,6 +127,12 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         RequiresDeliberateConfirmation = false;
         ContinueLabel = "Continue";
         ResetReadout();
+        IsWaitRunning = false;
+        CanSkipWait = false;
+        _waitPause = WaitPausePolicy.Never;
+        RefreshWaitPause();
+        WaitRemainingText = null;
+        WaitPercent = 0;
         ContinueOnly = false;
         SeverityLabel = null;
         PromptBorder = NormalBrush;
@@ -138,6 +162,14 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         readout.Validate();
         _readoutSequence = request.ReadoutSequence;
         ReadoutReady = request.CanContinueWithReadout();
+        if (request.Wait is { } wait)
+        {
+            var remaining = TimeSpan.FromSeconds(readout.Value ?? wait.Seconds);
+            WaitRemainingText = wait.Running ? $"{FormatWait(remaining)} remaining" : $"Wait time: {FormatWait(remaining)}";
+            WaitPercent = Math.Clamp(100 * (1 - (remaining.TotalSeconds / wait.Seconds)), 0, 100);
+            return;
+        }
+
         var value = readout.Value ?? double.NaN;
         ReadoutGauge = LimitReadout.Create(value, readout.LimitLow, readout.LimitHigh, readout.Unit,
             instrumentValue: null, numericFormat: readout.Format);
@@ -167,6 +199,24 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         ReadoutText = $"{readout.Label} · Waiting for a new reading";
         ReadoutGauge = null;
     }
+
+    /// Matches the pause button and note to the run's current pause state.
+    internal void RefreshWaitPause()
+    {
+        var paused = isPaused?.Invoke() == true;
+        CanPauseWait = _waitPause != WaitPausePolicy.Never;
+        (PauseWaitLabel, WaitPauseNote) = (_waitPause, paused) switch
+        {
+            (WaitPausePolicy.AfterWait, false) => ("Pause after wait", null),
+            (WaitPausePolicy.AfterWait, true) => ("Don't pause", "The program will pause when this wait ends."),
+            (WaitPausePolicy.FreezeCountdown, false) => ("Pause countdown", null),
+            (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", "Countdown paused."),
+            _ => (string.Empty, null),
+        };
+    }
+
+    private static string FormatWait(TimeSpan time)
+        => time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
 
     /// Validates fields and returns the values to send back to the host.
     /// Required text must be present, required booleans must be checked, and any filled

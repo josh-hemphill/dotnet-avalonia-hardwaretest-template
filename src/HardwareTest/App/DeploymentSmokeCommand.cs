@@ -251,7 +251,8 @@ internal static class DeploymentSmokeCommand
         var next = 0;
         while (!run.IsCompleted)
         {
-            if (worker.PendingInteraction is { } request && !answered.Contains(request.Id))
+            // A running wait ends on the host clock and needs no scripted response.
+            if (worker.PendingInteraction is { Wait: not { Running: true } } request && !answered.Contains(request.Id))
             {
                 var auto = CanAutoConfirm(request, smoke);
                 if (!auto && (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next])))
@@ -285,11 +286,12 @@ internal static class DeploymentSmokeCommand
     }
 
     internal static bool CanAutoConfirm(OperatorInteractionRequest request, StationSmoke smoke)
-        => smoke.ConfirmPrompts && request.Fields.Count == 0 && !request.RequiresDeliberateConfirmation
+        => smoke.ConfirmPrompts && request.Fields.Count == 0
+            && (!request.RequiresDeliberateConfirmation || request.Wait is { Running: false })
             && request.Readout is not { RequireInRange: true };
 
     internal static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
-        => request.Restoration is null && (request.RequiresDeliberateConfirmation
+        => request.Restoration is null && (request.RequiresDeliberateConfirmation && request.Wait is null
                 ? request.Severity == OperatorPromptSeverity.Safety
                     && response.StepId is { } id && id != Guid.Empty && id == request.ProducerStepId
                     && response.AcknowledgeSeverity == request.Severity.ToString()

@@ -96,6 +96,10 @@ internal static class AuthoringContentFingerprint
                 default: throw new AuthoringWorkspaceException("Cannot review destructive changes with an unknown metric source.");
             }
         }
+        void Wait(TimedWaitDraft wait)
+        {
+            Add(wait.Name); Add(wait.Message); Add(wait.DurationSeconds); Add(wait.Skip); Add(wait.Pause);
+        }
         void Nodes(IReadOnlyList<MeasureNode> nodes)
         {
             Add(nodes.Count);
@@ -106,6 +110,7 @@ internal static class AuthoringContentFingerprint
                 {
                     case SectionNode section: Add(section.Name); Nodes(section.Children); break;
                     case RepeatNode r: Add(r.Count); Nodes(r.Children); break;
+                    case WaitNode w: Wait(w.Wait); break;
                     case RawStepNode r: Add(r.TypeName); Add(r.XmlFragment); break;
                     case MetricNode m:
                         var metric = m.Metric; Add(metric.Name); Add(metric.ChannelKey); Add(metric.DisplayRole); Add(metric.YUnit);
@@ -144,6 +149,7 @@ internal static class AuthoringContentFingerprint
                     case IdentitySetup i: Add(i.InstrumentSlot); break;
                     case OperatorPromptSetup p: Add(p.Name); Add(p.Message); Add(p.RestorationActionId); Add(p.RestorationInstructions); break;
                     case OperatorInputSetup i: Add(i.Name); Add(i.Title); Add(i.Message); Add(i.StringFieldId); Add(i.NumberFieldId); break;
+                    case TimedWaitSetup w: Wait(w.Wait); break;
                     default: throw new AuthoringWorkspaceException("Cannot review destructive changes with an unknown setup action.");
                 }
             }

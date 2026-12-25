@@ -280,6 +280,31 @@ public sealed class PlanCompilerTests
     }
 
     [Fact]
+    public void Timed_wait_keeps_its_place_and_settings_through_authoring()
+    {
+        var path = Path.Combine(NewTempDir(), "wait.TapPlan");
+        var compiler = new PlanCompiler();
+        compiler.Save(SampleEquivalentDraft("wait"), path);
+        var plan = global::OpenTap.TestPlan.Load(path);
+        var measure = plan.ChildTestSteps.OfType<TestGroupStep>().First(group => group.ChildTestSteps.OfType<AcquireVoltageStep>().Any());
+        var wait = new TimedWaitStep { Name = "Settle", Message = "Supply settling", DurationSeconds = 12.5, Skip = WaitSkipPolicy.WhileWaiting, Pause = WaitPausePolicy.AfterWait };
+        measure.ChildTestSteps.Insert(1, wait);
+        plan.Save(path);
+
+        var draft = compiler.Load(path);
+        Assert.Equal(new TimedWaitDraft("Settle", "Supply settling", 12.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait),
+            Assert.Single(draft.Measure.OfType<WaitNode>()).Wait);
+        compiler.Save(draft, path);
+
+        var saved = global::OpenTap.TestPlan.Load(path).ChildTestSteps.OfType<TestGroupStep>()
+            .Single(group => group.ChildTestSteps.OfType<TimedWaitStep>().Any());
+        var kept = Assert.IsType<TimedWaitStep>(saved.ChildTestSteps[1]);
+        Assert.Equal((wait.Id, "Settle", "Supply settling", 12.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait),
+            (kept.Id, kept.Name, kept.Message, kept.DurationSeconds, kept.Skip, kept.Pause));
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path).Findings, finding => finding.Message.Contains("Settle", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Save_leaves_existing_files_when_sidecar_temp_cannot_be_written()
     {
         var dir = NewTempDir();

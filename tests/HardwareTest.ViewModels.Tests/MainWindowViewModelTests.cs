@@ -503,6 +503,44 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("RunTest", vm.SelectedItem?.Id);
     }
 
+    [Theory]
+    [InlineData(WaitPausePolicy.AfterWait, "Pausing after wait", "Don't pause")]
+    [InlineData(WaitPausePolicy.FreezeCountdown, "Countdown paused", "Resume")]
+    [InlineData(WaitPausePolicy.Never, null, null)]
+    public async Task PauseResume_pauses_a_running_wait_only_when_the_plan_allows_it(WaitPausePolicy policy, string? pausedStatus, string? undoLabel)
+    {
+        var openTap = new FakeOpenTapSession();
+        var runControl = new FakeRunControl();
+        var runTest = new RunTestViewModel(openTap, openTap, openTap, new OperatorSession(), runControl,
+            new FakeReportService(), new FakeRunStore(), new AppSettings());
+        var vm = CreateMain(new FakeSettingsStore(), openTap, runControl, runTest: runTest);
+        using var cts = new CancellationTokenSource();
+        runControl.AttachRun(cts);
+        openTap.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 60, canSkip: false, running: true, policy));
+
+        if (pausedStatus is null)
+        {
+            Assert.Equal("View wait", vm.PauseResumeLabel);
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.False(runControl.IsPaused);
+            Assert.Equal("RunTest", vm.SelectedItem?.Id);
+            openTap.Abort();
+            return;
+        }
+
+        Assert.Equal("Pause", vm.PauseResumeLabel);
+        Assert.True(vm.ShowPauseIcon);
+        await vm.PauseResumeCommand.ExecuteAsync();
+        Assert.True(runControl.IsPaused);
+        Assert.True(openTap.IsAwaitingOperator);
+        Assert.Equal(undoLabel, vm.PauseResumeLabel);
+        Assert.Equal(pausedStatus, vm.ControlStatus);
+        await vm.PauseResumeCommand.ExecuteAsync();
+        Assert.False(runControl.IsPaused);
+        Assert.True(openTap.IsAwaitingOperator);
+        openTap.Abort();
+    }
+
     [Fact]
     public async Task PauseResume_when_awaiting_without_a_run_requires_review_then_continue()
     {

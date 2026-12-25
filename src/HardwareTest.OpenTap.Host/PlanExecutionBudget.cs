@@ -152,6 +152,7 @@ internal static class PlanExecutionBudget
             ReportStationHealthStep => Rows(2),
             ChannelAverageStep => Rows(2),
             OperatorPromptStep or OperatorInputStep or PublishBandScalarStep or PhysicalInterventionStep => Rows(1),
+            TimedWaitStep wait => Wait(wait.DurationSeconds),
             IRegisteredDeviceTransportStep registered => Registered(registered),
             IRegisteredDeviceStep registered => registered is IExecutionResourceCost declaredRegistered
                 ? Declared(declaredRegistered) + Rows(1)
@@ -190,6 +191,12 @@ internal static class PlanExecutionBudget
     {
         var operations = BasicExecutionLimits.MeasurementHardwareOperations(count);
         return Operations(operations) + Rows(2);
+    }
+
+    private static Cost Wait(double seconds)
+    {
+        BasicExecutionLimits.ValidateWait(seconds, nameof(TimedWaitStep.DurationSeconds));
+        return Rows(1) + new Cost(0, 0, 0, 0, (long)Math.Ceiling(seconds * 1_000));
     }
 
     private static Cost BitSweep(BitSweepAcquireStep sweep)

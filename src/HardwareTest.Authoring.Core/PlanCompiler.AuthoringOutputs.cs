@@ -81,6 +81,7 @@ public sealed partial class PlanCompiler
                 {
                     case SectionNode section: Visit(section.Children); break;
                     case RepeatNode repeat: Visit(repeat.Children); break;
+                    case WaitNode: break;
                     case RawStepNode raw: RawOutputs(LoadRawStep(raw)); break;
                     case MetricNode metric:
                         if (includePresentation) Add(node.NodeId, metric.Metric.ChannelKey);

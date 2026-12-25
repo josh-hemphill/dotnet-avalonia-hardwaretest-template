@@ -15,6 +15,7 @@ internal static class AuthoringIssuePresentation
         "EMPTY_MEASURE" => "Add the first measurement or calculation",
         "MISSING_IDENTITY" => "Add the required DUT identity check",
         "INCOMPLETE_NUMERIC_INPUT" => "Complete a numeric value",
+        AuthoringCompileCodes.WaitDuration => "Choose a valid wait time",
         "REFERENCE_CRITERION" => "Complete the golden-reference criterion",
         "DUPLICATE_CHANNEL" => "Give each output a unique channel",
         "MISSING_CHANNEL" => "Connect this input to an earlier output",

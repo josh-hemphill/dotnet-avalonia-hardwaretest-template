@@ -1662,6 +1662,87 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Running_wait_offers_only_a_deliberate_skip_and_closes_when_the_host_reports_it_elapsed()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        var wait = OperatorInteractionRequest.ForWait("Settle", "Settle", 90, canSkip: false, running: true);
+        session.BeginInteraction(wait);
+        vm.RevealWaitingOperatorRequest();
+        Assert.True(vm.Interaction.IsWaitRunning);
+        Assert.False(vm.Interaction.CanSkipWait);
+        Assert.Equal("1:30 remaining", vm.Interaction.WaitRemainingText);
+        vm.Interaction.Apply(wait with { Readout = new("Time remaining", "s", 45), ReadoutSequence = 1 }, null);
+        Assert.Equal("0:45 remaining", vm.Interaction.WaitRemainingText);
+        Assert.Equal(50, vm.Interaction.WaitPercent);
+
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        await vm.SkipWaitCommand.ExecuteAsync();
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.Null(session.LastInteractionResponse);
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = "earlier-wait" });
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = wait.Id });
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+        Assert.Null(vm.Interaction.WaitRemainingText);
+        session.Abort();
+    }
+
+    [Theory]
+    [InlineData(WaitPausePolicy.AfterWait, "Pause after wait", "Don't pause", "The program will pause when this wait ends.")]
+    [InlineData(WaitPausePolicy.FreezeCountdown, "Pause countdown", "Resume countdown", "Countdown paused.")]
+    public async Task Pausable_wait_toggles_pause_and_a_skip_keeps_it(WaitPausePolicy policy, string pause, string resume, string note)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        session.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, policy));
+        vm.RevealWaitingOperatorRequest();
+        Assert.True(vm.Interaction.CanPauseWait);
+        Assert.Equal((pause, null), (vm.Interaction.PauseWaitLabel, vm.Interaction.WaitPauseNote));
+
+        await vm.PauseWaitCommand.ExecuteAsync();
+        Assert.True(control.IsPaused);
+        Assert.Equal((resume, note), (vm.Interaction.PauseWaitLabel, vm.Interaction.WaitPauseNote));
+        await vm.PauseWaitCommand.ExecuteAsync();
+        Assert.False(control.IsPaused);
+        Assert.Equal(pause, vm.Interaction.PauseWaitLabel);
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+
+        await vm.PauseWaitCommand.ExecuteAsync();
+        await vm.SkipWaitCommand.ExecuteAsync();
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+        Assert.False(vm.Interaction.CanPauseWait);
+        Assert.True(control.IsPaused);
+        Assert.Contains("Paused after the wait", vm.Status, StringComparison.Ordinal);
+        session.Abort();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Offered_wait_can_be_started_or_skipped(bool skip)
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        session.BeginInteraction(OperatorInteractionRequest.ForWait("Warm up", "Warm up", 600, canSkip: true, running: false));
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal("Start wait", vm.Interaction.ContinueLabel);
+        Assert.True(vm.Interaction.CanSkipWait);
+        Assert.Equal("Wait time: 10:00", vm.Interaction.WaitRemainingText);
+        await (skip ? vm.SkipWaitCommand : vm.ContinueOperatorCommand).ExecuteAsync();
+        Assert.Equal(skip, session.LastInteractionResponse!.Skipped);
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+    }
+
+    [Fact]
     public async Task Continue_clears_pending_await_so_flush_does_not_revive()
     {
         var vm = CreateVm();

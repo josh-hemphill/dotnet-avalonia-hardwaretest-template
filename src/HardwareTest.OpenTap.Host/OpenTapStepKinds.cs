@@ -31,9 +31,10 @@ public static class OpenTapStepKinds
         => IsRunGuard(step) || OpenTapStepTree.Flatten(step).Any(IsRunGuard);
 
     public static bool IsOperatorInteraction(ITestStep step)
-        => step is OperatorPromptStep or OperatorInputStep or PhysicalInterventionStep
+        => step is OperatorPromptStep or OperatorInputStep or PhysicalInterventionStep or TimedWaitStep
            || TypeNameIs(step, "OperatorPromptStep")
            || TypeNameIs(step, "PhysicalInterventionStep")
+           || TypeNameIs(step, "TimedWaitStep")
            || TypeNameIs(step, "OperatorInputStep");
 
     public static bool IsPresentationExempt(ITestStep step)

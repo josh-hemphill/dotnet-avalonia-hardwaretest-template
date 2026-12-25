@@ -61,6 +61,7 @@ public sealed class AuthoringDocumentSnapshot
         IdentitySetup value => value with { },
         OperatorPromptSetup value => value with { },
         OperatorInputSetup value => value with { },
+        TimedWaitSetup value => value with { },
         _ => throw Unsupported(action)
     };
 
@@ -78,6 +79,7 @@ public sealed class AuthoringDocumentSnapshot
         SectionNode value => value with { Children = value.Children.Select(CloneNode).ToArray() },
         RepeatNode value => value with { Children = value.Children.Select(CloneNode).ToArray() },
         RawStepNode value => value with { },
+        WaitNode value => value with { },
         _ => throw Unsupported(node)
     };
 
@@ -127,6 +129,7 @@ public sealed class AuthoringDocumentSnapshot
         },
         SectionNode value => new { Type = nameof(SectionNode), value.NodeId, value.Name, Children = value.Children.Select(NodeValue).ToArray() },
         RepeatNode value => new { Type = nameof(RepeatNode), value.NodeId, value.Count, Children = value.Children.Select(NodeValue).ToArray() },
+        WaitNode value => new { Type = nameof(WaitNode), value.NodeId, value.Wait },
         RawStepNode value => new { Type = nameof(RawStepNode), value.NodeId, value.TypeName, value.XmlFragment },
         _ => throw Unsupported(node)
     };

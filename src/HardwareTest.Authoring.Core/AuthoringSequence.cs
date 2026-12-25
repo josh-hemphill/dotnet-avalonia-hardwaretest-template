@@ -19,6 +19,7 @@ public enum SequenceRowKind
     Section,
     Raw,
     Cleanup,
+    Wait,
 }
 
 /// One row in the sectioned Setup / Measure / Cleanup list. Not a TreeView node.
@@ -302,7 +303,7 @@ public static class AuthoringSequence
 
         return row.Kind switch
         {
-            SequenceRowKind.Setup or SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section or SequenceRowKind.Raw => true,
+            SequenceRowKind.Setup or SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section or SequenceRowKind.Raw or SequenceRowKind.Wait => true,
             SequenceRowKind.Cleanup => draft.Cleanup.IncludeSafeShutdown,
             _ => false,
         };
@@ -394,6 +395,7 @@ public static class AuthoringSequence
             IdentitySetup identity => ("Identity Check", identity.InstrumentSlot),
             OperatorPromptSetup prompt => ("Operator Prompt", prompt.Name),
             OperatorInputSetup input => ("Operator Input", input.Name),
+            TimedWaitSetup wait => (wait.Wait.Name, AuthoringWaits.Describe(wait.Wait)),
             _ => (action.GetType().Name, string.Empty),
         };
         return new SequenceRow(
@@ -454,6 +456,12 @@ public static class AuthoringSequence
                         path)
                     { NodeId = nodes[i].NodeId });
                     AppendMeasure(rows, repeat.Children, path);
+                    break;
+                case WaitNode wait:
+                    rows.Add(new SequenceRow(MeasureKey(wait.NodeId), SequenceSection.Measure,
+                        SequenceRowKind.Wait, true, depth, indent, wait.Wait.Name,
+                        AuthoringWaits.Describe(wait.Wait), path)
+                    { NodeId = wait.NodeId });
                     break;
                 case RawStepNode raw:
                     rows.Add(new SequenceRow(

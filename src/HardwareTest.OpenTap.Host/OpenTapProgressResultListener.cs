@@ -100,6 +100,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _executions.Clear();
         _completedVerdicts.Clear();
         _measurementOutcomes.Clear();
+        _skippedWaits.Clear();
         _completedSteps.Clear();
         _observations.Clear();
         _skipDetails.Clear();
@@ -165,6 +166,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         var verdict = stepRun.Verdict.ToString();
         if (_isCancellationRequested() && stepRun.Verdict is Verdict.Error or Verdict.Aborted)
             verdict = "Cancelled";
+        else if (stepRun.Verdict == Verdict.NotSet && _skippedWaits.ContainsKey(stepRun.Id))
+            verdict = ObservationVerdict.Skipped;
         _completedVerdicts[stepRun.Id] = verdict;
         var passed = stepRun.Verdict is Verdict.Pass or Verdict.NotSet;
         var completed = new StepResultRecord
@@ -173,7 +176,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             StepId = id,
             StepType = stepRun.TestStepName,
             StepPath = _resolvePath(id, stepRun.TestStepName) ?? string.Empty,
-            Passed = passed && stepRun.Verdict != Verdict.Fail && stepRun.Verdict != Verdict.Error,
+            Passed = passed && verdict != ObservationVerdict.Skipped,
             Message = verdict,
             StartedAt = started,
             CompletedAt = _clock.UtcNow,

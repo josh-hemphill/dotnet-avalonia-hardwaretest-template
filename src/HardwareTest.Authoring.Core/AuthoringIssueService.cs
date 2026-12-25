@@ -1,4 +1,5 @@
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
@@ -64,6 +65,9 @@ public static class AuthoringIssueService
                     draft.PlanId, handoff.NodeId));
             }
         }
+
+        foreach (var (nodeId, wait) in AuthoringWaits.In(draft).Where(item => !BasicExecutionLimits.IsValidWait(item.Wait.DurationSeconds)))
+            issues.Add(new(AuthoringCompileCodes.WaitDuration, $"'{wait.Name}': {AuthoringWaits.DurationRequirement}", draft.PlanId, nodeId));
 
         foreach (var incomplete in draft.AuthoringState.IncompleteNumericText)
         {

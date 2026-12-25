@@ -74,6 +74,10 @@ When the sidecar has `requireSerial: true`, the plan needs an identity step. Sel
 
 Never add OpenTAP **Dialog** steps. The validator rejects them.
 
+### Wait without doing anything — Timed Wait
+
+**Timed Wait.** Set the message and the time in seconds. The Run board shows a countdown and the program continues by itself. Choose whether the operator can skip it or pause the program there. It records only whether the wait finished. [Timed waits](adapting.md#timed-waits)
+
 ### Operator typed input — Operator Input
 
 **Operator Input.** Title, message, string field id/label (and optional number field). Values return to the step and run results; they are **not** station overrides.
@@ -151,7 +155,7 @@ Switching between a health check and a DUT program starts a fresh Operator sessi
 | **Y unit** | `V`, `ms`, … |
 | History fields | Optional DUT-history watch/alert percents |
 
-Identity, Prompt, Input, Safe Shutdown, Hang Forever, Repeat Loop, and Test Group are exempt. Empty or duplicate `ChannelKey` is a contract error; band roles without limits warn.
+Identity, Prompt, Input, Timed Wait, Safe Shutdown, Hang Forever, Repeat Loop, and Test Group are exempt. Empty or duplicate `ChannelKey` is a contract error; band roles without limits warn.
 
 Optional: **Annotation** mixin for a bench note (Engineer station override). The operator shell does not add mixins. Authoring writes Presentation on Save; TUI/Editor authors still attach mixins by hand.
 

@@ -1141,8 +1141,16 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     {
         lock (_interactionSync)
         {
-            // Listener telemetry cannot acknowledge a pending prompt. Resume and terminal
-            // progress own that transition.
+            if (progress.ClosedInteractionId is { } closed)
+            {
+                if (_pendingInteraction?.Id != closed) return;
+                _pendingInteraction = null;
+                // An older control reply still describes the open prompt.
+                _interactionVersion++;
+            }
+
+            // Listener telemetry cannot acknowledge a pending prompt. Resume, an elapsed
+            // wait and terminal progress own that transition.
             if (!progress.AwaitingOperator && !progress.IsCompleted && _pendingInteraction is not null)
                 return;
 

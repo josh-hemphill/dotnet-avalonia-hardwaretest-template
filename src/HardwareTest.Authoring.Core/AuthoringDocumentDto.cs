@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
@@ -105,6 +106,7 @@ public sealed class AuthoringSetupDto
     public string? Title { get; set; }
     public string? StringFieldId { get; set; }
     public string? NumberFieldId { get; set; }
+    public AuthoringWaitDto? Wait { get; set; }
     internal static AuthoringSetupDto From(SetupAction action) => action switch
     {
         IdentitySetup a => new() { Kind = "identity", NodeId = a.NodeId, InstrumentSlot = a.InstrumentSlot },
@@ -119,6 +121,7 @@ public sealed class AuthoringSetupDto
         },
         OperatorPromptSetup a => new() { Kind = "prompt", NodeId = a.NodeId, Name = a.Name, Message = a.Message },
         OperatorInputSetup a => new() { Kind = "input", NodeId = a.NodeId, Name = a.Name, Title = a.Title, Message = a.Message, StringFieldId = a.StringFieldId, NumberFieldId = a.NumberFieldId },
+        TimedWaitSetup a => new() { Kind = "wait", NodeId = a.NodeId, Name = a.Wait.Name, Wait = AuthoringWaitDto.From(a.Wait) },
         _ => throw new InvalidDataException("Unknown setup variant.")
     };
     internal SetupAction ToAction() => (Kind switch
@@ -131,10 +134,23 @@ public sealed class AuthoringSetupDto
         },
         "prompt" when RestorationActionId is null && RestorationInstructions is null => new OperatorPromptSetup(Need(Name), Need(Message)),
         "input" => new OperatorInputSetup(Need(Name), Need(Title), Need(Message), StringFieldId, NumberFieldId),
+        "wait" => new TimedWaitSetup(Need(Wait).ToDraft(Need(Name))),
         _ => throw new InvalidDataException($"Unknown setup discriminator '{Kind}'.")
     }) with
     { NodeId = NodeId };
     internal static T Need<T>(T? value) where T : class => value ?? throw new InvalidDataException("A required draft value is missing.");
+}
+
+public sealed class AuthoringWaitDto
+{
+    public required string Message { get; set; }
+    public required double DurationSeconds { get; set; }
+    public WaitSkipPolicy Skip { get; set; }
+    public WaitPausePolicy Pause { get; set; }
+    internal static AuthoringWaitDto From(TimedWaitDraft wait)
+        => new() { Message = wait.Message, DurationSeconds = wait.DurationSeconds, Skip = wait.Skip, Pause = wait.Pause };
+    internal TimedWaitDraft ToDraft(string name)
+        => new(name, AuthoringSetupDto.Need(Message), DurationSeconds, Skip, Pause);
 }
 
 public sealed class AuthoringMeasureDto
@@ -152,12 +168,14 @@ public sealed class AuthoringMeasureDto
     public LimitSpec? Limits { get; set; }
     public HistorySpec? History { get; set; }
     public AuthoringSourceDto? Source { get; set; }
+    public AuthoringWaitDto? Wait { get; set; }
     internal static AuthoringMeasureDto From(MeasureNode node) => node switch
     {
         SectionNode n => new() { Kind = "section", NodeId = n.NodeId, Name = n.Name, Children = [.. n.Children.Select(From)] },
         RepeatNode n => new() { Kind = "repeat", NodeId = n.NodeId, Count = n.Count, Children = [.. n.Children.Select(From)] },
         RawStepNode n => new() { Kind = "raw", NodeId = n.NodeId, TypeName = n.TypeName, XmlFragment = n.XmlFragment },
         MetricNode n => new() { Kind = "metric", NodeId = n.NodeId, Name = n.Metric.Name, ChannelKey = n.Metric.ChannelKey, DisplayRole = n.Metric.DisplayRole, YUnit = n.Metric.YUnit, Limits = n.Metric.Limits, History = n.Metric.History, Source = AuthoringSourceDto.From(n.Metric.Source) },
+        WaitNode n => new() { Kind = "wait", NodeId = n.NodeId, Name = n.Wait.Name, Wait = AuthoringWaitDto.From(n.Wait) },
         _ => throw new InvalidDataException("Unknown measure variant.")
     };
     internal MeasureNode ToNode() => (Kind switch
@@ -166,6 +184,7 @@ public sealed class AuthoringMeasureDto
         "repeat" => (MeasureNode)new RepeatNode(Count ?? throw new InvalidDataException("Missing repeat count."), AuthoringSetupDto.Need(Children).Select(n => n.ToNode()).ToArray()),
         "raw" => new RawStepNode(AuthoringSetupDto.Need(TypeName), AuthoringSetupDto.Need(XmlFragment)),
         "metric" => new MetricNode(new(AuthoringSetupDto.Need(Name), AuthoringSetupDto.Need(ChannelKey), AuthoringSetupDto.Need(DisplayRole), AuthoringSetupDto.Need(YUnit), Limits, History, AuthoringSetupDto.Need(Source).ToSource())),
+        "wait" => new WaitNode(AuthoringSetupDto.Need(Wait).ToDraft(AuthoringSetupDto.Need(Name))),
         _ => throw new InvalidDataException($"Unknown measure discriminator '{Kind}'.")
     }) with
     { NodeId = NodeId };

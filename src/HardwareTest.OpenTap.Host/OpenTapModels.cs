@@ -84,6 +84,8 @@ public sealed class OpenTapProgress
     public string? OperatorPromptMessage { get; init; }
     public OperatorInteractionRequest? InteractionRequest { get; init; }
     public bool IsInteractionUpdate { get; init; }
+    /// The host closed this prompt itself because its timed wait elapsed.
+    public string? ClosedInteractionId { get; init; }
     public RunResult? Result { get; init; }
     public MeasurementSampleEvent? Sample { get; init; }
     public MeasurementSampleEvent[]? CaptureSamples { get; init; }

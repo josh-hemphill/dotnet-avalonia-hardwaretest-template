@@ -214,6 +214,13 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 throw new ArgumentException("RequireInRange needs a live measurement callback.", nameof(request));
             }
 
+            if (request.Wait is { } wait)
+            {
+                BasicExecutionLimits.ValidateWait(wait.Seconds, nameof(request));
+                if (live || request.Restoration is not null || request.Fields.Count > 0)
+                    throw new ArgumentException("A timed wait cannot collect input, a live reading or a restoration duty.", nameof(request));
+            }
+
             var response = PresentPrompt(request, read);
             granted = !response.Cancelled;
             return response;
@@ -264,8 +271,9 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             AwaitingOperator = true,
             OperatorPromptMessage = request.Message,
             InteractionRequest = request,
-            StatusText = "Awaiting operator",
+            StatusText = request.Wait is { Running: true } ? "Running" : "Awaiting operator",
         });
+        if (request.Wait is { Running: true } wait) return CountDown(request, wait);
         var update = request;
         var response = Control.WaitForInteractionResponse(request.Id, read is null ? null : () =>
         {
@@ -298,6 +306,37 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             Control.Token.ThrowIfCancellationRequested();
             _ = _restoration!.Confirm(notice);
         }
+        return response;
+    }
+
+    private OperatorInteractionResponse CountDown(OperatorInteractionRequest request, OperatorWait wait)
+    {
+        var update = request;
+        var response = Control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(wait.Seconds), remaining =>
+        {
+            var seconds = Math.Ceiling(remaining.TotalSeconds);
+            if (seconds == update.Readout?.Value) return;
+            update = update with
+            {
+                Readout = new("Time remaining", "s", seconds),
+                ReadoutSequence = update.ReadoutSequence + 1,
+            };
+            if (!Control.UpdatePendingReadout(update)) return;
+            _progress?.Report(new OpenTapProgress
+            {
+                Message = string.Empty,
+                AwaitingOperator = true,
+                OperatorPromptMessage = request.Message,
+                InteractionRequest = update,
+                IsInteractionUpdate = true,
+            });
+        }, freezes: wait.Pause == WaitPausePolicy.FreezeCountdown);
+        if (response.WaitElapsed)
+        {
+            // Nobody answered, so no reply tells the client that this prompt is gone.
+            _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = request.Id });
+        }
+
         return response;
     }
 

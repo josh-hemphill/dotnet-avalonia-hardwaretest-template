@@ -1,4 +1,5 @@
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
@@ -44,6 +45,17 @@ public sealed record SectionNode(string Name, IReadOnlyList<MeasureNode> Childre
 
 public sealed record RepeatNode(int Count, IReadOnlyList<MeasureNode> Children) : MeasureNode;
 
+/// A timed wait between test steps.
+public sealed record WaitNode(TimedWaitDraft Wait) : MeasureNode;
+
+/// Settings shared by a timed wait before measurements and one between them.
+public sealed record TimedWaitDraft(
+    string Name,
+    string Message,
+    double DurationSeconds,
+    WaitSkipPolicy Skip = WaitSkipPolicy.Never,
+    WaitPausePolicy Pause = WaitPausePolicy.Never);
+
 public sealed record RawStepNode(string TypeName, string XmlFragment) : MeasureNode;
 
 public sealed record InstrumentRef(
@@ -80,6 +92,8 @@ public sealed record OperatorInputSetup(
     string Message,
     string? StringFieldId,
     string? NumberFieldId) : SetupAction;
+
+public sealed record TimedWaitSetup(TimedWaitDraft Wait) : SetupAction;
 
 public sealed record MetricDraft(
     string Name,
@@ -256,4 +270,5 @@ public static class AuthoringCompileCodes
     public const string TfImport = "TF_IMPORT";
     public const string TfGrid = "TF_GRID";
     public const string TfMethod = "TF_METHOD";
+    public const string WaitDuration = "WAIT_DURATION";
 }

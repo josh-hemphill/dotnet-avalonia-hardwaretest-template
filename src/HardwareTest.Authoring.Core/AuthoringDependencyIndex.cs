@@ -19,7 +19,7 @@ public sealed class AuthoringDependencyIndex
             nodes.Add(action switch
             {
                 IdentitySetup identity => new(action.NodeId, null, [], [identity.InstrumentSlot], false),
-                OperatorPromptSetup or OperatorInputSetup => new(action.NodeId, null, [], [], false),
+                OperatorPromptSetup or OperatorInputSetup or TimedWaitSetup => new(action.NodeId, null, [], [], false),
                 _ => throw Unsupported(action)
             });
         }
@@ -41,6 +41,9 @@ public sealed class AuthoringDependencyIndex
                 case RepeatNode repeat:
                     nodes.Add(new(repeat.NodeId, null, [], [], false));
                     AddMeasure(nodes, repeat.Children);
+                    break;
+                case WaitNode:
+                    nodes.Add(new(node.NodeId, null, [], [], false));
                     break;
                 case RawStepNode raw:
                     nodes.Add(new(raw.NodeId, null, [], [], true));

@@ -323,6 +323,9 @@ public sealed partial class AuthoringWorkspaceViewModel : INotifyPropertyChanged
                     }
 
                     break;
+                case WaitNode wait:
+                    yield return $"{indent}{wait.Wait.Name} [{AuthoringWaits.Describe(wait.Wait)}]";
+                    break;
                 case RawStepNode raw:
                     yield return $"{indent}{raw.TypeName}";
                     break;
