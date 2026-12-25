@@ -128,7 +128,7 @@ function rows() {
         parts.join("") ||
         `<div class="empty"><h2>No matching tests</h2>${button("reset", "Clear filters", "link")}</div>`;
     document.querySelector("#showing").textContent = "Showing " + total + " of " + project.tests.length;
-    document.querySelector('[data-action="resume"]').disabled = !total;
+    for (const el of document.querySelectorAll('[data-action="resume"]')) el.disabled = !total;
 }
 const brand = `<svg aria-hidden="true" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#006b60"/><path d="M7 10l2 2 4-5m-6 13 2 2 4-5M17 10h8m-8 10h8" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>`;
 const isExample = () =>
@@ -151,7 +151,8 @@ function startPage(saved) {
 function checklist() {
     const all = project.tests,
         n = all.length,
-        done = count(all);
+        done = count(all),
+        finished = suiteDone();
     main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>
  <div class="actions"><small>${icon("save")}${offline ? "File mode" : "Saved locally"}</small>
  ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
@@ -160,8 +161,8 @@ function checklist() {
          ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${button("delete", "Delete example", "", projectId)}</div></div>`
          : ""
  }<div class="between title"><div>${audit ? button("collection", icon("left") + esc(audit.data.name), "link", audit.data.id) : '<div class="caption">Migration checklist</div>'}<h1>${esc(suiteName())}</h1></div>
- <div class="actions">${button("import", icon("upload") + "Import agent draft")}${button("add", icon("add") + "Add tests", "primary")}</div></div>
- ${
+ <div class="actions">${button("import", icon("upload") + "Import agent draft")}${button("add", icon("add") + "Add tests", finished ? "" : "primary")}</div></div>
+ ${finished}${
      n
          ? `<div class="between metrics"><div class="flex"><b>${done} of ${n} reviewed</b>${Object.keys(
                states,
@@ -175,7 +176,7 @@ function checklist() {
                        s.toLowerCase() +
                        "</span>",
                )
-               .join("")}</div>${button("resume", "Resume review " + icon("right"), "link")}</div>
+               .join("")}</div><div class="flex">${finished ? "" : button("resume", "Resume review " + icon("right"), "link")}${!finished && audit && followingSuite() ? button("nextsuite", "Next suite " + icon("right"), "link", "", 'title="Leave this suite for later"') : ""}</div></div>
  <div class="meter"><span style="width:${(100 * done) / n}%"></span></div>
  <div class="between filters"><div class="flex"><label class="search">${icon("search")}<input type="search" id="search" placeholder="Find a test or group" aria-label="Find a test or group" value="${esc(view.search)}"></label>
  <select aria-label="Review status" id="filter">${option("", "All statuses", view.filter)}${Object.keys(
@@ -447,7 +448,7 @@ function reader() {
  ${glyph("open", "left", "Previous test", order[idx - 1]?.id, idx < 1)}${glyph("open", "right", "Next test", order[idx + 1]?.id, idx === order.length - 1)}
  ${themeButton()}${glyph("more", "more", "Test actions")}</div></nav>`;
     main.innerHTML = `<div class="reader">${nav}
- <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
+ <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([audit && suiteName(), t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
  ${panes(t, n)}
  <div class="context">${explain(t, n)}
  ${t.intent ? "<p><b>Expected behavior</b> · " + esc(t.intent) + "</p>" : ""}
