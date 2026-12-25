@@ -106,7 +106,7 @@ internal static class OpenTapParameterBridge
     /// their Message/field-label properties are prompt schema, not station overrides.
     private static OpenTapParameterRole ClassifyRole(object owner, string memberName)
     {
-        if (owner is not (OperatorInputStep or OperatorPromptStep or PhysicalInterventionStep))
+        if (owner is not (OperatorInputStep or OperatorPromptStep or PhysicalInterventionStep or TimedWaitStep))
         {
             return OpenTapParameterRole.StationOverride;
         }

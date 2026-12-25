@@ -30,14 +30,33 @@
                   Content="{Binding Interaction.ContinueLabel}"
                   Command="{Binding ContinueOperatorCommand}"
                   Classes="success"
+                  IsVisible="{Binding !Interaction.IsWaitRunning}"
                   IsDefault="{Binding !Interaction.RequiresDeliberateConfirmation}"
                   HorizontalAlignment="Left"
+                  Margin="0,0,8,0"
                   MinWidth="120"
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                   ToolTip.Tip="{Binding Interaction.ContinueLabel}"
                   AutomationProperties.Name="Continue operator prompt" />
+          <Button x:Name="SkipWaitButton"
+                  Content="Skip wait"
+                  Command="{Binding SkipWaitCommand}"
+                  IsVisible="{Binding Interaction.CanSkipWait}"
+                  Margin="0,0,8,0"
+                  MinWidth="120"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  ToolTip.Tip="Go to the next step without waiting. The run records this wait as skipped."
+                  AutomationProperties.Name="Skip wait" />
+          <Button x:Name="PauseWaitButton"
+                  Content="{Binding Interaction.PauseWaitLabel}"
+                  Command="{Binding PauseWaitCommand}"
+                  IsVisible="{Binding Interaction.CanPauseWait}"
+                  Margin="0,0,8,0"
+                  MinWidth="120"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  AutomationProperties.Name="{Binding Interaction.PauseWaitLabel}" />
           <Button Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
-                  Margin="8,0,0,0" MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"/>
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"/>
         </WrapPanel>
       </StackPanel>
 
@@ -78,6 +97,14 @@
           <TextBlock Text="{Binding Interaction.OperatorPromptMessage}"
                      FontWeight="SemiBold"
                      TextWrapping="Wrap" />
+          <StackPanel Spacing="4" IsVisible="{Binding Interaction.WaitRemainingText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <TextBlock x:Name="WaitRemaining" Text="{Binding Interaction.WaitRemainingText}" FontSize="22" FontWeight="Bold"/>
+            <ProgressBar Value="{Binding Interaction.WaitPercent}" Maximum="100" Height="8"
+                         IsVisible="{Binding Interaction.IsWaitRunning}"
+                         AutomationProperties.Name="Timed wait progress"/>
+            <TextBlock x:Name="WaitPauseNote" Text="{Binding Interaction.WaitPauseNote}" TextWrapping="Wrap"
+                       IsVisible="{Binding Interaction.WaitPauseNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+          </StackPanel>
           <TextBlock Text="{Binding Interaction.SeverityLabel}" FontWeight="Bold" Foreground="{Binding Interaction.PromptBorder}"
                      IsVisible="{Binding Interaction.SeverityLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
           <Button x:Name="DiagramButton" Click="OpenDiagram" HorizontalAlignment="Left"

@@ -76,6 +76,19 @@
               <ComboBox ItemsSource="{Binding InstrumentSlots}" SelectedItem="{Binding SetupInstrumentSlot}" AutomationProperties.Name="Setup instrument slot" AutomationProperties.LabeledBy="{Binding #SetupSlotLabel}" ToolTip.Tip="Identity Check uses this slot."/>
             </StackPanel>
           </StackPanel>
+          <StackPanel Spacing="6" IsVisible="{Binding HasWaitEditor}">
+            <TextBlock Text="Timed wait" Classes="sectionTitle" TextWrapping="Wrap" AutomationProperties.HeadingLevel="3"/>
+            <TextBlock Text="The operator sees a countdown, then the program continues by itself. No hardware action runs and no measurement is recorded, only whether the wait finished or was skipped." Classes="purpose" TextWrapping="Wrap"/>
+            <TextBlock x:Name="WaitMessageLabel" Text="Message to the operator" TextWrapping="Wrap"/>
+            <TextBox Text="{Binding WaitMessage}" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Wait message" AutomationProperties.LabeledBy="{Binding #WaitMessageLabel}"/>
+            <TextBlock x:Name="WaitDurationLabel" Text="Wait time (seconds)" TextWrapping="Wrap"/>
+            <TextBox Text="{Binding WaitDurationSeconds}" AutomationProperties.Name="Wait time in seconds" AutomationProperties.LabeledBy="{Binding #WaitDurationLabel}" AutomationProperties.HelpText="{Binding WaitDurationError}"/>
+            <TextBlock Text="{Binding WaitDurationError}" IsVisible="{Binding WaitDurationError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" Foreground="{DynamicResource AuthoringError}" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="WaitSkipLabel" Text="Operator can skip" TextWrapping="Wrap"/>
+            <ComboBox ItemsSource="{Binding WaitSkipOptions}" SelectedItem="{Binding WaitSkip}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can skip the wait" AutomationProperties.LabeledBy="{Binding #WaitSkipLabel}" ToolTip.Tip="'Before it starts' holds the program until the operator starts or skips the wait."/>
+            <TextBlock x:Name="WaitPauseLabel" Text="Operator can pause" TextWrapping="Wrap"/>
+            <ComboBox ItemsSource="{Binding WaitPauseOptions}" SelectedItem="{Binding WaitPause}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can pause the wait" AutomationProperties.LabeledBy="{Binding #WaitPauseLabel}" ToolTip.Tip="Gives the operator a place to pause the program that is not between measurements."/>
+          </StackPanel>
           <StackPanel Spacing="10" IsVisible="{Binding HasCleanupEditor}" IsEnabled="{Binding CanEditProgramSettings}">
             <TextBlock Text="After measurements" Classes="sectionTitle" TextWrapping="Wrap" AutomationProperties.HeadingLevel="3"/>
             <CheckBox Content="Include Safe Shutdown" AutomationProperties.Name="Include Safe Shutdown" IsChecked="{Binding IncludeSafeShutdown}" ToolTip.Tip="When off, Run Selected skips Safe Shutdown (suite-scoped cleanup)"/>

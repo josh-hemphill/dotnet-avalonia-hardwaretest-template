@@ -199,6 +199,12 @@ public sealed partial class PlanCompiler
             return;
         }
 
+        if (step is TimedWaitStep wait && step.Parent is TestGroupStep { Name: SetupGroupName })
+        {
+            setup.Add(new TimedWaitSetup(ToWait(wait)) { NodeId = step.Id });
+            return;
+        }
+
         if (OpenTapStepKinds.IsKnownSafeShutdown(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "Shutdown" } && step.Parent is TestGroupStep { Name: CleanupGroupName }))
         {
             var slots = cleanup.InstrumentSlots.ToList();
@@ -255,6 +261,8 @@ public sealed partial class PlanCompiler
             return ToRaw(step, xmlById);
         }
 
+        if (step is TimedWaitStep wait) return new WaitNode(ToWait(wait)) { NodeId = step.Id };
+
         if (AuthoringFunctionCatalog.TryGetByStep(step, out var spec))
         {
             return new MetricNode(ToMetricDraft(step, spec, xmlById)) { NodeId = step.Id };
@@ -262,6 +270,9 @@ public sealed partial class PlanCompiler
 
         return ToRaw(step, xmlById);
     }
+
+    private static TimedWaitDraft ToWait(TimedWaitStep step)
+        => new(step.Name, step.Message, step.DurationSeconds, step.Skip, step.Pause);
 
     private static MetricDraft ToMetricDraft(ITestStep step, AuthoringFunctionSpec spec, IReadOnlyDictionary<string, XElement> xmlById)
     {

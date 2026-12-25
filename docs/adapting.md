@@ -166,6 +166,7 @@ Use Avalonia-owned mid-run prompts only:
 
 - **Confirm-only:** `OperatorPromptStep` or `IStepRuntime.RequestOperatorAttention(message)`.
 - **Typed input:** `OperatorInputStep` (string + optional number) or a custom step calling `IStepRuntime.RequestInteraction` with `OperatorInteractionField`s.
+- **Timed wait:** `TimedWaitStep` holds the procedure for a fixed time and shows a countdown. [Timed waits](#timed-waits)
 - **Session confirmation:** Use typed `sessionFields` in the program sidecar for values needed before the run. The confirmed values go to the worker and are available in `run.json` and Typst. [Session fields and reports](session-fields-and-reports.md)
 
 - The Run board shows the prompt, fields and actions in the current window. Enter and scanner suffixes submit normal and Caution prompts. Set `Severity = OperatorPromptSeverity.Safety` on a request for a physical intervention. Read the instruction, verify the setup, then click **Acknowledge and continue** or focus that button and press Space. Enter and the transport bar cannot accept it. Use **Cancel prompt** to decline. For a continue-only handoff, use the station stop procedure if you cannot proceed safely.
@@ -180,6 +181,26 @@ Keep technician prompts separate from engineer overrides:
 - OpenTAP **Expressions** strings are station-overridable when they are writable primitives. Do not add a formula UI in Avalonia.
 
 Field editors (`InteractionFieldViewModel`) are shared widgets; override and prompt collections stay separate.
+
+### Timed waits
+
+Add a **Timed Wait** step (`TimedWaitStep`) when the procedure must wait and nothing else should happen, such as a warm-up or settling time. The countdown ends on the host clock and the procedure continues without operator input. The step performs no hardware operation and publishes no sample, scalar or event.
+
+| Setting | Effect |
+| --- | --- |
+| Message | Tells the technician what the procedure is waiting for. |
+| Duration | More than 0 and at most 1,800 seconds. It counts toward the plan's [scheduled dwell limit](execution-resource-limits.md). |
+| Operator can skip | **Not allowed** makes the wait mandatory. **Before it starts** asks the operator to start or skip the wait, then runs it to the end. **While waiting** starts the countdown immediately and offers **Skip wait**. **Before it starts or while waiting** allows both. |
+| Operator can pause | **Not allowed** keeps the program going. **Finish the wait, then pause** lets the countdown reach zero and then holds the program before the next step. Use it when the time must pass anyway, such as cooling or a soak. **Freeze the countdown** stops the clock until the operator resumes, and the program then waits the remaining time. |
+
+- Either pause choice gives the operator a place to stop the program that is not between two measurements. The wait card and the transport bar both offer it while the countdown runs. After the wait, **Resume** in the transport bar continues. Skipping a wait does not cancel a requested pause.
+- The run records `Pass` if the full wait elapsed and `Skipped` if the operator skipped it. A skipped wait is neither a pass nor a failure and does not change the result of the other steps. The `OperatorWait` table in an OpenTAP results export has the planned and elapsed seconds. Time with a frozen countdown is not counted as elapsed.
+- An offer to start or skip holds the procedure until the operator chooses. Use **While waiting** if the station can be unattended.
+- Enter, scanner suffixes and the transport bar cannot start or skip a wait. **Stop Run** ends it at any time, including during a pause.
+- To leave a wait out at one station, an engineer can turn off its `Enabled` override. A disabled step does not run and has no record.
+- Deployment smoke lets a running wait elapse, so allow for it in `timeoutSeconds`. `confirmPrompts` also starts an offered wait.
+- A pause has no time limit of its own. It counts toward the maximum run duration.
+- In Authoring, choose **Add step → Timed Wait**. It goes next to the selected step, so it can sit in Setup, between test steps, in a section or in a loop. Older Authoring versions cannot open a source document that contains one; they leave the file unchanged. Deploy matching versions of Authoring, Basic, Worker and Operator together.
 
 ### Physical restoration after a handoff
 
@@ -325,7 +346,7 @@ Run and Results show skips separately from failures. Search Results by number or
 
 A group needs at least one pass, all siblings complete and no failure, error or cancellation to pass. A group of skips finishes as **Skipped**. An all-skipped run never qualifies or triggers automatic certification. Review the evaluated and skipped counts and each numbered skip in the built-in PDF. A skip grants no permission to bypass mandatory procedures, operator confirmations, cleanup or other gates.
 
-**Upgrade and rollback.** Back up the station data and drain active runs. Install the matching Operator, OpenTAP Worker (protocol 13), report worker, Authoring tools and report library before deploying a publishing plugin. The table itself does not advertise a minimum host version. Keep these plugins and data separate from older installations. Schema 9 introduced explicit skips. New runs use schema 10. Older readers can lose the reason or reject the new verdict. Update custom templates to call `observation-summary` and `evaluated-results` from the current `lib/sample-chart.typ` and verify a reloaded mixed report before production. Preserve frozen templates and issued artifacts. To roll back, remove the updated publisher from service, drain both workers and follow [the station rollback procedure](#preserve-diagnostic-evidence-during-upgrade-and-rollback). Keep schema 9 and 10 evidence with the matching software. Never relabel or down-convert it.
+**Upgrade and rollback.** Back up the station data and drain active runs. Install the matching Operator, OpenTAP Worker (protocol 14), report worker, Authoring tools and report library before deploying a publishing plugin. The table itself does not advertise a minimum host version. Keep these plugins and data separate from older installations. Schema 9 introduced explicit skips. New runs use schema 10. Older readers can lose the reason or reject the new verdict. Update custom templates to call `observation-summary` and `evaluated-results` from the current `lib/sample-chart.typ` and verify a reloaded mixed report before production. Preserve frozen templates and issued artifacts. To roll back, remove the updated publisher from service, drain both workers and follow [the station rollback procedure](#preserve-diagnostic-evidence-during-upgrade-and-rollback). Keep schema 9 and 10 evidence with the matching software. Never relabel or down-convert it.
 
 ### DUT history and compare
 

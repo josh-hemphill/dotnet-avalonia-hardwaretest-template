@@ -17,11 +17,15 @@ public partial class InteractionHostView : UserControl
     {
         InitializeComponent();
         // Consume scanner suffixes even when the acknowledgement itself has keyboard focus.
-        ContinueButton.AddHandler(KeyDownEvent, (_, e) =>
+        foreach (var button in new[] { ContinueButton, SkipWaitButton, PauseWaitButton })
         {
-            if (e.Key == Key.Enter && _subscribed?.Interaction.RequiresDeliberateConfirmation == true)
-                e.Handled = true;
-        }, RoutingStrategies.Tunnel);
+            button.AddHandler(KeyDownEvent, (_, e) =>
+            {
+                if (e.Key == Key.Enter && _subscribed?.Interaction.RequiresDeliberateConfirmation == true)
+                    e.Handled = true;
+            }, RoutingStrategies.Tunnel);
+        }
+
         AddHandler(KeyDownEvent, OnChoiceKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
         AttachedToVisualTree += (_, _) => OnDataContextChanged(this, EventArgs.Empty);

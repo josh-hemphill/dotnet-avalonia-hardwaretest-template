@@ -65,6 +65,10 @@ public sealed record OperatorPromptReadout(string Label, string Unit, double? Va
     }
 }
 
+/// A timed wait. While <see cref="Running"/>, only the host can report that the time elapsed.
+/// When not running, the operator is choosing between starting the wait and skipping it.
+public sealed record OperatorWait(double Seconds, bool CanSkip, bool Running, WaitPausePolicy Pause = WaitPausePolicy.Never);
+
 /// Request from a plan step to the host/UI. Empty Fields = confirm-only.
 /// Called on the OpenTAP plan thread — must not touch Avalonia controls directly.
 public sealed record OperatorInteractionRequest
@@ -79,10 +83,11 @@ public sealed record OperatorInteractionRequest
     public OperatorRestoration? Restoration { get; init; }
     public OperatorPromptSeverity Severity { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool RequiresDeliberateConfirmation => Restoration is not null || Severity is not (OperatorPromptSeverity.Normal or OperatorPromptSeverity.Caution);
+    public bool RequiresDeliberateConfirmation => Restoration is not null || Wait is not null || Severity is not (OperatorPromptSeverity.Normal or OperatorPromptSeverity.Caution);
     public bool ContinueOnly { get; init; }
     public OperatorPromptDiagram? Diagram { get; init; }
     public OperatorPromptReadout? Readout { get; init; }
+    public OperatorWait? Wait { get; init; }
     /// Changes only when a readout refresh is published for this request.
     public long ReadoutSequence { get; init; }
 
@@ -100,6 +105,17 @@ public sealed record OperatorInteractionRequest
             Message = message,
             Fields = [],
         };
+
+    /// Offers the wait (<paramref name="running"/> false) or runs its countdown. The remaining
+    /// whole seconds travel as the readout so an open prompt refreshes like any live reading.
+    public static OperatorInteractionRequest ForWait(string message, string title, double seconds, bool canSkip, bool running,
+        WaitPausePolicy pause = WaitPausePolicy.Never)
+        => ConfirmOnly(message, title) with
+        {
+            ContinueOnly = true,
+            Wait = new(seconds, canSkip, running, pause),
+            Readout = new("Time remaining", "s", Math.Ceiling(seconds)),
+        };
 }
 
 /// Response from the host/UI after Continue or cancel.
@@ -108,6 +124,14 @@ public sealed class OperatorInteractionResponse
     public required string RequestId { get; init; }
     public long? ReadoutSequence { get; init; }
     public bool Cancelled { get; init; }
+    /// The operator chose to skip a wait that allows it.
+    public bool Skipped { get; init; }
+    /// Set by the host that ran the countdown. Never read from an operator response.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WaitElapsed { get; init; }
+    /// Seconds the host counted before the wait ended. Excludes time with a frozen countdown.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double WaitedSeconds { get; init; }
     public Dictionary<string, string> Values { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
     public static OperatorInteractionResponse Continue(string requestId, Dictionary<string, string>? values = null)
@@ -122,6 +146,9 @@ public sealed class OperatorInteractionResponse
             Cancelled = false,
             Values = values ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
         };
+
+    public static OperatorInteractionResponse Skip(string requestId)
+        => new() { RequestId = requestId, Skipped = true };
 
     public static OperatorInteractionResponse Cancel(string requestId)
         => new() { RequestId = requestId, Cancelled = true };

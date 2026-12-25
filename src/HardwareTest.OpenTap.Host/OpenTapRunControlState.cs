@@ -20,6 +20,27 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly ManualResetEventSlim _pauseGate = new(true);
     private bool _disposed;
     private bool _manualPause;
+    private WaitClock? _waitClock;
+
+    /// Counts a running wait. Pause and Resume stop and start it at the moment they arrive.
+    private sealed class WaitClock(bool freezes)
+    {
+        private long? _started = Stopwatch.GetTimestamp();
+        public TimeSpan Counted
+        {
+            get => field + (_started is { } at ? Stopwatch.GetElapsedTime(at) : TimeSpan.Zero);
+            private set;
+        }
+
+        public void Pause()
+        {
+            if (!freezes) return;
+            Counted = Counted; // Bank the running interval before stopping the clock.
+            _started = null;
+        }
+
+        public void Resume() => _started ??= Stopwatch.GetTimestamp();
+    }
 
     // A readout belongs to the synchronous callback only. Neither a sibling
     // step nor a queued continuation may inherit admission through the prompt.
@@ -124,6 +145,7 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             _manualPause = true;
+            _waitClock?.Pause();
             IsPaused = true;
             _pauseGate.Reset();
         }
@@ -136,11 +158,28 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
-            if (transportOnly && PendingInteraction is not null) return false;
+            if (transportOnly && PendingInteraction is { } open)
+            {
+                if (open.Wait is not { Running: true }) return false;
+                // Withdraw the operator's pause. The countdown itself stays open.
+                _manualPause = false;
+                _waitClock?.Resume();
+                return true;
+            }
+
             if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return false;
             // A delayed or duplicate response must not complete a newer request.
             if (response is not null && (PendingInteraction is null || response.RequestId != PendingInteraction.Id)) return false;
             if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return false;
+            // Only the host clock can end a running wait. The operator can skip it if the plan allows.
+            if (PendingInteraction?.Wait is { } wait
+                && (response!.Skipped ? !wait.CanSkip : wait.Running))
+            {
+                return false;
+            }
+
+            // Skipping a running wait must not discard a pause the operator asked for.
+            var keepPause = _manualPause && PendingInteraction?.Wait is { Running: true };
             if (PendingInteraction is { } pending)
             {
                 if (response?.Cancelled != true && pending.Readout is { RequireInRange: true }
@@ -159,8 +198,8 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            _manualPause = IsPaused = false;
-            _pauseGate.Set();
+            _manualPause = IsPaused = keepPause;
+            if (!keepPause) _pauseGate.Set();
         }
 
         RaiseOperatorState();
@@ -402,6 +441,72 @@ public sealed class OpenTapRunControlState : IDisposable
 
         if (stateChanged) RaiseOperatorState();
         return response;
+    }
+
+    /// Holds the plan thread until the wait elapses, the operator skips it or the run stops.
+    internal OperatorInteractionResponse WaitForElapsed(string requestId, TimeSpan duration, Action<TimeSpan> tick, bool freezes = false)
+    {
+        Task<OperatorInteractionResponse> completion;
+        var clock = new WaitClock(freezes);
+        lock (_sync)
+        {
+            if (!_interactions.TryGetValue(requestId, out var source))
+                throw new InvalidOperationException("The operator interaction is not outstanding.");
+            completion = source.Task;
+            // The pause may have arrived just before the countdown.
+            if (_manualPause) clock.Pause();
+            _waitClock = clock;
+        }
+
+        while (!completion.IsCompleted)
+        {
+            TimeSpan remaining;
+            lock (_sync) remaining = duration - clock.Counted;
+            if (remaining <= TimeSpan.Zero)
+            {
+                CompleteElapsedWait(requestId);
+                break;
+            }
+
+            tick(remaining);
+            _ = completion.Wait((int)Math.Ceiling(Math.Min(remaining.TotalMilliseconds, 200)));
+        }
+
+        double counted;
+        lock (_sync)
+        {
+            counted = clock.Counted.TotalSeconds;
+            _waitClock = null;
+        }
+
+        var response = WaitForInteractionResponse(requestId);
+        return new()
+        {
+            RequestId = response.RequestId,
+            Cancelled = response.Cancelled,
+            Skipped = response.Skipped,
+            WaitElapsed = response.WaitElapsed,
+            WaitedSeconds = counted,
+        };
+    }
+
+    private void CompleteElapsedWait(string requestId)
+    {
+        lock (_sync)
+        {
+            // A skip or stop that won the race already completed this request.
+            if (PendingInteraction?.Id != requestId) return;
+            LastInteractionResponse = new() { RequestId = requestId, WaitElapsed = true };
+            CompleteInteraction_NoLock(LastInteractionResponse);
+            IsAwaitingOperator = false;
+            OperatorPromptMessage = null;
+            PendingInteraction = null;
+            // Unlike an operator's Continue, the clock must not release a manual pause.
+            IsPaused = _manualPause;
+            if (!_manualPause) _pauseGate.Set();
+        }
+
+        RaiseOperatorState();
     }
 
     public OperatorInteractionResponse HandleInteraction(OperatorInteractionRequest request)

@@ -50,7 +50,10 @@ public static partial class AuthoringSequenceOperations
         var context = recipeId is AuthoringRecipeIds.Formula or AuthoringRecipeIds.TransferFunction
             ? draft with { Measure = PrecedingMeasure(draft, target, before) }
             : draft;
-        var appended = AuthoringRecipeCatalog.Apply(context, recipeId, instrumentSlot);
+        // A wait belongs wherever the author selected; other recipes have one fixed phase.
+        var appended = recipeId == AuthoringRecipeIds.Wait && target?.Section == SequenceSection.Setup
+            ? draft with { Setup = [.. draft.Setup, new TimedWaitSetup(AuthoringWaits.NewWait)] }
+            : AuthoringRecipeCatalog.Apply(context, recipeId, instrumentSlot);
         if (ReferenceEquals(appended, context)) return draft;
         if (appended.Setup.Count > draft.Setup.Count)
         {
@@ -145,6 +148,14 @@ public static partial class AuthoringSequenceOperations
 
             return updated;
         }
+        if (target.Kind == SequenceRowKind.Wait)
+        {
+            return draft with
+            {
+                Measure = AuthoringSequence.MutateMeasure(draft.Measure, target.IndexPath,
+                node => node is WaitNode wait ? wait with { Wait = wait.Wait with { Name = name } } : node)
+            };
+        }
         if (target.Kind == SequenceRowKind.Setup)
         {
             var action = AuthoringSequence.ResolveSetup(draft, target.IndexPath);
@@ -152,11 +163,12 @@ public static partial class AuthoringSequenceOperations
             {
                 OperatorPromptSetup prompt => prompt with { Name = name },
                 OperatorInputSetup input => input with { Name = name },
+                TimedWaitSetup wait => wait with { Wait = wait.Wait with { Name = name } },
                 _ => throw Fail("This generated step name cannot be changed.")
             };
             return draft with { Setup = draft.Setup.Select(a => a.NodeId == renamed.NodeId ? renamed : a).ToArray() };
         }
-        throw Fail("Select a measurement, operator prompt or input to rename.");
+        throw Fail("Select a measurement, wait, operator prompt or input to rename.");
     }
 
     public static ProgramDraft Move(ProgramDraft draft, SequenceRow target, int direction)
@@ -256,6 +268,7 @@ public static partial class AuthoringSequenceOperations
                     Metric = WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]) with
                     { Source = RemapSource(WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]).Source, channels) }
                 },
+                WaitNode wait => wait with { NodeId = id },
                 _ => throw Fail("Opaque steps cannot be duplicated.")
             };
         }

@@ -186,6 +186,7 @@ public sealed record ProgramDraft(
 public abstract record MeasureNode;
 public sealed record MetricNode(MetricDraft Metric) : MeasureNode;
 public sealed record RepeatNode(int Count, IReadOnlyList<MeasureNode> Children) : MeasureNode;
+public sealed record WaitNode(TimedWaitDraft Wait) : MeasureNode;   // timed wait between steps
 public sealed record RawStepNode(string TypeName, string XmlFragment) : MeasureNode;
 
 public sealed record InstrumentRef(
@@ -199,6 +200,11 @@ public sealed record OperatorPromptSetup(string Name, string Message) : SetupAct
 public sealed record OperatorInputSetup(
     string Name, string Title, string Message,
     string? StringFieldId, string? NumberFieldId) : SetupAction;
+public sealed record TimedWaitSetup(TimedWaitDraft Wait) : SetupAction;
+
+public sealed record TimedWaitDraft(
+    string Name, string Message, double DurationSeconds,
+    WaitSkipPolicy Skip, WaitPausePolicy Pause);
 
 public sealed record MetricDraft(
     string Name,

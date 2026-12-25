@@ -47,10 +47,10 @@ public sealed partial class AuthoringWorkspaceViewModel
         && (draft.Measure.Count == 0 || draft.Measure is [SectionNode { Name: AuthoringMeasureSections.DefaultSectionName, Children.Count: 0 }]);
     public bool HasSequenceContent => HasSelectedPlan && !IsSequenceEmpty;
     public bool EmptyPlanStepHintVisible => IsSequenceEmpty && SelectedSequence?.Kind != SequenceRowKind.Section;
-    public bool CanRenameSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Section
-        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup);
-    public bool CanDuplicateSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section
-        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup);
+    public bool CanRenameSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Section or SequenceRowKind.Wait
+        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup or TimedWaitSetup);
+    public bool CanDuplicateSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section or SequenceRowKind.Wait
+        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup or TimedWaitSetup);
     public bool CanMoveSequence => CanEditSequence && SelectedSequence?.Section is SequenceSection.Setup or SequenceSection.Measure;
     public bool CanInsertRecipe => CanEditSequence && SelectedRecipe is not null && RecipePreflight() is null;
     public string SelectedRecipePrerequisites => SelectedRecipe is null ? "Search and choose a step."

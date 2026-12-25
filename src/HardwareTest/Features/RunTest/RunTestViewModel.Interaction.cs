@@ -55,8 +55,46 @@ public partial class RunTestViewModel
         StepTree.JumpToCurrent(changeScope: true);
     }
 
-    private async Task ContinueOperatorAsync()
+    /// The host clock finished a timed wait. Dismiss its card without touching a manual pause.
+    private void CloseElapsedWait(string requestId)
     {
+        CompleteOperatorResponse(requestId);
+        ReportPauseAfterWait();
+        RefreshHero();
+    }
+
+    private void ReportPauseAfterWait()
+    {
+        if (_runControl.IsPaused) Status = "Paused after the wait. Select Resume to continue.";
+    }
+
+    private void TogglePauseWait()
+    {
+        if (_runSession.PendingInteraction?.Wait is not { Running: true, Pause: not WaitPausePolicy.Never }) return;
+        Session.TouchActivity();
+        if (_runControl.IsPaused)
+        {
+            _runControl.Resume();
+            _runSession.ResumeTransport();
+        }
+        else
+        {
+            _runControl.Pause();
+            _runSession.Pause();
+        }
+    }
+
+    private string FrameStatus(PendingFrame frame)
+    {
+        if (frame.Awaiting && frame.InteractionRequest?.Wait is { Running: true } wait)
+            return $"{(_runControl.IsPaused && wait.Pause == WaitPausePolicy.FreezeCountdown ? "Paused" : "Waiting")} — {frame.Status}";
+        return _runControl.IsPaused ? $"Paused — {frame.Status}"
+            : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status!;
+    }
+
+    private async Task ContinueOperatorAsync(bool skipWait = false)
+    {
+        if (Interaction.IsWaitRunning && !skipWait) return;
         if (_submittingOperatorResponse || Interaction.IsDiagramExpanded
             || (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator))
         {
@@ -72,7 +110,9 @@ public partial class RunTestViewModel
             return;
         }
 
-        Status = "Continuing…";
+        if (skipWait && request?.Wait is not { CanSkip: true }) return;
+
+        Status = skipWait ? "Skipping wait…" : "Continuing…";
         Session.TouchActivity();
         if (request is null)
         {
@@ -87,8 +127,9 @@ public partial class RunTestViewModel
         try
         {
             acknowledged = await _runSession.SubmitOperatorResponseAsync(
-                OperatorInteractionResponse.Continue(request.Id, values,
-                    request.Readout is { RequireInRange: true } ? request.ReadoutSequence : null)).ConfigureAwait(false);
+                skipWait ? OperatorInteractionResponse.Skip(request.Id)
+                    : OperatorInteractionResponse.Continue(request.Id, values,
+                        request.Readout is { RequireInRange: true } ? request.ReadoutSequence : null)).ConfigureAwait(false);
         }
         finally
         {
@@ -106,16 +147,20 @@ public partial class RunTestViewModel
                 {
                     Interaction.Apply(pending, fallbackMessage: null);
                     Interaction.RejectReading(request);
-                    var message = request.Readout is { RequireInRange: true }
-                        ? "Continue was not confirmed. Review the latest reading and try again."
-                        : "Continue was not confirmed. Your entries are retained. Select Continue to retry.";
+                    var message = request.Wait is not null
+                        ? $"{(skipWait ? "Skip wait" : "Start wait")} was not confirmed. Select it again to retry."
+                        : request.Readout is { RequireInRange: true }
+                            ? "Continue was not confirmed. Review the latest reading and try again."
+                            : "Continue was not confirmed. Your entries are retained. Select Continue to retry.";
                     Interaction.InteractionValidationError = message;
                     Status = message;
                     return;
                 }
 
-                _runControl.Resume();
+                // The host keeps a pause requested during the wait, so the shell must too.
+                if (request.Wait is not { Running: true }) _runControl.Resume();
                 CompleteOperatorResponse(request.Id);
+                ReportPauseAfterWait();
             }).ConfigureAwait(false);
         }
     }

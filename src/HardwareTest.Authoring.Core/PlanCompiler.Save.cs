@@ -139,9 +139,26 @@ public sealed partial class PlanCompiler
                     StringFieldId = input.StringFieldId ?? string.Empty,
                     NumberFieldId = input.NumberFieldId ?? string.Empty,
                 };
+            case TimedWaitSetup wait:
+                return CreateWaitStep(wait.Wait, action.NodeId);
             default:
                 throw new AuthoringWorkspaceException($"Unsupported setup action '{action.GetType().Name}'.");
         }
+    }
+
+    private static TimedWaitStep CreateWaitStep(TimedWaitDraft wait, Guid id)
+    {
+        if (!BasicExecutionLimits.IsValidWait(wait.DurationSeconds))
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.WaitDuration}: '{wait.Name}': {AuthoringWaits.DurationRequirement}");
+        return new()
+        {
+            Id = id,
+            Name = wait.Name,
+            Message = wait.Message,
+            DurationSeconds = wait.DurationSeconds,
+            Skip = wait.Skip,
+            Pause = wait.Pause,
+        };
     }
 
     private ITestStep CreateMeasureStep(
@@ -168,6 +185,8 @@ public sealed partial class PlanCompiler
 
                     return loop;
                 }
+            case WaitNode wait:
+                return CreateWaitStep(wait.Wait, node.NodeId);
             case RawStepNode raw:
                 return LoadRawStep(raw);
             default:

@@ -10,6 +10,7 @@ Bundled Basic steps accept these plan values:
 - sample and bit counts: 1 through 10,000;
 - intervals: 0 through 60,000 milliseconds;
 - one acquisition's scheduled dwell: at most 600,000 milliseconds;
+- timed waits: more than 0 and at most 1,800 seconds, counted as scheduled dwell;
 - Basic repeat counts: 1 through 1,000.
 
 The default run budget is 100,000 ordinary logical hardware operations, 1,024

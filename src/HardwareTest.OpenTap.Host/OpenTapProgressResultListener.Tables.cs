@@ -1,3 +1,4 @@
+using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Host;
@@ -41,6 +42,12 @@ internal sealed partial class ProgressResultListener
             if (string.Equals(result.Name, "MeasurementOutcome", StringComparison.OrdinalIgnoreCase))
             {
                 PublishMeasurementOutcome(result, stepRunId);
+                return;
+            }
+
+            if (string.Equals(result.Name, TimedWaitStep.ResultName, StringComparison.OrdinalIgnoreCase))
+            {
+                PublishWaitOutcome(result, stepRunId);
                 return;
             }
 

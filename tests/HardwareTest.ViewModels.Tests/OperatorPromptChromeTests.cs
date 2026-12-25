@@ -92,6 +92,17 @@ public sealed class OperatorPromptChromeTests
     }
 
     [Fact]
+    public void Deployment_smoke_starts_an_offered_wait_only_when_prompts_are_confirmed()
+    {
+        var offer = OperatorInteractionRequest.ForWait("Warm up", "Warm up", 30, canSkip: true, running: false);
+        var running = OperatorInteractionRequest.ForWait("Warm up", "Warm up", 30, canSkip: true, running: true);
+        Assert.True(DeploymentSmokeCommand.CanAutoConfirm(offer, new StationSmoke { ConfirmPrompts = true }));
+        Assert.False(DeploymentSmokeCommand.CanAutoConfirm(offer, new StationSmoke()));
+        Assert.True(DeploymentSmokeCommand.Matches(offer, new([])));
+        Assert.False(DeploymentSmokeCommand.CanAutoConfirm(running, new StationSmoke { ConfirmPrompts = true }));
+    }
+
+    [Fact]
     public void InteractionHostView_pins_continue_outside_the_body_scroller()
     {
         var axaml = File.ReadAllText(FindRepoFile("src/HardwareTest/Features/RunTest/InteractionHostView.axaml"));

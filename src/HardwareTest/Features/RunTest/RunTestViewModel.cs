@@ -96,7 +96,9 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             stationHealthGate);
         InitializeBenchReferences(benchReferenceStore, station, settingsStore);
 
-        ContinueOperatorCommand = ReactiveCommand.CreateFromTask(ContinueOperatorAsync, ObserveAwaitingOperator(Interaction));
+        ContinueOperatorCommand = ReactiveCommand.CreateFromTask(() => ContinueOperatorAsync(), ObserveAwaitingOperator(Interaction));
+        SkipWaitCommand = ReactiveCommand.CreateFromTask(() => ContinueOperatorAsync(skipWait: true), ObserveAwaitingOperator(Interaction));
+        PauseWaitCommand = ReactiveCommand.Create(TogglePauseWait, ObserveAwaitingOperator(Interaction));
         AddDiagnosticCommand = ReactiveCommand.Create(AddDiagnostic);
         RemoveDiagnosticCommand = ReactiveCommand.Create(RemoveDiagnostic);
         ClearDiagnosticsCommand = ReactiveCommand.Create(() => { if (CanEditDiagnostics) SetDiagnosticList(null); });
@@ -156,6 +158,8 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
     public event EventHandler? NavigateToInspectRequested;
 
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ContinueOperatorCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> SkipWaitCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> PauseWaitCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ShowCurrentStepCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> OpenLastRunResultsCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> InspectPlanCommand { get; }
@@ -421,7 +425,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
                 stepId: null,
                 CurrentStepPath,
                 CurrentStepName);
-            var fallbackChip = Interaction.IsAwaitingOperator ? "Awaiting" : "Running";
+            var fallbackChip = Interaction.IsAwaitingOperator && !Interaction.IsWaitRunning ? "Awaiting" : "Running";
             HeroChipText = live is null
                 ? fallbackChip
                 : StatusChip.FromStatus(live.StatusText, live.Verdict);
@@ -443,7 +447,8 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             HeroStatusLine = string.Empty;
             if (HeroChipText is not "Fail")
             {
-                HeroChipText = "Awaiting";
+                // A running countdown needs no operator action.
+                HeroChipText = Interaction.IsWaitRunning ? "Running" : "Awaiting";
             }
 
             return;

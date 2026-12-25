@@ -51,9 +51,16 @@ public partial class RunTestViewModel
             return;
         }
 
+        if (progress.ClosedInteractionId is { } closed)
+        {
+            PostToUi(() => CloseElapsedWait(closed));
+            return;
+        }
+
         lock (_progressSync)
         {
-            _pendingPercent = progress.OverallPercent;
+            // A prompt frame carries no completion estimate. Keep the last one while it is open.
+            if (!progress.AwaitingOperator) _pendingPercent = progress.OverallPercent;
             if (!string.IsNullOrWhiteSpace(progress.Message))
             {
                 _pendingStatus = progress.Message;
@@ -308,7 +315,7 @@ public partial class RunTestViewModel
         OverallPercent = frame.Percent;
         if (frame.Status is not null)
         {
-            Status = _runControl.IsPaused ? $"Paused — {frame.Status}" : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status;
+            Status = FrameStatus(frame);
         }
 
         var pending = _runSession.PendingInteraction;

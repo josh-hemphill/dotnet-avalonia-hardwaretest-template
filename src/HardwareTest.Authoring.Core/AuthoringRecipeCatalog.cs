@@ -12,6 +12,7 @@ public static class AuthoringRecipeIds
     public const string Identity = "identity";
     public const string Prompt = "prompt";
     public const string Input = "input";
+    public const string Wait = "wait";
     public const string Acquire = "acquire";
     public const string MeanGte = "mean";
     public const string BandScalar = "band";
@@ -41,6 +42,7 @@ public static class AuthoringRecipeCatalog
         new(AuthoringRecipeIds.Identity, "Identity Check", "Check", "Confirm DUT serial against the instrument."),
         new(AuthoringRecipeIds.Prompt, "Operator Prompt", "Operator action", "Pause for the operator to confirm a message."),
         new(AuthoringRecipeIds.Input, "Operator Input", "Operator action", "Typed fixture / operator fields."),
+        new(AuthoringRecipeIds.Wait, "Timed Wait", "Operator action", "Wait with a countdown and no hardware actions. Can go in Setup, between test steps, or in a loop."),
         new(AuthoringRecipeIds.Acquire, "Acquire Voltage", "Measure", "Waveform timeseries (ChannelKey VDC)."),
         new(AuthoringRecipeIds.MeanGte, "Mean GTE", "Check", "Scalar threshold on VDC.mean. Requires LimitSpec."),
         new(AuthoringRecipeIds.BandScalar, "Publish Band Scalar", "Check", "Passband with Limit low / Limit high."),
@@ -113,6 +115,7 @@ public static class AuthoringRecipeCatalog
                     "Enter the fixture id, then Continue.",
                     "fixtureId",
                     null)),
+            AuthoringRecipeIds.Wait => draft with { Measure = [.. draft.Measure, new WaitNode(AuthoringWaits.NewWait)] },
             AuthoringRecipeIds.Acquire => WithMeasure(draft, AcquireMetric(instrumentSlot ?? DefaultSlot(draft))),
             AuthoringRecipeIds.MeanGte => WithMeasure(draft, MeanGteMetric(instrumentSlot ?? DefaultSlot(draft))),
             AuthoringRecipeIds.BandScalar => WithMeasure(draft, BandScalarMetric()),
