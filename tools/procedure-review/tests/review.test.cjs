@@ -349,6 +349,36 @@ test("anyone can respond to a note, and a requested clarification never blocks",
     data.tests[1].notes.find((n) => n.kind === "conflict").ask = "Why?";
     assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /leave out ask/);
 });
+test("the version covers everything a saved file can hold", () => {
+    const names = [];
+    const walk = (rule, at) => {
+        if (rule.enum) names.push(at + "=" + rule.enum.join("|"));
+        for (const [k, v] of Object.entries(rule.properties ?? {})) {
+            names.push(at + "." + k);
+            walk(v, at + "." + k);
+        }
+        if (rule.items) walk(rule.items, at + "[]");
+    };
+    walk(schema, "");
+    const source = fs.readFileSync(path.join(__dirname, "../src/model.js"), "utf8");
+    const operations = [...source.matchAll(/case "(\w+)"|cmd\.(\w+)|"(\w+)"\]\.includes\(cmd/g)].map((m) => m.slice(1).join(""));
+    const holds = [...names, ...new Set(operations)].sort().join("\n");
+    const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
+    // When this fails, a file may now hold something older apps cannot read. If so,
+    // raise `level` in src/model.js. Then record the new pair here.
+    assert.deepEqual([M.level, digest], [2, "b39af7dff976"]);
+});
+test("a backup from a newer app is refused, and older ones still open", () => {
+    const backup = M.record(sample());
+    assert.equal(backup.level, M.level);
+    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 2/);
+    assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
+    const { level, ...older } = backup;
+    assert.deepEqual(M.replay(older), M.replay(backup));
+    const data = packet();
+    data.tests[0].notes[0].later = "x";
+    assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /Unexpected field later.*newer version/);
+});
 test("saved entries can be corrected without losing the sign-off or the earlier wording", () => {
     const p = sample(),
         t = p.tests[0];

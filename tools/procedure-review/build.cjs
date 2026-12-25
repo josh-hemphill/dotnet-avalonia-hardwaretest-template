@@ -25,9 +25,12 @@ function build(dir) {
         "src/app.js",
     ];
     const body = "\n'use strict';\n" + prelude + "\n" + scripts.map(read).join("\n;\n") + "\n";
-    const digest = crypto.createHash("sha256").update(body.replaceAll("\r\n", "\n")).digest("base64");
+    const hash = crypto.createHash("sha256").update(body.replaceAll("\r\n", "\n")).digest();
+    const digest = hash.toString("base64");
     const html = read("src/page.html")
         .replace("__HASH__", digest)
+        // The same source always gives the same code, so two copies can be compared.
+        .replace("__BUILD__", hash.toString("hex").slice(0, 8))
         .replace("__STYLE__", () => read("src/style.css"))
         .replace("__SCRIPT__", () => body);
     fs.mkdirSync(dir, { recursive: true });

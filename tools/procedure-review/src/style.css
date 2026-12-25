@@ -466,6 +466,10 @@ svg {
     padding: 10px 14px;
     margin-bottom: 26px;
 }
+.release {
+    display: block;
+    margin-top: 18px;
+}
 .finished {
     background: var(--done-bg);
     border: 1px solid var(--meter);
