@@ -305,6 +305,57 @@ async function run(browser, part) {
         assert.match(await results(), /2 new · 0 updated/);
         assert.deepEqual(await table(), before);
         assert.equal(await p.evaluate(() => audit.data.summary), "Rack 4 only");
+        // Finishing a suite leads to the next one with work left, and wraps around.
+        const banner = p.locator(".finished");
+        const clear = async () => {
+            while (await p.locator("[data-action=resolve]").count()) {
+                await p.locator("footer [data-action=resolve]").click();
+                await fill("actor", "A. Auditor");
+                await fill("answer", "CR-2");
+                await submit("Save decision");
+            }
+        };
+        await p.locator("[data-action=opensuite]", { hasText: "signals" }).click();
+        await heading("signals");
+        // A suite that nobody has started can be left for later.
+        assert.equal(await banner.count(), 0);
+        await click("Next suite");
+        await heading("Check loaded output");
+        assert.match(await p.innerText(".subject"), /Power Supply/);
+        await clear();
+        await click("Mark reviewed & next");
+        await submit("Confirm review");
+        await heading("Power Supply");
+        assert.match(await banner.innerText(), /1 test left[^]*Next is signals, with 0 of 2 tests/);
+        await shot("suite-waiting");
+        await click("Resume review");
+        await heading("Compare paired voltage results");
+        await clear();
+        await click("Mark reviewed & next");
+        await submit("Confirm review");
+        await heading("Power Supply");
+        assert.match(await banner.innerText(), /Suite complete[^]*Next is signals, with 0 of 2 tests/);
+        assert.equal(await p.evaluate(() => scrollY), 0);
+        assert.equal(await p.locator("[data-action=resume]").count(), 0);
+        await shot("suite-done");
+        await click("Next suite");
+        assert.match(await p.innerText(".subject"), /signals/);
+        await clear();
+        await click("Mark reviewed & next");
+        await submit("Confirm review");
+        await click("Resume review");
+        await clear();
+        await click("Mark reviewed & next");
+        await submit("Confirm review");
+        await heading("signals");
+        assert.match(await banner.innerText(), /So is every other suite with a draft\. 1 suite has no draft yet/);
+        await shot("all-suites-done");
+        await click("Back to overview");
+        await p.waitForSelector(".suites");
+        assert.deepEqual(
+            (await table()).map((r) => r[1]),
+            ["Complete", "No draft yet", "Complete"],
+        );
         // The same file again finds nothing to change, and can open as a copy.
         await click("Projects");
         await inDialog("Open a file");
@@ -430,12 +481,12 @@ async function run(browser, part) {
         await inDialog("Delete selected");
         await p.locator(".dialogError", { hasText: "Select at least one" }).waitFor();
         await p.getByLabel("Drafts without review work").check();
-        assert.equal(await p.locator("[name=project]:checked").count(), 3);
+        assert.equal(await p.locator("[name=project]:checked").count(), 2);
         await p.locator("[name=project]:checked").first().uncheck();
         assert.equal(await p.getByLabel("Drafts without review work").isChecked(), false);
         await p.getByLabel("Drafts without review work").check();
         await inDialog("Delete selected");
-        await p.locator("dialog", { hasText: "Delete 3 projects?" }).waitFor();
+        await p.locator("dialog", { hasText: "Delete 2 projects?" }).waitFor();
         assert.match(await p.innerText("dialog"), /None of them has review work/);
         // A change in another tab stops the whole deletion.
         await p.evaluate(async () => {
@@ -452,7 +503,7 @@ async function run(browser, part) {
         for (const box of await p.locator("dialog [data-all]").all()) await box.check();
         await inDialog("Delete selected");
         await p.locator("dialog", { hasText: "Delete 4 projects?" }).waitFor();
-        assert.match(await p.innerText("dialog"), /1 of them has review work or edits:/);
+        assert.match(await p.innerText("dialog"), /2 of them have review work or edits:/);
         await inDialog("Delete");
         await p.waitForSelector("button.choice");
         assert.equal((await p.evaluate(() => store.read())).length, 0);
