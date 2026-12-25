@@ -31,7 +31,7 @@ const reviewFiles = (() => {
     // else. Move each one to its suite, and mark any suite whose data is unreadable.
     function arrange(data) {
         if (!Array.isArray(data.suites)) return data;
-        const known = ["format", "id", "edited", "name", "auditor", "summary", "suites"];
+        const known = ["format", "level", "id", "edited", "name", "auditor", "summary", "suites"];
         const suites = data.suites.map((s) => {
             if (!s || typeof s !== "object" || (s.project?.format && s.draft?.format)) return s;
             const kept = { id: s.id, name: s.name };
@@ -86,6 +86,10 @@ const reviewFiles = (() => {
         if (data?.format === "hardwaretest-review/1") return { kind: "backup", data };
         if (data?.format === "hardwaretest-review-collection/1") 
             return { kind: "collection", data: arrange(data) };
+        if (/^(procedure-review|hardwaretest-review(-collection)?)\/([2-9]|\d{2,})$/.test(data?.format))
+            throw Error(
+                "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",
+            );
         if (data?.format !== "procedure-review/1")
             throw Object.assign(
                 Error(

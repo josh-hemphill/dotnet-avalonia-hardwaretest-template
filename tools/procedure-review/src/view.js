@@ -130,6 +130,8 @@ function rows() {
     document.querySelector("#showing").textContent = "Showing " + total + " of " + project.tests.length;
     for (const el of document.querySelectorAll('[data-action="resume"]')) el.disabled = !total;
 }
+const release = () =>
+    `<small class="release">Version ${M.level} · build ${esc(document.documentElement.dataset.build)}</small>`;
 const brand = `<svg aria-hidden="true" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#006b60"/><path d="M7 10l2 2 4-5m-6 13 2 2 4-5M17 10h8m-8 10h8" stroke="white" stroke-width="2" fill="none" stroke-linecap="round"/></svg>`;
 const isExample = () =>
     project.name === exampleName && project.events[0]?.cmd.data?.project === example.project;
@@ -146,7 +148,8 @@ function startPage(saved) {
          button(action, `<span><b>${label}</b><small>${text}</small></span>${icon("next")}`, "choice"),
      )
      .join("")}</div>
- ${saved ? button("projects", "Open saved work (" + saved + ")" + icon("right"), "link") : ""}</div>`;
+ ${saved ? button("projects", "Open saved work (" + saved + ")" + icon("right"), "link") : ""}
+ <div>${release()}</div></div>`;
 }
 function checklist() {
     const all = project.tests,

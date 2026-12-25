@@ -256,7 +256,22 @@ async function run(browser, part) {
         put("more/b.json", { ...example, project: "signals" });
         put("more/c.plan.json", planOf("calibration"));
         put("package.json", { name: "unrelated" });
+        // A file from a newer app is refused, and the open collection stays as it was.
+        const stored = () => p.evaluate(async () => JSON.stringify(await store.read()));
+        const earlier = await stored();
         await inDialog("Import drafts");
+        await p.setInputFiles("[name=file]", pack({ ...JSON.parse(whole.bytes), level: 99 }));
+        await inDialog("Import");
+        assert.match(await results(), /1 not loaded[^]*needs version 99[^]*this is version/);
+        assert.equal(await stored(), earlier);
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", pack({ ...JSON.parse(whole.bytes), level: 99 }));
+        await inDialog("Open");
+        await p.locator(".dialogError", { hasText: "needs version 99" }).waitFor();
+        await shot("newer-file");
+        await close();
+        await click("Import files");
         await inDialog("Import");
         await p.locator(".dialogError", { hasText: "Choose files or a folder" }).waitFor();
         await shot("import-files");
@@ -520,6 +535,7 @@ async function run(browser, part) {
     assert.equal(await p.locator("button.choice").count(), 4);
     assert.equal((await p.evaluate(() => store.read())).length, 0);
     await shot("start");
+    assert.match(await p.innerText(".release"), /^Version \d+ · build [0-9a-f]{8}$/);
     const theme = () => p.evaluate(() => document.documentElement.dataset.theme);
     assert.equal(await theme(), "light");
     await p.emulateMedia({ colorScheme: "dark" });
