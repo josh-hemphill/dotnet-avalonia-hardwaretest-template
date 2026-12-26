@@ -244,7 +244,7 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
     auditFilter = "";
     await openCollection(result.next.id);
     const bare = inputs.some(
-        (x) => x.kind === "collection" && x.data.suites.length && !x.data.suites.some((s) => s.project || s.draft || s.unread),
+        (x) => x.kind === "collection" && x.data.suites?.length && !x.data.suites.some((s) => s.project || s.draft || s.unread),
     );
     report(result, [...problems, ...result.problems], ignored, bare, carried);
 }
@@ -348,13 +348,18 @@ async function addSuites() {
         async ({ names }, form) => {
             const skipped = [];
             let data = C.expect(audit.data, listNames(names), skipped);
-            const projects = new Map(audit.projects);
+            const projects = new Map(audit.projects),
+                added = [];
             for (const id of form.getAll("project")) {
-                const p = M.replay(saved.find((x) => x.id === id).data);
+                const x = saved.find((x) => x.id === id);
+                const p = M.replay(x.data);
                 data = C.attach(data, projects, id, p);
                 projects.set(id, p);
+                // Another tab may have changed or deleted it since the list was drawn.
+                added.push({ id, expected: x.version, keep: true });
             }
-            await saveCollection(data);
+            if (added.length) C.fits(data, projects, "Nothing was added.");
+            await saveCollection(data, added);
             await openCollection(data.id);
             sayIfSkipped(skipped);
         },

@@ -158,7 +158,8 @@ function createModel(validateReview, schema) {
     // Responses stay with their note while a refreshed draft still contains it. Notes
     // can share their wording and code while asking for different things. A response
     // then follows what its note asked, wherever that note moved, and one that fits
-    // no single note stays with the recorded evidence.
+    // no single note stays with the recorded evidence. Notes that are the same in every
+    // field ask the same thing about the same lines, so one response covers them all.
     const alike = (t, identity) => t.notes.filter((n) => identify(n) === identity);
     function answers(t, e) {
         const same = alike(t, e.note);

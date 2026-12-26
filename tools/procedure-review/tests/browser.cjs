@@ -679,6 +679,71 @@ async function run(browser, part) {
         await other.evaluate(() => ((window.enough = true), window.writing));
         assert.ok(new Set(seen.map(String)).size > 5, "the other tab saved in between");
         assert.deepEqual(seen.filter(([a, b]) => a !== b), []);
+        // Another tab puts a review into a collection while this one asks about deleting it.
+        const failed = (text) => p.locator(".dialogError", { hasText: text }).waitFor();
+        await p.evaluate(async () => {
+            for (const name of ["Moved", "Dropped"]) {
+                const review = M.project(name);
+                M.apply(review, { type: "add", names: ["By hand"], group: "Own" });
+                M.apply(review, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Keep me" });
+                await store.put(name, 0, M.record(review));
+            }
+        });
+        const move = (id) =>
+            other.evaluate(async (id) => {
+                const { data, version } = await store.read(recordId("tabs"));
+                const added = C.attach(data, new Map(), id, M.replay((await store.read(id)).data));
+                await store.put(recordId("tabs"), version, added);
+            }, id);
+        const kept = (id) => p.evaluate(async (id) => (await store.read(id))?.data.events.length, id);
+        await p.evaluate(() => openCollection("tabs"));
+        await click("Projects");
+        await inDialog("Delete Moved");
+        await p.locator("dialog", { hasText: "Delete project?" }).waitFor();
+        await move("Moved");
+        await inDialog("Delete project");
+        await failed("Another tab");
+        assert.equal(await kept("Moved"), 2);
+        await close();
+        // The other way round, a deleted review cannot join a collection.
+        await p.evaluate(() => openCollection("tabs"));
+        const listed = await p.evaluate(() => audit.data.suites.length);
+        await click("Add suites");
+        await p.locator("dialog summary").click();
+        await p.check('[name=project][value="Dropped"]');
+        await other.evaluate(async () => {
+            const x = await store.read("Dropped");
+            await store.save([{ id: x.id, expected: x.version, data: null }]);
+        });
+        await inDialog("Add suites");
+        await failed("Another tab");
+        await close();
+        assert.equal(await p.evaluate(async () => (await store.read(recordId("tabs"))).data.suites.length), listed);
+        // Code that would make the collection too large is refused from inside a suite
+        // and from saved projects. A decision still saves.
+        await p.evaluate(async () => {
+            const spare = M.project("Spare");
+            M.apply(spare, { type: "add", names: ["By hand"], group: "Own" });
+            await store.put("Spare", 0, M.record(spare));
+            const { fits } = C;
+            C.fits = (col, projects, outcome) => fits(col, projects, outcome, 1000);
+        });
+        await click("Add suites");
+        await p.locator("dialog summary").click();
+        await p.check('[name=project][value="Spare"]');
+        await inDialog("Add suites");
+        await failed("Nothing was added");
+        await close();
+        await p.locator(".suites button", { hasText: "Renamed elsewhere" }).first().click();
+        const before = await kept("manual");
+        await into(draft("psu", (d) => (d.tests[0].configuration = "50 Ω")));
+        await failed("Nothing was changed");
+        assert.equal(await kept("manual"), before);
+        await close();
+        await p.evaluate(() =>
+            commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Still saved" }),
+        );
+        assert.equal(await kept("manual"), before + 1);
         assert.deepEqual(errors, []);
         return ctx.close();
     }

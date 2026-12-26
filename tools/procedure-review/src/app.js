@@ -222,6 +222,9 @@ async function commit(cmd, after = "stay") {
     const data = M.record(next);
     if (data.events.length > 20000 || M.size(data) > M.maxBytes)
         throw Error("Project limit reached. Export this work and continue in a new project.");
+    // Code is what fills a collection. Decisions are small and are never refused.
+    if (audit && ["import", "edit"].includes(cmd.type))
+        C.fits(audit.data, new Map(audit.projects).set(projectId, next), "Nothing was changed.");
     if (!offline) version = await store.put(projectId, version, data);
     project = next;
     dirty = offline;

@@ -63,6 +63,16 @@ function createCollections(M, { plain, similar }) {
     }
     const imports = (p) => p.events.filter((e) => e.cmd.type === "import").map((e) => e.cmd.data.project);
     const keyOf = (p) => imports(p)[0] ?? null;
+    // The suite that already holds one of these project IDs. A project can have loaded
+    // several drafts, and all of them belong to its suite.
+    function owner(suites, projects, keys) {
+        for (const s of suites) {
+            const p = projects.get(s.project);
+            const key = keys.find((k) => (p ? imports(p) : [s.key]).includes(k));
+            if (key) return { name: s.name, key };
+        }
+    }
+    const taken = ({ name, key }) => Error("The suite “" + name + "” already uses the project ID " + key + ".");
     // The same for one suite in a file that nobody has checked yet.
     const packedKey = (s) =>
         s.project
@@ -70,11 +80,11 @@ function createCollections(M, { plain, similar }) {
             : s.draft?.project;
     // Loading a draft inside an open suite has to follow the same rule as loading it
     // from the overview. One project ID belongs to one suite.
-    function accepts(col, id, p, key) {
+    function accepts(col, projects, id, p, key) {
         const s = col.suites.find((x) => x.project === id);
         if (!s || imports(p).includes(key)) return;
-        const other = col.suites.find((x) => x !== s && x.key === key);
-        if (other) throw Error("The suite “" + other.name + "” already uses the project ID " + key + ".");
+        const other = owner(col.suites.filter((x) => x !== s), projects, [key]);
+        if (other) throw taken(other);
         if (keyOf(p))
             throw Error(
                 "This draft has the project ID " +
@@ -119,8 +129,8 @@ function createCollections(M, { plain, similar }) {
     function attach(col, projects, id, p) {
         const next = structuredClone(col),
             key = keyOf(p);
-        const clash = key && next.suites.find((s) => s.key === key && projects.has(s.project));
-        if (clash) throw Error("The suite “" + clash.name + "” already uses the project ID " + key + ".");
+        const clash = owner(next.suites.filter((s) => projects.has(s.project)), projects, imports(p));
+        if (clash) throw taken(clash);
         const empty = next.suites.filter((s) => !projects.has(s.project));
         const waiting =
             empty.find((s) => key && s.key === key) ??
@@ -183,17 +193,26 @@ function createCollections(M, { plain, similar }) {
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
     function plan(col, projects, chosen, target = null) {
-        const next = structuredClone(col);
-        const inputs = [];
+        let next = structuredClone(col);
+        const inputs = [],
+            changes = [],
+            problems = [],
+            touched = new Map();
         for (const input of chosen) {
             if (input.kind !== "collection") inputs.push(input);
             else if (target !== null)
                 throw Error("This file holds a whole collection. Use Import on the collection page instead.");
-            else inputs.push(...unpack(next, input.data));
+            else
+                try {
+                    // A file that turns out to be invalid must leave no trace.
+                    const candidate = structuredClone(next);
+                    inputs.push(...unpack(candidate, input.data));
+                    next = candidate;
+                } catch (err) {
+                    if (chosen.length === 1) throw err;
+                    problems.push({ file: input.file, message: err.message });
+                }
         }
-        const changes = [],
-            problems = [],
-            touched = new Map();
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         for (const { file, kind, data, id, name, unread, near } of inputs) {
@@ -247,9 +266,12 @@ function createCollections(M, { plain, similar }) {
                             (key ?? "(none)") +
                             " in the file. The one here was kept. Open the other as a separate project to compare them.",
                     );
-                const holder = key && next.suites.find((x) => x !== s && held.get(x)?.includes(key));
-                if (holder)
-                    throw Error("The suite “" + holder.name + "” already uses the project ID " + key + ".");
+                // Every draft the file brings along has to be free, not only its first.
+                const added = (restored ? imports(restored) : [key]).filter((k) => !held.get(s)?.includes(k));
+                for (const x of next.suites) {
+                    const shared = x !== s && added.find((k) => held.get(x)?.includes(k));
+                    if (shared) throw taken({ name: x.name, key: shared });
+                }
                 if (s && touched.has(s))
                     throw Error(
                         "Same suite as " + touched.get(s) + ". Give each suite's draft its own project ID.",
@@ -292,7 +314,7 @@ function createCollections(M, { plain, similar }) {
                                     "” contain review work. The one here was kept. Open the backup as a separate project to compare them.",
                             );
                     }
-                    if (before && result !== restored && change.action === "updated")
+                    if (before && change.action === "updated")
                         change.reopened ||= lost(before, result);
                     change.reviewed = result.tests.filter((t) => t.review).length;
                     change.reviewers = stats(restored).reviewers;
@@ -341,10 +363,19 @@ function createCollections(M, { plain, similar }) {
     }
     // The size of the collection file, without building it. A file over the limit
     // could not be opened again, so it must never be the only copy.
+    // Measuring a project means serializing it, so remember that while nothing is added.
+    const measured = new WeakMap();
+    function projectSize(p) {
+        const known = measured.get(p);
+        if (known?.events === p.events.length && known.name === p.name) return known.bytes;
+        const bytes = M.size(M.record(p));
+        measured.set(p, { events: p.events.length, name: p.name, bytes });
+        return bytes;
+    }
     function size(col, projects) {
         return col.suites.reduce((sum, s) => {
             const p = s.project && projects.get(s.project);
-            return p ? sum + ',"project":'.length + M.size(M.record(p)) : sum;
+            return p ? sum + ',"project":'.length + projectSize(p) : sum;
         }, M.size(record(col, new Map())));
     }
     function fits(col, projects, outcome, limit = maxBytes) {
@@ -393,11 +424,11 @@ function createCollections(M, { plain, similar }) {
             Object.assign(next, { name, auditor, summary, edited });
         }
         const queued = [],
-            taken = new Set();
+            used = new Set();
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.
             const free = next.suites.filter(
-                (x) => !taken.has(x) && (x.id === s.id || !data.suites.some((o) => o.id === x.id)),
+                (x) => !used.has(x) && (x.id === s.id || !data.suites.some((o) => o.id === x.id)),
             );
             const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
@@ -420,7 +451,7 @@ function createCollections(M, { plain, similar }) {
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
             if (!known) next.suites.push(suite(s.name, s.id));
-            taken.add(known ?? next.suites.at(-1));
+            used.add(known ?? next.suites.at(-1));
             if (packed)
                 queued.push({
                     file: s.name,

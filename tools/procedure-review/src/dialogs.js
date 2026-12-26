@@ -380,7 +380,7 @@ function importDialog() {
             else if (kind === "backup") restoreDialog(data);
             else if (into === "new") await openDraft(data);
             else {
-                if (audit) C.accepts(audit.data, projectId, project, data.project);
+                if (audit) C.accepts(audit.data, audit.projects, projectId, project, data.project);
                 await commit({ type: "import", data }, "list");
             }
         },
@@ -439,10 +439,6 @@ async function cleanDialog() {
                 `<p>This cannot be undone.${kept.length ? ` <b>${kept.length} of them ${kept.length === 1 ? "has" : "have"} review work or edits:</b>` : " None of them has review work."}</p>${kept.map((x) => `<div class="card">${esc(x.data.name)}</div>`).join("")}`,
                 "Delete",
                 async () => {
-                    // Another tab may have put one into a collection since.
-                    const still = new Set((await loose()).map((x) => x.id));
-                    if (chosen.some((x) => !still.has(x.id)))
-                        throw Error("These projects changed in another tab. Reopen Projects and try again.");
                     await store.save(chosen.map((x) => ({ id: x.id, expected: x.version, data: null })));
                     for (const x of chosen) store.forget(x.id);
                     if (chosen.some((x) => x.id === projectId)) await welcome();

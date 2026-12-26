@@ -216,6 +216,18 @@ test("going back to an earlier draft reopens a review of the one between", () =>
     assert.equal(w.project("psu").tests[0].review.actor, "Mel");
 });
 test("signs, decimals and number groups keep suite names apart", () => {
+    const fractions = ["PSU .5V", "PSU 5V", "PSU -.5V", "PSU -5V", "PSU (.5 V)", "Rev.5"];
+    const [half, , minus] = C.expect(C.create("Audit"), fractions).suites.map((s) => s.name);
+    assert.deepEqual([half, minus], ["PSU .5V", "PSU -.5V"]);
+    assert.deepEqual(
+        C.expect(C.create("Audit"), [...fractions, "rev 5"]).suites.map((s) => s.name),
+        fractions.filter((n) => n !== "PSU (.5 V)"),
+    );
+    const v = world(C.expect(C.create("Audit"), ["PSU 5V", "PSU -5V", "PSU .5V", "PSU -.5V"]));
+    v.load([file(draft("half", (d) => (d.project = "x")), "psu .5v.json")]);
+    assert.deepEqual(v.col.suites.filter((s) => s.project).map((s) => s.name), ["PSU .5V"]);
+    v.load([file(draft("y"), "PSU -.5 V.review.json")]);
+    assert.deepEqual(v.col.suites.filter((s) => s.project).map((s) => s.name), ["PSU .5V", "PSU -.5V"]);
     const names = ["PSU 1.5V", "PSU 15V", "PSU +12 V", "PSU -12 V", "PSU 12 V", "Rev 1-2", "Load 5%", "Load 5"];
     const skipped = [];
     const col = C.expect(C.create("Audit"), [...names, "psu_1.5v", "Rev 1 2"], skipped);
@@ -587,18 +599,78 @@ test("a draft loaded inside an open suite follows the same rules as the overview
     const manual = M.project("Manual");
     w.projects.set("m", manual);
     w.col.suites[0].project = "m";
-    assert.throws(() => C.accepts(w.col, "m", manual, "psu"), /“psu” already uses the project ID psu/);
-    C.accepts(w.col, "m", manual, "signals");
+    assert.throws(() => C.accepts(w.col, w.projects, "m", manual, "psu"), /“psu” already uses the project ID psu/);
+    C.accepts(w.col, w.projects, "m", manual, "signals");
     M.apply(manual, { type: "import", data: draft("signals") });
-    C.accepts(w.col, "m", manual, "signals");
-    assert.throws(() => C.accepts(w.col, "m", manual, "other"), /the suite uses signals/);
-    C.accepts(w.col, "elsewhere", M.project("x"), "psu");
+    C.accepts(w.col, w.projects, "m", manual, "signals");
+    assert.throws(() => C.accepts(w.col, w.projects, "m", manual, "other"), /the suite uses signals/);
+    C.accepts(w.col, w.projects, "elsewhere", M.project("x"), "psu");
     // A project that already holds two drafts keeps both, and neither starts a new suite.
     M.apply(manual, { type: "import", data: draft("other") });
     w.col.suites[0].key = C.keyOf(manual);
     const r = w.load([file(draft("other", (d) => (d.tests[0].name = "Changed")))]);
     assert.match(r.problems[0].message, /“Manual” already uses the project ID other/);
     assert.equal(w.col.suites.length, 2);
+});
+test("a project that loaded two drafts keeps both IDs, in either order", () => {
+    // Added from saved projects. One loaded the drafts of two suites.
+    const both = M.project("Both");
+    for (const id of ["a", "b"]) M.apply(both, { type: "import", data: draft(id) });
+    const single = M.project("Single");
+    M.apply(single, { type: "import", data: draft("b") });
+    review(single);
+    for (const [first, second] of [[both, single], [single, both]]) {
+        const projects = new Map([["1", first]]);
+        const col = C.attach(C.create("Audit"), new Map(), "1", first);
+        assert.throws(() => C.attach(col, projects, "2", second), /already uses the project ID b/);
+    }
+    // The same through backups, where the shared draft is not the first one loaded.
+    const w = world();
+    const r = w.load([file(M.record(single), "s.json", "backup"), file(M.record(both), "b.json", "backup")]);
+    assert.deepEqual(actions(r), ["Single new"]);
+    assert.match(r.problems[0].message, /“Single” already uses the project ID b/);
+    // Inside an open suite too.
+    const x = world(C.expect(C.create("Audit"), ["Manual"]));
+    x.load([file(M.record(both), "b.json", "backup")]);
+    x.projects.set("m", M.project("Manual"));
+    x.col.suites[0].project = "m";
+    assert.throws(() => C.accepts(x.col, x.projects, "m", x.projects.get("m"), "b"), /“Both” already uses/);
+    // What the collection accepts comes back whole from its own file.
+    const kept = world({ ...C.read(x.file()), id: "copy" });
+    assert.deepEqual(kept.load([file(x.file(), "c.json", "collection")]).problems, []);
+    assert.equal(kept.projects.size, 2);
+});
+test("an invalid collection file does not stop the other files or change anything", () => {
+    const w = world(C.create("Audit", "Mel", "Mine"));
+    const id = w.col.id;
+    for (const spoil of [
+        (c) => (c.edited = "yesterday"),
+        (c) => (c.suites = null),
+        // Fails only after its names were merged.
+        (c) => (c.suites = Array.from({ length: 200 }, (_, i) => ({ id: "s" + i, name: "Spare " + i }))),
+    ]) {
+        const bad = { ...C.record(C.create("Theirs", "Eve", "Other", id, "2999-01-01T00:00:00.000Z"), new Map()) };
+        spoil(bad);
+        const start = world(C.expect(w.col, ["Kept"]));
+        const r = start.load([file(bad, "bad.json", "collection"), file(draft("psu"), "psu.json")]);
+        assert.deepEqual(actions(r), ["psu new"]);
+        assert.deepEqual(r.problems.map((p) => p.file), ["bad.json"]);
+        assert.deepEqual([start.col.name, start.col.auditor, start.col.suites.length], ["Audit", "Mel", 2]);
+    }
+});
+test("a backup that continues this history says which reviews it reopened", () => {
+    const start = M.project("psu");
+    M.apply(start, { type: "import", data: draft("psu") });
+    review(start, 1);
+    review(start, 2);
+    const later = structuredClone(start);
+    M.apply(later, { type: "import", data: draft("psu", (d) => (d.tests[0].name = "Changed")) });
+    const kept = later.tests.filter((t) => t.review).length;
+    assert.ok(kept < 2);
+    const w = world();
+    w.load([file(M.record(start), "s.json", "backup")]);
+    const [change] = w.load([file(M.record(later), "l.json", "backup")]).changes;
+    assert.deepEqual([change.action, change.reviewed, change.reopened], ["updated", kept, 2 - kept]);
 });
 test("a collection that could not be opened again is refused with its size", () => {
     const w = world(C.expect(C.create("Größe"), ["Empty"]));

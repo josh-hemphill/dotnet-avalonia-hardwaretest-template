@@ -27,13 +27,13 @@ const reviewFiles = (() => {
         return field ? { field, data: value } : null;
     }
     // Match names however they are spaced or hyphenated. Signs, symbols and the
-    // separators inside numbers stay, so "1.5 V", "15 V" and "-15 V" are different.
+    // separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V" are different.
     const plain = (s) =>
         s
             .toLowerCase()
             .replace(/(^|[\s(])[-\u2013](?=\.?\d)/g, "$1\u2212")
             .replace(/(?<=\d)[\s_-]+(?=\d)/g, "~")
-            .replace(/(?<=\d)([.,:/])(?=\d)/g, "$1\0")
+            .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/\s|(?![%#*@.,:;/])\p{P}|[.,:;/](?!\0)/gu, "")
             .replaceAll("\0", "");
     // The suites a list of names could mean. Exact spelling wins over a similar one.

@@ -385,6 +385,24 @@ test("requests that share their wording and code each need their own response", 
     assert.deepEqual(said((notes) => (notes.splice(at, 1), (notes.at(-1).ask = "Who?"))), [["Who?"]]);
     assert.deepEqual(said((notes) => (notes[at].citations[0].comment = "Here")), [one, two]);
 });
+test("notes that are the same in every field share one response, also after a refresh", () => {
+    const d = packet();
+    const note = d.tests[1].notes.find((n) => n.ask);
+    d.tests[1].notes.push(structuredClone(note));
+    const p = M.project("Repeated request");
+    M.apply(p, { type: "import", data: d });
+    const twins = () => p.tests[1].notes.filter((n) => n.ask);
+    assert.equal(twins().length, 2);
+    const index = p.tests[1].notes.indexOf(twins()[1]);
+    M.apply(p, { type: "evidence", kind: "Response", id: 2, note: index, actor: "Mel", text: "Once" });
+    const said = () => twins().map((n) => M.responses(p.tests[1], n).map((e) => e.text));
+    assert.deepEqual(said(), [["Once"], ["Once"]]);
+    assert.deepEqual(M.unanswered(p.tests[1]), []);
+    // Once they ask different things, nobody knows which one was answered.
+    d.tests[1].notes.at(-1).ask = "Which fixture?";
+    M.apply(p, { type: "import", data: d });
+    assert.deepEqual(said(), [["Once"], []]);
+});
 test("the version covers everything a saved file can hold", () => {
     const names = [];
     const walk = (rule, at) => {
