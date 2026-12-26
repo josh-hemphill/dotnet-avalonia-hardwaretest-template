@@ -67,7 +67,7 @@ public sealed class StationSlotInventory
         return entries;
     }
 
-    public NativeGpibEndpoint? NativeRoute(string address) => _routes.SingleOrDefault(route => route.Address == address);
+    public NativeGpibEndpoint? NativeRoute(string address) => _discovery.NativeRoute(address);
 
     public string? SimulationDigest(string planId) => _profile is { IsMapped: true }
         ? _profile.Scenarios?.FirstOrDefault(item => item.ProgramId == planId)?.Sha256 : _profile?.Sha256;

@@ -20,6 +20,13 @@ const store = (() => {
             request.onsuccess = () => resolve(request.result);
         });
     }
+    function count() {
+        return new Promise((resolve, reject) => {
+            const request = db.transaction("projects").objectStore("projects").count();
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => resolve(request.result);
+        });
+    }
     // A collection and its suites as they stood at one moment.
     function group(key) {
         return new Promise((resolve, reject) => {
@@ -96,5 +103,5 @@ const store = (() => {
             return null;
         }
     }
-    return { open, read, group, save, put, forget, remember, recall };
+    return { open, read, count, group, save, put, forget, remember, recall };
 })();

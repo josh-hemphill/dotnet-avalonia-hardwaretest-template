@@ -166,17 +166,19 @@ async function newProject(p) {
 async function loadProject(id) {
     const saved = await store.read(id);
     if (!saved) throw Error("Project unavailable. Choose another project or restore a backup.");
-    install(id, saved.version, M.replay(saved.data), store.recall(id));
+    // Replaying is the slow part. Reuse it while the stored version is unchanged.
+    const known = audit?.versions.get(id) === saved.version && audit.projects.get(id);
+    install(id, saved.version, known || M.replay(saved.data), store.recall(id));
 }
 async function welcome() {
     // No project is open here. Nothing is stored until the reviewer picks one.
-    const saved = offline ? [] : await store.read();
+    const saved = offline ? 0 : await store.count();
     dirty = false;
     project = projectId = view = undefined;
     if (!offline) store.remember("last", null);
     if (dialog.open) dialog.close();
     leaveCollection();
-    startPage(saved.length);
+    startPage(saved);
     focusHeading();
 }
 async function start() {

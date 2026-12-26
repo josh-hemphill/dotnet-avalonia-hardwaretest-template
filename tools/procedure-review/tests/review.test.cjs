@@ -427,6 +427,9 @@ test("the history says who reopened, flagged, repointed and added evidence", () 
     assert.equal(last(), "Raised by Lee · Pat · Why?");
     M.apply(p, { type: "evidence", kind: "Mock", id: 1, text: "Run 1", actor: "Lee" });
     assert.equal(last(), "Mock evidence by Lee · Run 1");
+    assert.equal(t.evidence.at(-1).actor, "Lee");
+    M.apply(p, { type: "evidence", kind: "Mock", id: 1, text: "Run 0" });
+    assert.ok(!("actor" in t.evidence.at(-1)));
     M.apply(p, { ...edit(1, [], "worksheet 4"), actor: "Lee" });
     assert.equal(last(), "Test details changed by Lee · expected behavior");
     M.apply(p, edit(1, [], "worksheet 5"));

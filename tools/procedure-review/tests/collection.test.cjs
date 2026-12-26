@@ -235,6 +235,43 @@ test("a file never guesses between two suites with similar names", () => {
     assert.match(w.load([file(draft("bench_a"))]).problems[0].message, /More than one suite.*“Bench A”, “bench-a”/);
     assert.deepEqual(actions(w.load([file(draft("other"), "bench-a.json")])), ["bench-a new"]);
 });
+test("a collection file never guesses between two suites with similar names", () => {
+    const col = C.expect(C.create("Audit"), ["Bench A", "Bench B", "Bench C"]);
+    col.suites[1].name = "bench-a";
+    const w = world(col);
+    const suites = [
+        { id: "s1", name: "bench_a", draft: draft("bench_a") },
+        { id: "s2", name: "Bench C", draft: draft("bench-c") },
+    ];
+    const r = w.load([file({ ...w.file(), id: "other", suites }, "all.json", "collection")]);
+    assert.deepEqual(r.problems.map((x) => x.file), ["bench_a"]);
+    assert.match(r.problems[0].message, /More than one suite.*“Bench A”, “bench-a”/);
+    assert.deepEqual(w.col.suites.map((s) => [s.name, !!s.project]), [["Bench A", false], ["bench-a", false], ["Bench C", true]]);
+    // Two manual suites can even share one name.
+    const manual = M.project("Same");
+    M.apply(manual, { type: "add", names: ["By hand"], group: "Own" });
+    const two = world(C.expect(C.create("Audit"), ["One", "Two"]));
+    for (const s of two.col.suites) s.name = "Same";
+    const same = [{ id: "s1", name: "Same", project: M.record(manual) }];
+    assert.match(
+        two.load([file({ ...two.file(), id: "other", suites: same }, "all.json", "collection")]).problems[0].message,
+        /More than one suite.*“Same”, “Same”/,
+    );
+    assert.equal(two.projects.size, 0);
+});
+test("loose drafts in a collection file keep signs and decimals apart", () => {
+    const open = (names, ...ids) => {
+        const data = { ...world().file(), suites: names.map((name, i) => ({ id: "s" + i, name })), drafts: ids.map((id) => draft(id)) };
+        const w = world();
+        w.load([file(files.open(Buffer.from(JSON.stringify(data))).data, "all.json", "collection")]);
+        return w.col.suites.map((s) => [s.name, s.key]);
+    };
+    assert.deepEqual(open(["PSU 1.5V", "PSU 15V"], "psu-15v", "psu-1.5v"), [["PSU 1.5V", "psu-1.5v"], ["PSU 15V", "psu-15v"]]);
+    assert.deepEqual(open(["Bench A", "bench-a"], "bench_a").slice(0, 2), [["Bench A", null], ["bench-a", null]]);
+});
+test("a collection file from a newer app says so before anything else", () => {
+    assert.throws(() => C.read({ format: world().file().format, level: M.level + 1, suites: null }), /needs version/);
+});
 test("copies that gave one suite different drafts never mix them", () => {
     const start = C.expect(C.create("Audit"), ["Bench"]);
     const [here, there] = ["psu-a", "psu-b"].map((id) => {

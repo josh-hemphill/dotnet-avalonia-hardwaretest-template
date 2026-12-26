@@ -43,7 +43,10 @@ public static class StationIdnRecords
     {
         foreach (var record in store.List())
         {
-            if (record.NativeRoute is { } route && !routes.Contains(route)) store.Remove(record.PlanId, record.SlotName);
+            // A physical connection can also move from the ordinary VISA path to a native route.
+            var changed = record.NativeRoute is { } route ? !routes.Contains(route)
+                : record.UseMockVisa != true && routes.Any(item => item.Address == record.Resource);
+            if (changed) store.Remove(record.PlanId, record.SlotName);
         }
     }
 }

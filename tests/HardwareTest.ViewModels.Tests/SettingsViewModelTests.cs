@@ -268,6 +268,8 @@ public sealed class SettingsViewModelTests
             identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter });
             identities.Upsert(new() { PlanId = "a", SlotName = "Other", Resource = other.Address, NativeRoute = other });
             identities.Upsert(new() { PlanId = "a", SlotName = "Mock", Resource = "MOCK::DMM" });
+            identities.Upsert(new() { PlanId = "b", SlotName = "Mock", Resource = other.Address, UseMockVisa = true });
+            identities.Upsert(new() { PlanId = "b", SlotName = "Ordinary", Resource = other.Address, UseMockVisa = false });
             var store = new FakeSettingsStore();
             store.AppSettings.NativeGpibEndpoints = [meter, other];
             var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
@@ -275,16 +277,16 @@ public sealed class SettingsViewModelTests
             store.IsSettingsWritable = false;
             vm.NativeGpibEndpoints[0].DriverId = "hp.3458a";
             await vm.SaveCommand.ExecuteAsync();
-            Assert.Equal(3, identities.List().Count);
+            Assert.Equal(5, identities.List().Count);
 
             store.IsSettingsWritable = true;
             await vm.SaveCommand.ExecuteAsync();
             Assert.Equal("hp.3458a", store.AppSettings.NativeGpibEndpoints[0].DriverId);
-            Assert.Equal(["Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
+            Assert.Equal(["Mock", "Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
             vm.NativeGpibEndpoints[0].DriverId = meter.DriverId;
             await vm.SaveCommand.ExecuteAsync();
             Assert.Equal(meter, store.AppSettings.NativeGpibEndpoints[0]);
-            Assert.Equal(["Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
+            Assert.Equal(["Mock", "Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
         }
         finally { folder.Delete(recursive: true); }
     }

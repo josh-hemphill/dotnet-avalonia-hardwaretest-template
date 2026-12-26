@@ -872,6 +872,80 @@ public sealed class InstrumentsStationBindingsTests
     }
 
     [Fact]
+    public async Task Another_slots_discovered_address_is_not_reported_as_shared()
+    {
+        const string other = "GPIB247::9::INSTR";
+        var id = "station-" + Guid.NewGuid().ToString("N");
+        var path = WriteMeterPlan(id, "keysight.34461a");
+        try
+        {
+            var plan = File.ReadAllText(path);
+            var start = plan.IndexOf("<TestStep ", StringComparison.Ordinal);
+            var end = plan.IndexOf("</Steps>", StringComparison.Ordinal);
+            var second = plan[start..end].Replace("<Name>Meter</Name>", "<Name>Spare</Name>", StringComparison.Ordinal)
+                .Replace("b19f8595", "b19f8596", StringComparison.Ordinal);
+            File.WriteAllText(path, plan.Insert(end, second));
+            var store = new FakeSettingsStore();
+            store.AppSettings.UseMockVisa = true;
+            store.AppSettings.NativeGpibSimulation = new("script", new string('a', 64));
+            store.AppSettings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a"), new(other, DriverId: "keysight.34461a")];
+            store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = Canonical },
+                new() { PlanId = id, SlotName = "Spare", Resource = other }];
+            var worker = new IdentityWorker();
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), worker, new RefusingVisa());
+            vm.FocusProgram(id, "Spare");
+            Assert.Equal(other, vm.SelectedSlot!.EffectiveResource);
+            vm.SelectedOpenTap = new() { Address = Canonical, Source = "fixture", Kind = "GPIB", SupportsMessageQuery = true };
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.Equal(0, worker.Queries);
+            Assert.DoesNotContain("shares", vm.Status, StringComparison.Ordinal);
+            Assert.Contains("Select one registered program slot", vm.Status, StringComparison.Ordinal);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task A_mode_change_during_discovery_lists_only_the_new_modes_resources()
+    {
+        var discovery = new GatedDiscovery();
+        var mode = new ModeSource();
+        var vm = new InstrumentsViewModel(new FakeSettingsStore(), discovery, new FakeOpenTapSession(), new RefusingVisa(), visaModeController: mode)
+        { UiScheduler = action => action() };
+        var first = vm.RefreshVisaDiscoverCommand.ExecuteAsync();
+        Assert.True(vm.IsBusy);
+        // A second click changes nothing, and the mode change waits for the first search.
+        await vm.RefreshVisaDiscoverCommand.ExecuteAsync();
+        mode.Raise();
+        Assert.True(vm.IsBusy);
+        _ = Assert.Single(discovery.Searches);
+        discovery.Searches[0].SetResult([VisaResourceInfo.FromResource("MOCK::OLD")]);
+        await first;
+        Assert.True(SpinWait.SpinUntil(() => discovery.Searches.Count == 2, TimeSpan.FromSeconds(5)));
+        discovery.Searches[1].SetResult([VisaResourceInfo.FromResource("MOCK::NEW")]);
+        Assert.True(SpinWait.SpinUntil(() => !vm.IsBusy, TimeSpan.FromSeconds(5)));
+        Assert.Equal("MOCK::NEW", Assert.Single(vm.DiscoveredVisa).Resource);
+        Assert.Equal(2, discovery.Searches.Count);
+    }
+
+    private sealed class GatedDiscovery : IVisaResourceDiscovery
+    {
+        public List<TaskCompletionSource<IReadOnlyList<VisaResourceInfo>>> Searches { get; } = [];
+        public Task<IReadOnlyList<VisaResourceInfo>> FindAsync(CancellationToken cancellationToken = default)
+        {
+            Searches.Add(new(TaskCreationOptions.RunContinuationsAsynchronously));
+            return Searches[^1].Task;
+        }
+    }
+
+    private sealed class ModeSource : IVisaModeController
+    {
+        public bool EffectiveUseMockVisa => true;
+        public event EventHandler? ModeApplied;
+        public void Raise() => ModeApplied?.Invoke(this, EventArgs.Empty);
+        public bool TryApply(bool wantMock, out string statusMessage) => throw new NotSupportedException();
+    }
+
+    [Fact]
     public void Identity_action_notifies_after_switching_discovery_sources()
     {
         var store = new FakeSettingsStore();

@@ -530,7 +530,10 @@ function createModel(validateReview, schema) {
                     log(t, "Response by " + actor + " to “" + note.title + "” · " + text);
                     break;
                 }
-                t.evidence.push({ kind: cmd.kind, text, rev: t.rev, at });
+                t.evidence.push({
+                    ...{ kind: cmd.kind, text, rev: t.rev, at },
+                    ...(cmd.actor === undefined ? {} : { actor: single(cmd.actor) }),
+                });
                 log(t, cmd.kind + " evidence" + byline(cmd) + " · " + text);
                 break;
             }

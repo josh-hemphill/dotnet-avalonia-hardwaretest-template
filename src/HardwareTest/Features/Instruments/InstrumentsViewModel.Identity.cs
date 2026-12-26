@@ -33,7 +33,7 @@ public partial class InstrumentsViewModel
             return slot is not null && SlotOverrides.Contains(slot) && SlotsSharing(slot, route.Address).Length == 0;
         }
 
-        if (slot is not null && SlotsSharing(slot, route.Address) is { Length: > 0 } sharing)
+        if (slot?.EffectiveResource == route.Address && SlotsSharing(slot, route.Address) is { Length: > 0 } sharing)
         {
             Status = $"{slot.SlotName} shares {route.Address} with {string.Join(", ", sharing.Select(item => item.SlotName).Distinct())}. "
                 + "Bind each slot to its own address to query it. " + manual;
@@ -91,7 +91,6 @@ public partial class InstrumentsViewModel
             {
                 throw new InvalidOperationException(changed);
             }
-            target.RequireCurrent(settings);
         }
 
         try
@@ -105,6 +104,8 @@ public partial class InstrumentsViewModel
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 RequireCurrent();
+                // The Worker client checks the files before it starts. Check again before recording.
+                target.RequireCurrent(_settingsStore.AppSettings);
                 if (reply.Target != target) throw new InvalidOperationException(changed);
                 var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(reply.Identity);
                 if (string.IsNullOrWhiteSpace(summary)) throw new InvalidOperationException("The instrument returned no identity.");

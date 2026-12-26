@@ -87,6 +87,12 @@ public partial class InstrumentsViewModel : ReactiveObject
                 RefreshCommission();
             }
 
+            if (args.PropertyName == nameof(IsBusy) && !IsBusy && _rediscoverVisa)
+            {
+                _rediscoverVisa = false;
+                _ = RefreshVisaDiscoverAsync();
+            }
+
             if (args.PropertyName == nameof(SelectedSlot)) this.RaisePropertyChanged(nameof(CanEditSelectedOverride));
 
             if (args.PropertyName == nameof(PlanFilter))

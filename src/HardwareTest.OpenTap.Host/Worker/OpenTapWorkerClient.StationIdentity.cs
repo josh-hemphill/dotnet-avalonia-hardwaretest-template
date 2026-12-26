@@ -25,7 +25,8 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
         token.ThrowIfCancellationRequested();
         var settings = WorkerStartupConfiguration.CloneSettings(_settings);
         target.RequireCurrent(settings);
-        var startup = WorkerStartupConfiguration.PrepareForPlan(settings, TestMachinePolicy, target.PlanPath, verifyFile: true);
+        // Loading the plan below checks the transcript itself, which can be large.
+        var startup = WorkerStartupConfiguration.PrepareForPlan(settings, TestMachinePolicy, target.PlanPath, verifyFile: false);
         void Cancel()
         {
             try { stop.Cancel(); }

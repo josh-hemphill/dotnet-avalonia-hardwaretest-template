@@ -116,6 +116,8 @@ async function run(browser, part) {
         await inDialog("Open a file");
         await p.setInputFiles("[name=file]", pack(data));
         await inDialog("Open");
+        await p.locator("dialog button", { hasText: "Restore as copy" }).waitFor();
+        assert.ok(await p.evaluate(() => dialog.contains(document.activeElement)));
         await submit("Restore as copy");
     }
     // A collection from names and drafts, through review and export, to a second
@@ -750,6 +752,8 @@ async function run(browser, part) {
     for (const id of [...others, open]) {
         const trash = p.locator('dialog [data-action=delete][data-arg="' + id + '"]');
         await trash.click();
+        await p.locator("#dialogTitle", { hasText: "Delete project?" }).waitFor();
+        assert.equal(await p.evaluate(() => dialog.contains(document.activeElement) && document.activeElement.innerText), "Cancel");
         await click("Delete project");
         await trash.waitFor({ state: "detached" });
         await p.waitForFunction(() => !busy);

@@ -277,6 +277,8 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             // Another command cannot end the busy state this check still owns.
             await vm.QuerySelectedIdnCommand.ExecuteAsync();
             await vm.CheckVisaRuntimeCommand.ExecuteAsync();
+            await vm.RefreshVisaDiscoverCommand.ExecuteAsync();
+            await vm.RefreshOpenTapDiscoverCommand.ExecuteAsync();
             Assert.True(vm.IsBusy);
             Assert.Equal(warning, vm.Status);
             Assert.False(helper.Disposed);

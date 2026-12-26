@@ -371,8 +371,8 @@ function sayIfSkipped(skipped) {
     );
 }
 // Projects that belong to no collection. Suites are listed under theirs.
-async function loose() {
-    const all = await store.read();
+async function loose(all) {
+    all ??= await store.read();
     const used = new Set(
         all.filter((x) => x.kind).flatMap((x) => x.data.suites.map((s) => s.project)),
     );
@@ -435,7 +435,7 @@ function describeCollection() {
             '<p class="sub">These appear on the first sheet of the Excel workbook.</p>',
         "Save",
         async (d) => {
-            const data = edited(C.details(d.name, d.auditor, d.summary.replaceAll("\r\n", "\n")));
+            const data = edited(C.details(d.name, d.auditor, d.summary));
             await saveCollection(data);
             await openCollection(data.id);
         },

@@ -5,8 +5,12 @@ function modal(title, body, submit = "", handler = null) {
  ${submit ? '<div class="actions">' + button("close", "Cancel") + '<button type="submit" class="primary">' + esc(submit) + "</button></div>" : ""}</form>`;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
-    const first = dialog.querySelector("input:not([type=file]),textarea,button.item");
-    if (first) first.focus({ preventScroll: true });
+    // Replacing one dialog with another removes the focused control. Without a field to
+    // fill, start on Cancel, so that focus never leaves the dialog.
+    ["input:not([type=file]),textarea,button.item", "select", ".actions [data-action=close]", "[data-action=close]"]
+        .map((x) => dialog.querySelector(x))
+        .find(Boolean)
+        .focus({ preventScroll: true });
 }
 function input(name, label, value = "", attrs = 'required maxlength="180"') {
     return `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
@@ -271,7 +275,7 @@ function humanAction(action, arg) {
                 unattached(t)
                     .map(
                         (e, i) =>
-                            `<div class="between card"><p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b>${e.about ? "<small>About “" + esc(e.about) + "”</small>" : ""}${e.corrected ? "<small>Corrected by " + esc(e.corrected) + "</small>" : ""}<br>${esc(e.text)}</p>${button("amend", "Edit", "link", "evidence:" + t.evidence.indexOf(e), `aria-label="Edit ${e.actor ? e.kind.toLowerCase() : "evidence"} ${i + 1}"`)}</div>`,
+                            `<div class="between card"><p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b>${e.about ? "<small>About “" + esc(e.about) + "”</small>" : ""}${e.corrected ? "<small>Corrected by " + esc(e.corrected) + "</small>" : ""}<br>${esc(e.text)}</p>${button("amend", "Edit", "link", "evidence:" + t.evidence.indexOf(e), `aria-label="Edit ${["Finding", "Response"].includes(e.kind) ? e.kind.toLowerCase() : "evidence"} ${i + 1}"`)}</div>`,
                     )
                     .join("") +
                     '<p class="sub">Record a run ID, artifact path or document reference. Raise a question separately for discrepancies. Evidence alone never marks a test reviewed.</p>' +
@@ -478,8 +482,9 @@ function exportDialog() {
 const savedRow = (open, kind, name, id) =>
     `<div class="saved">${open}${glyph("rename" + kind, "rename", "Rename " + esc(name), id)}${glyph("delete" + kind, "trash", "Delete " + esc(name), id)}</div>`;
 async function projectMenu() {
-    const saved = offline ? [] : await loose();
-    const groups = offline ? [] : (await store.read()).filter((x) => x.kind);
+    const all = offline ? [] : await store.read();
+    const saved = await loose(all);
+    const groups = all.filter((x) => x.kind);
     modal(
         "Projects",
         item("create", "New project") +

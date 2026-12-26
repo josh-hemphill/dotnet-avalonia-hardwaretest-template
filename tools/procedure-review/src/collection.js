@@ -196,8 +196,9 @@ function createCollections(M, { plain, similar }) {
             touched = new Map();
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
-        for (const { file, kind, data, id, name, unread } of inputs) {
+        for (const { file, kind, data, id, name, unread, near } of inputs) {
             try {
+                if (near) called(near, near.map((s) => s.name));
                 if (unread)
                     throw Error(
                         "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
@@ -361,9 +362,9 @@ function createCollections(M, { plain, similar }) {
     }
     // Check a collection file and return the empty collection it describes.
     function read(data) {
-        if (data?.format !== format || !Array.isArray(data.suites) || data.suites.length > maxSuites)
-            throw Error("Invalid collection file.");
+        if (data?.format !== format) throw Error("Invalid collection file.");
         M.readable(data);
+        if (!Array.isArray(data.suites) || data.suites.length > maxSuites) throw Error("Invalid collection file.");
         if (typeof data.edited !== "string" || Number.isNaN(Date.parse(data.edited)))
             throw Error("Invalid edit time in the collection file.");
         const ids = new Set();
@@ -401,16 +402,20 @@ function createCollections(M, { plain, similar }) {
             const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
             const key = packedKey(s);
-            const known =
-                free.find((x) => x.id === s.id) ??
-                free.find((x) => key && x.key === key) ??
-                free.find((x) => x.name === s.name && open(x)) ??
-                free.find(
-                    (x) =>
-                        plain(x.name) === plain(s.name) &&
-                        !data.suites.some((o) => o.name === x.name) &&
-                        open(x),
+            let known = free.find((x) => x.id === s.id) ?? free.find((x) => key && x.key === key);
+            if (!known) {
+                // A similar name that the file lists as a suite of its own is not this one.
+                const near = similar(
+                    free.filter((x) => open(x) && (x.name === s.name || !data.suites.some((o) => o.name === x.name))),
+                    [s.name],
                 );
+                if (near.length > 1) {
+                    // Never guess which one the file means. The others still load.
+                    if (packed || s.unread) queued.push({ file: s.name, near });
+                    continue;
+                }
+                known = near[0];
+            }
             if (known && newer) known.name = line(s.name, "a suite name");
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
