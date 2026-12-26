@@ -42,11 +42,12 @@ public sealed partial class OpenTapSession
         }
 
         // The open can fail after the provider created a session that it could not release.
+        // The host reports that with its own exception. The connector, the driver registry
+        // and the instrument each put both failures into an AggregateException.
         static bool Unreleased(Exception? error)
         {
-            return error is ResourceSetupException
-                || (error is AggregateException several ? several.InnerExceptions.Any(Unreleased)
-                    : error is not null && Unreleased(error.InnerException));
+            return error is ResourceSetupException or AggregateException
+                || (error is not null && Unreleased(error.InnerException));
         }
 
         var started = _clock.UtcNow;
@@ -63,6 +64,7 @@ public sealed partial class OpenTapSession
         var previousToken = BrokerDeviceConnector.RunCancellation;
         var raw = "";
         Exception? failure = null;
+        var opening = true;
         try
         {
             RegisteredDevices.Connector = transport.IdentityConnector;
@@ -72,6 +74,7 @@ public sealed partial class OpenTapSession
             {
                 stop.ThrowIfCancellationRequested();
                 owner.Open();
+                opening = false;
                 stop.ThrowIfCancellationRequested();
                 if (owner.Execute(new QueryIdentityRequest(), stop).Reply is not CatalogReply.Identity identity
                     || string.IsNullOrWhiteSpace(identity.Value.Model))
@@ -83,7 +86,7 @@ public sealed partial class OpenTapSession
             // A silent or different instrument, or Stop, ends this query like a failed run.
             // The application still asks the station for its own terminal feedback. An
             // unresolved close throws, which leaves physical reuse latched unavailable.
-            catch (Exception error) when (!Unreleased(error)) { failure = error; }
+            catch (Exception error) when (!opening || !Unreleased(error)) { failure = error; }
             finally { owner.Close(); }
         }
         finally

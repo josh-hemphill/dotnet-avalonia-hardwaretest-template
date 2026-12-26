@@ -379,7 +379,13 @@ function createCollections(M, { plain, similar }) {
         }, M.size(record(col, new Map())));
     }
     function fits(col, projects, outcome, limit = maxBytes) {
-        const bytes = size(col, projects);
+        tooLarge(
+            size(col, projects),
+            limit,
+            outcome + " Split it into two collections. To back up one suite, open it and use Export.",
+        );
+    }
+    function tooLarge(bytes, limit, outcome) {
         if (bytes > limit)
             throw Error(
                 "This collection would be a " +
@@ -387,8 +393,7 @@ function createCollections(M, { plain, similar }) {
                     " MiB file, and only files up to " +
                     Math.floor(limit / 1048576) +
                     " MiB can be opened again. " +
-                    outcome +
-                    " Split it into two collections. To back up one suite, open it and use Export.",
+                    outcome,
             );
     }
     // Check a collection file and return the empty collection it describes.
@@ -494,7 +499,7 @@ function createCollections(M, { plain, similar }) {
         kind === "backup" || (kind === "collection" && data.suites?.some((s) => s?.project));
     // Combine opened drafts and backups into one collection file. Nobody has edited
     // its names or notes, so its age never lets it replace an auditor's own.
-    function pack(name, inputs, at = new Date(0).toISOString()) {
+    function pack(name, inputs, at = new Date(0).toISOString(), limit = maxBytes) {
         const id =
             name
                 .replace(/[^A-Za-z0-9]+/g, "-")
@@ -510,6 +515,7 @@ function createCollections(M, { plain, similar }) {
         const file = { format, level: M.level, id, edited: at, ...details(name), suites };
         const { problems } = plan(read(file), new Map(), [{ file: name, kind: "collection", data: file }]);
         if (problems.length) throw Error(problems.map((p) => p.file + ": " + p.message).join("\n"));
+        tooLarge(M.size(file), limit, "It was not written. Split it into two collections.");
         return file;
     }
     const date = (at) => (at ? new Date(at) : "");
@@ -647,7 +653,7 @@ function createCollections(M, { plain, similar }) {
                         n.next,
                         n.ask,
                         M.responses(t, n)
-                            .map((e) => e.actor + " · " + e.text)
+                            .map((e) => e.actor + " · " + e.text + (M.earlier(n, e) ? " (given before this request)" : ""))
                             .join("\n"),
                         n.citations
                             .map((c) => {

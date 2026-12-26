@@ -109,9 +109,13 @@ public sealed class SettingsStore : ISettingsStore
         var scripted = false;
         try
         {
-            scripted = await RequireReadableScriptAsync(cancellationToken).ConfigureAwait(false);
+            // Set this before any other file access, so that no later failure can drop it.
+            scripted = await DescribesScriptAsync(cancellationToken).ConfigureAwait(false);
+            if (scripted) await RequireReadableScriptAsync(cancellationToken).ConfigureAwait(false);
             var (loaded, status) = await CurrentDocumentFile.ReadAsync(SettingsPath, AppJsonContext.Default.AppSettings,
                 SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, cancellationToken).ConfigureAwait(false);
+            if (scripted && loaded?.NativeGpibSimulation is null)
+                throw new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
             if (loaded is not null)
             {
                 if (!HasReadableReferenceSelections(loaded))
@@ -191,22 +195,33 @@ public sealed class SettingsStore : ISettingsStore
 
     // Defaults and an ordinary backup both lose the script, and with it the rule that this
     // station uses no physical equipment. Restore only a backup that is scripted as well.
-    private async Task<bool> RequireReadableScriptAsync(CancellationToken cancellationToken)
+    private async Task RequireReadableScriptAsync(CancellationToken cancellationToken)
     {
-        if (!File.Exists(SettingsPath)) return false;
-        var primary = await File.ReadAllBytesAsync(SettingsPath, cancellationToken).ConfigureAwait(false);
-        if (!NativeGpibSimulationProfile.IsDeclared(primary)) return false;
-        try { _ = JsonSerializer.Deserialize(primary, AppJsonContext.Default.AppSettings); }
+        try { _ = await ReadAsync(SettingsPath).ConfigureAwait(false); }
         catch (JsonException error)
         {
             var backup = SettingsPath + ".bak";
-            if (!File.Exists(backup) || !NativeGpibSimulationProfile.IsDeclared(
-                await File.ReadAllBytesAsync(backup, cancellationToken).ConfigureAwait(false)))
-            {
+            if (!File.Exists(backup) || (await ReadAsync(backup).ConfigureAwait(false))?.NativeGpibSimulation is null)
                 throw new InvalidDataException(UnreadableScript + error.Message, error);
-            }
         }
-        return true;
+
+        async Task<AppSettings?> ReadAsync(string path)
+        {
+            var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            return JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings);
+        }
+    }
+
+    // When the file itself cannot be opened, its backup still tells what this station is.
+    private async Task<bool> DescribesScriptAsync(CancellationToken cancellationToken)
+    {
+        foreach (var path in new[] { SettingsPath, SettingsPath + ".bak" })
+        {
+            if (!File.Exists(path)) continue;
+            try { return NativeGpibSimulationProfile.IsDeclared(await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* Ask the backup. */ }
+        }
+        return false;
     }
 
     public event EventHandler? AppSettingsSaved;

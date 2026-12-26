@@ -231,6 +231,7 @@ internal sealed class ScriptedStation
             ((MethodProxy)(object)wrong).Handle = (method, _) => throw new IOException("Fixture failure in " + method.Name);
             return wrong;
         }
+        var wrongAddress = File.Exists(Path.Combine(_directory, "wrong-address-and-release.fixture"));
         var parts = address.Split("::");
         var raw = DispatchProxy.Create<IMessageBasedRawIO, MethodProxy>();
         ((MethodProxy)(object)raw).Handle = Guard((method, arguments) =>
@@ -298,13 +299,14 @@ internal sealed class ScriptedStation
                     case "get_ResourceClass": return "INSTR";
                     case "get_HardwareInterfaceType": return HardwareInterfaceType.Gpib;
                     case "get_HardwareInterfaceNumber": return Numeric(int.Parse(parts[0].AsSpan(4), CultureInfo.InvariantCulture));
-                    case "get_PrimaryAddress": return Numeric(int.Parse(parts[1], CultureInfo.InvariantCulture));
+                    case "get_PrimaryAddress": return Numeric(int.Parse(parts[1], CultureInfo.InvariantCulture) + (wrongAddress ? 1 : 0));
                     case "get_SecondaryAddress": return Numeric(parts.Length == 4 ? int.Parse(parts[2], CultureInfo.InvariantCulture) : -1);
                     case "set_TerminationCharacterEnabled": case "set_SendEndEnabled": return null;
                     case "set_TimeoutMilliseconds": if (Convert.ToInt32(arguments[0], CultureInfo.InvariantCulture) is < 1 or > 600000) throw Fail("Bad timeout."); return null;
                     case "get_RawIO": return raw;
                     case "ReadStatusByte": return (StatusByteFlags)Next("status").GetProperty("value").GetByte();
                     case "Clear": _ = Next("clear"); return null;
+                    case "Dispose" when wrongAddress: throw new IOException("Fixture failure in Dispose");
                     case "Dispose":
                         if (++_closes != 1) throw Fail("Duplicate actual provider close.");
                         if (_pending is not null) throw Fail("Close with undrained response.");

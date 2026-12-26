@@ -70,6 +70,58 @@ public sealed class ProportionalFrequencyTests
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples, null).Verdict);
     }
 
+    [Theory]
+    [InlineData(100, 150, 110)]
+    [InlineData(50, 100, 110)]
+    [InlineData(100, 300, 110)]
+    [InlineData(100, 300, 333)]
+    public void A_failing_reading_on_the_reference_or_a_harmonic_is_always_judged(int start, int end, int input)
+    {
+        var width = (end - start) / 2;
+        var profile = Profile with
+        {
+            Knots = [new(start, 0, -1, 1), new(end, 0, -1, 1)],
+            Bands = [new("Range", start, end, 1, width)],
+        };
+        // 100 * (110 / 100.0) is slightly more than 110, and a limit placed there skips the reading.
+        var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(input) };
+        foreach (var failing in new[] { start, end })
+        {
+            var samples = new[] { start, start + width, end, end + width }.Select((hz, index) =>
+            {
+                var row = Capture(1000, 1)[0];
+                (row.StepRunId, row.CaptureCoordinate, row.Value) = (new Guid(1, 2, 3, [4, 5, 6, 7, 8, 9, 10, 11]), hz * input / 100.0, hz == failing ? 9 : 0);
+                return row;
+            }).ToArray();
+            var result = SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields);
+            Assert.True(result.Verdict == "Fail", result.Detail);
+            Assert.Equal(3, Assert.Single(result.Bands).Points);
+        }
+    }
+
+    [Fact]
+    public void Geometry_saved_with_the_earlier_rounding_stays_readable_but_a_changed_limit_does_not()
+    {
+        var samples = Capture(600, 6);
+        var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(300) };
+        var result = SpectrumEnvelopeEvaluator.Evaluate(Profile, samples, fields);
+        var geometry = result.ResolvedFrequency!;
+        TestRunRecord Saved(Func<double, double> hz, double golden = 0) => new()
+        {
+            Samples = [.. samples],
+            SessionFields = fields,
+            SpectrumEnvelopes = [new("plan", Profile, "digest", DateTimeOffset.UnixEpoch)],
+            SpectrumEnvelopeResults = [result with { ResolvedFrequency = geometry with
+            {
+                Knots = [.. geometry.Knots.Select(knot => knot with { Hz = hz(knot.Hz), Golden = knot.Golden + golden })],
+                Bands = [.. geometry.Bands.Select(band => band with { StartHz = hz(band.StartHz), EndHz = hz(band.EndHz) })],
+            } }],
+        };
+        RunExecutionScopes.RequireConsistentEvidence(Saved(Math.BitIncrement));
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Saved(hz => hz * (1 + 1e-12))));
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Saved(hz => hz, 1e-9)));
+    }
+
     [Fact]
     public void Measured_khz_input_requires_the_earlier_execution_in_the_same_iteration()
     {

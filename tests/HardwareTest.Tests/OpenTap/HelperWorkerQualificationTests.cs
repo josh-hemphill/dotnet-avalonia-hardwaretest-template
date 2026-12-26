@@ -399,7 +399,9 @@ public sealed class HelperWorkerQualificationTests
     [InlineData("unreadable")]
     [InlineData("stop")]
     [InlineData("late-stop")]
+    [InlineData("recording-stop")]
     [InlineData("unreleased")]
+    [InlineData("unreleased-gpib")]
     public async Task Physical_identity_query_uses_the_station_permit_and_can_be_stopped(string scenario)
     {
         using var root = new TempDataDirectory();
@@ -437,15 +439,19 @@ public sealed class HelperWorkerQualificationTests
         var replies = new List<string>();
         Task Ask()
         {
-            return worker.QueryStationIdentityAsync(target, dut, reply =>
+            return worker.QueryStationIdentityAsync(target, dut, (reply, stop) =>
             {
+                if (scenario == "recording-stop") worker.StopStationIdentity();
+                stop.ThrowIfCancellationRequested();
                 replies.Add(reply.Identity);
                 return Task.CompletedTask;
             }, CancellationToken.None);
         }
         // The instrument has answered, and only the private Worker still has to close.
         if (scenario == "late-stop") worker.IdentityWorkerRetiring = worker.StopStationIdentity;
-        if (scenario == "unreleased") await File.WriteAllTextAsync(Path.Combine(root.Path, "fail-setup-and-release.fixture"), "");
+        // The host or the connector refuses the session, and then cannot close it.
+        var unreleased = scenario switch { "unreleased" => "fail-setup-and-release.fixture", "unreleased-gpib" => "wrong-address-and-release.fixture", _ => null };
+        if (unreleased is not null) await File.WriteAllTextAsync(Path.Combine(root.Path, unreleased), "");
         var asking = Ask();
         if (scenario == "stop")
         {
@@ -458,18 +464,18 @@ public sealed class HelperWorkerQualificationTests
         }
 
         if (scenario == "recorded") await asking.WaitAsync(TimeSpan.FromSeconds(45));
-        else if (scenario is "stop" or "late-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        else if (scenario is "stop" or "late-stop" or "recording-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
         else _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
 
         Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
         Assert.Equal(scenario == "recorded" ? 1 : 0, replies.Count);
-        Assert.Equal(scenario is not ("unsafe-terminal" or "unreleased"), station.Interlock.IsRecoveryConfirmed);
+        Assert.Equal(scenario != "unsafe-terminal" && unreleased is null, station.Interlock.IsRecoveryConfirmed);
         Assert.Null(bench.Current);
         if (scenario == "no-session") return;
-        if (scenario == "unreleased")
+        if (unreleased is not null)
         {
             // Nothing proves that the connection closed, so the station stays unavailable.
-            File.Delete(Path.Combine(root.Path, "fail-setup-and-release.fixture"));
+            File.Delete(Path.Combine(root.Path, unreleased));
             _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Ask().WaitAsync(TimeSpan.FromSeconds(45)));
             Assert.Equal(1, station.Interlock.Dispatches);
             Assert.Empty(replies);

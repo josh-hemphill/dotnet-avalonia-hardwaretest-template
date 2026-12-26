@@ -292,6 +292,28 @@ public sealed class SettingsViewModelTests
     }
 
     [Fact]
+    public async Task A_locked_identity_file_is_reported_after_the_settings_are_saved()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var meter = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
+            var identities = new FileStationIdnStore(folder.FullName);
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter });
+            var store = new FakeSettingsStore();
+            store.AppSettings.NativeGpibEndpoints = [meter];
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
+            vm.NativeGpibEndpoints[0].DriverId = "hp.3458a";
+            using var held = File.Open(Path.Combine(folder.FullName, FileStationIdnStore.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal("hp.3458a", store.AppSettings.NativeGpibEndpoints[0].DriverId);
+            Assert.Contains("Saved at", vm.Status, StringComparison.Ordinal);
+            Assert.Contains("identities could not be updated", vm.Status, StringComparison.Ordinal);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task Machine_owned_signing_settings_are_read_only_and_not_saved()
     {
         var store = new FakeSettingsStore();

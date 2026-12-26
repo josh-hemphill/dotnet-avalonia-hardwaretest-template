@@ -23,6 +23,24 @@ public partial class InstrumentsViewModel
             && record.SimulationDigest == _inventory?.SimulationDigest(program.Id));
     }
 
+    // The slots keep their unsaved edits when settings are saved elsewhere, but not an identity
+    // that was read through a route those settings no longer have.
+    private void ForgetReroutedIdentities()
+    {
+        if (!SlotOverrides.Any(slot => slot.HasLastIdn)) return;
+        StationSlotInventory? saved = null;
+        try
+        {
+            saved = new(_settingsStore.AppSettings, _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException) { /* No route is known to be the same. */ }
+        foreach (var slot in SlotOverrides.Where(slot => slot.HasLastIdn))
+        {
+            if (saved is null || saved.NativeRoute(slot.EffectiveResource) != _inventory?.NativeRoute(slot.EffectiveResource))
+                slot.LastIdnSummary = string.Empty;
+        }
+    }
+
     private async Task QueryNativeIdentityAsync(StationSlotInventory inventory, NativeGpibEndpoint route)
     {
         const string manual = "Verify the model and asset label manually.";
@@ -100,12 +118,13 @@ public partial class InstrumentsViewModel
             Status = $"Querying {slot.SlotName} through its native driver…";
             RequireCurrent();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            await worker.QueryStationIdentityAsync(target, dut, reply => RunOnUiAsync(() =>
+            await worker.QueryStationIdentityAsync(target, dut, (reply, stop) => RunOnUiAsync(() =>
             {
-                deadline.Token.ThrowIfCancellationRequested();
                 RequireCurrent();
                 // The Worker client checks the files before it starts. Check again before recording.
                 target.RequireCurrent(_settingsStore.AppSettings);
+                // Covers the deadline and Stop, which can arrive while the files are read.
+                stop.ThrowIfCancellationRequested();
                 if (reply.Target != target) throw new InvalidOperationException(changed);
                 var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(reply.Identity);
                 if (string.IsNullOrWhiteSpace(summary)) throw new InvalidOperationException("The instrument returned no identity.");

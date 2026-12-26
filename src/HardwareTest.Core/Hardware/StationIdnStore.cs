@@ -38,16 +38,22 @@ public interface IStationIdnStore
 public static class StationIdnRecords
 {
     /// A saved change of address, driver or connection settings can mean another instrument.
-    /// Restoring the earlier settings must not bring its identity back.
-    public static void ForgetChangedRoutes(this IStationIdnStore store, IReadOnlyCollection<Settings.NativeGpibEndpoint> routes)
+    /// Restoring the earlier settings must not bring its identity back. Returns why the
+    /// records could not be changed, which must not stop Operator or a settings save.
+    public static string? ForgetChangedRoutes(this IStationIdnStore store, IReadOnlyCollection<Settings.NativeGpibEndpoint> routes)
     {
-        foreach (var record in store.List())
+        try
         {
-            // A physical connection can also move from the ordinary VISA path to a native route.
-            var changed = record.NativeRoute is { } route ? !routes.Contains(route)
-                : record.UseMockVisa != true && routes.Any(item => item.Address == record.Resource);
-            if (changed) store.Remove(record.PlanId, record.SlotName);
+            foreach (var record in store.List())
+            {
+                // A physical connection can also move from the ordinary VISA path to a native route.
+                var changed = record.NativeRoute is { } route ? !routes.Contains(route)
+                    : record.UseMockVisa != true && routes.Any(item => item.Address == record.Resource);
+                if (changed) store.Remove(record.PlanId, record.SlotName);
+            }
+            return null;
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
     }
 }
 

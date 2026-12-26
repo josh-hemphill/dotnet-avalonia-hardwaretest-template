@@ -26,12 +26,13 @@ const reviewFiles = (() => {
         const field = { "procedure-review/1": "draft", "hardwaretest-review/1": "project" }[value?.format];
         return field ? { field, data: value } : null;
     }
-    // Match names however they are spaced or hyphenated. Signs, symbols and the
+    // Match names however they are spaced or hyphenated. A hyphen before a number is a
+    // sign after a space or another separator, and a hyphen right after a word. Signs, symbols and the
     // separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V" are different.
     const plain = (s) =>
         s
             .toLowerCase()
-            .replace(/(^|[\s(])[-\u2013](?=\.?\d)/g, "$1\u2212")
+            .replace(/(^|[\s(_/:,;\u2013-])[-\u2013](?=\.?\d)/g, "$1\u2212")
             .replace(/(?<=\d)[\s_-]+(?=\d)/g, "~")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/\s|(?![%#*@.,:;/])\p{P}|[.,:;/](?!\0)/gu, "")

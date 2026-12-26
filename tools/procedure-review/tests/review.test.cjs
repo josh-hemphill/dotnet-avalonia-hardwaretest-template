@@ -342,8 +342,15 @@ test("anyone can respond to a note, and a requested clarification never blocks",
         return M.responses(p.tests[1], p.tests[1].notes[wanted]).length;
     };
     assert.equal(refresh((n) => (n.ask = "Who used it?")), 1);
+    // It is shown with the new request, and does not count as its answer.
+    const [now] = M.unanswered(p.tests[1]);
+    assert.equal(now?.ask, "Who used it?");
+    assert.ok(M.earlier(now, M.responses(p.tests[1], now)[0]));
+    respond(wanted);
+    assert.equal(M.unanswered(p.tests[1]).length, 0);
+    assert.equal(refresh((n) => (n.ask = "Who used it?")), 2);
     assert.equal(refresh((n) => (n.explanation = "Something else")), 0);
-    assert.equal(p.tests[1].evidence.length, 1);
+    assert.equal(p.tests[1].evidence.length, 2);
     assert.deepEqual(M.replay(M.record(p)), p);
     const data = packet();
     data.tests[1].notes.find((n) => n.kind === "conflict").ask = "Why?";

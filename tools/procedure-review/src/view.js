@@ -323,12 +323,13 @@ function replies(t, n) {
             .map((e) =>
                 card(
                     e.text,
-                    "Response by " + esc(e.actor) + (e.rev === t.rev ? "" : " · recorded at r" + e.rev),
+                    "Response by " + esc(e.actor) + (e.rev === t.rev ? "" : " · recorded at r" + e.rev) +
+                        (M.earlier(n, e) ? " · given before this request" : ""),
                     "evidence:" + t.evidence.indexOf(e),
                 ),
             )
             .join("") +
-        `<div class="respond">${button("respond", given.length ? "Add another response" : "Respond", n.ask && !given.length ? "" : "link", noteIndex)}</div>`
+        `<div class="respond">${button("respond", given.length ? "Add another response" : "Respond", M.unanswered(t).includes(n) ? "" : "link", noteIndex)}</div>`
     );
 }
 function explain(t, n) {

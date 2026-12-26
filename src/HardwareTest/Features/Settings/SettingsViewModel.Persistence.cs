@@ -238,11 +238,12 @@ public partial class SettingsViewModel
         if (plotPolicy is not null) s.PlotOverrides = plotPolicy;
         if (nativeEndpoints is not null) s.NativeGpibEndpoints = nativeEndpoints;
         var persisted = false;
+        string? staleIdentities = null;
         try
         {
             await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(false);
             persisted = _settingsStore.IsSettingsWritable;
-            if (nativeEndpoints is not null && persisted) _identities?.ForgetChangedRoutes(nativeEndpoints);
+            if (nativeEndpoints is not null && persisted) staleIdentities = _identities?.ForgetChangedRoutes(nativeEndpoints);
         }
         finally
         {
@@ -267,6 +268,8 @@ public partial class SettingsViewModel
                     ? $"Saved at {FormatSavedAt()}. {visaApplyStatus}"
                     : $"Saved at {FormatSavedAt()}. Restart may be required for logging sink changes.";
             if (nativeEndpoints is not null || serial is not null) Status += " Restart Operator to apply station endpoint changes.";
+            if (staleIdentities is not null)
+                Status += $" Recorded instrument identities could not be updated ({staleIdentities}). Query changed instruments again.";
         }, UiScheduler).ConfigureAwait(false);
     }
 

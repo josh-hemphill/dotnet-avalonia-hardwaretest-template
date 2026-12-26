@@ -52,8 +52,11 @@ public static class CoreServiceCollectionExtensions
         {
             var identities = new FileStationIdnStore(settingsStore.RootDirectory, Log.Logger);
             // Settings can also change outside the application. Unreadable settings say nothing.
-            if (settingsStore.SettingsSchemaWarning is null)
-                identities.ForgetChangedRoutes(settingsStore.AppSettings.NativeGpibEndpoints);
+            if (settingsStore.SettingsSchemaWarning is null
+                && identities.ForgetChangedRoutes(settingsStore.AppSettings.NativeGpibEndpoints) is { } failure)
+            {
+                Log.Logger.Warning("Could not forget changed instrument identities: {Reason}", failure);
+            }
             return identities;
         });
         _ = services.AddSingleton<IStationHealthStore>(_ =>

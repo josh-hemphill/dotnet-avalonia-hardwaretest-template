@@ -505,7 +505,11 @@ internal sealed partial class ProgressResultListener : ResultListener
             if (!skipped && (valueCol is null || i >= valueCol.Data.Length))
             {
                 if (evaluated || hasSkips) Observe(stepRunId, Observations.Error);
-                if (!hasSkips) continue;
+                if (!hasSkips)
+                {
+                    _ = _incompleteRows.Add(stepRunId);
+                    continue;
+                }
             }
             var cell = valueCol is not null && i < valueCol.Data.Length ? valueCol.Data.GetValue(i) : null;
             double value;

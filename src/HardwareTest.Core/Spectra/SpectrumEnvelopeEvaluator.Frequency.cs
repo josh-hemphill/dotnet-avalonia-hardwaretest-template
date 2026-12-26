@@ -56,8 +56,7 @@ public static partial class SpectrumEnvelopeEvaluator
             if (expected is null || resolved.InputValue != expected.InputValue || resolved.ReferenceHz != expected.ReferenceHz
                 || resolved.SourceStepRunId != expected.SourceStepRunId || resolved.SourceLoopRunId != expected.SourceLoopRunId
                 || resolved.SourceIterationIndex != expected.SourceIterationIndex || resolved.SourceTimestamp != expected.SourceTimestamp
-                || resolved.Knots is null || resolved.Bands is null
-                || !expected.Knots.SequenceEqual(resolved.Knots) || !expected.Bands.SequenceEqual(resolved.Bands))
+                || !SameGeometry(expected, resolved))
             {
                 throw new InvalidDataException("The proportional spectrum geometry does not match the frozen input and envelope.");
             }
@@ -71,6 +70,22 @@ public static partial class SpectrumEnvelopeEvaluator
             if (outcomes is not [{ Verdict: "Pass", ResolvedFrequency: not null }])
                 throw new InvalidDataException($"A passing run requires one passing result for spectrum envelope '{id}' revision {revision}.");
         }
+    }
+
+    // Runs saved by an earlier build resolved the same positions with other rounding.
+    private static bool SameGeometry(SpectrumResolvedFrequency expected, SpectrumResolvedFrequency saved)
+    {
+        static bool Near(double left, double right)
+        {
+            return left == right || Math.Abs(left - right) <= Math.Max(Math.Abs(left), Math.Abs(right)) * 1e-15;
+        }
+        return saved.Knots is not null && saved.Bands is not null
+            && expected.Knots.Length == saved.Knots.Length && expected.Bands.Length == saved.Bands.Length
+            && expected.Knots.Zip(saved.Knots).All(pair => pair.Second is { } knot && Near(pair.First.Hz, knot.Hz)
+                && pair.First == knot with { Hz = pair.First.Hz })
+            && expected.Bands.Zip(saved.Bands).All(pair => pair.Second is { } band && Near(pair.First.StartHz, band.StartHz)
+                && Near(pair.First.EndHz, band.EndHz) && Near(pair.First.MaximumGapHz, band.MaximumGapHz)
+                && pair.First == band with { StartHz = pair.First.StartHz, EndHz = pair.First.EndHz, MaximumGapHz = pair.First.MaximumGapHz });
     }
 
     private static double UnitScale(string? unit) => unit switch
@@ -196,8 +211,11 @@ public static partial class SpectrumEnvelopeEvaluator
         {
             if (positions is null)
                 return (referenceHz * (binding.ReferenceMultiplier ?? 1)) + ((hz - binding.AnchorHz) * binding.Scale);
-            var result = hz * ratio;
-            if ((hz != 0 && !double.IsNormal(result)) || (positions.TryGetValue(result, out var prior) && prior != hz))
+            // Divide by the anchor first. The anchor and its harmonics then land exactly on
+            // the reference and its harmonics, so rounding cannot move a limit past a reading.
+            var harmonic = hz / binding.AnchorHz;
+            var result = harmonic * referenceHz;
+            if ((hz != 0 && (!double.IsNormal(harmonic) || !double.IsNormal(result))) || (positions.TryGetValue(result, out var prior) && prior != hz))
                 return double.NaN;
             positions[result] = hz;
             return result;
@@ -207,7 +225,7 @@ public static partial class SpectrumEnvelopeEvaluator
         {
             StartHz = Resolve(band.StartHz),
             EndHz = Resolve(band.EndHz),
-            MaximumGapHz = proportional ? ScaleGap(band.MaximumGapHz, ratio) : band.MaximumGapHz,
+            MaximumGapHz = proportional ? ScaleGap(band.MaximumGapHz, binding.AnchorHz, referenceHz) : band.MaximumGapHz,
         }).ToArray();
         if (!ValidKnots(knots) || !ValidBands(bands, knots))
             return (null, $"Envelope '{envelope.Id}' resolved to invalid or unordered frequencies.");
@@ -216,9 +234,9 @@ public static partial class SpectrumEnvelopeEvaluator
         { Mode = binding.Mode }, null);
     }
 
-    private static double ScaleGap(double gap, double ratio)
+    private static double ScaleGap(double gap, double anchorHz, double referenceHz)
     {
-        var scaled = gap * ratio;
+        var scaled = gap / anchorHz * referenceHz;
         return double.IsNormal(scaled) ? scaled : double.NaN;
     }
 }

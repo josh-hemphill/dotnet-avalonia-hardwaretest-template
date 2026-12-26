@@ -604,6 +604,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         : !deviceFailures.IsEmpty ? DeviceFailureText()
                         : verdict == Verdict.Fail ? "One or more steps failed" : verdict == Verdict.Error ? guidance : null));
 
+            listener.SettleRowVerdicts();
             summary = await ApplySpectrumAsync(summary, spectrum ?? [], observedSpectrum).ConfigureAwait(false);
             summary = listener.CompleteObservations(summary);
             MergePreservedSamples(preservedSamples, sampleScopePaths);

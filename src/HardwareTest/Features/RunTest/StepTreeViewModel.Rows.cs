@@ -252,13 +252,15 @@ public partial class StepTreeViewModel
         RollupParentStatuses();
     }
 
-    // The whole program has no step of its own to carry the engine's result.
+    // The whole program has no step of its own to carry the engine's result. Only a run
+    // of the whole program sets this. A selection says nothing about the other steps.
     private string? _programOutcome;
 
     /// Projects the finished run's per-step verdicts onto the tree.
-    public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown)
+    public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown,
+        bool selectionOnly = false)
     {
-        _programOutcome = result == RunResult.Skipped ? ObservationVerdict.Skipped : null;
+        if (!selectionOnly) _programOutcome = result == RunResult.Skipped ? ObservationVerdict.Skipped : null;
         var finished = steps.ToArray();
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
@@ -322,7 +324,7 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
-            if (statusText == "Running") vm.CompletedGroupOutcome = _programOutcome = null;
+            if (statusText == "Running") vm.CompletedGroupOutcome = null;
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }

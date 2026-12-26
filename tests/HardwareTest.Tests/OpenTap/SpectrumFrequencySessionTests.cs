@@ -113,6 +113,73 @@ public sealed class SpectrumFrequencySessionTests
             new[] { "9.1" }, new[] { "Skipped" }, new[] { "Not fitted" });
     }
 
+    [Display("Rejected carrier")]
+    public sealed class RejectedCarrierStep : TestStep
+    {
+        public Verdict Outcome { get; set; } = Verdict.Pass;
+        public override void Run()
+        {
+            Results.PublishTable("Scalar", ["Name", "Value", "Unit", "Verdict"],
+                new[] { "carrier" }, new[] { 10.0 }, new[] { "kHz" }, new[] { "Fail" });
+            UpgradeVerdict(Outcome);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, Verdict.Pass)]
+    [InlineData(false, Verdict.Pass)]
+    [InlineData(true, Verdict.Fail)]
+    public async Task A_failed_frequency_row_beside_a_skip_is_not_used_and_the_run_is_saved(bool skipFirst, Verdict outcome)
+    {
+        using var root = new TempDataDirectory();
+        var producer = new RejectedCarrierStep { Outcome = outcome };
+        var captureStep = new InstrumentEvidenceStep { Name = "Acquire spectrum" };
+        var plan = new TestPlan();
+        if (skipFirst) plan.ChildTestSteps.Add(new DeclinedCheckStep());
+        plan.ChildTestSteps.Add(producer);
+        plan.ChildTestSteps.Add(captureStep);
+        if (!skipFirst) plan.ChildTestSteps.Add(new DeclinedCheckStep());
+        var path = Path.Combine(root.Path, "rejected-carrier.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = true });
+        await session.LoadPlanAsync(path);
+        var capture = (await session.RunAsync()).Samples.First(row => row.IsCapture && row.CaptureCoordinateUnit == "Hz" && row.Unit == "dBV");
+        var sidecar = new ProgramSidecar
+        {
+            SpectrumEnvelopes = [new("tracking", 1, capture.EffectiveMetricKey, "dBV", "Tests", DateTimeOffset.UnixEpoch, "Verify carrier",
+                [new(4750, -30, -100, 100), new(5250, -30, -100, 100)], [new("Sweep", 4750, 5250, 100, 5)])
+            {
+                CaptureProducerStepId = captureStep.Id,
+                ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+                FrequencyBinding = new("carrier", "kHz", 9, 10, 5000, ProducerStepId: producer.Id) { Mode = "proportional" },
+            }],
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(sidecar, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        await session.LoadPlanAsync(path);
+        var result = await session.RunAsync();
+        Assert.Equal(RunResult.Error, result.Result);
+        Assert.Contains("valid earlier 'carrier' input", result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Null(Assert.Single(result.SpectrumEnvelopeResults).ResolvedFrequency);
+
+        var store = new FileRunStore(root.RunsDirectory);
+        await store.SaveAsync(new TestRunRecord
+        {
+            RunId = result.RunId,
+            PlanName = result.PlanName,
+            Result = result.Result,
+            Steps = result.Steps,
+            Samples = result.Samples,
+            SpectrumEnvelopes = result.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = result.SpectrumEnvelopeResults,
+            StartedAt = result.StartedAt,
+            CompletedAt = result.CompletedAt,
+        });
+        var saved = (await store.LoadAsync(result.RunId))!;
+        Assert.Equal(RunResult.Error, saved.Result);
+        Assert.Equal("Fail", Assert.Single(saved.Samples, row => row.EffectiveMetricKey == "carrier").RowVerdict);
+    }
+
     [Theory]
     [InlineData(false, "carrier", "kHz", true)]
     [InlineData(false, "f_ref", "kHz", true)]

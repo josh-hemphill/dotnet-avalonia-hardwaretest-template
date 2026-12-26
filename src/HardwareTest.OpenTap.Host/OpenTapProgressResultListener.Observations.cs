@@ -22,6 +22,9 @@ internal sealed partial class ProgressResultListener
         if (verdict is "Fail" or "Error" or "Cancelled" or "Canceled" or "Aborted") _rowVerdicts.Add((id, row, verdict));
     }
 
+    // An ordinary table that could not be read in full may have lost a negative row.
+    private readonly HashSet<Guid> _incompleteRows = [];
+
     private void Observe(Guid id, Observations outcome)
         => _observations[id] = _observations.GetValueOrDefault(id) | outcome;
 
@@ -72,17 +75,27 @@ internal sealed partial class ProgressResultListener
         }
     }
 
+    // Labels beside a skip decide, so they have to be on the rows before anything else
+    // judges them. An envelope must not accept a frequency input that is a failed row.
+    internal void SettleRowVerdicts()
+    {
+        if (_skipDetails.Count == 0) return;
+        foreach (var (id, row, verdict) in _rowVerdicts)
+        {
+            row.RowVerdict = verdict;
+            ObserveRow(id, row, evaluated: false);
+        }
+        _rowVerdicts.Clear();
+        foreach (var id in _incompleteRows) Observe(id, Observations.Error);
+    }
+
     // Called after the engine drains the listener, before preserved selection samples
     // are merged. Container Pass and NotSet cannot qualify an all-skipped run. A completed
     // NotSet step, such as a delay, has nothing to judge and does not hold the run open.
     internal OpenTapRunSummary CompleteObservations(OpenTapRunSummary summary)
     {
         if (_skipDetails.Count == 0) return summary;
-        foreach (var (id, row, verdict) in _rowVerdicts)
-        {
-            row.RowVerdict = verdict;
-            ObserveRow(id, row, evaluated: false);
-        }
+        SettleRowVerdicts();
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
         // A prompt, identity check or shutdown can pass without testing anything. Beside a
         // skip, a step counts as a pass only when it published or judged a reading.

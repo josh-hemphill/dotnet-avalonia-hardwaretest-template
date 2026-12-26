@@ -4,11 +4,16 @@ public partial class InstrumentsViewModel
 {
     // The VISA mode changed while another command was busy, so its resources are out of date.
     private bool _rediscoverVisa;
+    private int _visaModeVersion;
 
     private void OnVisaModeApplied(object? sender, EventArgs e)
     {
+        _visaModeVersion++;
+        SelectedVisa = null;
+        SelectedOpenTap = null;
         DiscoveredVisa.Clear();
         DiscoveredOpenTap.Clear();
+        HasDiscoveredVisa = HasDiscoveredOpenTap = false;
         _ = RefreshVisaDiscoverAsync(modeChanged: true);
         _ = RefreshSlotsAsync();
     }
@@ -23,7 +28,6 @@ public partial class InstrumentsViewModel
             var found = await _discovery.FindAsync().ConfigureAwait(false);
             return () =>
             {
-                if (_rediscoverVisa) return;
                 foreach (var item in found)
                 {
                     DiscoveredVisa.Add(new DiscoveredResourceItem
@@ -84,6 +88,7 @@ public partial class InstrumentsViewModel
     private async Task DiscoverAsync(Action clear, Func<Task<Action>> find, Action<Exception> failed, Action? busy = null)
     {
         var started = false;
+        var mode = 0;
         await RunOnUiAsync(() =>
         {
             if (IsBusy)
@@ -92,6 +97,7 @@ public partial class InstrumentsViewModel
                 return;
             }
             started = IsBusy = true;
+            mode = _visaModeVersion;
             clear();
         }).ConfigureAwait(false);
         if (!started) return;
@@ -100,7 +106,8 @@ public partial class InstrumentsViewModel
         catch (Exception error) { show = () => failed(error); }
         await RunOnUiAsync(() =>
         {
-            try { show(); }
+            // A search that began under another VISA mode found that mode's resources.
+            try { if (mode == _visaModeVersion) show(); }
             finally { IsBusy = false; }
         }).ConfigureAwait(false);
     }

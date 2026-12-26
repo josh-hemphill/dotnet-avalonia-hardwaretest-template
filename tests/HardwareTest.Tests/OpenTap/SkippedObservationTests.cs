@@ -415,6 +415,43 @@ public sealed class SkippedObservationTests
     }
 
     [Theory]
+    [InlineData("bad", "Verdict", true)]
+    [InlineData("bad", "Verdict", false)]
+    [InlineData("bad", "RowVerdict", true)]
+    [InlineData("bad", "RowVerdict", false)]
+    [InlineData(null, "Verdict", true)]
+    [InlineData(null, "Verdict", false)]
+    public async Task Rows_lost_from_an_ordinary_table_block_a_pass_beside_a_skip(string? unreadable, string column, bool skipFirst)
+    {
+        using var temp = new TempDataDirectory();
+        // The failed row either cannot be converted or comes in a table without values.
+        var rail = new Publisher(results =>
+        {
+            if (unreadable is not null)
+            {
+                results.PublishTable("Scalar", ["Name", "Value", column],
+                    new[] { "12.5", "12.6" }, new[] { "1", unreadable }, new[] { "Pass", "Fail" });
+                return;
+            }
+            results.PublishTable("Scalar", ["Name", "Value"], new[] { "12.5" }, new[] { 1.0 });
+            results.PublishTable("Scalar", ["Name", column], new[] { "12.6" }, new[] { "Fail" });
+        })
+        { Name = "Rail" };
+        var summary = await Execute(temp, new(), skipFirst ? [Skip(), rail] : [rail, Skip()]);
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.Equal("Error", summary.Steps[skipFirst ? 1 : 0].OutcomeLabel);
+        Assert.Contains("incomplete observation evidence", summary.ErrorMessage, StringComparison.Ordinal);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = (await store.LoadAsync(summary.RunId))!;
+        Assert.Equal(RunResult.Error, saved.Result);
+        Assert.Contains(saved.Samples, row => row.MetricKey == "12.5");
+        // Without a skip, the step's own result still decides.
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), new Publisher(results => results.PublishTable("Scalar",
+            ["Name", "Value", column], new[] { "12.5" }, new[] { "bad" }, new[] { "Fail" })))).Result);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task One_step_can_take_a_reading_and_explain_a_skip_in_separate_tables(bool skipFirst)

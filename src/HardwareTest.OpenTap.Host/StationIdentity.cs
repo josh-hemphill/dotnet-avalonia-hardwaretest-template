@@ -50,7 +50,7 @@ public sealed record StationIdentityReply(StationIdentityTarget Target, string I
 public interface IOpenTapStationIdentity
 {
     Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
-        Func<StationIdentityReply, Task> publish, CancellationToken cancellationToken);
+        Func<StationIdentityReply, CancellationToken, Task> publish, CancellationToken cancellationToken);
 
     /// Stops a query in progress the way Stop ends a run. Does nothing when none is active.
     void StopStationIdentity();

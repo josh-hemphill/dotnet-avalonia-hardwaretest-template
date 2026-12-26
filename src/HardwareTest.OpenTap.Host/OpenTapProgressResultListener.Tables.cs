@@ -121,7 +121,14 @@ internal sealed partial class ProgressResultListener
             {
                 RejectInstrumentPublication(result.Name);
             }
-            // Legacy unreserved malformed rows retain their established handling.
+            // Legacy unreserved malformed rows retain their established handling, unless the
+            // run also holds a skip. The rows that were lost cannot count as passing then.
+            else if (result.Name is { } name && (name.Equals("Scalar", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Evaluated", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("MeasurementOutcome", StringComparison.OrdinalIgnoreCase)))
+            {
+                _ = _incompleteRows.Add(stepRunId);
+            }
         }
     }
 }

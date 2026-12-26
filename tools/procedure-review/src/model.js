@@ -171,8 +171,11 @@ function createModel(validateReview, schema) {
     }
     const responses = (t, note) =>
         t.evidence.filter((e) => e.kind === "Response" && answers(t, e).includes(note));
+    // A response stays with a note whose request was reworded, but nobody has said yet
+    // that it answers the new wording.
+    const earlier = (n, e) => !!n.ask && e.ask !== n.ask;
     // Clarifications an agent asked for that nobody has given. They never block.
-    const unanswered = (t) => t.notes.filter((n) => n.ask && !responses(t, n).length);
+    const unanswered = (t) => t.notes.filter((n) => n.ask && responses(t, n).every((e) => earlier(n, e)));
     function manualRef(id, role, file, revision, from, text) {
         requireValue(Number.isInteger(from) && from >= 1 && from <= 10000000, "Invalid first line.");
         single(file, 300);
@@ -657,6 +660,7 @@ function createModel(validateReview, schema) {
         handoff,
         concern,
         responses,
+        earlier,
         unanswered,
         title,
         size,

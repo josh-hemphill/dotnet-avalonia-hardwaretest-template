@@ -130,6 +130,27 @@ public sealed class SkippedObservationUiTests
     }
 
     [Theory]
+    [InlineData("Pass", "Skipped", RunResult.Passed, RunResult.Skipped, "Pass")]
+    [InlineData("Skipped", "Pass", RunResult.Skipped, RunResult.Passed, "Skipped")]
+    [InlineData("Pass", "Fail", RunResult.Passed, RunResult.Failed, "Fail")]
+    public void A_selection_does_not_stand_for_the_whole_program(string first, string second, RunResult suite, RunResult selection, string expected)
+    {
+        OpenTapStepNode[] nodes = [new() { Name = "Rail", Id = "rail", Path = "Rail" }, new() { Name = "Erase", Id = "memory", Path = "Erase" }];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        tree.ApplyStepResults([
+            new() { StepId = "rail", StepPath = "Rail", Passed = true, Message = first },
+            new() { StepId = "memory", StepPath = "Erase", Message = "Skipped" },
+        ], suite);
+        var program = Assert.Single(tree.Stages, stage => stage.Step is null);
+        Assert.Equal(first, program.ChipText);
+        _ = tree.ApplyLiveStep("memory", "Erase", "Running", null, null);
+        tree.ApplyStepResults([new() { StepId = "memory", StepPath = "Erase", Passed = second == "Pass", Message = second }], selection, selectionOnly: true);
+        Assert.Equal(expected, Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
+        Assert.Equal(second, tree.FullHierarchy[1].ChipText);
+    }
+
+    [Theory]
     [InlineData("Fail")]
     [InlineData("Error")]
     [InlineData("Cancelled")]

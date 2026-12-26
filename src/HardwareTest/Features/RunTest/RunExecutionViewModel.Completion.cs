@@ -58,7 +58,7 @@ public sealed partial class RunExecutionViewModel
     {
         if (SkippedWithoutSteps(summary)) _stepTree.ClearRunState();
         else _host.SyncHierarchyLive();
-        _stepTree.ApplyStepResults(summary.Steps, summary.Result);
+        _stepTree.ApplyStepResults(summary.Steps, summary.Result, selectionOnly);
         _stepTree.ApplyAttemptTexts();
         if (summary.Result == RunResult.Passed && !_stepTree.HasFailedLeaves && _stepTree.IsFilteredToFail)
             _stepTree.StepStatusFilter = StepFilter.All;

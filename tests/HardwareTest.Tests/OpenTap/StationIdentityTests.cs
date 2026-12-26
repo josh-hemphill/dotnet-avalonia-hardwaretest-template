@@ -64,7 +64,7 @@ public sealed class StationIdentityTests
         var replies = new List<StationIdentityReply>();
         Task Query(StationIdentityTarget request, CancellationToken token = default)
         {
-            return worker.QueryStationIdentityAsync(request, dut, reply =>
+            return worker.QueryStationIdentityAsync(request, dut, (reply, stop) =>
             {
                 Assert.Equal(BenchOperation.IdQuery, bench.Current);
                 Assert.False(bench.TryEnter(BenchOperation.Run, out _, out _));

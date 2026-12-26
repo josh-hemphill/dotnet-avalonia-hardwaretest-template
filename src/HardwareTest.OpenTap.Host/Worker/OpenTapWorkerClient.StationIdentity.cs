@@ -15,7 +15,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
     public void StopStationIdentity() => Volatile.Read(ref _stopIdentity)?.Invoke();
 
     public async Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
-        Func<StationIdentityReply, Task> publish, CancellationToken cancellationToken)
+        Func<StationIdentityReply, CancellationToken, Task> publish, CancellationToken cancellationToken)
     {
         if (_bench is null) throw new InvalidOperationException("Identity queries require exclusive bench ownership.");
         if (!_bench.TryEnter(BenchOperation.IdQuery, out var lease, out var busy)) throw new InvalidOperationException(busy);
@@ -96,8 +96,12 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
             }
         }
 
-        Volatile.Write(ref _stopIdentity, null);
-        RequireCurrent();
-        await publish(reply).ConfigureAwait(false);
+        // Checking the files again takes time, so Stop has to work until the reply is recorded.
+        try
+        {
+            RequireCurrent();
+            await publish(reply, token).ConfigureAwait(false);
+        }
+        finally { Volatile.Write(ref _stopIdentity, null); }
     }
 }

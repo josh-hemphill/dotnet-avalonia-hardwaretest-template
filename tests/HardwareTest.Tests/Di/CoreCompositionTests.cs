@@ -89,4 +89,20 @@ public sealed class CoreCompositionTests
         if (unreadable) Assert.Equal(2, identities.Count);
         else Assert.Equal("Other", Assert.Single(identities).SlotName);
     }
+
+    [Fact]
+    public async Task A_locked_identity_file_does_not_stop_the_application_from_starting()
+    {
+        using var temp = new TempDataDirectory();
+        var route = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
+        new FileStationIdnStore(temp.Path).Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = route.Address, NativeRoute = route });
+        var store = new SettingsStore(temp.Path);
+        await store.LoadAsync();
+        var services = new ServiceCollection();
+        _ = services.AddHardwareTestCore(store);
+        await using var provider = services.BuildServiceProvider();
+        // Another program reads the file, so it cannot be replaced now.
+        using var held = File.Open(Path.Combine(temp.Path, FileStationIdnStore.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
+        Assert.Equal("Meter", Assert.Single(provider.GetRequiredService<IStationIdnStore>().List()).SlotName);
+    }
 }

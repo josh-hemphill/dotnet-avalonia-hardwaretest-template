@@ -90,7 +90,7 @@ public sealed class MainWindowViewModelTests
         public int Stops { get; private set; }
         public void StopStationIdentity() => Stops++;
         public Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
-            Func<StationIdentityReply, Task> publish, CancellationToken cancellationToken) => throw new NotSupportedException();
+            Func<StationIdentityReply, CancellationToken, Task> publish, CancellationToken cancellationToken) => throw new NotSupportedException();
         public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];
         public IReadOnlyList<OpenTapPackageInfo> ListInstalledPackages() => [];
         public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses() => [];

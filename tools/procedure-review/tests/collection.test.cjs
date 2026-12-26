@@ -215,6 +215,16 @@ test("going back to an earlier draft reopens a review of the one between", () =>
     assert.match(w.load([file(M.record(only), "a.json", "backup")]).problems[0].message, /The one here was kept/);
     assert.equal(w.project("psu").tests[0].review.actor, "Mel");
 });
+test("a minus after any separator keeps a negative suite apart", () => {
+    for (const listed of [["PSU -15V", "PSU 15V"], ["PSU 15V", "PSU -15V"]])
+        for (const id of ["psu_-15v", "psu--15v", "psu -15v"]) {
+            const w = world(C.expect(C.create("Audit"), listed));
+            w.load([file(draft("x"), id + ".json")]);
+            assert.deepEqual(w.col.suites.filter((s) => s.project).map((s) => s.name), ["PSU -15V"], id);
+            w.load([file(draft("y"), "psu-15v.json")]);
+            assert.equal(w.project("PSU 15V").events[0].cmd.data.project, "y");
+        }
+});
 test("signs, decimals and number groups keep suite names apart", () => {
     const fractions = ["PSU .5V", "PSU 5V", "PSU -.5V", "PSU -5V", "PSU (.5 V)", "Rev.5"];
     const [half, , minus] = C.expect(C.create("Audit"), fractions).suites.map((s) => s.name);
@@ -683,6 +693,27 @@ test("a collection that could not be opened again is refused with its size", () 
         () => C.fits(w.col, w.projects, "Nothing was loaded.", bytes - 1),
         /can be opened again\. Nothing was loaded\. Split it/,
     );
+});
+test("a packed collection that could not be opened again is refused", () => {
+    const inputs = [file(draft("psu")), file(draft("signals"))];
+    const bytes = Buffer.byteLength(JSON.stringify(C.pack("Rack", inputs)));
+    C.pack("Rack", inputs, undefined, bytes);
+    assert.throws(() => C.pack("Rack", inputs, undefined, bytes - 1), /can be opened again\. It was not written/);
+});
+test("the workbook marks a response to an earlier request", () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    const p = w.project("psu");
+    const t = p.tests.find((t) => t.notes.some((n) => n.ask));
+    const at = t.notes.findIndex((n) => n.ask);
+    M.apply(p, { type: "evidence", kind: "Response", id: t.id, note: at, actor: "Mel", text: "Only Kim" });
+    const said = () => {
+        const { rows } = C.sheets(w.col, [{ ...w.col.suites[0], project: w.project("psu") }]).find((s) => s.name === "Agent notes");
+        return rows.flat().find((x) => String(x).includes("Only Kim"));
+    };
+    assert.equal(said(), "Mel · Only Kim");
+    w.load([file(draft("psu", (d) => (d.tests[t.id - 1].notes[at].ask = "Which build?")))]);
+    assert.equal(said(), "Mel · Only Kim (given before this request)");
 });
 test("the workbook tells suites with the same name apart on every sheet", () => {
     const w = world();

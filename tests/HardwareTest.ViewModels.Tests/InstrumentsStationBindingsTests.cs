@@ -1,6 +1,7 @@
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.Features.Instruments;
+using HardwareTest.Features.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.ViewModels.Tests.Fakes;
 using Xunit;
@@ -927,6 +928,82 @@ public sealed class InstrumentsStationBindingsTests
         Assert.Equal(2, discovery.Searches.Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_mode_change_during_openTAP_discovery_drops_the_old_result(bool failed)
+    {
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        var catalog = new GatedCatalog(() =>
+        {
+            entered.Set();
+            Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+            return failed ? throw new InvalidOperationException("old mode") : [new() { Address = "MOCK::OLD", Source = "fixture", Kind = "VisaAddress" }];
+        });
+        var mode = new ModeSource();
+        var vm = new InstrumentsViewModel(new FakeSettingsStore(), new FakeVisaDiscovery(), catalog, new RefusingVisa(), visaModeController: mode)
+        { UiScheduler = action => action() };
+        var listing = vm.RefreshOpenTapDiscoverCommand.ExecuteAsync();
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        mode.Raise();
+        release.Set();
+        await listing;
+        Assert.True(SpinWait.SpinUntil(() => !vm.IsBusy && vm.HasDiscoveredVisa, TimeSpan.FromSeconds(5)));
+        Assert.Empty(vm.DiscoveredOpenTap);
+        Assert.False(vm.HasDiscoveredOpenTap);
+        Assert.DoesNotContain("OpenTAP", vm.Status, StringComparison.Ordinal);
+        vm.SelectedVisa = vm.DiscoveredVisa[0];
+        mode.Raise();
+        Assert.Null(vm.SelectedVisa);
+    }
+
+    private sealed class GatedCatalog(Func<IReadOnlyList<OpenTapDiscoveredAddress>> list) : IOpenTapHostCatalog
+    {
+        public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];
+        public IReadOnlyList<OpenTapPackageInfo> ListInstalledPackages() => [];
+        public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses() => list();
+    }
+
+    [Fact]
+    public async Task A_route_change_saved_in_Settings_clears_the_identity_shown_for_its_slot()
+    {
+        var id = "station-" + Guid.NewGuid().ToString("N");
+        var path = WriteMeterPlan(id, "keysight.34461a");
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new FakeSettingsStore();
+            store.AppSettings.UseMockVisa = false;
+            store.AppSettings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a")];
+            store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = Canonical }];
+            var records = new FileStationIdnStore(folder.FullName);
+            var program = ProgramCatalog.FromFile(path);
+            records.Upsert(new() { PlanId = id, SlotName = "Meter", Resource = Canonical, UseMockVisa = false, IdnSummary = "Keysight 34461A",
+                NativeRoute = store.AppSettings.NativeGpibEndpoints[0], NativePlanSha256 = program.PlanSha256, NativeSidecarSha256 = program.SidecarSha256 });
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new IdentityWorker(), new RefusingVisa(), idnStore: records)
+            { UiScheduler = action => action() };
+            var settings = new SettingsViewModel(store, new FakeOpenTapSession(), identities: records) { UiScheduler = action => action() };
+            vm.FocusProgram(id, "Meter");
+            var meter = vm.SelectedSlot!;
+            Assert.True(meter.HasLastIdn, vm.Status);
+            // Another setting says nothing about the instrument.
+            await settings.SaveCommand.ExecuteAsync();
+            Assert.True(meter.HasLastIdn);
+            var row = Assert.Single(settings.NativeGpibEndpoints);
+            foreach (var timeout in new[] { "7000", "" })
+            {
+                row.IoTimeoutMilliseconds = timeout;
+                await settings.SaveCommand.ExecuteAsync();
+                Assert.Same(meter, vm.SelectedSlot);
+                Assert.False(meter.HasLastIdn, settings.Status);
+                Assert.Empty(records.List());
+            }
+            Assert.Equal(Canonical, meter.OverrideResource);
+        }
+        finally { File.Delete(path); folder.Delete(recursive: true); }
+    }
+
     private sealed class GatedDiscovery : IVisaResourceDiscovery
     {
         public List<TaskCompletionSource<IReadOnlyList<VisaResourceInfo>>> Searches { get; } = [];
@@ -978,14 +1055,14 @@ public sealed class InstrumentsStationBindingsTests
         public void StopStationIdentity() => Stopping?.Invoke();
         public Func<StationIdentityTarget, StationIdentityTarget> BeforeReply { get; set; } = request => request;
         public Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
-            Func<StationIdentityReply, Task> publish, CancellationToken cancellationToken)
+            Func<StationIdentityReply, CancellationToken, Task> publish, CancellationToken cancellationToken)
         {
             Dut = dut;
             Queries++;
             return Gate is null ? Reply() : Gate.ContinueWith(_ => Reply(), TaskScheduler.Default).Unwrap();
             Task Reply()
             {
-                return publish(new(BeforeReply(target), "Keysight,34461A,TEST,1.0"));
+                return publish(new(BeforeReply(target), "Keysight,34461A,TEST,1.0"), cancellationToken);
             }
         }
 

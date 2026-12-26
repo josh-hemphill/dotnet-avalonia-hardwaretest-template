@@ -265,9 +265,11 @@ function saveFile(name, content, type) {
     dialog.close();
 }
 function focusControl(selector) {
-    // An answered note loses its button. Stay in the notes instead of the page top.
-    const el = main.querySelector(selector) ?? main.querySelector("#explain summary");
-    el?.focus({ preventScroll: true });
+    // An answered note loses its button. Stay in the notes instead of the page top. A
+    // test written by hand has no notes, so its heading comes last.
+    const heading = main.querySelector("h1");
+    heading.tabIndex = -1;
+    (main.querySelector(selector) ?? main.querySelector("#explain summary") ?? heading).focus({ preventScroll: true });
 }
 // The first line showing in each pane, so the same code can stay put after a redraw.
 function places() {

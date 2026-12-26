@@ -719,6 +719,37 @@ async function run(browser, part) {
         await failed("Another tab");
         await close();
         assert.equal(await p.evaluate(async () => (await store.read(recordId("tabs"))).data.suites.length), listed);
+        // Another tab deletes the collection and keeps its reviews. The open one still exports.
+        await p.evaluate(async () => {
+            const own = M.project("Kept");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            await store.put("Kept", 0, M.record(own));
+            const data = C.create("Short lived", "", "", "short");
+            data.suites.push({ id: "k", name: "Kept suite", key: null, project: "Kept" });
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("short");
+            await loadProject("Kept");
+        });
+        await other.evaluate(async () => {
+            const x = await store.read(recordId("short"));
+            await store.save([{ id: x.id, expected: x.version, data: null }]);
+        });
+        const own = JSON.parse(await download("Download project backup · JSON"));
+        assert.equal(own.name, "Kept");
+        assert.equal(await p.evaluate(() => audit), undefined);
+        assert.match(await download("Download full checklist handoff · Text"), /By hand/);
+        assert.ok(await download("Download Excel workbook"));
+        // Withdrawing the only entry of a test without notes leaves focus on its heading.
+        await row("By hand");
+        await p.evaluate(() =>
+            commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Wrong" }, "note"),
+        );
+        await p.evaluate(() => {
+            opener = "[data-action=gone]";
+            return commit({ type: "amend", id: 1, item: "evidence", index: 0, actor: "Mel", name: "Mel", text: "Wrong", withdraw: true }, "note");
+        });
+        assert.equal(await p.evaluate(() => document.activeElement.tagName), "H1");
+        await p.evaluate(() => openCollection("tabs"));
         // Code that would make the collection too large is refused from inside a suite
         // and from saved projects. A decision still saves.
         await p.evaluate(async () => {
