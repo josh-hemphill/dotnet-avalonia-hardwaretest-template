@@ -675,8 +675,28 @@ async function run(browser, part) {
             await p.evaluate(async () => (await readCollection("two")).data.suites.map((s) => s.key)),
             ["second-id", "first-id"],
         );
+        // A project that is open on its own cannot take an ID after it joined a collection.
+        await second.evaluate(async () => {
+            const own = M.project("Alone");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            await store.put("alone", 0, M.record(own));
+        });
+        const alone = await ctx.newPage();
+        await alone.goto(url);
+        await alone.evaluate(async () => {
+            leaveCollection();
+            await loadProject("alone");
+        });
+        await p.evaluate(() => openCollection("two"));
+        await click("Add suites");
+        await p.locator("dialog summary").click();
+        await p.check('[name=project][value="alone"]');
+        await inDialog("Add suites");
+        await p.locator("dialog").waitFor({ state: "hidden" });
+        assert.match(await importFor(alone, "first-id", true), /Another tab/);
+        await alone.close();
         // The tab that saved can go on working without opening the collection again.
-        assert.equal(await second.evaluate(async () => (await upToDate(), audit.version)), 3);
+        assert.equal(await second.evaluate(async () => (await upToDate(), audit.version)), 4);
         await second.close();
         await p.evaluate(() => openCollection("tabs"));
         const again = await load(draft("psu", (d) => (d.tests[0].configuration = "75 Ω")));

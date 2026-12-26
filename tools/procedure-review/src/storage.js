@@ -47,7 +47,7 @@ const store = (() => {
     }
     // Check every version first, then write or delete everything in one transaction.
     // Collections share the store so a batch can never be half saved. A null `data`
-    // deletes the record. One with `keep` only has to be unchanged.
+    // deletes the record.
     function save(records) {
         return new Promise((resolve, reject) => {
             const tx = db.transaction("projects", "readwrite");
@@ -60,22 +60,21 @@ const store = (() => {
             };
             // Another tab may have put a review into a collection since this one offered
             // to delete it. No collection can lose a review it still lists.
-            const gone = new Set(records.filter((x) => !x.data && !x.keep).map((x) => x.id));
+            const gone = new Set(records.filter((x) => !x.data).map((x) => x.id));
             if (gone.size) {
                 const request = projects.getAll(IDBKeyRange.bound("collection:", "collection:\uffff"));
                 request.onsuccess = () => {
-                    const saving = new Map(records.filter((x) => !x.keep).map((x) => [x.id, x.data]));
+                    const saving = new Map(records.map((x) => [x.id, x.data]));
                     const lists = request.result.map((x) => (saving.has(x.id) ? saving.get(x.id) : x.data));
                     if (!conflict && lists.some((c) => c?.suites.some((s) => gone.has(s.project)))) stop();
                 };
             }
-            for (const { id, expected, data, kind, keep } of records) {
+            for (const { id, expected, data, kind } of records) {
                 const request = projects.get(id);
                 request.onsuccess = () => {
                     if (conflict) return;
                     const found = request.result?.version ?? 0;
-                    if (found !== expected && (data || keep || found)) stop();
-                    else if (keep) return;
+                    if (found !== expected && (data || found)) stop();
                     else if (data)
                         projects.put({ id, version: expected + 1, updated, data, ...(kind ? { kind } : {}) });
                     else projects.delete(id);

@@ -381,8 +381,9 @@ async function addSuites() {
                 const p = M.replay(x.data);
                 data = C.attach(data, projects, id, p);
                 projects.set(id, p);
-                // Another tab may have changed or deleted it since the list was drawn.
-                added.push({ id, expected: x.version, keep: true });
+                // Another tab may have changed or deleted it since the list was drawn. Save
+                // it again, so that a tab which has it open on its own has to reopen it.
+                added.push({ id, expected: x.version, data: x.data });
             }
             if (added.length) C.fits(data, projects, "Nothing was added.");
             await saveCollection(data, added);
