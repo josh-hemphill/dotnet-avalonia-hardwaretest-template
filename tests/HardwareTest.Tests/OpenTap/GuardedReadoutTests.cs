@@ -175,6 +175,32 @@ public sealed class GuardedReadoutTests
         Assert.False(control.TryResume(prior, false));
     }
 
+    [Fact]
+    public void A_paused_prompt_reports_its_missing_reading_once()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(default);
+        var request = Prompt();
+        control.BeginPendingInteraction(request);
+        bool Publish(long sequence, double? value)
+        {
+            return control.UpdatePendingReadout(request with { Readout = request.Readout! with { Value = value }, ReadoutSequence = sequence });
+        }
+
+        Assert.True(Publish(1, 1));
+        control.Pause();
+        Assert.True(Publish(2, null));
+        Assert.Null(control.PendingInteraction!.Readout!.Value);
+        Assert.False(Publish(3, null));
+        Assert.False(Publish(4, null));
+        control.Resume(transportOnly: true);
+        Assert.True(Publish(5, 1));
+        Assert.True(control.PendingInteraction!.CanContinueWithReadout());
+        // A meter that stops answering without a pause keeps reporting that it has no value.
+        Assert.True(Publish(6, null));
+        Assert.True(Publish(7, null));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

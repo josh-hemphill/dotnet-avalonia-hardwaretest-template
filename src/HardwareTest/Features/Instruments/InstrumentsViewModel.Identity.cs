@@ -105,7 +105,8 @@ public partial class InstrumentsViewModel
             if (!ReferenceEquals(inventory, _inventory) || !ReferenceEquals(SelectedSlot, slot) || !SlotOverrides.Contains(slot)
                 || !ReferenceEquals(visa, SelectedVisa) || !ReferenceEquals(openTap, SelectedOpenTap)
                 || slot.BindingVersion != version || slot.SupportsIdentityQuery != true || slot.EffectiveResource != route.Address
-                || !Unambiguous() || !CurrentSession() || (_visaModeController?.EffectiveUseMockVisa ?? settings.UseMockVisa) != slot.UseMockVisa)
+                || !Unambiguous() || !CurrentSession() || !settings.NativeGpibEndpoints.Contains(route)
+                || (_visaModeController?.EffectiveUseMockVisa ?? settings.UseMockVisa) != slot.UseMockVisa)
             {
                 throw new InvalidOperationException(changed);
             }
@@ -118,11 +119,16 @@ public partial class InstrumentsViewModel
             Status = $"Querying {slot.SlotName} through its native driver…";
             RequireCurrent();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            await worker.QueryStationIdentityAsync(target, dut, (reply, stop) => RunOnUiAsync(() =>
+            await worker.QueryStationIdentityAsync(target, dut, async (reply, stop) =>
+            {
+                // Loads the plan again, so keep it off the UI thread.
+                target.RequireCurrent(_settingsStore.AppSettings);
+                await RunOnUiAsync(() => Record(reply, stop)).ConfigureAwait(false);
+            }, deadline.Token).ConfigureAwait(false);
+
+            void Record(StationIdentityReply reply, CancellationToken stop)
             {
                 RequireCurrent();
-                // The Worker client checks the files before it starts. Check again before recording.
-                target.RequireCurrent(_settingsStore.AppSettings);
                 // Covers the deadline and Stop, which can arrive while the files are read.
                 stop.ThrowIfCancellationRequested();
                 if (reply.Target != target) throw new InvalidOperationException(changed);
@@ -132,7 +138,7 @@ public partial class InstrumentsViewModel
                 Status = recorded ? $"Recorded {summary} for {slot.PlanDisplayName} / {slot.SlotName} at {route.Address}."
                     : $"Identity {summary} at {route.Address}. No station record was saved.";
                 RefreshCommission();
-            }), deadline.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {

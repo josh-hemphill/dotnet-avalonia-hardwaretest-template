@@ -632,7 +632,7 @@ function createModel(validateReview, schema) {
                         (q.answer || ""),
                 );
             for (const e of t.evidence)
-                lines.push((e.rev !== t.rev ? "Previous " : "") + e.kind + (e.about ? " by " + e.actor + " to “" + e.about + "”" : "") + " · " + e.text + " · " + e.at);
+                lines.push((e.rev !== t.rev ? "Previous " : "") + e.kind + (e.actor ? " by " + e.actor : "") + (e.about ? " to “" + e.about + "”" : "") + " · " + e.text + " · " + e.at);
             for (const h of t.history) lines.push(h.at + " · r" + h.rev + " · " + h.message);
         }
         return lines.filter((x) => x != null).join("\n");

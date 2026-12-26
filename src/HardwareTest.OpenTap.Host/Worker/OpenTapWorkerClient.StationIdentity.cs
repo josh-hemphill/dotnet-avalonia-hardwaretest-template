@@ -32,11 +32,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
             try { stop.Cancel(); }
             catch (ObjectDisposedException) { /* The query ended first. */ }
         }
-        void RequireCurrent()
+        void RequireCurrent(bool verifyFile)
         {
             token.ThrowIfCancellationRequested();
             target.RequireCurrent(_settings);
-            if (WorkerStartupConfiguration.PrepareForPlan(_settings, TestMachinePolicy, target.PlanPath, verifyFile: true).Identity != startup.Identity)
+            if (WorkerStartupConfiguration.PrepareForPlan(_settings, TestMachinePolicy, target.PlanPath, verifyFile).Identity != startup.Identity)
                 throw new InvalidOperationException(StationIdentityTarget.Changed);
         }
 
@@ -70,7 +70,8 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
                 };
                 await worker.ApplyStationAndDutAsync(new StationProfile(addresses), dut, token).ConfigureAwait(false);
                 var admission = await worker.PrepareRunAsync(null, true, token).ConfigureAwait(false);
-                RequireCurrent();
+                // The Worker reads and checks the transcript itself before it opens anything.
+                RequireCurrent(verifyFile: false);
                 var id = Guid.NewGuid().ToString("N");
                 var summary = await worker.RunCoreAsync(WorkerProtocol.QueryStationIdentity,
                     new WorkerRunRequest { RunId = id, Admission = admission, IdentityTarget = target },
@@ -99,7 +100,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
         // Checking the files again takes time, so Stop has to work until the reply is recorded.
         try
         {
-            RequireCurrent();
+            RequireCurrent(verifyFile: true);
             await publish(reply, token).ConfigureAwait(false);
         }
         finally { Volatile.Write(ref _stopIdentity, null); }

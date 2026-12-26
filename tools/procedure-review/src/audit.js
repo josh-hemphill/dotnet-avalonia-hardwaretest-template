@@ -52,6 +52,32 @@ function syncSuite() {
     audit.versions.set(projectId, version);
     audit.data.suites.find((s) => s.project === projectId).key = C.keyOf(project);
 }
+// The first draft of a suite gives it a project ID. Another tab may have given that ID
+// to a second suite, so check what is stored now. Saving the collection along with the
+// draft makes the other tab's own import fail if it still works from an older copy.
+async function claim(key) {
+    if (!audit) return [];
+    await refreshListed();
+    if (!audit) return [];
+    C.accepts(audit.data, audit.projects, projectId, project, key);
+    const data = structuredClone(audit.data);
+    const s = data.suites.find((s) => s.project === projectId);
+    if (!s || C.keyOf(project)) return [];
+    s.key = key;
+    return [{ id: recordId(data.id), expected: audit.version, data, kind: "collection" }];
+}
+// Bring this tab's copy of the collection up to date while one of its suites is open.
+async function refreshListed() {
+    const listed = await store.read(recordId(audit.data.id));
+    if (!listed) {
+        // Another tab deleted the collection and kept this review, which is complete.
+        leaveCollection();
+        render();
+    } else if (listed.version !== audit.version) {
+        audit = await readCollection(audit.data.id);
+        syncSuite();
+    }
+}
 const unreviewed = (p) => p.tests.filter((t) => !t.review);
 const reviewable = (p) => unreviewed(p).filter((t) => !M.obstacle(p, t));
 // The next suite with tests left, in collection order after the open one and then
@@ -538,15 +564,7 @@ async function upToDate() {
                 "Another tab saved or deleted this work after it was opened here. Reopen it from Projects, then export.",
             );
         // The workbook also names the suite, the auditor and the conclusions.
-        const listed = audit && (await store.read(recordId(audit.data.id)));
-        if (audit && !listed) {
-            // Another tab deleted the collection and kept this review, which is complete.
-            leaveCollection();
-            render();
-        } else if (audit && listed.version !== audit.version) {
-            audit = await readCollection(audit.data.id);
-            syncSuite();
-        }
+        if (audit) await refreshListed();
     } else {
         const seen = JSON.stringify([audit.version, ...audit.versions]);
         audit = await readCollection(audit.data.id);

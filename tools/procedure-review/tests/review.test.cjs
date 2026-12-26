@@ -464,6 +464,13 @@ test("the history says who reopened, flagged, repointed and added evidence", () 
     assert.equal(last(), "Pat · When?");
     assert.deepEqual(M.replay(M.record(p)).tests, p.tests);
 });
+test("the text handoff names who recorded each entry", () => {
+    const p = sample();
+    M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Missing load" });
+    M.apply(p, { type: "evidence", kind: "Mock", id: 1, actor: "Lee", text: "Run 1" });
+    assert.match(M.handoff(p), /^Finding by Mel · Missing load · /m);
+    assert.match(M.handoff(p), /^Mock by Lee · Run 1 · /m);
+});
 test("saved entries can be corrected without losing the sign-off or the earlier wording", () => {
     const p = sample(),
         t = p.tests[0];

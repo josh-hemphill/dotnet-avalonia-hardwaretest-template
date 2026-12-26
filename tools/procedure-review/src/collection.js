@@ -149,7 +149,7 @@ function createCollections(M, { plain, similar }) {
 
     // Two copies of a suite can each hold something the other lacks. Keep the history
     // of `base` and add the drafts only `other` has, which reopens what they change.
-    // Returns undefined when there is nothing to add.
+    // `both` stays undefined when they change nothing, such as by only leaving tests out.
     function combine(base, other, what) {
         const loads = (p) =>
             p.events
@@ -172,15 +172,16 @@ function createCollections(M, { plain, similar }) {
             throw Error(what);
         const result = structuredClone(base);
         const added = fresh.filter((e) => M.apply(result, { type: "import", data: e.data }));
-        return added.length ? result : undefined;
+        return { both: added.length ? result : undefined, drafts: fresh.map((e) => e.data) };
     }
 
     // Tests that the newest draft they came from no longer has. They stay in the project.
-    // The history has no entry for a `draft` whose only change was leaving tests out.
-    function absent(p, draft) {
+    // The history has no entry for a draft whose only change was leaving tests out, so
+    // `drafts` lists the ones that were just loaded.
+    function absent(p, drafts) {
         const newest = new Map();
         for (const e of p.events) if (e.cmd.type === "import") newest.set(e.cmd.data.project, e.cmd.data);
-        if (draft) newest.set(draft.project, draft);
+        for (const d of drafts) newest.set(d.project, d);
         const present = new Set([...newest].flatMap(([id, d]) => d.tests.map((t) => id + "/" + t.id)));
         return p.tests.filter((t) => t.key && !present.has(t.key)).length;
     }
@@ -278,32 +279,38 @@ function createCollections(M, { plain, similar }) {
                     );
                 const before = current(s);
                 const change = { file, kind, id: s?.project ?? null, action: "new", reopened: 0, absent: 0 };
-                let result;
+                let result,
+                    drafts = [];
                 if (restored) {
                     result = restored;
                     if (before) {
-                        if (startsWith(before.events, restored.events)) change.action = "unchanged";
+                        if (startsWith(before.events, restored.events)) {
+                            change.action = "unchanged";
+                            result = before;
+                        }
                         else if (startsWith(restored.events, before.events)) change.action = "updated";
                         else if (!human(restored)) {
                             // The file adds no review work. It can still hold a newer draft.
-                            const both = combine(
+                            const found = combine(
                                 before,
                                 restored,
                                 "The file has a different draft of “" +
                                     s.name +
                                     "”, and the order they were loaded in does not show which is current. The one here was kept. To use the other, import its own file.",
                             );
-                            change.action = both ? "updated" : "unchanged";
-                            result = both ?? restored;
+                            change.action = found.both ? "updated" : "unchanged";
+                            result = found.both ?? before;
+                            drafts = found.drafts;
                         } else if (!human(before)) {
-                            result =
-                                combine(
-                                    restored,
-                                    before,
-                                    "The backup of “" +
-                                        s.name +
-                                        "” was made with a different draft. The one here was kept. To use the backup, remove this suite, import the backup, then import the draft you want.",
-                                ) ?? restored;
+                            const found = combine(
+                                restored,
+                                before,
+                                "The backup of “" +
+                                    s.name +
+                                    "” was made with a different draft. The one here was kept. To use the backup, remove this suite, import the backup, then import the draft you want.",
+                            );
+                            result = found.both ?? restored;
+                            drafts = found.drafts;
                             change.action = "updated";
                             // The reviewer's work moved onto the draft that was already here.
                             if (result !== restored) change.reopened = lost(restored, result);
@@ -319,6 +326,7 @@ function createCollections(M, { plain, similar }) {
                     change.reviewed = result.tests.filter((t) => t.review).length;
                     change.reviewers = stats(restored).reviewers;
                 } else {
+                    drafts = [data];
                     result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
                     if (!M.apply(result, { type: "import", data })) change.action = "unchanged";
                     else if (before) {
@@ -327,7 +335,7 @@ function createCollections(M, { plain, similar }) {
                         change.reopened = lost(before, result);
                     }
                 }
-                change.absent = absent(result, restored ? null : data);
+                change.absent = absent(result, drafts);
                 if (!s) {
                     s = suite(name ?? (restored?.name ?? data.project).slice(0, 160), id);
                     next.suites.push(s);

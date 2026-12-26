@@ -385,6 +385,8 @@ public sealed class OpenTapRunControlState : IDisposable
             {
                 return false;
             }
+            // A paused prompt takes no readings. Say once that it has none, then stay quiet.
+            if (_manualPause && pending.Readout?.Value is null) return false;
             // Readout refreshes cannot change the active prompt contract.
             var value = update.Readout?.Value;
             if (value is { } measured && !double.IsFinite(measured)) value = null;

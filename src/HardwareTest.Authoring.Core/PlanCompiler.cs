@@ -167,7 +167,7 @@ public sealed partial class PlanCompiler : IPlanCompiler
             return new ProgramSidecar();
         }
 
-        ProgramSidecar.RequireSupportedJson(raw);
+        _ = ProgramSidecar.RequireSupportedJson(raw);
         var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                ?? new ProgramSidecar();
         if (sidecar.SessionDeclarationError() is { } error) throw new AuthoringWorkspaceException(error);

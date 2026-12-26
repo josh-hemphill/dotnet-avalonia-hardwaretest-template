@@ -19,29 +19,31 @@ function collect(name, inputs, source, skipped = () => {}) {
             : [input],
     );
     if (!list.length) throw Error("No JSON files found.");
-    const drafted = new Set();
-    for (const file of list)
-        try {
-            const { kind, data } = files.open(fs.readFileSync(file));
-            if (kind === "draft") drafted.add(data.project);
-        } catch {
-            /* Reported below with its file name. */
-        }
-    const opened = list.map((file) => {
+    const failed = (file, err) => Error(file + " · " + err.message);
+    const read = list.map((file) => {
         try {
             const bytes = fs.readFileSync(file);
-            const data = JSON.parse(files.decode(bytes));
-            const isPlan =
-                data?.format === "procedure-review/1" &&
-                data.tests?.every((t) => t?.excerpts?.every((e) => e && !("text" in e)));
-            if (isPlan && source) return { file, plan: true, kind: "draft", data: JSON.parse(extract(data, source)) };
-            if (isPlan && drafted.has(data.project)) return skip(file, "its draft is here too");
-            if (isPlan) throw Error("This is a plan. Add --source with the folder that holds its code.");
-            const review = files.open(bytes);
-            if (review.kind === "collection") throw Error("This is already a collection.");
-            return { file, ...review };
+            try {
+                return { file, ...files.open(bytes) };
+            } catch (err) {
+                // A plan is a draft whose code still has to be extracted.
+                if (!("plan" in err)) throw err;
+                return { file, kind: "plan", data: JSON.parse(files.decode(bytes)) };
+            }
         } catch (err) {
-            throw Error(file + " · " + err.message);
+            throw failed(file, err);
+        }
+    });
+    const drafted = new Set(read.filter((x) => x.kind === "draft").map((x) => x.data.project));
+    const opened = read.map(({ file, kind, data }) => {
+        try {
+            if (kind === "collection") throw Error("This is already a collection.");
+            if (kind !== "plan") return { file, kind, data };
+            if (source) return { file, plan: true, kind: "draft", data: JSON.parse(extract(data, source)) };
+            if (drafted.has(data.project)) return skip(file, "its draft is here too");
+            throw Error("This is a plan. Add --source with the folder that holds its code.");
+        } catch (err) {
+            throw failed(file, err);
         }
     });
     // A plan extracted just now is never older than the draft beside it.

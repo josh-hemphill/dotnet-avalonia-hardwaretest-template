@@ -210,7 +210,7 @@ async function start() {
     }
     await welcome();
 }
-async function commit(cmd, after = "stay") {
+async function commit(cmd, after = "stay", also = []) {
     // Work on a detached copy. Publish the new state only after the transaction commits.
     const next = structuredClone(project);
     const oldOrder = after === "advance" ? scope() : [];
@@ -225,7 +225,11 @@ async function commit(cmd, after = "stay") {
     // Code is what fills a collection. Decisions are small and are never refused.
     if (audit && ["import", "edit"].includes(cmd.type))
         C.fits(audit.data, new Map(audit.projects).set(projectId, next), "Nothing was changed.");
-    if (!offline) version = await store.put(projectId, version, data);
+    if (!offline) {
+        await store.save([{ id: projectId, expected: version, data }, ...also]);
+        version++;
+        if (also.length) audit.version++;
+    }
     project = next;
     dirty = offline;
     syncSuite();

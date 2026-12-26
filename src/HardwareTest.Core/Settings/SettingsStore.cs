@@ -111,7 +111,6 @@ public sealed class SettingsStore : ISettingsStore
         {
             // Set this before any other file access, so that no later failure can drop it.
             scripted = await DescribesScriptAsync(cancellationToken).ConfigureAwait(false);
-            if (scripted) await RequireReadableScriptAsync(cancellationToken).ConfigureAwait(false);
             var (loaded, status) = await CurrentDocumentFile.ReadAsync(SettingsPath, AppJsonContext.Default.AppSettings,
                 SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, cancellationToken).ConfigureAwait(false);
             if (scripted && loaded?.NativeGpibSimulation is null)
@@ -193,35 +192,32 @@ public sealed class SettingsStore : ISettingsStore
 
     private const string UnreadableScript = "settings.json describes a scripted station but cannot be read. ";
 
-    // Defaults and an ordinary backup both lose the script, and with it the rule that this
-    // station uses no physical equipment. Restore only a backup that is scripted as well.
-    private async Task RequireReadableScriptAsync(CancellationToken cancellationToken)
-    {
-        try { _ = await ReadAsync(SettingsPath).ConfigureAwait(false); }
-        catch (JsonException error)
-        {
-            var backup = SettingsPath + ".bak";
-            if (!File.Exists(backup) || (await ReadAsync(backup).ConfigureAwait(false))?.NativeGpibSimulation is null)
-                throw new InvalidDataException(UnreadableScript + error.Message, error);
-        }
-
-        async Task<AppSettings?> ReadAsync(string path)
-        {
-            var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-            return JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings);
-        }
-    }
-
-    // When the file itself cannot be opened, its backup still tells what this station is.
+    // Whether settings.json, or the backup that would replace it, describes a scripted station.
+    // Defaults and an ordinary backup both lose the script, and with it the rule that this station
+    // uses no physical equipment. Refuse here, before recovery can write such a backup over it.
     private async Task<bool> DescribesScriptAsync(CancellationToken cancellationToken)
     {
+        var declared = false;
+        Exception? unreadable = null;
         foreach (var path in new[] { SettingsPath, SettingsPath + ".bak" })
         {
             if (!File.Exists(path)) continue;
-            try { return NativeGpibSimulationProfile.IsDeclared(await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false)); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* Ask the backup. */ }
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                declared |= NativeGpibSimulationProfile.IsDeclared(bytes);
+                _ = DocumentSchemaGate.ReadHeader(bytes, SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, path);
+                if (JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)?.NativeGpibSimulation is not null) return true;
+                if (!declared) return false;
+                unreadable ??= new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+                                          or UnsupportedDocumentSchemaException)
+            {
+                unreadable ??= error;
+            }
         }
-        return false;
+        return declared ? throw new InvalidDataException(UnreadableScript + unreadable?.Message, unreadable) : false;
     }
 
     public event EventHandler? AppSettingsSaved;

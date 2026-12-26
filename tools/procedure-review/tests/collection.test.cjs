@@ -185,6 +185,23 @@ test("a backup says how many tests its newest draft left out", () => {
         assert.equal(w.project(w.col.suites[0].name).tests.length, total);
     }
 });
+test("a file that changes nothing is described by the suite that is kept", () => {
+    const lead = world();
+    lead.load([file(draft("psu"))]);
+    const older = M.record(lead.project("psu"));
+    review(lead.project("psu"));
+    // Someone else opened a later draft that only leaves a test out.
+    const shorter = draft("psu", (d) => d.tests.pop());
+    const other = M.project("psu");
+    M.apply(other, { type: "import", data: shorter });
+    const sent = M.record(other);
+    sent.events[0].at = "2099-01-01T00:00:00.000Z";
+    const [c] = lead.load([file(sent, "psu.json", "backup")]).changes;
+    assert.deepEqual([c.action, c.absent, c.reviewed], ["unchanged", 1, 1]);
+    // An earlier copy leaves the suite as it is, with its review.
+    const [again] = lead.load([file(older, "psu.json", "backup")]).changes;
+    assert.deepEqual([again.action, again.absent, again.reviewed], ["unchanged", 0, 1]);
+});
 test("going back to an earlier draft reopens a review of the one between", () => {
     const [a, b] = [draft("psu"), draft("psu", (d) => (d.tests[0].configuration = "new load"))];
     // Both copies start with A then B. One goes back to A, the other reviews B.

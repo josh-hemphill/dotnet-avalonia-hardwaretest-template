@@ -269,6 +269,50 @@ public sealed class SettingsStoreTests
     }
 
     [Theory]
+    [InlineData(null, "damaged")]
+    [InlineData("{", "damaged")]
+    [InlineData("""{"schemaVersion":""", "damaged")]
+    [InlineData("""{"schemaVersion":"1","nativeGpibSimulation":{"path":"a.json"}}""", "ordinary")]
+    [InlineData("""{"schemaVersion":0,"nativeGpibSimulation":{"path":"a.json"}}""", "ordinary")]
+    public async Task A_station_whose_only_script_is_unreadable_does_not_open(string? primary, string backup)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        await store.SaveAppSettingsAsync();
+        var saved = backup == "ordinary" ? await File.ReadAllTextAsync(store.SettingsPath)
+            : """{"schemaVersion":1,"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json",""";
+        await File.WriteAllTextAsync(store.SettingsPath + ".bak", saved);
+        if (primary is null) File.Delete(store.SettingsPath);
+        else await File.WriteAllTextAsync(store.SettingsPath, primary);
+        foreach (var overlay in new[] { null, new Dictionary<string, string> { [nameof(AppSettings.UseMockVisa)] = "false" } })
+        {
+            // A second start must refuse as well, so recovery cannot have replaced the file.
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => new SettingsStore(temp.Path).LoadAsync(overlay, null));
+            Assert.Contains("scripted station", error.Message, StringComparison.Ordinal);
+        }
+        Assert.Equal(primary, File.Exists(store.SettingsPath) ? await File.ReadAllTextAsync(store.SettingsPath) : null);
+        Assert.Equal(saved, await File.ReadAllTextAsync(store.SettingsPath + ".bak"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_missing_settings_file_is_restored_from_its_backup(bool scripted)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        store.AppSettings.ThemePreference = "Light";
+        if (scripted) store.AppSettings.NativeGpibSimulation = new("native-gpib-simulation.json", new string('a', 64));
+        await store.SaveAppSettingsAsync();
+        File.Move(store.SettingsPath, store.SettingsPath + ".bak", overwrite: true);
+        store = new SettingsStore(temp.Path);
+        await store.LoadAsync();
+        Assert.True(store.IsSettingsWritable);
+        Assert.Equal("Light", store.AppSettings.ThemePreference);
+        Assert.Equal(scripted, store.AppSettings.NativeGpibSimulation is not null);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_locked_file_cannot_hide_a_scripted_station(bool backup)

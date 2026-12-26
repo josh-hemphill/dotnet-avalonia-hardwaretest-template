@@ -639,6 +639,45 @@ async function run(browser, part) {
         await close();
         await into(draft("psu"));
         await p.locator("dialog").waitFor({ state: "hidden" });
+        // Two tabs can each load a draft with the same project ID. Only the first is kept.
+        const second = await ctx.newPage();
+        await second.goto(url);
+        await second.evaluate(async () => {
+            const own = M.project("Second");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            await store.put("second", 0, M.record(own));
+            const data = C.create("Two tabs", "", "", "two");
+            data.suites.push({ id: "s", name: "Second", key: null, project: "second" });
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("two");
+            await loadProject("second");
+        });
+        await p.evaluate(() => openCollection("two"));
+        const importFor = (page, id, into) =>
+            page.evaluate(
+                async ({ data, into }) => {
+                    try {
+                        if (into) await commit({ type: "import", data }, "list", await claim(data.project));
+                        else await load(audit, { inputs: [{ file: "x.json", kind: "draft", data }], problems: [] }, null);
+                        return "saved";
+                    } catch (err) {
+                        return err.message;
+                    }
+                },
+                { data: { ...structuredClone(example), project: id }, into },
+            );
+        assert.equal(await importFor(p, "first-id", false), "saved");
+        assert.match(await importFor(second, "first-id", true), /already uses the project ID first-id/);
+        await p.evaluate(() => openCollection("two"));
+        assert.equal(await importFor(second, "second-id", true), "saved");
+        assert.match(await importFor(p, "second-id", false), /Another tab/);
+        assert.deepEqual(
+            await p.evaluate(async () => (await readCollection("two")).data.suites.map((s) => s.key)),
+            ["second-id", "first-id"],
+        );
+        // The tab that saved can go on working without opening the collection again.
+        assert.equal(await second.evaluate(async () => (await upToDate(), audit.version)), 3);
+        await second.close();
         await p.evaluate(() => openCollection("tabs"));
         const again = await load(draft("psu", (d) => (d.tests[0].configuration = "75 Ω")));
         assert.match(again, /0 new · 1 updated/);
@@ -1366,7 +1405,7 @@ async function run(browser, part) {
     assert.match(await stale.innerText("body"), /Saved by first tab/);
     assert.doesNotMatch(await stale.innerText("body"), /Conflicting edit/);
     await p.evaluate(() => {
-        store.put = async () => {
+        store.save = async () => {
             throw Error("Storage full");
         };
     });
