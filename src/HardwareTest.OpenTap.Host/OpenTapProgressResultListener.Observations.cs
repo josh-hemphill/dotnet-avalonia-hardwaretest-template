@@ -17,9 +17,13 @@ internal sealed partial class ProgressResultListener
     // a skip those labels count, wherever the skip was published.
     private readonly List<(Guid Id, StoredSample Row, string Verdict)> _rowVerdicts = [];
 
+    private static readonly string[] NegativeVerdicts = ["Fail", "Error", "Cancelled", "Canceled", "Aborted"];
+
     private void RememberRowVerdict(Guid id, StoredSample row, string? verdict)
     {
-        if (verdict is "Fail" or "Error" or "Cancelled" or "Canceled" or "Aborted") _rowVerdicts.Add((id, row, verdict));
+        // A skip is recognized in any case, so a failure beside it must be too.
+        var negative = NegativeVerdicts.FirstOrDefault(item => string.Equals(item, verdict?.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (negative is not null) _rowVerdicts.Add((id, row, negative));
     }
 
     // An ordinary table that could not be read in full may have lost a negative row.

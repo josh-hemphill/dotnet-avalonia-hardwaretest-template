@@ -388,6 +388,8 @@ public sealed class SkippedObservationTests
     [InlineData("Fail", "RowVerdict", false, RunResult.Failed)]
     [InlineData("Error", "Verdict", true, RunResult.Error)]
     [InlineData("Cancelled", "Verdict", false, RunResult.Cancelled)]
+    [InlineData("FAIL", "Verdict", true, RunResult.Failed)]
+    [InlineData(" fail ", "RowVerdict", false, RunResult.Failed)]
     [InlineData("Pass", "Verdict", true, RunResult.Passed)]
     public async Task An_ordinary_table_with_a_negative_row_blocks_a_passing_step_beside_a_skip(
         string verdict, string column, bool skipFirst, RunResult expected)
@@ -398,13 +400,14 @@ public sealed class SkippedObservationTests
         { Name = "Rail" };
         var summary = await Execute(temp, new(), skipFirst ? [Skip(), rail] : [rail, Skip()]);
         Assert.Equal(expected, summary.Result);
-        Assert.Equal(verdict, summary.Steps[skipFirst ? 1 : 0].OutcomeLabel);
+        var label = verdict.Trim().Equals("Fail", StringComparison.OrdinalIgnoreCase) ? "Fail" : verdict;
+        Assert.Equal(label, summary.Steps[skipFirst ? 1 : 0].OutcomeLabel);
         Assert.Equal("Skipped", summary.Steps[skipFirst ? 0 : 1].OutcomeLabel);
         var store = new FileRunStore(temp.RunsDirectory);
         await store.SaveAsync(Record(summary));
         var saved = (await store.LoadAsync(summary.RunId))!;
         Assert.Equal(expected, saved.Result);
-        Assert.Equal(verdict == "Pass" ? null : verdict, Assert.Single(saved.Samples, row => row.MetricKey == "12.5").RowVerdict);
+        Assert.Equal(verdict == "Pass" ? null : label, Assert.Single(saved.Samples, row => row.MetricKey == "12.5").RowVerdict);
         // Without a skip, the step's own result still decides.
         rail = new Publisher(results => results.PublishTable("Scalar", ["Name", "Value", column],
             new[] { "12.5" }, new[] { 1.0 }, new[] { verdict }))
