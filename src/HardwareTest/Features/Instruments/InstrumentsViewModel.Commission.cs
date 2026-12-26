@@ -134,6 +134,29 @@ public partial class InstrumentsViewModel
         return true;
     }
 
+    /// Call after a successful save. A slot that was saved at another address must be queried
+    /// again, even when a later save restores the first address: the instrument there may differ.
+    private void ForgetChangedIdentities()
+    {
+        foreach (var record in _idnStore?.List() ?? [])
+        {
+            var bound = SlotOverrides.Where(slot => string.Equals(slot.PlanId, record.PlanId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(slot.SlotName, record.SlotName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            // A program that failed to load says nothing about its bindings.
+            if (bound.Length > 0 && !bound.Any(slot => string.Equals(slot.EffectiveResource, record.Resource, StringComparison.Ordinal)))
+                _idnStore!.Remove(record.PlanId, record.SlotName);
+        }
+    }
+
+    private SlotOverrideItemViewModel[] SlotsSharing(SlotOverrideItemViewModel slot, string address)
+    {
+        var matches = SlotOverrides.Where(item => string.Equals(item.PlanId, slot.PlanId, StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(item.SlotName, slot.SlotName, StringComparison.OrdinalIgnoreCase)
+                || item.EffectiveResource == address)).ToList();
+        _ = matches.Remove(slot);
+        return [.. matches];
+    }
+
     private IReadOnlyList<SlotOverrideItemViewModel> SlotsForIdentityQuery(
         string address, string? target, out SlotOverrideItemViewModel? queriedSlot)
     {
@@ -192,7 +215,13 @@ public partial class InstrumentsViewModel
             return slot.SupportsIdentityQuery != false
                 && (_inventory?.AllowsManagedQuery(slot.EffectiveResource) == true
                     || (_hostCatalog is IOpenTapStationIdentity && slot.SupportsIdentityQuery == true
-                        && _inventory?.NativeRoute(slot.EffectiveResource) is not null));
+                        && _inventory?.NativeRoute(slot.EffectiveResource) is { } route && SlotsSharing(slot, route.Address).Length == 0));
+        }
+        // A script answers only the exchanges it contains, so its identity is optional.
+        bool NeedsQuery(SlotOverrideItemViewModel slot)
+        {
+            return !slot.HasLastIdn && AllowsQuery(slot)
+                && (!slot.UseMockVisa || _inventory?.NativeRoute(slot.EffectiveResource) is null);
         }
         const string manual = "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure.";
         if (BindingsReadOnly)
@@ -227,7 +256,7 @@ public partial class InstrumentsViewModel
             return;
         }
 
-        var needsIdn = VisibleSlots.FirstOrDefault(s => !s.HasLastIdn && AllowsQuery(s));
+        var needsIdn = VisibleSlots.FirstOrDefault(NeedsQuery);
         if (needsIdn is not null)
         {
             CommissionStepIndex = 2;

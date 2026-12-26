@@ -118,6 +118,170 @@ test("reviewer backups move a suite forward and never overwrite diverged work", 
     const owners = C.stats(lead.project("psu")).open.map((x) => x.question.owner);
     assert.ok(owners.includes("Lead") && !owners.includes("Pat"));
 });
+test("a backup never replaces a draft its reviewer had not seen", () => {
+    const lead = world();
+    lead.load([file(draft("psu"))]);
+    const theirs = M.project("Bench 4");
+    M.apply(theirs, { type: "import", data: draft("psu") });
+    review(theirs);
+    const backup = file(structuredClone(M.record(theirs)), "from-reviewer.json", "backup");
+    const newer = draft("psu", (d) => (d.tests[0].configuration = "new load"));
+    lead.load([file(newer)]);
+    const late = (p) => (p.events.at(-1).at = "2099-01-01T00:00:00.000Z");
+    late(lead.project("psu"));
+    // The review work arrives, and the draft it never covered goes on top of it.
+    const [change] = lead.load([backup]).changes;
+    assert.deepEqual([change.action, change.reopened, change.reviewed], ["updated", 1, 0]);
+    assert.equal(lead.project("psu").tests[0].config, "new load");
+    assert.equal(lead.project("psu").tests[0].review, null);
+    assert.ok(lead.project("psu").tests[0].history.some((h) => /Reviewed by Mel/.test(h.message)));
+    // When the draft here was loaded before the reviewer's, nobody can tell which is newer.
+    const odd = world();
+    odd.load([file(newer)]);
+    odd.project("psu").events[0].at = "2020-01-01T00:00:00.000Z";
+    assert.match(odd.load([backup]).problems[0].message, /made with a different draft. The one here was kept/);
+    assert.equal(odd.project("psu").tests[0].config, "new load");
+    // A separate copy of the same draft, loaded at another time, still accepts it.
+    const same = world();
+    same.load([file(draft("psu"))]);
+    same.project("psu").events[0].at = "2020-01-01T00:00:00.000Z";
+    assert.deepEqual(actions(same.load([backup])), ["psu updated"]);
+});
+test("a newer draft inside an unreviewed backup reopens the review it changes", () => {
+    const lead = world();
+    lead.load([file(draft("psu"))]);
+    review(lead.project("psu"));
+    const other = M.project("psu");
+    M.apply(other, { type: "import", data: draft("psu") });
+    M.apply(other, { type: "import", data: draft("psu", (d) => (d.tests[0].configuration = "new load")) });
+    const send = (at) => {
+        const data = structuredClone(M.record(other));
+        data.events.at(-1).at = at;
+        return file(data, "psu.json", "backup");
+    };
+    const r = lead.load([send("2020-01-01T00:00:00.000Z")]);
+    assert.match(r.problems[0].message, /different draft of “psu”, loaded earlier/);
+    assert.equal(lead.project("psu").tests[0].review.actor, "Mel");
+    const [change] = lead.load([send("2099-01-01T00:00:00.000Z")]).changes;
+    assert.deepEqual([change.action, change.reopened], ["updated", 1]);
+    assert.equal(lead.project("psu").tests[0].config, "new load");
+    assert.equal(lead.project("psu").tests[0].review, null);
+    assert.deepEqual(actions(lead.load([send("2099-01-01T00:00:00.000Z")])), ["psu unchanged"]);
+});
+test("signs, decimals and number groups keep suite names apart", () => {
+    const names = ["PSU 1.5V", "PSU 15V", "PSU +12 V", "PSU -12 V", "PSU 12 V", "Rev 1-2", "Load 5%", "Load 5"];
+    const skipped = [];
+    const col = C.expect(C.create("Audit"), [...names, "psu_1.5v", "Rev 1 2"], skipped);
+    assert.deepEqual(col.suites.map((s) => s.name), names);
+    assert.deepEqual(skipped, [["psu_1.5v", "PSU 1.5V"], ["Rev 1 2", "Rev 1-2"]]);
+    const w = world(col);
+    w.load([file(draft("psu-15v"), "psu-15v.review.json")]);
+    const loaded = () => w.col.suites.filter((s) => s.project).map((s) => s.name);
+    assert.deepEqual(loaded(), ["PSU 15V"]);
+    w.load([file(draft("psu-1.5v"), "psu-1.5v.review.json")]);
+    assert.deepEqual(loaded(), ["PSU 1.5V", "PSU 15V"]);
+});
+test("a file never guesses between two suites with similar names", () => {
+    const col = C.expect(C.create("Audit"), ["Bench A", "Bench B"]);
+    col.suites[1].name = "bench-a";
+    const w = world(col);
+    assert.match(w.load([file(draft("bench_a"))]).problems[0].message, /More than one suite.*“Bench A”, “bench-a”/);
+    assert.deepEqual(actions(w.load([file(draft("other"), "bench-a.json")])), ["bench-a new"]);
+});
+test("two suites with the same name both survive a collection file", () => {
+    for (const first of ["draft", "empty"]) {
+        const w = world(C.expect(C.create("Audit"), first === "empty" ? ["Same"] : []));
+        if (first === "draft") w.load([file(draft("one"))]);
+        w.load([file(draft("two"))]);
+        review(w.project("two"));
+        const two = w.col.suites.findIndex((s) => s.name === "two");
+        for (const s of w.col.suites) s.name = "Same";
+        const other = world();
+        const r = other.load([file(w.file(), "all.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(other.col.suites.map((s) => [s.name, s.key]), w.col.suites.map((s) => [s.name, s.key]));
+        assert.equal(other.projects.get(other.col.suites[two].project).tests[0].review.actor, "Mel");
+    }
+});
+test("suites whose names differ only in punctuation stay separate", () => {
+    const w = world();
+    assert.deepEqual(actions(w.load([file(draft("rack-1")), file(draft("rack1"))])), ["rack-1 new", "rack1 new"]);
+    review(w.project("rack-1"));
+    review(w.project("rack1"), 2);
+    const all = file(w.file(), "all.json", "collection");
+    for (const start of [C.create("Audit"), C.expect(C.create("Audit"), ["rack1"])]) {
+        const other = world(start);
+        const r = other.load([structuredClone(all)]);
+        assert.deepEqual(r.problems, []);
+        for (const name of ["rack-1", "rack1"]) {
+            assert.equal(other.col.suites.find((s) => s.name === name).key, name);
+            assert.deepEqual(other.project(name).events, w.project(name).events);
+        }
+    }
+});
+test("the workbook lists only what an earlier sign-off showed", () => {
+    const col = C.create("Audit"),
+        d = draft("psu");
+    d.tests[1].excerpts.push({ ...d.tests[0].excerpts.find((e) => e.id === "port"), id: "loaded" });
+    const p = M.project("psu");
+    M.apply(p, { type: "import", data: d });
+    const row = () => {
+        const rows = C.sheets(col, [{ name: "psu", project: p }]).find((s) => s.name === "Tests").rows;
+        return rows.find((r) => r.includes(p.tests[1].name)).filter((x) => / L\d/.test(x));
+    };
+    assert.match(row()[1], /\n/);
+    review(p, 2);
+    assert.equal(row().length, 2);
+    for (const cell of row()) assert.doesNotMatch(cell, /\n/);
+    // A current sign-off names every excerpt and the workbook lists them all.
+    M.apply(p, { type: "reopen", id: 2 });
+    const excerpts = [M.primary, M.target].flatMap((side) => M.covered(p.tests[1], side)).map((e) => e.id);
+    while (p.tests[1].questions.some((q) => !q.answer))
+        M.apply(p, {
+            type: "resolve",
+            id: 2,
+            index: p.tests[1].questions.findIndex((q) => !q.answer),
+            actor: "Mel",
+            answer: "CR-1",
+        });
+    M.apply(p, { type: "review", id: 2, actor: "Mel", excerpts });
+    assert.match(row()[1], /\n/);
+});
+test("a collection saved before files had a version opens with its reviews", () => {
+    const saved = require("./earlier.collection.json");
+    assert.equal(saved.level, undefined);
+    const w = world(C.read(saved));
+    const r = w.load([file(structuredClone(saved), "earlier.json", "collection")]);
+    assert.deepEqual(r.problems, []);
+    assert.deepEqual(r.without, ["Calibration"]);
+    const p = w.project("Power supply");
+    assert.deepEqual(p.events, saved.suites.find((s) => s.project).project.events);
+    assert.equal(C.stats(p).reviewed, 2);
+    assert.equal(C.stats(p).findings.length, 1);
+});
+test("a 30 MB collection of 14 suites survives saving, reopening and copying", () => {
+    const w = world();
+    const big = (n) =>
+        draft("suite-" + n, (d) => {
+            // Each test keeps its notes and carries one more long excerpt.
+            d.tests = Array.from({ length: 90 }, (_, i) => {
+                const t = structuredClone(d.tests[0]);
+                const long = { ...t.excerpts.find((e) => e.id === "caller"), id: "long", from: 1000, to: 1000 };
+                t.excerpts.push({ ...long, text: "x".repeat(24000) });
+                return { ...t, id: "t" + i, name: "Test " + i };
+            });
+        });
+    assert.deepEqual(w.load(Array.from({ length: 14 }, (_, n) => file(big(n + 1)))).problems, []);
+    assert.equal(w.col.suites.length, 14);
+    review(w.project("suite-1"));
+    const text = Buffer.from(JSON.stringify(w.file()));
+    assert.ok(text.length > 30e6, text.length + " bytes");
+    const opened = files.open(new Uint8Array(text));
+    const other = world(C.read(opened.data));
+    assert.deepEqual(other.load([{ file: "all.json", ...opened }]).problems, []);
+    assert.deepEqual(other.file(), w.file());
+    assert.ok(workbook.build(C.sheets(other.col, other.col.suites.map((s) => ({ name: s.name, project: other.projects.get(s.project) })))).length);
+});
 test("one collection file creates and later updates the whole collection", () => {
     const w = world(C.expect(C.create("Audit", "Mel", "Rack 4 only"), ["Calibration"]));
     w.load([file(draft("a")), file(draft("b"))]);

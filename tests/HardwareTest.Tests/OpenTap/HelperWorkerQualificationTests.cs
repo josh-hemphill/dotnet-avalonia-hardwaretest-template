@@ -393,6 +393,76 @@ public sealed class HelperWorkerQualificationTests
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "fixture-ready")));
     }
     [Theory]
+    [InlineData("recorded")]
+    [InlineData("no-session")]
+    [InlineData("unsafe-terminal")]
+    [InlineData("unreadable")]
+    [InlineData("stop")]
+    public async Task Physical_identity_query_uses_the_station_permit_and_can_be_stopped(string scenario)
+    {
+        using var root = new TempDataDirectory();
+        const string driver = "keysight.34461a";
+        var query = Query("*IDN?", scenario == "unreadable" ? "garbled" : "Keysight,34461A,MY0000,1.0");
+        if (scenario == "stop") query["blockUntilAbort"] = true;
+        var transcript = new JsonArray { query };
+        transcript.Add(new JsonObject { ["kind"] = "close" });
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "worker-transport-script.json"),
+            new JsonObject { ["Address"] = Address, ["Script"] = transcript }.ToJsonString());
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Name = "Voltage",
+            Operation = "DmmRead",
+            Instrument = new RegisteredInstrument { Name = "Meter", DriverId = driver, VisaAddress = Address },
+        });
+        var path = Path.Combine(root.Path, "meter.TapPlan");
+        plan.Save(path);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        station.Interlock.TerminalSafe = scenario != "unsafe-terminal";
+        var settings = new AppSettings
+        {
+            UseMockVisa = false,
+            DataDirectory = root.Path,
+            NativeGpibEndpoints = [new(Address, DriverId: driver)],
+        };
+        var bench = new BenchOperationCoordinator();
+        using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, bench: bench,
+            executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(20))
+        { TestMachinePolicy = station.Policy };
+        var program = ProgramCatalog.FromFile(path);
+        var target = new StationIdentityTarget(program.Id, program.Path, new(program.PlanSha256!, program.SidecarSha256),
+            "Meter", null, "", settings.NativeGpibEndpoints[0], false, null);
+        var dut = scenario == "no-session" ? new DutIdentity("") : new DutIdentity("QUALIFIED-DUT") { OperatorName = "Qualification operator" };
+        var replies = new List<string>();
+        var asking = worker.QueryStationIdentityAsync(target, dut, reply =>
+        {
+            replies.Add(reply.Identity);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        if (scenario == "stop")
+        {
+            await Marker(root.Path, "provider-entered");
+            Assert.False(asking.IsCompleted);
+            // The shell Stop goes to the application client, which has no run of its own.
+            worker.StopRun(() => { });
+            await Marker(root.Path, "provider-stop-observed");
+            await File.WriteAllTextAsync(Path.Combine(root.Path, "release-provider"), "");
+        }
+
+        if (scenario == "recorded") await asking.WaitAsync(TimeSpan.FromSeconds(45));
+        else if (scenario == "stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        else _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+
+        Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
+        Assert.Equal(scenario == "recorded" ? 1 : 0, replies.Count);
+        Assert.Equal(scenario is "unsafe-terminal" ? false : true, station.Interlock.IsRecoveryConfirmed);
+        Assert.Null(bench.Current);
+        if (scenario == "no-session") return;
+        CheckTerminal(root.Path);
+        if (scenario == "stop") Assert.True(File.Exists(Path.Combine(root.Path, "provider-stop-observed")));
+    }
+
+    [Theory]
     [InlineData("tektronix.afg3022b", "AFG3022B", 1)]
     [InlineData("tektronix.afg31022", "AFG31022", 2)]
     public async Task Published_worker_uses_the_exact_commissioned_afg_channel(string driverId, string model, int channel)

@@ -136,7 +136,14 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
-            if (transportOnly && PendingInteraction is not null) return false;
+            if (transportOnly && PendingInteraction is not null)
+            {
+                // Pause can land just after a guarded prompt opens. Resume restarts its readings
+                // and answers nothing: the prompt still holds the run and needs a new reading.
+                if (_manualPause) _readoutTimestamp = null;
+                _manualPause = false;
+                return false;
+            }
             if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return false;
             // A delayed or duplicate response must not complete a newer request.
             if (response is not null && (PendingInteraction is null || response.RequestId != PendingInteraction.Id)) return false;
@@ -311,6 +318,21 @@ public sealed class OpenTapRunControlState : IDisposable
     }
 
     public bool WaitPauseGate(int millisecondsTimeout) => _pauseGate.Wait(millisecondsTimeout);
+
+    /// A paused run cannot take the live reading that a guarded prompt needs, so it waits here
+    /// where Resume is still offered. Returns early on cancellation, which ends the prompt itself.
+    internal void WaitBeforePrompt(OperatorInteractionRequest request)
+    {
+        if (request.Readout is not { RequireInRange: true }) return;
+        while (true)
+        {
+            lock (_sync)
+            {
+                if (!_manualPause || _cts is null || _cts.IsCancellationRequested) return;
+            }
+            _ = _pauseGate.Wait(50);
+        }
+    }
 
     public void BeginPendingInteraction(OperatorInteractionRequest request)
     {

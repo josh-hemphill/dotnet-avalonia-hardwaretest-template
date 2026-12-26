@@ -2,6 +2,7 @@ using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Features.Settings;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.Shell;
 using HardwareTest.ViewModels.Tests.Fakes;
 using HardwareTest.ViewModels.Tests.Time;
@@ -11,6 +12,31 @@ namespace HardwareTest.ViewModels.Tests;
 
 public sealed class SettingsViewModelTests
 {
+    [Fact]
+    public void An_unavailable_package_list_gives_its_reason_and_is_retried()
+    {
+        var catalog = new PackageCatalog { Failure = new InvalidOperationException("Worker did not start.") };
+        var vm = new SettingsViewModel(new FakeSettingsStore(), catalog);
+        vm.EnsurePackagesLoaded();
+        Assert.Empty(vm.Packages);
+        Assert.Equal("Instrument package list unavailable. Worker did not start.", vm.Status);
+
+        catalog.Failure = null;
+        vm.EnsurePackagesLoaded();
+        Assert.Equal("Instrument package list refreshed.", vm.Status);
+        catalog.Failure = new InvalidOperationException("Not asked again.");
+        vm.EnsurePackagesLoaded();
+        Assert.Equal("Instrument package list refreshed.", vm.Status);
+    }
+
+    private sealed class PackageCatalog : IOpenTapHostCatalog
+    {
+        public Exception? Failure { get; set; }
+        public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];
+        public IReadOnlyList<OpenTapPackageInfo> ListInstalledPackages() => Failure is null ? [] : throw Failure;
+        public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses() => [];
+    }
+
     [Fact]
     public async Task Native_GPIB_settings_reject_invalid_routes_and_persist_accepted_changes()
     {

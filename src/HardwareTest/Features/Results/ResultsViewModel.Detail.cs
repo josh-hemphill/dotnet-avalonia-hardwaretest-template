@@ -29,6 +29,7 @@ public partial class ResultsViewModel
     private Task RunOnUiAsync(Action action) => UiDispatch.RunAsync(action, UiScheduler);
 
     private long _detailVersion;
+    private long _openingVersion;
 
     private bool OwnsDetail(long version, string? runId)
         => Volatile.Read(ref _detailVersion) == version
@@ -42,7 +43,10 @@ public partial class ResultsViewModel
         }
 
         if (SelectedRun is not null) _ = OpenAsync();
-        else _ = Interlocked.Increment(ref _detailVersion);
+        // The list also clears its selection while it reloads. Only another choice, or closing
+        // the detail, may replace a result someone asked to open.
+        else if (Volatile.Read(ref _openingVersion) != Volatile.Read(ref _detailVersion))
+            _ = Interlocked.Increment(ref _detailVersion);
     }
 
     public ObservableCollection<TestRunSummary> Runs { get; }
@@ -132,11 +136,13 @@ public partial class ResultsViewModel
         }
 
         var version = Interlocked.Increment(ref _detailVersion);
+        Volatile.Write(ref _openingVersion, version);
         await RefreshAsync().ConfigureAwait(false);
         var found = false;
         await RunOnUiAsync(() =>
         {
             if (Volatile.Read(ref _detailVersion) != version) return;
+            Volatile.Write(ref _openingVersion, 0);
             var stored = _allRuns.FirstOrDefault(r => string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
             if (stored is null)
             {

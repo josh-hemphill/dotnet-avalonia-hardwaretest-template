@@ -53,16 +53,17 @@ public sealed partial class OpenTapSession
         var previousConnector = RegisteredDevices.Connector;
         var previousResolver = RegisteredDevices.BindingResolver;
         var previousToken = BrokerDeviceConnector.RunCancellation;
-        string raw;
+        var raw = "";
+        Exception? failure = null;
         try
         {
             RegisteredDevices.Connector = transport.IdentityConnector;
             RegisteredDevices.BindingResolver = _ => configured;
             BrokerDeviceConnector.RunCancellation = stop;
-            stop.ThrowIfCancellationRequested();
-            owner.Open();
             try
             {
+                stop.ThrowIfCancellationRequested();
+                owner.Open();
                 stop.ThrowIfCancellationRequested();
                 if (owner.Execute(new QueryIdentityRequest(), stop).Reply is not CatalogReply.Identity identity
                     || string.IsNullOrWhiteSpace(identity.Value.Model))
@@ -71,6 +72,10 @@ public sealed partial class OpenTapSession
                 }
                 raw = string.Join(",", identity.Value.Manufacturer, identity.Value.Model, identity.Value.Serial, identity.Value.Revision);
             }
+            // A silent or different instrument, or Stop, ends this query like a failed run.
+            // The application still asks the station for its own terminal feedback. An
+            // unresolved close throws, which leaves physical reuse latched unavailable.
+            catch (Exception error) { failure = error; }
             finally { owner.Close(); }
         }
         finally
@@ -79,17 +84,20 @@ public sealed partial class OpenTapSession
             RegisteredDevices.BindingResolver = previousResolver;
             RegisteredDevices.Connector = previousConnector;
         }
-        stop.ThrowIfCancellationRequested();
-        if (Resolve() != (resource, configured)) throw new InvalidOperationException(StationIdentityTarget.Changed);
+        if (failure is null && !stop.IsCancellationRequested && Resolve() != (resource, configured))
+            failure = new InvalidOperationException(StationIdentityTarget.Changed);
+        var stopped = stop.IsCancellationRequested;
+        var completed = !stopped && failure is null;
         return CompleteNativeSimulation(new OpenTapRunSummary
         {
             RunId = runId,
             PlanName = LoadedPlanName ?? target.PlanId,
-            Result = RunResult.Passed,
+            Result = completed ? RunResult.Passed : stopped ? RunResult.Cancelled : RunResult.Error,
             StartedAt = started,
             CompletedAt = _clock.UtcNow,
-            Verdict = "Pass",
-            StationIdentity = new(target, raw),
+            Verdict = completed ? "Pass" : stopped ? "Aborted" : "Error",
+            ErrorMessage = completed ? null : stopped ? "The identity query was stopped." : failure!.Message,
+            StationIdentity = completed ? new(target, raw) : null,
         });
     }
 }

@@ -1,4 +1,5 @@
 let project,
+    opener = "",
     projectId,
     version,
     reviewer = "",
@@ -22,11 +23,19 @@ function toast(message) {
     el.hidden = false;
     toastTimer = setTimeout(() => (el.hidden = true), 3200);
 }
-function notice(message) {
+// `passing` notices go away once something works again. Others describe this tab.
+function notice(message, passing = false) {
     const el = document.querySelector("#notice");
+    // One failed action must not hide that nothing here is being saved.
+    if (passing && !el.hidden && !el.dataset.passing) return toast(message);
     el.textContent = message;
+    el.dataset.passing = passing ? "1" : "";
     el.hidden = false;
 }
+const passingNotice = () => {
+    const el = document.querySelector("#notice");
+    return !el.hidden && el.dataset.passing ? el : null;
+};
 function remember() {
     if (!offline) store.remember(projectId, view);
 }
@@ -185,7 +194,7 @@ async function start() {
                 if (!id) return await openCollection(group);
                 audit = await readCollection(group);
             } catch (err) {
-                notice("Could not reopen the last collection. " + err.message);
+                notice("Could not reopen the last collection. " + err.message, true);
             }
         }
         if (id) {
@@ -193,7 +202,7 @@ async function start() {
                 await loadProject(id);
                 return;
             } catch (err) {
-                notice("Could not reopen the last project. " + err.message);
+                notice("Could not reopen the last project. " + err.message, true);
             }
         }
     }
@@ -231,11 +240,12 @@ async function commit(cmd, after = "stay") {
         navigate(row?.id || 0);
     } else if (after === "note") {
         dialog.close();
-        redrawReader();
+        redrawReader(opener);
     } else navigate(view.id);
     toast(offline ? "Updated in memory · export before closing" : "Saved locally");
 }
-function download(backup) {
+async function download(backup) {
+    await upToDate();
     if (backup)
         saveFile(suiteName() + ".project.json", JSON.stringify(M.record(project)), "application/json");
     else saveFile(suiteName() + ".handoff.txt", M.handoff(project), "text/plain;charset=utf-8");
@@ -250,7 +260,9 @@ function saveFile(name, content, type) {
     dialog.close();
 }
 function focusControl(selector) {
-    main.querySelector(selector)?.focus({ preventScroll: true });
+    // An answered note loses its button. Stay in the notes instead of the page top.
+    const el = main.querySelector(selector) ?? main.querySelector("#explain summary");
+    el?.focus({ preventScroll: true });
 }
 // The first line showing in each pane, so the same code can stay put after a redraw.
 function places() {
@@ -413,21 +425,26 @@ function act(action, arg) {
 async function run(fn) {
     if (busy) return;
     busy = true;
+    const earlier = passingNotice();
     try {
         await fn();
+        if (earlier) earlier.hidden = true;
     } catch (err) {
         if (dialog.open) {
             const el = dialog.querySelector(".dialogError");
             el.textContent = err.message;
             el.scrollIntoView({ block: "nearest" });
-        } else notice(err.message);
+        } else notice(err.message, true);
     } finally {
         busy = false;
     }
 }
 document.addEventListener("click", (event) => {
     const el = event.target.closest("[data-action]");
-    if (el && !el.disabled) run(() => act(el.dataset.action, el.dataset.arg));
+    if (!el || el.disabled) return;
+    if (main.contains(el))
+        opener = `[data-action="${el.dataset.action}"]` + (el.dataset.arg ? `[data-arg="${CSS.escape(el.dataset.arg)}"]` : "");
+    run(() => act(el.dataset.action, el.dataset.arg));
 });
 dialog.addEventListener("cancel", (event) => {
     if (busy) event.preventDefault();

@@ -72,6 +72,7 @@ internal sealed partial class ProgressResultListener
 
             if (string.Equals(result.Name, "Analyze", StringComparison.OrdinalIgnoreCase))
             {
+                _ = _analyses.Add(stepRunId);
                 var meanCol = result.Columns.FirstOrDefault(c => c.Name == "Mean");
                 var key = meanCol is null || meanCol.Data.Length == 0
                     ? null

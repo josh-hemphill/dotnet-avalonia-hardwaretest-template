@@ -62,6 +62,15 @@ public static partial class SpectrumEnvelopeEvaluator
                 throw new InvalidDataException("The proportional spectrum geometry does not match the frozen input and envelope.");
             }
         }
+
+        // Interrupted, failed and unevaluated runs can lack an outcome. A pass depends on every one.
+        if (run.Result != RunResult.Passed) return;
+        foreach (var (id, revision) in declarations.Keys)
+        {
+            var outcomes = results.Where(result => result.EnvelopeId == id && result.Revision == revision).Take(2).ToArray();
+            if (outcomes is not [{ Verdict: "Pass", ResolvedFrequency: not null }])
+                throw new InvalidDataException($"A passing run requires one passing result for spectrum envelope '{id}' revision {revision}.");
+        }
     }
 
     private static double UnitScale(string? unit) => unit switch

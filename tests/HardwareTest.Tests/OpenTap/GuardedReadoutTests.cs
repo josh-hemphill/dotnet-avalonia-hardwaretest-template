@@ -157,8 +157,10 @@ public sealed class GuardedReadoutTests
         control.Pause();
         var prior = OperatorInteractionResponse.Continue(request.Id, null, 1);
         Assert.False(control.TryResume(prior, false));
-        control.Resume(transportOnly: true);
         Assert.Null(control.ReadPending(request.Id, _ => throw new InvalidOperationException("Polling while paused.")));
+        Assert.False(control.TryResume(prior, false));
+        // Resume restarts the readings. It neither answers nor revives the earlier value.
+        control.Resume(transportOnly: true);
         Assert.False(control.TryResume(prior, false));
         Assert.True(control.IsAwaitingOperator);
         Assert.False(control.WaitPauseGate(0));
@@ -171,6 +173,58 @@ public sealed class GuardedReadoutTests
         Assert.True(control.WaitForInteractionResponse(request.Id).Cancelled);
         Assert.Null(control.PendingInteraction);
         Assert.False(control.TryResume(prior, false));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_pause_before_a_guarded_prompt_waits_for_Resume_instead_of_opening_it(bool stop)
+    {
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger);
+        var control = context.Control;
+        context.BeginRun(default);
+        control.Pause();
+        var asking = Task.Run(() => context.RequestInteraction(Prompt(), _ => 1));
+        await Task.Delay(200);
+        Assert.False(asking.IsCompleted);
+        Assert.Null(control.PendingInteraction);
+        Assert.True(control.IsPaused);
+        if (stop)
+        {
+            control.Abort();
+            Assert.True((await asking.WaitAsync(TimeSpan.FromSeconds(5))).Cancelled);
+            return;
+        }
+        control.Resume(transportOnly: true);
+        await Answer();
+        Assert.False((await asking.WaitAsync(TimeSpan.FromSeconds(5))).Cancelled);
+
+        // Pause can also land just after the prompt opens. Resume then restarts its readings.
+        asking = Task.Run(() => context.RequestInteraction(Prompt(), _ => 1));
+        Assert.True(SpinWait.SpinUntil(() => control.PendingInteraction is not null, TimeSpan.FromSeconds(5)));
+        control.Pause();
+        await Task.Delay(300);
+        Assert.False(control.PendingInteraction!.CanContinueWithReadout());
+        control.Resume(transportOnly: true);
+        Assert.False(asking.IsCompleted);
+        await Answer();
+        Assert.False((await asking.WaitAsync(TimeSpan.FromSeconds(5))).Cancelled);
+        Assert.False(control.IsPaused);
+
+        async Task Answer()
+        {
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < until)
+            {
+                if (control.PendingInteraction is { } pending && pending.CanContinueWithReadout()
+                    && control.TryResume(OperatorInteractionResponse.Continue(pending.Id, null, pending.ReadoutSequence), false))
+                {
+                    return;
+                }
+                await Task.Delay(20);
+            }
+            Assert.Fail("The prompt never accepted a current reading.");
+        }
     }
 
     [Fact]

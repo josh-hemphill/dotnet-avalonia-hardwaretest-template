@@ -210,12 +210,29 @@ async function run(browser, part) {
             suite("signals"),
         );
         assert.match(await results(), /0 new · 1 updated · 1 unchanged[^]*1 review reopened/);
+        // Work saved in another tab since this overview was drawn is in both exports.
+        const second = await ctx.newPage();
+        const elsewhere = async (text) => {
+            await second.goto(url);
+            await second.waitForSelector(".suites");
+            await second.evaluate(async (text) => {
+                await loadProject(audit.data.suites.find((s) => s.name === "signals").project);
+                await commit({ type: "evidence", kind: "Finding", id: 1, actor: "Second tab", text });
+                await openCollection(audit.data.id);
+            }, text);
+        };
+        await elsewhere("Saved in another tab");
+        assert.equal(await p.locator("[data-action=tab]", { hasText: "Findings · 1" }).count(), 1);
         const book = await grab("Download Excel workbook");
+        assert.equal(await p.locator("[data-action=tab]", { hasText: "Findings · 2" }).count(), 1);
+        await elsewhere("Saved there again");
         assert.equal(book.name, "Rack_4_audit.review.xlsx");
         assert.equal(book.bytes.toString("latin1", 0, 2), "PK");
         fs.writeFileSync(path.join(output, book.name), book.bytes);
         const whole = await grab("Download collection file · JSON");
         assert.equal(whole.name, "Rack_4_audit.collection.json");
+        assert.match(whole.bytes.toString(), /Saved in another tab[^]*Saved there again/);
+        await second.close();
         const file = { name: whole.name, mimeType: "application/json", buffer: whole.bytes };
         const before = await table();
         // Delete everything, then restore the whole collection from its one file.
@@ -733,6 +750,9 @@ async function run(browser, part) {
     await fill("actor", "Mel");
     await fill("text", "The C version also released it on failure");
     await submit("Save response");
+    // Keyboard focus stays by the note that was answered, not at the top of the page.
+    const inNotes = () => p.evaluate(() => !!document.activeElement.closest(".context,#explain"));
+    assert.equal(await inNotes(), true);
     const reply = p.locator(".context .reply");
     assert.match(await reply.innerText(), /released it on failure[^]*Response by Mel/);
     assert.match(await p.innerText(".context"), /2 of 3[^]*Cleanup moved/);
@@ -740,6 +760,7 @@ async function run(browser, part) {
     await fill("text", "Intended");
     await submit("Save correction");
     assert.match(await reply.innerText(), /^Intended/);
+    assert.equal(await inNotes(), true);
     assert.match(await p.innerText(".context"), /2 of 3/);
     assert.equal(await p.locator("[data-action=evidence]").count(), 0);
     await confirm();
@@ -780,6 +801,7 @@ async function run(browser, part) {
     assert.equal(await p.locator("[data-action=reopen]").count(), 1);
     // Reopening fills in the earlier answer instead of discarding it.
     await click("Reopen review");
+    await fill("actor", "Lee");
     await submit("Reopen");
     await click("Resolve question");
     assert.equal(await p.inputValue("[name=answer]"), "Use 250 ms · CR-27");
@@ -791,7 +813,9 @@ async function run(browser, part) {
     await row("Check loaded");
     await p.selectOption("#compare", "bas12");
     await p.locator("[data-ref=first] .file").click();
+    await fill("actor", "Lee");
     await submit("Make primary");
+    assert.match(JSON.stringify(await p.evaluate(() => selected().history)), /Primary changed by Lee/);
     assert.deepEqual(await shownVersions(), ["bas12", "ht"]);
     await shot("changed-primary");
     await p.locator("#explain summary").click();
@@ -834,6 +858,7 @@ async function run(browser, part) {
     await fill("extraFile", "old.bas");
     await fill("extraRevision", "2012");
     await fill("extraText", "WAIT 250");
+    await fill("actor", "Nina");
     await submit("Add reference");
     await p.selectOption("#compare", { label: "2012" });
     await shot("manual-mobile-extra");
@@ -841,6 +866,7 @@ async function run(browser, part) {
     await action("Flag a question");
     await fill("owner", "Nina");
     await fill("text", "Confirm framing");
+    await fill("actor", "Nina");
     await submit("Save question");
     await click("Resolve question");
     await fill("actor", "Nina");
@@ -1072,6 +1098,14 @@ async function run(browser, part) {
     await click("Add to checklist", stale);
     await stale.waitForSelector(".dialogError");
     assert.match(await stale.innerText(".dialogError"), /Another tab/);
+    // A project opened before that save cannot be exported as if it were complete.
+    await click("Close dialog", stale);
+    for (const name of ["Download project backup · JSON", "Download Excel workbook"]) {
+        await click("Export", stale);
+        await click(name, stale);
+        await stale.locator("dialog,#toast,#notice", { hasText: /Another tab saved or deleted/ }).first().waitFor();
+        await stale.keyboard.press("Escape");
+    }
     await stale.reload();
     await stale.waitForSelector(".row");
     assert.match(await stale.innerText("body"), /Saved by first tab/);

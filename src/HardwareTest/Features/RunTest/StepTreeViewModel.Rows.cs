@@ -256,7 +256,6 @@ public partial class StepTreeViewModel
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps)
     {
         var finished = steps.ToArray();
-        var includesSkips = finished.Any(step => step.OutcomeLabel == ObservationVerdict.Skipped);
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
@@ -270,8 +269,7 @@ public partial class StepTreeViewModel
                 continue;
             }
 
-            var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail"
-                : includesSkips && step.Message == "NotSet" ? "Pending" : ResolveStatusText(step);
+            var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail" : ResolveStatusText(step);
             vm.StatusText = status;
             vm.Verdict = status;
             vm.Node.StatusText = status;

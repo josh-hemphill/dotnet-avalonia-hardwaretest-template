@@ -394,12 +394,14 @@ public partial class InstrumentsViewModel : ReactiveObject
                 if (action != SaveAction.Edit)
                 {
                     _ = RefreshSlotsAsync();
+                    ForgetChangedIdentities();
                     Status = (action == SaveAction.RemoveInvalid ? "Removed the selected entry. " : "Saved the selected entry. ") + Status;
                     return;
                 }
                 ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);
                 foreach (var slot in SlotOverrides)
                     slot.SavedOverride = slot.IsOverridden ? slot.OverrideResource.Trim() : null;
+                ForgetChangedIdentities();
                 Status = $"Saved {_settingsStore.AppSettings.PlanSlotOverrides.Count} slot override(s)."
                     + (HasDuplicateOverrides ? " Repeated entries remain unchanged." : string.Empty);
                 RefreshCommission();

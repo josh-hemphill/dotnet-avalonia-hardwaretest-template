@@ -11,6 +11,8 @@ internal sealed partial class ProgressResultListener
     // can arrive on either side of completion, including after the next repeat starts.
     private readonly Dictionary<Guid, Observations> _observations = [];
     private readonly Dictionary<Guid, List<string>> _skipDetails = [];
+    // An analysis step judges readings that another step published.
+    private readonly HashSet<Guid> _analyses = [];
 
     private void Observe(Guid id, Observations outcome)
         => _observations[id] = _observations.GetValueOrDefault(id) | outcome;
@@ -63,12 +65,17 @@ internal sealed partial class ProgressResultListener
     }
 
     // Called after the engine drains the listener, before preserved selection samples
-    // are merged. Container Pass and legacy NotSet cannot qualify an all-skipped run.
+    // are merged. Container Pass and NotSet cannot qualify an all-skipped run. A completed
+    // NotSet step, such as a delay, has nothing to judge and does not hold the run open.
     internal OpenTapRunSummary CompleteObservations(OpenTapRunSummary summary)
     {
         if (_skipDetails.Count == 0) return summary;
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
-        var rows = Observations.None;
+        // A prompt, identity check or shutdown can pass without testing anything. Beside a
+        // skip, a step counts as a pass only when it published or judged a reading.
+        var measured = _samples.Where(ObservationVerdict.IsReading).Select(row => row.StepRunId).OfType<Guid>().ToHashSet();
+        measured.UnionWith(_analyses);
+        var rows = summary.SpectrumEnvelopeResults.Any(result => result.Verdict == "Pass") ? Observations.Pass : Observations.None;
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
         foreach (var root in _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)))
             rows |= Visit(root);
@@ -107,8 +114,7 @@ internal sealed partial class ProgressResultListener
                 "Error" => Observations.Error,
                 "Fail" => Observations.Fail,
                 "Cancelled" or "Aborted" => Observations.Cancel,
-                "Pass" when !children.Contains(id) => Observations.Pass,
-                "NotSet" when !children.Contains(id) && evidence == Observations.None => Observations.Pending,
+                "Pass" when !children.Contains(id) && measured.Contains(id) => Observations.Pass,
                 "Inconclusive" => Observations.Pending,
                 _ => Observations.None,
             });

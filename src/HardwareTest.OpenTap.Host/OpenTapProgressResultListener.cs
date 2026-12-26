@@ -102,6 +102,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _measurementOutcomes.Clear();
         _completedSteps.Clear();
         _observations.Clear();
+        _analyses.Clear();
         _skipDetails.Clear();
         _lastSampleReportTimestamp = 0;
         _coalescedSample = null;
@@ -502,17 +503,17 @@ internal sealed partial class ProgressResultListener : ResultListener
             var skipped = ObservationVerdict.IsSkipped(verdict) || ObservationVerdict.IsSkipped(ReadText(rowVerdictCol, i));
             if (!skipped && (valueCol is null || i >= valueCol.Data.Length))
             {
-                if (evaluated) Observe(stepRunId, Observations.Error);
-                continue;
+                if (evaluated || hasSkips) Observe(stepRunId, Observations.Error);
+                if (!hasSkips) continue;
             }
             var cell = valueCol is not null && i < valueCol.Data.Length ? valueCol.Data.GetValue(i) : null;
             double value;
             try { value = cell is null or DBNull ? double.NaN : Convert.ToDouble(cell); }
             catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException)
             {
-                if (evaluated || skipped) Observe(stepRunId, Observations.Error);
+                if (evaluated || hasSkips) Observe(stepRunId, Observations.Error);
                 if (!hasSkips) throw; // Retain existing handling of malformed legacy tables.
-                if (!skipped) continue;
+                // Keep the row beside its skipped siblings so the record shows what failed.
                 value = double.NaN;
             }
             if (skipped && double.IsInfinity(value)) Observe(stepRunId, Observations.Error);

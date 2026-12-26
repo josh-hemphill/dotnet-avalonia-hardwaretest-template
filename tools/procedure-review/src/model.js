@@ -73,6 +73,12 @@ function createModel(validateReview, schema) {
         const lead = side(t);
         return lead ? versions(t).find((v) => v.refs.includes(lead)).refs : [];
     }
+    // What to list for one side. A sign-off covers only what it showed at the time,
+    // which for earlier ones is less than the draft holds.
+    function listed(t, side) {
+        const refs = covered(t, side);
+        return t.review ? refs.filter((e) => t.review.excerpts.includes(e.id)) : refs;
+    }
     function span(refs) {
         return [short(refs[0]), ...refs.slice(1).map((e) => e.file + " " + where(e))].join(" + ");
     }
@@ -149,9 +155,16 @@ function createModel(validateReview, schema) {
             citations: note.citations.map(({ excerpt, from, to }) => ({ excerpt, from, to })),
         });
     }
+    // Two notes can share their wording and code while asking for different things.
+    // The first keeps the plain identity, so earlier responses stay where they were.
+    function named(t, note) {
+        const identity = identify(note);
+        const repeat = t.notes.filter((n) => identify(n) === identity).indexOf(note);
+        return repeat > 0 ? identity + "#" + (repeat + 1) : identity;
+    }
     // Responses stay with their note while a refreshed draft still contains it.
     const responses = (t, note) => {
-        const identity = identify(note);
+        const identity = named(t, note);
         return t.evidence.filter((e) => e.kind === "Response" && e.note === identity);
     };
     // Clarifications an agent asked for that nobody has given. They never block.
@@ -180,6 +193,8 @@ function createModel(validateReview, schema) {
     function record(p) {
         return { format, level, name: p.name, events: p.events };
     }
+    // Older histories do not say who did these things.
+    const byline = (cmd) => (cmd.actor === undefined ? "" : " by " + single(cmd.actor));
     // Corrects what someone saved without changing the decision it belongs to, so a
     // sign-off stands. The history keeps the earlier wording.
     const title = (e) =>
@@ -394,7 +409,7 @@ function createModel(validateReview, schema) {
                 );
                 requireValue(!!primary(t), "Add the primary source first.");
                 t.refs.push(e);
-                mark(t, "Earlier source added · " + short(e));
+                mark(t, "Earlier source added" + byline(cmd) + " · " + short(e));
                 break;
             }
             case "primary": {
@@ -403,14 +418,14 @@ function createModel(validateReview, schema) {
                 if (e.id === t.primary) return false;
                 t.primary = e.id;
                 t.override = true;
-                mark(t, "Primary changed · " + short(e));
+                mark(t, "Primary changed" + byline(cmd) + " · " + short(e));
                 break;
             }
             case "flag": {
                 const q = { text: field(cmd.text, 2000), owner: single(cmd.owner), answer: null };
                 t.questions.push(q);
                 if (t.review) mark(t, "Question raised after review");
-                log(t, q.owner + " · " + q.text);
+                log(t, (cmd.actor === undefined ? "" : "Raised" + byline(cmd) + " · ") + q.owner + " · " + q.text);
                 break;
             }
             case "resolve": {
@@ -444,7 +459,7 @@ function createModel(validateReview, schema) {
                     cmd.excerpts === undefined || sides.flat().length === cmd.excerpts.length,
                     "The sign-off lists an unknown excerpt.",
                 );
-                t.review = { actor, at, rev: t.rev };
+                t.review = { actor, at, rev: t.rev, excerpts: sides.flat().map((e) => e.id) };
                 t.past = true;
                 t.reason = "";
                 log(
@@ -464,7 +479,7 @@ function createModel(validateReview, schema) {
                 break;
             case "reopen":
                 requireValue(t.review, "Review is already open.");
-                mark(t, "Review reopened");
+                mark(t, "Review reopened" + byline(cmd));
                 break;
             case "evidence": {
                 requireValue(
@@ -490,13 +505,13 @@ function createModel(validateReview, schema) {
                     const actor = single(cmd.actor);
                     t.evidence.push({
                         ...{ kind: cmd.kind, text, actor, rev: t.rev, at },
-                        ...{ note: identify(note), about: note.title },
+                        ...{ note: named(t, note), about: note.title },
                     });
                     log(t, "Response by " + actor + " to “" + note.title + "” · " + text);
                     break;
                 }
                 t.evidence.push({ kind: cmd.kind, text, rev: t.rev, at });
-                log(t, cmd.kind + " evidence · " + text);
+                log(t, cmd.kind + " evidence" + byline(cmd) + " · " + text);
                 break;
             }
             default:
@@ -609,6 +624,7 @@ function createModel(validateReview, schema) {
         versionOf,
         versions,
         covered,
+        listed,
         where,
         short,
         blocked,
@@ -620,6 +636,7 @@ function createModel(validateReview, schema) {
         unanswered,
         title,
         size,
+        canonical,
         maxBytes,
     };
 }

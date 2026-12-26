@@ -325,6 +325,110 @@ public sealed class SkippedObservationTests
         Assert.Contains("12.5", text);
     }
 
+    private static Publisher Control(string name, Verdict terminal) => new(_ => { }, terminal) { Name = name };
+    private static Publisher Reading(string table, Verdict terminal)
+        => new(results => results.PublishTable(table, ["Name", "Value"], new[] { "12.6" }, new[] { 1.0 }), terminal) { Name = "Reading" };
+
+    [Fact]
+    public async Task Passing_prompts_and_cleanup_cannot_qualify_an_all_skipped_run()
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), Control("Confirm fixture", Verdict.Pass), Skip(), Control("Shutdown", Verdict.Pass));
+        Assert.Equal(RunResult.Skipped, summary.Result);
+        Assert.Equal(["Pass", "Skipped", "Pass"], summary.Steps.Select(step => step.OutcomeLabel));
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = (await store.LoadAsync(summary.RunId))!;
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        using var pdf = PdfDocument.Open(await reports.CompileReportAsync(saved, ReportKinds.Certification));
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("NOT CERTIFIED", text);
+        Assert.DoesNotContain("FULL SUITE PASSED", text);
+        // A record relabelled as a pass is refused too.
+        saved.Result = RunResult.Passed;
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(saved));
+    }
+
+    [Theory]
+    [InlineData("Scalar", Verdict.Pass, RunResult.Passed)]
+    [InlineData("Scalar", Verdict.NotSet, RunResult.Skipped)]
+    [InlineData("Sample", Verdict.Pass, RunResult.Passed)]
+    public async Task A_step_that_judged_its_own_reading_still_counts_beside_a_skip(string table, Verdict verdict, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), Skip(), Reading(table, verdict));
+        Assert.Equal(expected, summary.Result);
+        await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+    }
+
+    [Fact]
+    public async Task An_analysis_of_another_steps_readings_counts_beside_a_skip()
+    {
+        using var temp = new TempDataDirectory();
+        var analysis = new Publisher(results => results.Publish("Analyze", ["Mean", "Threshold"], 1.0, 0.5)) { Name = "Analyze" };
+        var summary = await Execute(temp, new(), Skip(), Reading("Sample", Verdict.NotSet), analysis);
+        Assert.Equal(RunResult.Passed, summary.Result);
+        await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+    }
+
+    [Theory]
+    [InlineData(true, RunResult.Passed)]
+    [InlineData(false, RunResult.Skipped)]
+    public async Task A_completed_step_without_a_verdict_does_not_hold_the_run_open(bool measured, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var steps = new List<TestStep> { Control("Settle", Verdict.NotSet), Skip() };
+        if (measured) steps.Add(Reading("Scalar", Verdict.Pass));
+        var summary = await Execute(temp, new(), [.. steps]);
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal("Pass", summary.Steps[0].OutcomeLabel);
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = Record(summary);
+        await store.SaveAsync(run);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        _ = Assert.Single(await reports.GenerateReportsAsync(run, [ReportKinds.Status]));
+    }
+
+    [Theory]
+    [InlineData("bad", "Fail", RunResult.Error)]
+    [InlineData("bad", "Pass", RunResult.Error)]
+    [InlineData(null, "Pass", RunResult.Error)]
+    [InlineData(null, "Fail", RunResult.Failed)]
+    public async Task A_legacy_table_with_a_skip_keeps_and_reports_an_unreadable_row(string? reading, string verdict, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable("Scalar",
+            ["Name", "Value", "Verdict", "SkipReason"], new[] { "1", "2", "3" }, new[] { "1", reading, "0" },
+            new[] { "Pass", verdict, "NA" }, new[] { "", "", "Refurbished" })));
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal(["1", "2", "3"], summary.Samples.Select(row => row.MetricKey));
+        Assert.True(double.IsNaN(summary.Samples[1].Value));
+        Assert.Equal(verdict, summary.Samples[1].RowVerdict);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(8)]
+    public async Task A_suite_report_accepts_an_older_member_with_an_unexplained_NA(int schema)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var member = new TestRunRecord
+        {
+            SchemaVersion = schema,
+            RunId = "older",
+            PlanName = "Older",
+            Result = RunResult.Passed,
+            Samples = [new() { MetricKey = "12.4", Value = 0, RowVerdict = "NA" }],
+        };
+        await store.SaveAsync(member);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        var path = await reports.GenerateSuitePdfAsync(new SuiteRunRecord
+        { SuiteRunId = "suite", SuiteName = "Suite", Result = RunResult.Passed, PlanRuns = [member] });
+        using var pdf = PdfDocument.Open(await File.ReadAllBytesAsync(path));
+        Assert.Contains("12.4", PdfTextExtractor.ExtractText(pdf).Replace("\u200b", ""));
+    }
+
     [Fact]
     public async Task Legacy_not_set_and_invalid_data_without_a_skip_keep_engine_semantics()
     {

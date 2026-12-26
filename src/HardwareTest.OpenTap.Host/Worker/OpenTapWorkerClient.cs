@@ -310,6 +310,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
 
     private void Abort(bool safetyStop, Action? cancelPreparation)
     {
+        StopStationIdentity();
         CancellationTokenSource? startup; long generation; long version; string? attempt;
         long? armedAt = null;
         TaskCompletionSource? permit = null;
@@ -1249,8 +1250,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         }
         catch (Exception ex)
         {
+            // An empty list means that nothing is installed or connected. Callers show this instead.
             _logger.Warning(ex, "OpenTAP worker {Method} failed.", method);
-            return [];
+            throw;
         }
     }
 

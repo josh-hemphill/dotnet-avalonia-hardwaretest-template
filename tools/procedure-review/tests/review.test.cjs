@@ -349,6 +349,23 @@ test("anyone can respond to a note, and a requested clarification never blocks",
     data.tests[1].notes.find((n) => n.kind === "conflict").ask = "Why?";
     assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /leave out ask/);
 });
+test("requests that share their wording and code each need their own response", () => {
+    const d = packet();
+    const note = d.tests[1].notes.find((n) => n.ask);
+    d.tests[1].notes.push({ ...structuredClone(note), ask: "Which fixture was this for?" });
+    const p = M.project("Two requests");
+    M.apply(p, { type: "import", data: d });
+    const t = p.tests[1],
+        [first, second] = t.notes.filter((n) => n.ask);
+    const respond = (n, text) =>
+        M.apply(p, { type: "evidence", kind: "Response", id: 2, note: t.notes.indexOf(n), actor: "Mel", text });
+    respond(first, "Nobody else used it");
+    assert.deepEqual(M.unanswered(t), [second]);
+    respond(second, "Fixture B");
+    assert.equal(M.responses(t, first)[0].text, "Nobody else used it");
+    assert.equal(M.responses(t, second)[0].text, "Fixture B");
+    assert.deepEqual(M.replay(M.record(p)), p);
+});
 test("the version covers everything a saved file can hold", () => {
     const names = [];
     const walk = (rule, at) => {
@@ -378,6 +395,23 @@ test("a backup from a newer app is refused, and older ones still open", () => {
     const data = packet();
     data.tests[0].notes[0].later = "x";
     assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /Unexpected field later.*newer version/);
+});
+test("the history says who reopened, flagged, repointed and added evidence", () => {
+    const p = sample(),
+        t = p.tests[0];
+    const last = () => t.history.at(-1).message;
+    answer(p);
+    approve(p);
+    M.apply(p, { type: "reopen", id: 1, actor: "Lee" });
+    assert.equal(last(), "Review reopened by Lee");
+    M.apply(p, { type: "flag", id: 1, owner: "Pat", text: "Why?", actor: "Lee" });
+    assert.equal(last(), "Raised by Lee · Pat · Why?");
+    M.apply(p, { type: "evidence", kind: "Mock", id: 1, text: "Run 1", actor: "Lee" });
+    assert.equal(last(), "Mock evidence by Lee · Run 1");
+    // Files saved before names were kept still open.
+    M.apply(p, { type: "flag", id: 1, owner: "Pat", text: "When?" });
+    assert.equal(last(), "Pat · When?");
+    assert.deepEqual(M.replay(M.record(p)).tests, p.tests);
 });
 test("saved entries can be corrected without losing the sign-off or the earlier wording", () => {
     const p = sample(),

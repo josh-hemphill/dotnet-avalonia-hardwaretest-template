@@ -390,15 +390,19 @@ public partial class SettingsViewModel : ReactiveObject
     private void RefreshPackages()
     {
         Packages.Clear();
-        foreach (var pkg in _hostCatalog.ListInstalledPackages())
-        {
-            Packages.Add(pkg);
-        }
-
         PluginDirectories.Clear();
-        foreach (var dir in _hostCatalog.ListPluginDirectories())
+        try
         {
-            PluginDirectories.Add(dir);
+            foreach (var pkg in _hostCatalog.ListInstalledPackages()) Packages.Add(pkg);
+            foreach (var dir in _hostCatalog.ListPluginDirectories()) PluginDirectories.Add(dir);
+        }
+        catch (Exception error)
+        {
+            // Not loaded: opening Settings again retries.
+            _packagesLoaded = false;
+            Packages.Clear();
+            Status = "Instrument package list unavailable. " + error.Message;
+            return;
         }
 
         _packagesLoaded = true;

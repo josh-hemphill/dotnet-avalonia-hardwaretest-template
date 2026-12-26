@@ -5,7 +5,28 @@
 function createCollections(M) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
-    const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    // Match names however they are spaced or hyphenated. Signs, symbols and the
+    // separators inside numbers stay, so "1.5 V", "15 V" and "-15 V" are different.
+    const plain = (s) =>
+        s
+            .toLowerCase()
+            .replace(/(^|[\s(])[-\u2013](?=\.?\d)/g, "$1\u2212")
+            .replace(/(?<=\d)[\s_-]+(?=\d)/g, "~")
+            .replace(/(?<=\d)([.,:/])(?=\d)/g, "$1\0")
+            .replace(/\s|(?![%#*@.,:;/])\p{P}|[.,:;/](?!\0)/gu, "")
+            .replaceAll("\0", "");
+    // The one suite with this name. Exact spelling wins over a similar one.
+    function called(suites, names) {
+        const exact = suites.filter((s) => names.includes(s.name));
+        const near = exact.length ? exact : suites.filter((s) => names.map(plain).includes(plain(s.name)));
+        if (near.length > 1)
+            throw Error(
+                "More than one suite here has a name like this: " +
+                    near.map((s) => "“" + s.name + "”").join(", ") +
+                    ". Load the file from the suite it belongs to.",
+            );
+        return near[0];
+    }
     const line = (s, what, optional = false) => {
         s = String(s ?? "").trim();
         if ((!s && !optional) || s.length > 160 || /[\r\n\0]/.test(s))
@@ -35,11 +56,16 @@ function createCollections(M) {
     function create(name, auditor, summary, id = crypto.randomUUID(), edited = new Date().toISOString()) {
         return { id, edited, ...details(name, auditor, summary), suites: [] };
     }
-    // Expected suites keep missing drafts visible.
-    function expect(col, names) {
+    // Expected suites keep missing drafts visible. `skipped` collects the names that
+    // were already listed, with the suite each one matched.
+    function expect(col, names, skipped = []) {
         const next = structuredClone(col);
         for (const name of names) {
-            if (next.suites.some((s) => plain(s.name) === plain(name))) continue;
+            const same = next.suites.find((s) => plain(s.name) === plain(name));
+            if (same) {
+                skipped.push([name, same.name]);
+                continue;
+            }
             next.suites.push(suite(name));
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
@@ -84,9 +110,13 @@ function createCollections(M) {
             key = keyOf(p);
         const clash = key && next.suites.find((s) => s.key === key && projects.has(s.project));
         if (clash) throw Error("The suite “" + clash.name + "” already uses the project ID " + key + ".");
-        const waiting = next.suites.find(
-            (s) => !projects.has(s.project) && (s.key ? s.key === key : plain(s.name) === plain(p.name)),
-        );
+        const empty = next.suites.filter((s) => !projects.has(s.project));
+        const waiting =
+            empty.find((s) => key && s.key === key) ??
+            called(
+                empty.filter((s) => !s.key),
+                [p.name],
+            );
         const s = waiting ?? suite(p.name.slice(0, 160));
         if (!waiting) next.suites.push(s);
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
@@ -95,6 +125,26 @@ function createCollections(M) {
     }
     const startsWith = (long, short) =>
         short.length <= long.length && short.every((e, i) => JSON.stringify(e) === JSON.stringify(long[i]));
+
+    // Two copies of a suite can each hold something the other lacks. Keep the history
+    // of `base` and add the drafts only `other` has, which reopens what they change.
+    // Returns undefined when there is nothing to add.
+    function combine(base, other, what) {
+        const loads = (p) => p.events.filter((e) => e.cmd.type === "import");
+        const seen = new Set(loads(base).map((e) => M.canonical(e.cmd.data)));
+        const fresh = loads(other).filter((e) => !seen.has(M.canonical(e.cmd.data)));
+        if (!fresh.length) return;
+        // A draft loaded before the current one is probably older. Let a person decide.
+        const latest = loads(base).at(-1)?.at ?? "";
+        if (fresh.some((e) => e.at < latest)) throw Error(what);
+        const result = structuredClone(base);
+        for (const e of fresh) M.apply(result, { type: "import", data: e.cmd.data });
+        return result;
+    }
+
+    // Reviews that `after` reopened.
+    const lost = (before, after) =>
+        before.tests.filter((t) => t.review && !M.get(after, t.id).review).length;
 
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
@@ -122,9 +172,7 @@ function createCollections(M) {
                     );
                 const restored = kind === "backup" ? M.replay(data) : null;
                 const key = restored ? keyOf(restored) : data.project;
-                const names = [name, restored?.name, key, file.replace(/(\.\w+)+$/, "")]
-                    .filter(Boolean)
-                    .map(plain);
+                const names = [name, restored?.name, key, file.replace(/(\.[a-z]+)+$/i, "")].filter(Boolean);
                 let s =
                     next.suites.find((x) => id && x.id === id) ??
                     next.suites.find((x) => key && x.key === key);
@@ -143,9 +191,16 @@ function createCollections(M) {
                     s = wanted;
                 }
                 // An expected suite without a project takes the first file with its name.
-                s ??= next.suites.find((x) => !current(x) && names.includes(plain(x.name)));
+                // Names that differ only in punctuation can still belong to different drafts.
+                s ??= called(
+                    next.suites.filter((x) => !current(x) && !(key && touched.has(x))),
+                    names,
+                );
                 if (!s && restored && !key)
-                    s = next.suites.find((x) => !x.key && plain(x.name) === plain(name ?? restored.name));
+                    s = called(
+                        next.suites.filter((x) => !x.key),
+                        [name ?? restored.name],
+                    );
                 if (s && touched.has(s))
                     throw Error(
                         "Same suite as " + touched.get(s) + ". Give each suite's draft its own project ID.",
@@ -157,17 +212,40 @@ function createCollections(M) {
                     result = restored;
                     if (before) {
                         if (startsWith(before.events, restored.events)) change.action = "unchanged";
-                        else if (startsWith(restored.events, before.events) || !human(before))
+                        else if (startsWith(restored.events, before.events)) change.action = "updated";
+                        else if (!human(restored)) {
+                            // The file adds no review work. It can still hold a newer draft.
+                            const both = combine(
+                                before,
+                                restored,
+                                "The file has a different draft of “" +
+                                    s.name +
+                                    "”, loaded earlier than the one here, which was kept. To use that draft, import its own file.",
+                            );
+                            change.action = both ? "updated" : "unchanged";
+                            result = both ?? restored;
+                        } else if (!human(before)) {
+                            result =
+                                combine(
+                                    restored,
+                                    before,
+                                    "The backup of “" +
+                                        s.name +
+                                        "” was made with a different draft. The one here was kept. To use the backup, remove this suite, import the backup, then import the draft you want.",
+                                ) ?? restored;
                             change.action = "updated";
-                        else if (!human(restored)) change.action = "unchanged";
-                        else
+                            // The reviewer's work moved onto the draft that was already here.
+                            if (result !== restored) change.reopened = lost(restored, result);
+                        } else
                             throw Error(
                                 "Both copies of “" +
                                     s.name +
                                     "” contain review work. The one here was kept. Open the backup as a separate project to compare them.",
                             );
                     }
-                    change.reviewed = restored.tests.filter((t) => t.review).length;
+                    if (before && result !== restored && change.action === "updated")
+                        change.reopened ||= lost(before, result);
+                    change.reviewed = result.tests.filter((t) => t.review).length;
                     change.reviewers = stats(restored).reviewers;
                 } else {
                     result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
@@ -175,9 +253,7 @@ function createCollections(M) {
                     else if (before) {
                         change.action = "updated";
                         change.added = result.tests.length - before.tests.length;
-                        change.reopened = before.tests.filter(
-                            (t) => t.review && !M.get(result, t.id).review,
-                        ).length;
+                        change.reopened = lost(before, result);
                     }
                     const present = new Set(data.tests.map((t) => data.project + "/" + t.id));
                     change.absent = result.tests.filter(
@@ -248,22 +324,33 @@ function createCollections(M) {
             const { name, auditor, summary, edited } = source;
             Object.assign(next, { name, auditor, summary, edited });
         }
-        const queued = [];
+        const queued = [],
+            taken = new Set();
         for (const s of data.suites) {
+            // Each suite in the file is a separate one, however similar the names are.
+            const free = next.suites.filter(
+                (x) => !taken.has(x) && (x.id === s.id || !data.suites.some((o) => o.id === x.id)),
+            );
+            const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
             const key = s.project
                 ? s.project.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project
                 : s.draft?.project;
             const known =
-                next.suites.find((x) => x.id === s.id) ??
-                next.suites.find((x) => key && x.key === key) ??
-                next.suites.find(
-                    (x) => plain(x.name) === plain(s.name) && (!packed || !x.project || (!key && !x.key)),
+                free.find((x) => x.id === s.id) ??
+                free.find((x) => key && x.key === key) ??
+                free.find((x) => x.name === s.name && open(x)) ??
+                free.find(
+                    (x) =>
+                        plain(x.name) === plain(s.name) &&
+                        !data.suites.some((o) => o.name === x.name) &&
+                        open(x),
                 );
             if (known && newer) known.name = line(s.name, "a suite name");
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
             if (!known) next.suites.push(suite(s.name, s.id));
+            taken.add(known ?? next.suites.at(-1));
             if (packed)
                 queued.push({
                     file: s.name,
@@ -284,8 +371,7 @@ function createCollections(M) {
         const carried = [];
         const suites = data.suites.map((s) => {
             if (s.project || s.draft) return s;
-            const from =
-                held.find((x) => x.id === s.id) ?? held.find((x) => plain(x.name) === plain(s.name));
+            const from = held.find((x) => x.id === s.id) ?? called(held, [s.name]);
             if (!from) return s;
             carried.push(s.name);
             return { ...s, project: M.record(projects.get(from.project)) };
@@ -382,9 +468,9 @@ function createCollections(M) {
                     left = M.primary(t),
                     right = M.target(t),
                     // One line per excerpt, and one digest per file.
-                    lines = (side) => M.covered(t, side).map(where).join("\n"),
+                    lines = (side) => M.listed(t, side).map(where).join("\n"),
                     digests = (side) => {
-                        const files = new Map(M.covered(t, side).map((e) => [e.file, e.sha256]));
+                        const files = new Map(M.listed(t, side).map((e) => [e.file, e.sha256]));
                         return [...files]
                             .filter(([, sha]) => sha)
                             .map(([file, sha]) => (files.size > 1 ? file + " " + sha : sha))

@@ -83,6 +83,29 @@ public sealed class ResultsViewModelTests
     }
 
     [Theory]
+    [InlineData("cleared", "second")]
+    [InlineData("chosen", "first")]
+    [InlineData("closed", null)]
+    public async Task A_requested_result_opens_unless_another_choice_replaces_it(string change, string? expected)
+    {
+        using var fixture = new DeferredResultsStore();
+        fixture.FirstLoad.SetResult(fixture.First);
+        var vm = new ResultsViewModel(fixture, new FakeReportService()) { UiScheduler = action => action() };
+        await vm.OpenRunByIdAsync("first");
+        fixture.Listing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opening = vm.OpenRunByIdAsync("second");
+
+        // The bound list writes null while its rows reload; that is not an operator choice.
+        vm.SelectedRun = null;
+        if (change == "chosen") vm.SelectedRun = vm.Runs.First(r => r.RunId == "first");
+        if (change == "closed") await vm.CloseDetailCommand.ExecuteAsync();
+        fixture.Listing.SetResult();
+        await opening;
+
+        Assert.Equal(expected, vm.ShowDetail ? vm.OpenedRun?.RunId : null);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Leaving_detail_during_export_snapshot_load_does_not_request_certification_for_the_old_run(bool close)
@@ -172,7 +195,15 @@ public sealed class ResultsViewModelTests
             => runId == First.RunId ? FirstLoad.Task : _inner.LoadAsync(runId, cancellationToken);
 
         public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default)
-            => _inner.ListAsync(cancellationToken);
+            => Listing is { } gate ? ListAfterAsync(gate, cancellationToken) : _inner.ListAsync(cancellationToken);
+
+        public TaskCompletionSource? Listing { get; set; }
+
+        private async Task<IReadOnlyList<TestRunSummary>> ListAfterAsync(TaskCompletionSource gate, CancellationToken cancellationToken)
+        {
+            await gate.Task;
+            return await _inner.ListAsync(cancellationToken);
+        }
 
         public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
             => _inner.SaveAsync(run, cancellationToken);

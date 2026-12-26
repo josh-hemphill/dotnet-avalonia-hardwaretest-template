@@ -5,6 +5,12 @@ namespace HardwareTest.OpenTap.Host.Worker;
 
 public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
 {
+    // The query runs in its own Worker, which can hold the physical enable. Stop must reach
+    // that Worker because this client has no run of its own to stop.
+    private Action? _stopIdentity;
+
+    public void StopStationIdentity() => Volatile.Read(ref _stopIdentity)?.Invoke();
+
     public async Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
         Func<StationIdentityReply, Task> publish, CancellationToken cancellationToken)
     {
@@ -33,28 +39,47 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
             buildInfo: _buildInfo, killTimeout: _killTimeout, executablePath: _process.ExecutablePath, clock: _clock)
         { TestMachinePolicy = TestMachinePolicy, PhysicalState = PhysicalState })
         {
-            await worker.LoadPlanAsync(target.PlanPath, token).ConfigureAwait(false);
-            if (worker.LoadedProgramArtifactIdentity != target.Artifacts || worker.LoadedPlanPath != target.PlanPath)
-                throw new InvalidOperationException(StationIdentityTarget.Changed);
-            var addresses = new Dictionary<string, string>(StationDeviceContext.SavedSlotAddresses(
-                target.PlanId, settings.PlanSlotOverrides), StringComparer.OrdinalIgnoreCase)
+            Volatile.Write(ref _stopIdentity, () =>
             {
-                [target.SlotName] = target.Route.Address,
-            };
-            await worker.ApplyStationAndDutAsync(new StationProfile(addresses), dut, token).ConfigureAwait(false);
-            var admission = await worker.PrepareRunAsync(null, true, token).ConfigureAwait(false);
-            RequireCurrent();
-            var id = Guid.NewGuid().ToString("N");
-            var summary = await worker.RunCoreAsync(WorkerProtocol.QueryStationIdentity,
-                new WorkerRunRequest { RunId = id, Admission = admission, IdentityTarget = target },
-                WorkerJsonContext.Default.WorkerRunRequest, null, token, id).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            if (summary.RunId != id || summary.Result != RunResult.Passed || summary.StationIdentity is not { } result
-                || result.Target != target || string.IsNullOrWhiteSpace(result.Identity))
+                try
+                {
+                    // Until the Worker executes, nothing is enabled and cancelling is enough.
+                    if (worker.IsExecuting) worker.Abort(safetyStop: true);
+                    stop.Cancel();
+                }
+                catch (ObjectDisposedException) { /* The query ended first. */ }
+            });
+            try
             {
-                throw new InvalidOperationException(summary.ErrorMessage ?? "Worker did not confirm this instrument identity.");
+                await worker.LoadPlanAsync(target.PlanPath, token).ConfigureAwait(false);
+                if (worker.LoadedProgramArtifactIdentity != target.Artifacts || worker.LoadedPlanPath != target.PlanPath)
+                    throw new InvalidOperationException(StationIdentityTarget.Changed);
+                var addresses = new Dictionary<string, string>(StationDeviceContext.SavedSlotAddresses(
+                    target.PlanId, settings.PlanSlotOverrides), StringComparer.OrdinalIgnoreCase)
+                {
+                    [target.SlotName] = target.Route.Address,
+                };
+                await worker.ApplyStationAndDutAsync(new StationProfile(addresses), dut, token).ConfigureAwait(false);
+                var admission = await worker.PrepareRunAsync(null, true, token).ConfigureAwait(false);
+                RequireCurrent();
+                var id = Guid.NewGuid().ToString("N");
+                var summary = await worker.RunCoreAsync(WorkerProtocol.QueryStationIdentity,
+                    new WorkerRunRequest { RunId = id, Admission = admission, IdentityTarget = target },
+                    WorkerJsonContext.Default.WorkerRunRequest, null, token, id).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (summary.RunId != id || summary.Result != RunResult.Passed || summary.StationIdentity is not { } result
+                    || result.Target != target || string.IsNullOrWhiteSpace(result.Identity))
+                {
+                    throw new InvalidOperationException(summary.ErrorMessage ?? "Worker did not confirm this instrument identity.");
+                }
+                reply = result;
             }
-            reply = result;
+            catch (InvalidOperationException error) when (token.IsCancellationRequested)
+            {
+                // The stopped Worker reports its interrupted I/O as a failed run.
+                throw new OperationCanceledException(error.Message, error, token);
+            }
+            finally { Volatile.Write(ref _stopIdentity, null); }
         }
 
         RequireCurrent();

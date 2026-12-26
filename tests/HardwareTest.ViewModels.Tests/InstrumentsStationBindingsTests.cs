@@ -807,6 +807,11 @@ public sealed class InstrumentsStationBindingsTests
                 await vm.SaveCommand.ExecuteAsync();
                 await vm.RefreshSlotsCommand.ExecuteAsync();
                 Assert.True(vm.SelectedSlot!.HasLastIdn);
+                // The guide does not ask a scripted station for its other identities.
+                Assert.DoesNotContain("Query identity", vm.CommissionTitle);
+                await RebindAwayAndBack(vm, records, Alias);
+                await vm.QuerySelectedIdnCommand.ExecuteAsync();
+                Assert.True(vm.SelectedSlot!.HasLastIdn, vm.Status);
                 settings.UseMockVisa = false;
                 settings.NativeGpibSimulation = null;
                 await vm.RefreshSlotsCommand.ExecuteAsync();
@@ -820,6 +825,50 @@ public sealed class InstrumentsStationBindingsTests
             }
         }
         finally { File.Delete(path); File.Delete(Path.ChangeExtension(path, ".program.json")); folder.Delete(recursive: true); }
+    }
+
+    // Another instrument can be installed at the old address while the slot points elsewhere.
+    private static async Task RebindAwayAndBack(InstrumentsViewModel vm, FileStationIdnStore records, string original)
+    {
+        foreach (var address in new[] { "GPIB247::9::INSTR", original })
+        {
+            vm.SelectedSlot!.OverrideResource = address;
+            await vm.SaveCommand.ExecuteAsync();
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            Assert.False(vm.SelectedSlot!.HasLastIdn, address);
+            Assert.Empty(records.List());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_saved_rebind_forgets_the_identity_but_a_failed_save_keeps_it(bool writable)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var settings = new FakeSettingsStore();
+            settings.AppSettings.UseMockVisa = true;
+            settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM" }];
+            var history = new FileStationIdnStore(folder.FullName);
+            var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(),
+                new MockVisaSessionFactory(new VisaSessionGate()), idnStore: history);
+            vm.FocusProgram("sample", "DMM");
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.True(vm.SelectedSlot!.HasLastIdn, vm.Status);
+            // A reply recorded on the new binding before it is saved stays valid.
+            vm.SelectedSlot.OverrideResource = "MOCK::DMM2";
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal("MOCK::DMM2", Assert.Single(history.List()).Resource);
+
+            settings.IsSettingsWritable = writable;
+            vm.SelectedSlot.OverrideResource = "MOCK::DMM";
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal(writable ? 0 : 1, history.List().Count);
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]
@@ -850,13 +899,20 @@ public sealed class InstrumentsStationBindingsTests
     {
         public int Queries { get; private set; }
         public DutIdentity? Dut { get; private set; }
+        public Action? Stopping { get; set; }
+        public Task? Gate { get; set; }
+        public void StopStationIdentity() => Stopping?.Invoke();
         public Func<StationIdentityTarget, StationIdentityTarget> BeforeReply { get; set; } = request => request;
         public Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
             Func<StationIdentityReply, Task> publish, CancellationToken cancellationToken)
         {
             Dut = dut;
             Queries++;
-            return publish(new(BeforeReply(target), "Keysight,34461A,TEST,1.0"));
+            return Gate is null ? Reply() : Gate.ContinueWith(_ => Reply(), TaskScheduler.Default).Unwrap();
+            Task Reply()
+            {
+                return publish(new(BeforeReply(target), "Keysight,34461A,TEST,1.0"));
+            }
         }
 
         public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];

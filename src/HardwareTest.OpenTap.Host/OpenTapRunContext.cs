@@ -241,6 +241,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     private OperatorInteractionResponse PresentPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
     {
+        Control.WaitBeforePrompt(request);
         RestorationNotice? notice = null;
         if (request.Restoration is { } duty)
         {

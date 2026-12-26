@@ -238,6 +238,23 @@ public sealed class ProportionalFrequencyTests
         loaded.SessionFields["f_ref"] = JsonSerializer.SerializeToElement(50);
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(loaded));
         loaded.SessionFields["f_ref"] = JsonSerializer.SerializeToElement(300);
+        // A pass needs one passing outcome per declared mode. Interrupted runs can have none.
+        var accepted = loaded.SpectrumEnvelopeResults[0];
+        foreach (var outcomes in new SpectrumEnvelopeResult[][] { [], [accepted, accepted], [accepted with { Verdict = "Fail" }],
+            [accepted with { Verdict = "Error", ResolvedFrequency = null }] })
+        {
+            loaded.SpectrumEnvelopeResults = outcomes;
+            loaded.Result = RunResult.Passed;
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(loaded));
+            foreach (var result in new[] { RunResult.Failed, RunResult.Error, RunResult.Cancelled, RunResult.Unknown })
+            {
+                loaded.Result = result;
+                RunExecutionScopes.RequireConsistentEvidence(loaded);
+            }
+        }
+        loaded.Result = RunResult.Passed;
+        loaded.SpectrumEnvelopeResults = [accepted];
+        RunExecutionScopes.RequireConsistentEvidence(loaded);
         resolved.Bands[0] = resolved.Bands[0] with { MaximumGapHz = 2 };
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(loaded));
         Assert.Equal(data, await File.ReadAllBytesAsync(path));

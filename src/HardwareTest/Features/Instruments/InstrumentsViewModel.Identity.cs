@@ -3,6 +3,7 @@ using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using ReactiveUI;
+using ReactiveUI.SourceGenerators;
 
 namespace HardwareTest.Features.Instruments;
 
@@ -29,10 +30,14 @@ public partial class InstrumentsViewModel
         var slot = SelectedSlot;
         bool Unambiguous()
         {
-            return SlotOverrides.Count(item =>
-                string.Equals(item.PlanId, slot?.PlanId, StringComparison.OrdinalIgnoreCase)
-                && (string.Equals(item.SlotName, slot?.SlotName, StringComparison.OrdinalIgnoreCase)
-                    || item.EffectiveResource == route.Address)) == 1;
+            return slot is not null && SlotOverrides.Contains(slot) && SlotsSharing(slot, route.Address).Length == 0;
+        }
+
+        if (slot is not null && SlotsSharing(slot, route.Address) is { Length: > 0 } sharing)
+        {
+            Status = $"{slot.SlotName} shares {route.Address} with {string.Join(", ", sharing.Select(item => item.SlotName).Distinct())}. "
+                + "Bind each slot to its own address to query it. " + manual;
+            return;
         }
 
         if (_hostCatalog is not IOpenTapStationIdentity worker
@@ -92,6 +97,7 @@ public partial class InstrumentsViewModel
         try
         {
             IsBusy = true;
+            IsQueryingIdentity = true;
             Status = $"Querying {slot.SlotName} through its native driver…";
             RequireCurrent();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -118,8 +124,18 @@ public partial class InstrumentsViewModel
         }
         finally
         {
-            await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
+            await RunOnUiAsync(() => { IsQueryingIdentity = false; IsBusy = false; }).ConfigureAwait(false);
         }
+    }
+
+    /// A physical query asserts the station's enable, so the shell Stop must reach it.
+    [Reactive] private bool _isQueryingIdentity;
+
+    public void StopIdentityQuery()
+    {
+        if (!IsQueryingIdentity || _hostCatalog is not IOpenTapStationIdentity worker) return;
+        Status = "Stopping the identity query…";
+        worker.StopStationIdentity();
     }
 
     private async Task QuerySelectedIdnAsync()

@@ -261,6 +261,11 @@ function report({ changes, without }, problems, ignored, bare, carried) {
      "Not loaded",
      problems.map((p) => [p.file, p.message]),
  )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
+     "Unchanged, with tests the draft no longer has",
+     of("unchanged")
+         .filter((c) => c.absent)
+         .map((c) => [c.name, describe(c)]),
+ )}${section(
      "Still without a draft",
      without.map((name) => [name, ""]),
  )}${without.length ? `<div class="actions">${button("loadsuites", icon("upload") + "Import drafts", "primary")}</div>` : ""}`,
@@ -304,9 +309,11 @@ function newCollection() {
             expected(),
         "Create collection",
         async ({ name, auditor, names }) => {
-            const data = C.expect(C.create(name, auditor, ""), listNames(names));
+            const skipped = [];
+            const data = C.expect(C.create(name, auditor, ""), listNames(names), skipped);
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
+            sayIfSkipped(skipped);
         },
     );
 }
@@ -327,12 +334,24 @@ async function addSuites() {
  }`,
         "Add suites",
         async ({ names }, form) => {
-            let data = C.expect(audit.data, listNames(names));
+            const skipped = [];
+            let data = C.expect(audit.data, listNames(names), skipped);
             for (const id of form.getAll("project"))
                 data = C.attach(data, audit.projects, id, M.replay(saved.find((x) => x.id === id).data));
             await saveCollection(data);
             await openCollection(data.id);
+            sayIfSkipped(skipped);
         },
+    );
+}
+function sayIfSkipped(skipped) {
+    if (!skipped.length) return;
+    modal(
+        "Some names were already listed",
+        "<p>Each of these matches a suite in this collection, so no second suite was added. To list one separately, give it a name with different words or numbers.</p>" +
+            skipped
+                .map(([name, same]) => `<div class="card"><b>${esc(name)}</b><small>Matches ${esc(same)}</small></div>`)
+                .join(""),
     );
 }
 // Projects that belong to no collection. Suites are listed under theirs.
@@ -487,7 +506,24 @@ function exportCollection() {
             '<p class="sub">The workbook has sheets for the summary, tests, questions, findings, agent notes and history. It leaves out code excerpts. The collection file holds every suite with its code and decisions, and opens the whole collection elsewhere. Keep both in an approved location.</p>',
     );
 }
-function downloadWorkbook() {
+// Another tab may have saved since this one read its copy. An export has to hold
+// what is stored now, so read the collection again and refuse an outdated project.
+async function upToDate() {
+    if (offline) return;
+    if (project) {
+        const saved = await store.read(projectId);
+        if (saved?.version !== version)
+            throw Error(
+                "Another tab saved or deleted this work after it was opened here. Reopen it from Projects, then export.",
+            );
+    } else {
+        const seen = JSON.stringify([audit.version, ...audit.versions]);
+        audit = await readCollection(audit.data.id);
+        if (JSON.stringify([audit.version, ...audit.versions]) !== seen) auditPage();
+    }
+}
+async function downloadWorkbook() {
+    await upToDate();
     const col = audit?.data ?? { name: project.name, auditor: "", summary: "" };
     const suites =
         audit && !project
@@ -550,6 +586,7 @@ async function auditAction(action, arg) {
         case "workbook":
             return downloadWorkbook();
         case "collectionfile":
+            await upToDate();
             return saveFile(
                 audit.data.name + ".collection.json",
                 JSON.stringify(C.record(audit.data, audit.projects)),

@@ -16,7 +16,7 @@ function area(name, label, value = "", attrs = 'required maxlength="3000"', rows
     return `<label>${label}<textarea name="${name}" rows="${rows}" ${attrs}>\n${esc(value)}</textarea></label>`;
 }
 const item = (action, label, arg = "") => button(action, esc(label), "item", arg);
-const actor = () => input("actor", "Reviewer", reviewer);
+const actor = (label = "Reviewer") => input("actor", label, reviewer);
 function snapshot(key, label, e) {
     return `<h3>${label}</h3>${input(key + "File", "File and symbol", e?.file, 'maxlength="300"')}
  <div class="cols">${input(key + "Revision", "Revision", e?.revision, 'maxlength="180"')}
@@ -169,15 +169,16 @@ function humanAction(action, arg) {
             amendDialog(arg);
             break;
         case "older":
-            modal("Add earlier rewrite", snapshot("extra", "Additional reference"), "Add reference", (d) =>
-                commit({ type: "older", id: t.id, ...snap(d, "extra") }),
+            modal("Add earlier rewrite", snapshot("extra", "Additional reference") + actor("Added by"), "Add reference", (d) =>
+                commit({ type: "older", id: t.id, ...snap(d, "extra"), actor: d.actor }),
             );
             break;
         case "flag":
             modal(
                 "Flag a question",
                 input("owner", "Owner") +
-                    area("text", "What needs a decision?", "", 'required maxlength="2000"'),
+                    area("text", "What needs a decision?", "", 'required maxlength="2000"') +
+                    actor("Raised by"),
                 "Save question",
                 (d) => commit({ type: "flag", id: t.id, ...d }),
             );
@@ -246,9 +247,10 @@ function humanAction(action, arg) {
         case "reopen":
             modal(
                 "Reopen review?",
-                "<p>Use this when the decision changed. You will recheck this test and all tests that depend on it. Earlier answers are filled in for you to confirm. To fix a name or wording, choose Edit review instead.</p>",
+                "<p>Use this when the decision changed. You will recheck this test and all tests that depend on it. Earlier answers are filled in for you to confirm. To fix a name or wording, choose Edit review instead.</p>" +
+                    actor("Reopened by"),
                 "Reopen",
-                () => commit({ type: "reopen", id: t.id }),
+                (d) => commit({ type: "reopen", id: t.id, ...d }),
             );
             break;
         case "finding":
@@ -272,7 +274,8 @@ function humanAction(action, arg) {
                     .join("") +
                     '<p class="sub">Record a run ID, artifact path or document reference. Raise a question separately for discrepancies. Evidence alone never marks a test reviewed.</p>' +
                     '<label>Basis<select name="kind"><option>Mock</option><option>Physical</option><option>Document</option><option>Unknown</option></select></label>' +
-                    area("text", "Reference and observations"),
+                    area("text", "Reference and observations") +
+                    actor("Added by"),
                 "Add reference",
                 (d) => commit({ type: "evidence", id: t.id, ...d }),
             );
@@ -304,9 +307,9 @@ function refDialog(id) {
         "Source details",
         `<p><b>${esc(M.short(e))}</b></p><p>${esc(e.symbol || "Manual excerpt")}</p>
  ${e.sha256 ? '<p>File SHA-256</p><p class="sub">' + esc(e.sha256) + '</p><p class="sub">Supplied by ' + esc(t.generator) + ". Use the extractor to verify the original file.</p>" : ""}
- ${canPin ? "<p>Changing the primary reopens affected reviews. Original citations stay attached to their sources.</p>" : ""}`,
+ ${canPin ? "<p>Changing the primary reopens affected reviews. Original citations stay attached to their sources.</p>" + actor("Changed by") : ""}`,
         canPin ? "Make primary" : "",
-        () => commit({ type: "primary", id: t.id, ref: id }),
+        (d) => commit({ type: "primary", id: t.id, ref: id, ...d }),
     );
 }
 function chosenFile() {

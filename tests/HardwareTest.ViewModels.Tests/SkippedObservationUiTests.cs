@@ -78,6 +78,20 @@ public sealed class SkippedObservationUiTests
         Assert.All(tree.Stages, stage => Assert.Equal(status, stage.ChipText));
     }
 
+    [Fact]
+    public void A_finished_step_without_a_verdict_is_complete_beside_a_skip()
+    {
+        OpenTapStepNode[] nodes = [new() { Name = "Settle", Id = "delay", Path = "Settle" }, new() { Name = "Erase", Id = "memory", Path = "Erase" }];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        tree.ApplyStepResults([
+            new() { StepId = "delay", StepPath = "Settle", Passed = true, Message = "NotSet" },
+            new() { StepId = "memory", StepPath = "Erase", Message = "Skipped" },
+        ]);
+        Assert.Equal(["Pass", "Skipped"], tree.FullHierarchy.Select(step => step.ChipText));
+        Assert.Equal(0, tree.SuitePendingCount);
+    }
+
     [Theory]
     [InlineData("Fail")]
     [InlineData("Error")]

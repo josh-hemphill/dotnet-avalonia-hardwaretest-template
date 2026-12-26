@@ -32,6 +32,7 @@ public interface IStationIdnStore
     IReadOnlyList<StationIdnRecord> List();
     StationIdnRecord? Find(string planId, string slotName);
     void Upsert(StationIdnRecord record);
+    void Remove(string planId, string slotName);
 }
 
 /// Persists queried identities beside settings, without bumping AppSettings schema.
@@ -50,15 +51,20 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
             string.Equals(r.PlanId, planId, StringComparison.OrdinalIgnoreCase)
             && string.Equals(r.SlotName, slotName, StringComparison.OrdinalIgnoreCase));
 
-    public void Upsert(StationIdnRecord record)
+    public void Upsert(StationIdnRecord record) => Replace(record.PlanId, record.SlotName, record);
+
+    public void Remove(string planId, string slotName) => Replace(planId, slotName, null);
+
+    private void Replace(string planId, string slotName, StationIdnRecord? record)
     {
         lock (_gate)
         {
             var doc = LoadUnlocked();
-            _ = doc.Records.RemoveAll(r =>
-                string.Equals(r.PlanId, record.PlanId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(r.SlotName, record.SlotName, StringComparison.OrdinalIgnoreCase));
-            doc.Records.Add(record);
+            var removed = doc.Records.RemoveAll(r =>
+                string.Equals(r.PlanId, planId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(r.SlotName, slotName, StringComparison.OrdinalIgnoreCase));
+            if (record is not null) doc.Records.Add(record);
+            else if (removed == 0) return;
             var dir = Path.GetDirectoryName(_path);
             if (!string.IsNullOrWhiteSpace(dir))
             {
