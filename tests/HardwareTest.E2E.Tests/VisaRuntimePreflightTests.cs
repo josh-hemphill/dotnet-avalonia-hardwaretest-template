@@ -274,6 +274,11 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             vm.FocusProgram("unbound", "meter");
             Assert.Equal(warning, vm.Status);
             Assert.Contains("Keep the station idle", vm.Status, StringComparison.Ordinal);
+            // Another command cannot end the busy state this check still owns.
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            await vm.CheckVisaRuntimeCommand.ExecuteAsync();
+            Assert.True(vm.IsBusy);
+            Assert.Equal(warning, vm.Status);
             Assert.False(helper.Disposed);
             Assert.False(check.IsCompleted);
             Assert.Equal(1, helper.Kills);

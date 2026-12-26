@@ -404,8 +404,7 @@ public sealed class HelperWorkerQualificationTests
         const string driver = "keysight.34461a";
         var query = Query("*IDN?", scenario == "unreadable" ? "garbled" : "Keysight,34461A,MY0000,1.0");
         if (scenario == "stop") query["blockUntilAbort"] = true;
-        var transcript = new JsonArray { query };
-        transcript.Add(new JsonObject { ["kind"] = "close" });
+        var transcript = new JsonArray { query, new JsonObject { ["kind"] = "close" } };
         await File.WriteAllTextAsync(Path.Combine(root.Path, "worker-transport-script.json"),
             new JsonObject { ["Address"] = Address, ["Script"] = transcript }.ToJsonString());
         var plan = new TestPlan();
@@ -455,7 +454,7 @@ public sealed class HelperWorkerQualificationTests
 
         Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
         Assert.Equal(scenario == "recorded" ? 1 : 0, replies.Count);
-        Assert.Equal(scenario is "unsafe-terminal" ? false : true, station.Interlock.IsRecoveryConfirmed);
+        Assert.Equal(scenario != "unsafe-terminal", station.Interlock.IsRecoveryConfirmed);
         Assert.Null(bench.Current);
         if (scenario == "no-session") return;
         CheckTerminal(root.Path);

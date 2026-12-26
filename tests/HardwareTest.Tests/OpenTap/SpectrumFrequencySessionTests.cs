@@ -106,6 +106,13 @@ public sealed class SpectrumFrequencySessionTests
         Assert.Empty(result.Steps);
     }
 
+    [Display("Declined check")]
+    public sealed class DeclinedCheckStep : TestStep
+    {
+        public override void Run() => Results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"],
+            new[] { "9.1" }, new[] { "Skipped" }, new[] { "Not fitted" });
+    }
+
     [Theory]
     [InlineData(false, "carrier", "kHz", true)]
     [InlineData(false, "f_ref", "kHz", true)]
@@ -125,6 +132,8 @@ public sealed class SpectrumFrequencySessionTests
         var captureStep = new InstrumentEvidenceStep { Name = "Acquire spectrum" };
         suite.ChildTestSteps.Add(producer);
         suite.ChildTestSteps.Add(captureStep);
+        // A skipped check beside the spectrum must neither hide its result nor stand in for it.
+        if (proportional) suite.ChildTestSteps.Add(new DeclinedCheckStep { Name = "Optional check" });
         plan.ChildTestSteps.Add(suite);
         plan.ChildTestSteps.Add(new TimeCaptureWithSpectrumMetricStep { Name = "Unrelated suite" });
         var path = Path.Combine(root.Path, "dynamic-spectrum.TapPlan");
@@ -191,6 +200,7 @@ public sealed class SpectrumFrequencySessionTests
         var geometry = Assert.IsType<SpectrumResolvedFrequency>(accepted.ResolvedFrequency);
         Assert.Equal(integer ? 250 : 10_000, geometry.ReferenceHz);
         Assert.Equal(proportional ? "proportional" : null, geometry.Mode);
+        Assert.Equal(proportional ? 1 : 0, result.Samples.Count(row => row.SkipReason == "Not fitted"));
         Assert.Equal(10, geometry.Bands[0].MaximumGapHz);
         Assert.Equal(9500, geometry.Knots[0].Hz);
         Assert.Equal(10_500, geometry.Knots[^1].Hz);

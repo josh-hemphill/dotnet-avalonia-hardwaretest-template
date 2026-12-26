@@ -45,6 +45,19 @@ public sealed class StationDeviceContext
         }
     }
 
+    // Routes and aliases are immutable and already checked. Another program or slot
+    // edit changes only the assigned addresses.
+    private StationDeviceContext(StationDeviceContext station, string planId, IReadOnlyDictionary<string, string> slotAddresses)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(planId);
+        if (planId.Length > 1024) throw new ArgumentException("Plan identifier exceeds 1024 characters.", nameof(planId));
+        PlanId = planId;
+        _native = station._native;
+        _boards = station._boards;
+        _aliases = station._aliases;
+        _slots = CopyNames(slotAddresses, StringComparer.OrdinalIgnoreCase);
+    }
+
     /// Explicit saved addresses only. Role hints are descriptive and cannot select hardware.
     public static IReadOnlyDictionary<string, string> SavedSlotAddresses(string planId, IEnumerable<PlanSlotOverride> overrides)
     {
@@ -69,7 +82,7 @@ public sealed class StationDeviceContext
         => new(planId, routes, addresses, HostBusOwnership.SnapshotApprovedAliases());
 
     internal StationDeviceContext ForPlan(string planId, IReadOnlyDictionary<string, string> addresses)
-        => new(planId, _native.Values, addresses, _aliases);
+        => new(this, planId, addresses);
 
     internal StationDeviceContext WithAddress(string name, string? address)
     {

@@ -219,6 +219,7 @@ public partial class InstrumentsViewModel : ReactiveObject
             var saved = _settingsStore.AppSettings.PlanSlotOverrides;
             ReviewSavedEntries(saved);
             var useMockVisa = _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa;
+            var identities = _idnStore?.List() ?? [];
             var failures = 0;
             string? firstFailure = null;
             try
@@ -229,7 +230,7 @@ public partial class InstrumentsViewModel : ReactiveObject
                 {
                     try
                     {
-                        AddSlotsFromPlan(entry, _inventory.Describe(entry, saved), useMockVisa);
+                        AddSlotsFromPlan(entry, _inventory.Describe(entry, saved), useMockVisa, identities);
                     }
                     catch (Exception ex)
                     {
@@ -267,14 +268,17 @@ public partial class InstrumentsViewModel : ReactiveObject
     private void AddSlotsFromPlan(
         ProgramCatalogEntry program,
         IReadOnlyList<EditableInstrumentSlot> slots,
-        bool useMockVisa)
+        bool useMockVisa,
+        IReadOnlyList<StationIdnRecord> identities)
     {
         // Serialized steps can hold separate instances of the same logical binding.
         // Show identical metadata once; retain entries whose binding values differ.
         foreach (var entry in slots.DistinctBy(item => (item.Effective.Name, item.Effective.TypeName, item.PlanDefaultResource, item.Effective.RoleHint)))
         {
             var slot = entry.Effective;
-            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? _idnStore?.Find(program.Id, slot.Name) : null;
+            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? identities.FirstOrDefault(record =>
+                string.Equals(record.PlanId, program.Id, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(record.SlotName, slot.Name, StringComparison.OrdinalIgnoreCase)) : null;
             var item = new SlotOverrideItemViewModel(
                 program.Id,
                 program.DisplayName,

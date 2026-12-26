@@ -540,6 +540,62 @@ async function run(browser, part) {
         await p.waitForSelector("button.choice");
         assert.equal((await p.evaluate(() => store.read())).length, 0);
     }
+    if (part === "large") {
+        const suites = Array.from({ length: 30 }, (_, n) => {
+            const data = structuredClone(example);
+            const base = data.tests[0];
+            const caller = base.excerpts.find((e) => e.id === "caller");
+            data.project = "suite-" + n;
+            data.tests = Array.from({ length: 45 }, (_, i) => {
+                const t = structuredClone(base);
+                t.excerpts.push({ ...caller, id: "long", from: 1000, to: 1000, text: "x".repeat(24000) });
+                return { ...t, id: "t" + i, name: "Test " + i };
+            });
+            return { id: "s" + n, name: "Suite " + n, draft: data };
+        });
+        const buffer = Buffer.from(
+            JSON.stringify({ format: "hardwaretest-review-collection/1", id: "large", name: "Large audit", edited: new Date(0).toISOString(), suites }),
+        );
+        assert.ok(buffer.length > 30e6);
+        const timed = async (what, limit, act) => {
+            const from = Date.now();
+            const result = await act();
+            console.log("large · " + what + " · " + (Date.now() - from) + " ms");
+            assert.ok(Date.now() - from < limit, what);
+            return result;
+        };
+        ctx.setDefaultTimeout(30000);
+        await p.goto(url);
+        await p.locator("[data-action=openfile]").click();
+        await p.setInputFiles("[name=file]", { name: "large.json", mimeType: "application/json", buffer });
+        await timed("import " + (buffer.length / 1e6).toFixed(0) + " MB, 30 suites", 30000, async () => {
+            await p.locator("dialog").getByRole("button", { name: "Open", exact: true }).click();
+            await p.locator("dialog", { hasText: "30 new" }).waitFor();
+        });
+        await close();
+        await timed("reload the overview", 20000, async () => {
+            await p.reload();
+            await p.locator("h1", { hasText: "Large audit" }).waitFor();
+        });
+        await timed("open a suite", 5000, async () => {
+            await p.locator(".suites button", { hasText: "Suite 7" }).first().click();
+            await row("Test 3");
+            await p.locator(".context").waitFor();
+        });
+        await timed("save one entry", 5000, () =>
+            p.evaluate(() => commit({ type: "evidence", kind: "Finding", id: view.id, actor: "Mel", text: "Large" })),
+        );
+        const whole = await timed("export the collection", 20000, async () => {
+            await p.evaluate(() => openCollection(audit.data.id));
+            await click("Export");
+            const [dl] = await Promise.all([p.waitForEvent("download"), click("Download collection file · JSON")]);
+            return fs.readFileSync(await dl.path(), "utf8");
+        });
+        assert.equal(JSON.parse(whole).suites.filter((s) => s.project).length, 30);
+        assert.ok(whole.length > 30e6);
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "collections") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -860,6 +916,19 @@ async function run(browser, part) {
     await fill("extraText", "WAIT 250");
     await fill("actor", "Nina");
     await submit("Add reference");
+    // Another file of the primary revision belongs to it already.
+    await action("Add earlier rewrite");
+    await fill("extraFile", "setup.bas");
+    await fill("extraRevision", "rev-1");
+    await fill("extraText", "INIT");
+    await fill("actor", "Nina");
+    await submit("Add reference");
+    for (const [name, offered] of [["setup.bas", 0], ["old.bas", 1]]) {
+        const id = await p.evaluate((name) => selected().refs.find((e) => e.file === name).id, name);
+        await p.evaluate((id) => act("ref", id), id);
+        assert.equal(await p.getByRole("button", { name: "Make primary" }).count(), offered, name);
+        await close();
+    }
     await p.selectOption("#compare", { label: "2012" });
     await shot("manual-mobile-extra");
     await p.setViewportSize({ width: 1366, height: 900 });
@@ -1136,6 +1205,8 @@ async function run(browser, part) {
     try {
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects")]);
+        // On its own, so its times mean something.
+        await run(browser, "large");
         console.log(
             "PASS · offline browser workflow, collections, review persistence, refresh, filtered handoff, rollback, stale tab, keyboard",
         );

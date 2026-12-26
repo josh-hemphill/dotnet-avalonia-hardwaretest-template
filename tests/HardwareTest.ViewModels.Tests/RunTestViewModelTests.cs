@@ -1582,6 +1582,34 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public void A_live_reading_updates_the_prompt_without_redrawing_the_run()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        var request = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { LimitLow = 0, LimitHigh = 9, Format = "F1", RequireInRange = true },
+        };
+        session.BeginInteraction(request);
+        vm.IngestProgress(new() { Message = "Adjust", AwaitingOperator = true, InteractionRequest = request, OverallPercent = 40 });
+        var drawn = vm.PlotUiFlushCount;
+        for (var i = 1; i <= 8; i++)
+        {
+            var update = request with { ReadoutSequence = i, Readout = request.Readout with { Value = i } };
+            Assert.True(session.UpdateReadout(update));
+            vm.IngestProgress(new() { Message = "readout", IsInteractionUpdate = true, AwaitingOperator = true, InteractionRequest = update });
+            Assert.Equal($"{i}.0 V", vm.Interaction.ReadoutGauge!.Value);
+        }
+        Assert.Equal(drawn, vm.PlotUiFlushCount);
+
+        // Anything else in the same frame still draws.
+        vm.IngestProgress(new() { Message = "Step", StepName = "Rail", StatusText = "Running", OverallPercent = 60 });
+        Assert.True(vm.PlotUiFlushCount > drawn);
+        Assert.Equal(60, vm.OverallPercent);
+    }
+
+    [Fact]
     public async Task Guarded_readout_rejects_unseen_and_racing_samples_without_losing_entries()
     {
         var session = new FakeOpenTapSession();

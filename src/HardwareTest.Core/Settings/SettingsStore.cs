@@ -241,7 +241,7 @@ public sealed class SettingsStore : ISettingsStore
             AppSettingsSaved?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
-                                   or UnsupportedDocumentSchemaException or SchemaReadOnlyException)
+                                   or UnsupportedDocumentSchemaException or SchemaReadOnlyException or InvalidDataException)
         {
             IsSettingsWritable = false;
             LastPersistenceError = ex.Message;

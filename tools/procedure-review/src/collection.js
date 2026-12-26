@@ -201,6 +201,20 @@ function createCollections(M) {
                         next.suites.filter((x) => !x.key),
                         [name ?? restored.name],
                     );
+                // The same suite in two copies can have been given different drafts.
+                if (target === null && current(s)?.events.length && s.key && s.key !== key)
+                    throw Error(
+                        "“" +
+                            s.name +
+                            "” uses the project ID " +
+                            s.key +
+                            " here and " +
+                            (key ?? "(none)") +
+                            " in the file. The one here was kept. Open the other as a separate project to compare them.",
+                    );
+                const holder = key && next.suites.find((x) => x !== s && x.key === key && current(x));
+                if (holder)
+                    throw Error("The suite “" + holder.name + "” already uses the project ID " + key + ".");
                 if (s && touched.has(s))
                     throw Error(
                         "Same suite as " + touched.get(s) + ". Give each suite's draft its own project ID.",

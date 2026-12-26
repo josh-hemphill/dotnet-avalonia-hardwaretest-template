@@ -461,7 +461,9 @@ dialog.addEventListener("change", (event) => {
 dialog.addEventListener("submit", (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
-    run(() => onForm(Object.fromEntries(form), form));
+    // Forms submit CRLF. Stored text uses LF, so an unchanged field stays unchanged.
+    const values = [...form].map(([k, v]) => [k, typeof v === "string" ? v.replaceAll("\r\n", "\n") : v]);
+    run(() => onForm(Object.fromEntries(values), form));
 });
 main.addEventListener("input", (event) => {
     const el = event.target;

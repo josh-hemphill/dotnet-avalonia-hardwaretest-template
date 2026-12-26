@@ -12,6 +12,46 @@ namespace HardwareTest.ViewModels.Tests;
 
 public sealed class SettingsViewModelTests
 {
+    [Theory]
+    [InlineData("COM4", true)]
+    [InlineData("MOCK::BENCH", false)]
+    [InlineData("MOCK::BENCH", true)]
+    public async Task A_scripted_station_refuses_physical_settings_and_changes_nothing(string address, bool mock)
+    {
+        var root = Directory.CreateTempSubdirectory("scripted-settings-");
+        try
+        {
+            var store = new SettingsStore(root.FullName);
+            await store.LoadAsync();
+            store.AppSettings.UseMockVisa = true;
+            store.AppSettings.NativeGpibEndpoints = [new("GPIB0::7::INSTR")];
+            store.AppSettings.NativeGpibSimulation = new() { Version = 2, Scenarios = [new("meter", "pass", new string('a', 64))] };
+            await store.SaveAppSettingsAsync();
+            Assert.Null(store.LastPersistenceError);
+            var saved = await File.ReadAllTextAsync(store.SettingsPath);
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession()) { UiScheduler = action => action() };
+            await vm.AddSerialEndpointCommand.ExecuteAsync();
+            var row = Assert.Single(vm.SerialEndpoints);
+            (row.Slot, row.Address) = ("fixture", address);
+            vm.UseMockVisa = mock;
+            await vm.SaveCommand.ExecuteAsync();
+
+            var accepted = mock && address != "COM4";
+            Assert.Equal(accepted ? 1 : 0, store.AppSettings.SerialEndpoints.Count);
+            Assert.True(store.AppSettings.UseMockVisa);
+            if (accepted) return;
+            Assert.Contains("approved", vm.Status);
+            Assert.Equal(saved, await File.ReadAllTextAsync(store.SettingsPath));
+
+            // The store refuses it as well, without throwing at whoever saved.
+            store.AppSettings.SerialEndpoints = [new("fixture", "COM4")];
+            await store.SaveAppSettingsAsync();
+            Assert.Contains("mock-only", store.LastPersistenceError);
+            Assert.Equal(saved, await File.ReadAllTextAsync(store.SettingsPath));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public void An_unavailable_package_list_gives_its_reason_and_is_retried()
     {

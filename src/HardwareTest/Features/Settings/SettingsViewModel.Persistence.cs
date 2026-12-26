@@ -50,6 +50,12 @@ public partial class SettingsViewModel
                     return;
                 }
             }
+            if (_settingsStore.AppSettings.NativeGpibSimulation is { IsMapped: true }
+                && (!UseMockVisa || serial?.Any(item => !StationSerialEndpoint.IsMockAddress(item.Address)) == true))
+            {
+                Status = "This station runs approved scripted scenarios. Keep mock VISA on and use only MOCK:: serial addresses. Nothing was saved.";
+                return;
+            }
             if (saveNativeGpibEndpoints && _settingsStore.SettingsSchemaWarning is null)
             {
                 plotPolicy = ReadPlotOverrides(_settingsStore.AppSettings.PlotOverrides);

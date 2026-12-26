@@ -216,18 +216,25 @@ async function confirmLoad(base, chosen, target = null) {
 }
 async function load(base, { inputs, problems, ignored = 0, carried = [] }, target) {
     const result = C.plan(base.data, base.projects, inputs, target);
-    const records = [];
+    const records = [],
+        projects = new Map(base.projects),
+        versions = new Map(base.versions);
     for (const change of result.changes) {
         if (!change.project) continue;
         const data = M.record(change.project);
         if (data.events.length > 20000 || M.size(data) > M.maxBytes)
             throw Error("“" + change.name + "” exceeds the project limit. Nothing was loaded.");
         const id = change.id ?? crypto.randomUUID();
-        records.push({ id, expected: base.versions.get(id) ?? 0, data });
+        const expected = base.versions.get(id) ?? 0;
+        records.push({ id, expected, data });
+        projects.set(id, change.project);
+        versions.set(id, expected + 1);
         result.next.suites[change.suite].project = id;
     }
     if (records.length || JSON.stringify(result.next) !== JSON.stringify(base.data) || !base.version)
         await saveCollection(result.next, records, base);
+    // What was just built and saved does not need replaying when the overview opens.
+    audit = { ...base, data: result.next, projects, versions };
     auditTab = "suites";
     auditFilter = "";
     await openCollection(result.next.id);
@@ -336,8 +343,12 @@ async function addSuites() {
         async ({ names }, form) => {
             const skipped = [];
             let data = C.expect(audit.data, listNames(names), skipped);
-            for (const id of form.getAll("project"))
-                data = C.attach(data, audit.projects, id, M.replay(saved.find((x) => x.id === id).data));
+            const projects = new Map(audit.projects);
+            for (const id of form.getAll("project")) {
+                const p = M.replay(saved.find((x) => x.id === id).data);
+                data = C.attach(data, projects, id, p);
+                projects.set(id, p);
+            }
             await saveCollection(data);
             await openCollection(data.id);
             sayIfSkipped(skipped);

@@ -188,6 +188,60 @@ test("a file never guesses between two suites with similar names", () => {
     assert.match(w.load([file(draft("bench_a"))]).problems[0].message, /More than one suite.*“Bench A”, “bench-a”/);
     assert.deepEqual(actions(w.load([file(draft("other"), "bench-a.json")])), ["bench-a new"]);
 });
+test("copies that gave one suite different drafts never mix them", () => {
+    const start = C.expect(C.create("Audit"), ["Bench"]);
+    const [here, there] = ["psu-a", "psu-b"].map((id) => {
+        const w = world(structuredClone(start));
+        w.load([file(draft(id))], 0);
+        return w;
+    });
+    const unread = structuredClone(there.file());
+    unread.suites[0] = { id: unread.suites[0].id, name: "Bench", draft: draft("psu-b") };
+    review(there.project("Bench"));
+    for (const data of [there.file(), unread]) {
+        const before = here.file();
+        const r = here.load([file(data, "all.json", "collection")]);
+        assert.match(r.problems[0].message, /project ID psu-a here and psu-b in the file/);
+        assert.deepEqual(here.file().suites, before.suites);
+    }
+    // The other draft may already be loaded under another suite.
+    const both = world(C.expect(C.create("Audit"), ["First", "Second"]));
+    both.load([file(draft("psu-a"))], 0);
+    const copy = both.file();
+    copy.suites = [{ ...copy.suites[1], draft: draft("psu-a") }];
+    assert.match(both.load([file(copy, "all.json", "collection")]).problems[0].message, /“First” already uses/);
+});
+test("an earlier backup never replaces a newer draft or keeps its approvals", () => {
+    const old = world();
+    old.load([file(draft("psu"))]);
+    const plain = structuredClone(M.record(old.project("psu")));
+    review(old.project("psu"));
+    const w = world();
+    w.load([file(draft("psu"))]);
+    w.load([file(draft("psu", (d) => (d.tests[0].configuration = "new load")))]);
+    assert.deepEqual(actions(w.load([file(plain, "plain.json", "backup")])), ["psu unchanged"]);
+    assert.equal(w.project("psu").tests[0].config, "new load");
+    w.load([file(M.record(old.project("psu")), "reviewed.json", "backup")]);
+    assert.equal(w.project("psu").tests[0].config, "new load");
+    assert.equal(w.project("psu").tests[0].review, null);
+});
+test("adding saved projects never drops one that shares an ID or name", () => {
+    const make = (name, id) => {
+        const p = M.project(name);
+        if (id) M.apply(p, { type: "import", data: draft(id) });
+        return p;
+    };
+    const add = (...list) => {
+        const projects = new Map();
+        return list.reduce((col, p, i) => {
+            const next = C.attach(col, projects, "p" + i, p);
+            projects.set("p" + i, p);
+            return next;
+        }, C.create("Audit"));
+    };
+    assert.throws(() => add(make("One", "psu"), make("One (copy)", "psu")), /already uses the project ID/);
+    assert.deepEqual(add(make("Same"), make("Same")).suites.map((s) => s.project), ["p0", "p1"]);
+});
 test("two suites with the same name both survive a collection file", () => {
     for (const first of ["draft", "empty"]) {
         const w = world(C.expect(C.create("Audit"), first === "empty" ? ["Same"] : []));

@@ -302,7 +302,9 @@ function refDialog(id) {
     const t = selected(),
         e = t.refs.find((x) => x.id === id);
     const canPin =
-        e.role === "legacy" && e !== M.primary(t) && t.refs.find((x) => x.source === e.source) === e;
+        e.role === "legacy" &&
+        !M.covered(t, M.primary).includes(e) &&
+        t.refs.find((x) => M.versionOf(x) === M.versionOf(e)) === e;
     modal(
         "Source details",
         `<p><b>${esc(M.short(e))}</b></p><p>${esc(e.symbol || "Manual excerpt")}</p>

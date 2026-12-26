@@ -296,7 +296,7 @@ test("a sign-off lists every excerpt it covers on both sides", () => {
     assert.deepEqual(M.covered(t, M.target).map((e) => e.id), ["target", "loaded"]);
     const excerpts = ["pair", "capture", "results", "target", "loaded"];
     const sign = (list) => M.apply(p, { type: "review", id: 2, actor: "Mel", excerpts: list });
-    for (const bad of [[], ["pair"], ["capture", "target"], [...excerpts, "spec"], [...excerpts, "pair"], "pair"])
+    for (const bad of [[], ["pair"], ["pair", "target"], excerpts.slice(0, 4), ["capture", "target"], [...excerpts, "spec"], [...excerpts, "pair"], "pair"])
         assert.throws(() => sign(bad), /sign-off/);
     assert.equal(t.review, null);
     sign(excerpts);

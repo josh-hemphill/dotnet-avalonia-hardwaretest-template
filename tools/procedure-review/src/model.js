@@ -451,8 +451,11 @@ function createModel(validateReview, schema) {
                 const sides = [primary, target].map((side) => {
                     const lead = side(t);
                     if (cmd.excerpts === undefined) return [lead];
-                    const refs = covered(t, side).filter((e) => cmd.excerpts.includes(e.id));
-                    requireValue(refs.includes(lead), "The sign-off omits the compared code.");
+                    const refs = covered(t, side);
+                    requireValue(
+                        refs.every((e) => cmd.excerpts.includes(e.id)),
+                        "The sign-off omits the compared code.",
+                    );
                     return refs;
                 });
                 requireValue(

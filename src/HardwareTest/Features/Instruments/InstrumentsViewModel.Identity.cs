@@ -140,6 +140,7 @@ public partial class InstrumentsViewModel
 
     private async Task QuerySelectedIdnAsync()
     {
+        if (IsBusy) return;
         var queriedVisa = SelectedVisa;
         var queriedOpenTap = SelectedOpenTap;
         var address = queriedVisa?.Resource ?? queriedOpenTap?.Address;

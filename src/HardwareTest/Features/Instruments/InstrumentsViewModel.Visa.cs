@@ -32,6 +32,7 @@ public partial class InstrumentsViewModel
 
     private async Task CheckVisaRuntimeAsync()
     {
+        if (IsBusy) return;
         _operatorSession?.TouchActivity();
         if (_bench is null)
         {
