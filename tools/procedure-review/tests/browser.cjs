@@ -642,6 +642,8 @@ async function run(browser, part) {
         // Two tabs can each load a draft with the same project ID. Only the first is kept.
         const second = await ctx.newPage();
         await second.goto(url);
+        // The page has to finish starting, or it would replace what is opened here.
+        await second.waitForSelector("h1");
         await second.evaluate(async () => {
             const own = M.project("Second");
             M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
@@ -683,6 +685,7 @@ async function run(browser, part) {
         });
         const alone = await ctx.newPage();
         await alone.goto(url);
+        await alone.waitForSelector("h1");
         await alone.evaluate(async () => {
             leaveCollection();
             await loadProject("alone");

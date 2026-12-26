@@ -106,17 +106,22 @@ public sealed class ProportionalFrequencyTests
         var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(300) };
         var result = SpectrumEnvelopeEvaluator.Evaluate(Profile, samples, fields);
         var geometry = result.ResolvedFrequency!;
-        TestRunRecord Saved(Func<double, double> hz, double golden = 0) => new()
+        TestRunRecord Saved(Func<double, double> hz, double golden = 0)
         {
-            Samples = [.. samples],
-            SessionFields = fields,
-            SpectrumEnvelopes = [new("plan", Profile, "digest", DateTimeOffset.UnixEpoch)],
-            SpectrumEnvelopeResults = [result with { ResolvedFrequency = geometry with
+            var saved = geometry with
             {
                 Knots = [.. geometry.Knots.Select(knot => knot with { Hz = hz(knot.Hz), Golden = knot.Golden + golden })],
                 Bands = [.. geometry.Bands.Select(band => band with { StartHz = hz(band.StartHz), EndHz = hz(band.EndHz) })],
-            } }],
-        };
+            };
+            return new()
+            {
+                Samples = [.. samples],
+                SessionFields = fields,
+                SpectrumEnvelopes = [new("plan", Profile, "digest", DateTimeOffset.UnixEpoch)],
+                SpectrumEnvelopeResults = [result with { ResolvedFrequency = saved }],
+            };
+        }
+
         RunExecutionScopes.RequireConsistentEvidence(Saved(Math.BitIncrement));
         _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Saved(hz => hz * (1 + 1e-12))));
         _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Saved(hz => hz, 1e-9)));

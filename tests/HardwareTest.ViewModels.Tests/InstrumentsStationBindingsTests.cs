@@ -979,8 +979,17 @@ public sealed class InstrumentsStationBindingsTests
             store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = Canonical }];
             var records = new FileStationIdnStore(folder.FullName);
             var program = ProgramCatalog.FromFile(path);
-            records.Upsert(new() { PlanId = id, SlotName = "Meter", Resource = Canonical, UseMockVisa = false, IdnSummary = "Keysight 34461A",
-                NativeRoute = store.AppSettings.NativeGpibEndpoints[0], NativePlanSha256 = program.PlanSha256, NativeSidecarSha256 = program.SidecarSha256 });
+            records.Upsert(new()
+            {
+                PlanId = id,
+                SlotName = "Meter",
+                Resource = Canonical,
+                UseMockVisa = false,
+                IdnSummary = "Keysight 34461A",
+                NativeRoute = store.AppSettings.NativeGpibEndpoints[0],
+                NativePlanSha256 = program.PlanSha256,
+                NativeSidecarSha256 = program.SidecarSha256,
+            });
             var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new IdentityWorker(), new RefusingVisa(), idnStore: records)
             { UiScheduler = action => action() };
             var settings = new SettingsViewModel(store, new FakeOpenTapSession(), identities: records) { UiScheduler = action => action() };
