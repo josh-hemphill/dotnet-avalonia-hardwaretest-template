@@ -420,7 +420,7 @@ public sealed class SkippedObservationTests
     public async Task One_step_can_take_a_reading_and_explain_a_skip_in_separate_tables(bool skipFirst)
     {
         using var temp = new TempDataDirectory();
-        void Explain(ResultSource results)
+        static void Explain(ResultSource results)
         {
             results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"], new[] { "12.4" }, new[] { "NA" }, new[] { "No fixture" });
         }
