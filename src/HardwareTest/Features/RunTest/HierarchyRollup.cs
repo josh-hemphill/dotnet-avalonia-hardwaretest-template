@@ -1,3 +1,5 @@
+using HardwareTest.Core.Runs;
+
 namespace HardwareTest.Features.RunTest;
 
 /// Computes terminal rollup and progress for hierarchy / stage nodes.
@@ -13,9 +15,11 @@ public static class HierarchyRollup
 
     public static void ApplyToStage(
         StageItemViewModel stage,
-        IReadOnlyList<HierarchyStepViewModel> fullHierarchy)
+        IReadOnlyList<HierarchyStepViewModel> fullHierarchy,
+        string? programOutcome = null)
     {
-        var (status, completed, total, failed) = Summarize(stage.Step is null ? fullHierarchy : [stage.Step]);
+        var (status, completed, total, failed) = stage.Step is null
+            ? Summarize(fullHierarchy, programOutcome) : Summarize([stage.Step], stage.Step.CompletedGroupOutcome);
         stage.StatusText = status;
         stage.Verdict = status;
         stage.ChipText = StatusChip.FromStatus(status);
@@ -72,7 +76,7 @@ public static class HierarchyRollup
             RollupNode(child);
         }
 
-        var (status, completed, total, failed) = Summarize([node]);
+        var (status, completed, total, failed) = Summarize([node], node.CompletedGroupOutcome);
         node.StatusText = status;
         node.Verdict = status;
         node.ChipText = StatusChip.FromStatus(status);
@@ -86,7 +90,7 @@ public static class HierarchyRollup
     }
 
     private static (string Status, int Completed, int Total, int Failed) Summarize(
-        IReadOnlyList<HierarchyStepViewModel> roots)
+        IReadOnlyList<HierarchyStepViewModel> roots, string? outcome)
     {
         var leaves = EnumerateLeaves(roots).ToList();
         var total = leaves.Count;
@@ -105,7 +109,7 @@ public static class HierarchyRollup
         // engine result can supply this override, never a previous derived chip.
         // A mixed leaf can legitimately say Pass even when it contains a
         // skipped row. The leaf chip alone cannot identify those groups.
-        chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupFailure).OfType<string>());
+        chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupOutcome).OfType<string>().Where(StatusChip.NeedsAttention));
 
         if (chips.Contains("Error")) return ("Error", completed, total, failed);
 
@@ -128,7 +132,9 @@ public static class HierarchyRollup
 
         if (completed == total)
         {
-            return (chips.Contains("Pass") ? "Pass" : "Skipped", completed, total, failed);
+            // A prompt or cleanup step can pass beside a skip without qualifying anything.
+            var skipped = outcome == ObservationVerdict.Skipped || !chips.Contains("Pass");
+            return (skipped ? "Skipped" : "Pass", completed, total, failed);
         }
 
         return ("Pending", completed, total, failed);

@@ -9,6 +9,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
     // that Worker because this client has no run of its own to stop.
     private Action? _stopIdentity;
 
+    /// Lets a test press Stop after the reply, while the private Worker shuts down.
+    internal Action? IdentityWorkerRetiring { get; set; }
+
     public void StopStationIdentity() => Volatile.Read(ref _stopIdentity)?.Invoke();
 
     public async Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
@@ -23,6 +26,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
         var settings = WorkerStartupConfiguration.CloneSettings(_settings);
         target.RequireCurrent(settings);
         var startup = WorkerStartupConfiguration.PrepareForPlan(settings, TestMachinePolicy, target.PlanPath, verifyFile: true);
+        void Cancel()
+        {
+            try { stop.Cancel(); }
+            catch (ObjectDisposedException) { /* The query ended first. */ }
+        }
         void RequireCurrent()
         {
             token.ThrowIfCancellationRequested();
@@ -45,9 +53,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
                 {
                     // Until the Worker executes, nothing is enabled and cancelling is enough.
                     if (worker.IsExecuting) worker.Abort(safetyStop: true);
-                    stop.Cancel();
                 }
                 catch (ObjectDisposedException) { /* The query ended first. */ }
+                Cancel();
             });
             try
             {
@@ -79,9 +87,15 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
                 // The stopped Worker reports its interrupted I/O as a failed run.
                 throw new OperationCanceledException(error.Message, error, token);
             }
-            finally { Volatile.Write(ref _stopIdentity, null); }
+            finally
+            {
+                // The instrument is closed now. Stop can still refuse the result.
+                Volatile.Write(ref _stopIdentity, Cancel);
+                IdentityWorkerRetiring?.Invoke();
+            }
         }
 
+        Volatile.Write(ref _stopIdentity, null);
         RequireCurrent();
         await publish(reply).ConfigureAwait(false);
     }

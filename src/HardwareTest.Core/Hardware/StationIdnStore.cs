@@ -35,6 +35,19 @@ public interface IStationIdnStore
     void Remove(string planId, string slotName);
 }
 
+public static class StationIdnRecords
+{
+    /// A saved change of address, driver or connection settings can mean another instrument.
+    /// Restoring the earlier settings must not bring its identity back.
+    public static void ForgetChangedRoutes(this IStationIdnStore store, IReadOnlyCollection<Settings.NativeGpibEndpoint> routes)
+    {
+        foreach (var record in store.List())
+        {
+            if (record.NativeRoute is { } route && !routes.Contains(route)) store.Remove(record.PlanId, record.SlotName);
+        }
+    }
+}
+
 /// Persists queried identities beside settings, without bumping AppSettings schema.
 public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = null) : IStationIdnStore
 {

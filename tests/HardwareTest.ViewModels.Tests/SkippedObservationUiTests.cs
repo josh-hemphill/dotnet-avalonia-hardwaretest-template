@@ -93,6 +93,43 @@ public sealed class SkippedObservationUiTests
     }
 
     [Theory]
+    [InlineData("NotSet")]
+    [InlineData("Pass")]
+    public void A_prompt_or_delay_cannot_turn_a_skipped_group_or_program_into_a_pass(string other)
+    {
+        var node = new OpenTapStepNode
+        {
+            Name = "Group",
+            Id = "root",
+            Path = "Group",
+            IsStage = true,
+            Children = [new() { Name = "Confirm", Id = "other", Path = "Group/Confirm" }, new() { Name = "Erase", Id = "memory", Path = "Group/12.4" }],
+        };
+        var tree = new StepTreeViewModel(() => [node]);
+        tree.RebuildFromHost();
+        StepResultRecord[] steps =
+        [
+            new() { StepId = "other", StepPath = "Group/Confirm", Passed = true, Message = other },
+            new() { StepId = "memory", StepPath = "Group/12.4", Message = "Skipped" },
+            new() { StepId = "root", StepPath = "Group", Message = "Skipped" },
+        ];
+        tree.ApplyStepResults(steps, RunResult.Skipped);
+        var group = Assert.Single(tree.FullHierarchy);
+        Assert.Equal(["Pass", "Skipped"], group.Children.Select(step => step.ChipText));
+        Assert.Equal("Skipped", group.ChipText);
+        Assert.Contains(tree.Stages, stage => stage.Step is null);
+        Assert.Contains(tree.Stages, stage => stage.Step is not null);
+        Assert.All(tree.Stages, stage => Assert.Equal("Skipped", stage.ChipText));
+
+        // The next run starts without the earlier result.
+        tree.ClearRunState();
+        steps[1].Message = steps[2].Message = "Pass";
+        tree.ApplyStepResults(steps, RunResult.Passed);
+        Assert.Equal("Pass", group.ChipText);
+        Assert.All(tree.Stages, stage => Assert.Equal("Pass", stage.ChipText));
+    }
+
+    [Theory]
     [InlineData("Fail")]
     [InlineData("Error")]
     [InlineData("Cancelled")]

@@ -641,6 +641,17 @@ async function run(browser, part) {
         const again = await load(draft("psu", (d) => (d.tests[0].configuration = "75 Ω")));
         assert.match(again, /0 new · 1 updated/);
         assert.equal(await p.evaluate(() => audit.data.suites.length), 2);
+        // Another tab renames the open suite. The next export of that suite uses the new name.
+        await p.locator(".suites button", { hasText: "Manual" }).first().click();
+        await p.evaluate(async () => {
+            const { data, version } = await store.read(recordId("tabs"));
+            data.suites.find((s) => s.project === "manual").name = "Renamed elsewhere";
+            await store.put(recordId("tabs"), version, data);
+        });
+        await click("Export");
+        const [book] = await Promise.all([p.waitForEvent("download"), inDialog("Download Excel workbook")]);
+        assert.equal(book.suggestedFilename(), "Renamed_elsewhere.review.xlsx");
+        await p.evaluate(() => openCollection("tabs"));
         // Another tab saves two suites together, over and over. Each reading of the
         // collection has to hold both of one save.
         const other = await ctx.newPage();
@@ -962,6 +973,8 @@ async function run(browser, part) {
     await row("USB echo");
     await click("Add code");
     await fill("intent", "Check reply after initialization.");
+    // The history names whoever changed the test. The next form remembers them.
+    await fill("actor", "Alex");
     await submit("Save changes");
     assert.equal(await p.locator("[data-action=review]").count(), 0);
     await click("Add code");

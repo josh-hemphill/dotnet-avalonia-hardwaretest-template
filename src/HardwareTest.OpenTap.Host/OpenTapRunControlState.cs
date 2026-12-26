@@ -124,6 +124,7 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             _manualPause = true;
+            _pauses++;
             IsPaused = true;
             _pauseGate.Reset();
         }
@@ -272,12 +273,18 @@ public sealed class OpenTapRunControlState : IDisposable
         }
     }
 
-    internal double? ReadPending(string id, Func<CancellationToken, double?> read)
+    // Counts pauses, so a reading that began before one is never published after it.
+    private long _pauses;
+
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read) => ReadPending(id, read, out _);
+
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read, out long pauses)
     {
         var previous = _readout;
         CancellationToken token;
         lock (_sync)
         {
+            pauses = _pauses;
             if (_manualPause || PendingInteraction?.Id != id || _cts is null || _cts.IsCancellationRequested
                 || !_interactions.TryGetValue(id, out var completion) || completion.Task.IsCompleted)
             {
@@ -364,10 +371,15 @@ public sealed class OpenTapRunControlState : IDisposable
         RaiseOperatorState();
     }
 
-    public bool UpdatePendingReadout(OperatorInteractionRequest update)
+    public bool UpdatePendingReadout(OperatorInteractionRequest update) => UpdatePendingReadout(update, null);
+
+    /// <param name="pauses">The count when the reading began. A pause since then discards it,
+    /// even when Resume came before the instrument answered.</param>
+    internal bool UpdatePendingReadout(OperatorInteractionRequest update, long? pauses)
     {
         lock (_sync)
         {
+            if (pauses is { } began && began != _pauses) return false;
             if (PendingInteraction is not { } pending || pending.Id != update.Id || _cts?.IsCancellationRequested == true
                 || update.ReadoutSequence <= pending.ReadoutSequence)
             {

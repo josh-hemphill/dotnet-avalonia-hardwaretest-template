@@ -228,6 +228,49 @@ public sealed class GuardedReadoutTests
     }
 
     [Fact]
+    public async Task A_reading_that_began_before_a_pause_is_never_published_after_Resume()
+    {
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger);
+        var control = context.Control;
+        context.BeginRun(default);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var fresh = new ManualResetEventSlim();
+        var reads = 0;
+        var asking = Task.Run(() => context.RequestInteraction(Prompt(), _ =>
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                // This instrument ignores cancellation and answers late.
+                entered.Set();
+                Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
+                return 1;
+            }
+            Assert.True(fresh.Wait(TimeSpan.FromSeconds(5)));
+            return 1.001;
+        }));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            control.Pause();
+            control.Resume(transportOnly: true);
+            release.Set();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reads) == 2, TimeSpan.FromSeconds(5)));
+            Assert.Null(control.PendingInteraction!.Readout!.Value);
+            Assert.False(control.PendingInteraction.CanContinueWithReadout());
+        }
+        finally
+        {
+            release.Set();
+            fresh.Set();
+        }
+        Assert.True(SpinWait.SpinUntil(() => control.PendingInteraction?.CanContinueWithReadout() == true, TimeSpan.FromSeconds(5)));
+        Assert.Equal(1.001, control.PendingInteraction!.Readout!.Value);
+        control.Abort();
+        Assert.True((await asking.WaitAsync(TimeSpan.FromSeconds(5))).Cancelled);
+    }
+
+    [Fact]
     public async Task Expiration_and_refresh_retire_the_last_good_sample_even_before_a_failure_is_published()
     {
         using var control = new OpenTapRunControlState();

@@ -165,6 +165,16 @@ function createCollections(M, { plain, similar }) {
         return added.length ? result : undefined;
     }
 
+    // Tests that the newest draft they came from no longer has. They stay in the project.
+    // The history has no entry for a `draft` whose only change was leaving tests out.
+    function absent(p, draft) {
+        const newest = new Map();
+        for (const e of p.events) if (e.cmd.type === "import") newest.set(e.cmd.data.project, e.cmd.data);
+        if (draft) newest.set(draft.project, draft);
+        const present = new Set([...newest].flatMap(([id, d]) => d.tests.map((t) => id + "/" + t.id)));
+        return p.tests.filter((t) => t.key && !present.has(t.key)).length;
+    }
+
     // Reviews that `after` reopened.
     const lost = (before, after) =>
         before.tests.filter((t) => t.review && !M.get(after, t.id).review).length;
@@ -293,11 +303,8 @@ function createCollections(M, { plain, similar }) {
                         change.added = result.tests.length - before.tests.length;
                         change.reopened = lost(before, result);
                     }
-                    const present = new Set(data.tests.map((t) => data.project + "/" + t.id));
-                    change.absent = result.tests.filter(
-                        (t) => t.key?.startsWith(data.project + "/") && !present.has(t.key),
-                    ).length;
                 }
+                change.absent = absent(result, restored ? null : data);
                 if (!s) {
                     s = suite(name ?? (restored?.name ?? data.project).slice(0, 160), id);
                     next.suites.push(s);

@@ -106,8 +106,10 @@ public sealed class SettingsStore : ISettingsStore
         var provenance = new List<SettingProvenance>();
         SeedDefaultProvenance(provenance, _fileBaseline);
 
+        var scripted = false;
         try
         {
+            scripted = await RequireReadableScriptAsync(cancellationToken).ConfigureAwait(false);
             var (loaded, status) = await CurrentDocumentFile.ReadAsync(SettingsPath, AppJsonContext.Default.AppSettings,
                 SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, cancellationToken).ConfigureAwait(false);
             if (loaded is not null)
@@ -134,6 +136,7 @@ public sealed class SettingsStore : ISettingsStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
                                    or UnsupportedDocumentSchemaException or SchemaReadOnlyException)
         {
+            if (scripted) throw new InvalidDataException(UnreadableScript + ex.Message, ex);
             _settingsWriteBlocked = true;
             IsSettingsWritable = false;
             SettingsSchemaWarning = ex.Message;
@@ -182,6 +185,28 @@ public sealed class SettingsStore : ISettingsStore
             LastPersistenceError = ex.Message;
             warn?.Invoke($"Failed to read ui-state.json ({ex.Message}); saving is blocked.");
         }
+    }
+
+    private const string UnreadableScript = "settings.json describes a scripted station but cannot be read. ";
+
+    // Defaults and an ordinary backup both lose the script, and with it the rule that this
+    // station uses no physical equipment. Restore only a backup that is scripted as well.
+    private async Task<bool> RequireReadableScriptAsync(CancellationToken cancellationToken)
+    {
+        if (!File.Exists(SettingsPath)) return false;
+        var primary = await File.ReadAllBytesAsync(SettingsPath, cancellationToken).ConfigureAwait(false);
+        if (!NativeGpibSimulationProfile.IsDeclared(primary)) return false;
+        try { _ = JsonSerializer.Deserialize(primary, AppJsonContext.Default.AppSettings); }
+        catch (JsonException error)
+        {
+            var backup = SettingsPath + ".bak";
+            if (!File.Exists(backup) || !NativeGpibSimulationProfile.IsDeclared(
+                await File.ReadAllBytesAsync(backup, cancellationToken).ConfigureAwait(false)))
+            {
+                throw new InvalidDataException(UnreadableScript + error.Message, error);
+            }
+        }
+        return true;
     }
 
     public event EventHandler? AppSettingsSaved;

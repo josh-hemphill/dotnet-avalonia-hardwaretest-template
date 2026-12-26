@@ -103,6 +103,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _completedSteps.Clear();
         _observations.Clear();
         _analyses.Clear();
+        _rowVerdicts.Clear();
         _skipDetails.Clear();
         _lastSampleReportTimestamp = 0;
         _coalescedSample = null;
@@ -572,6 +573,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 stored.LimitLow = stored.LimitHigh = null;
                 stored.SkipReason = ReadText(reasonCol, i)?.Trim();
             }
+            if (stored.RowVerdict is null) RememberRowVerdict(stepRunId, stored, ReadText(verdictCol, i) ?? ReadText(rowVerdictCol, i));
             ObserveRow(stepRunId, stored, evaluated || hasSkips);
             StampExecution(stored, stepRunId);
             _samples.Add(stored);

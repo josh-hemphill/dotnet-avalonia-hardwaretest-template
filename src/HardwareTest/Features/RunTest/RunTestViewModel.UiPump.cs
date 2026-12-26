@@ -313,8 +313,11 @@ public partial class RunTestViewModel
 
     private void PublishFrame(PendingFrame frame)
     {
-        OverallPercent = frame.Percent;
-        if (frame.Status is not null)
+        // A live reading changes only its prompt. The status line may hold the reason why
+        // Continue was refused.
+        var readingOnly = frame.Readout && !frame.Progress && frame.Details is null && frame.Events is not { Count: > 0 };
+        if (!readingOnly) OverallPercent = frame.Percent;
+        if (!readingOnly && frame.Status is not null)
         {
             Status = _runControl.IsPaused ? $"Paused — {frame.Status}" : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status;
         }
@@ -326,7 +329,7 @@ public partial class RunTestViewModel
             Interaction.IsAwaitingOperator = true;
         }
 
-        if (frame.Readout && !frame.Progress && frame.Details is null && frame.Events is not { Count: > 0 }) return;
+        if (readingOnly) return;
         if (frame.Details is not null)
         {
             _ = StepDetail.AppendDetailLines(frame.Details, MaxDetailLinesPerFlush);

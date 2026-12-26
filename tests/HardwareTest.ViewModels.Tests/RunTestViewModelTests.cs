@@ -1594,6 +1594,7 @@ public sealed class RunTestViewModelTests
         session.BeginInteraction(request);
         vm.IngestProgress(new() { Message = "Adjust", AwaitingOperator = true, InteractionRequest = request, OverallPercent = 40 });
         var drawn = vm.PlotUiFlushCount;
+        vm.Status = "Review the latest in-range reading before continuing.";
         for (var i = 1; i <= 8; i++)
         {
             var update = request with { ReadoutSequence = i, Readout = request.Readout with { Value = i } };
@@ -1602,6 +1603,9 @@ public sealed class RunTestViewModelTests
             Assert.Equal($"{i}.0 V", vm.Interaction.ReadoutGauge!.Value);
         }
         Assert.Equal(drawn, vm.PlotUiFlushCount);
+        // The refusal stays readable, and a reading says nothing about progress.
+        Assert.StartsWith("Review", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(40, vm.OverallPercent);
 
         // Anything else in the same frame still draws.
         vm.IngestProgress(new() { Message = "Step", StepName = "Rail", StatusText = "Running", OverallPercent = 60 });

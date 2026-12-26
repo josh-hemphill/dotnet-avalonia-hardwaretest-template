@@ -168,6 +168,23 @@ test("a newer draft inside an unreviewed backup reopens the review it changes", 
     assert.equal(lead.project("psu").tests[0].review, null);
     assert.deepEqual(actions(lead.load([send("2099-01-01T00:00:00.000Z")])), ["psu unchanged"]);
 });
+test("a backup says how many tests its newest draft left out", () => {
+    const lead = world();
+    lead.load([file(draft("psu"))]);
+    const total = lead.project("psu").tests.length;
+    const other = M.project("psu");
+    M.apply(other, { type: "import", data: draft("psu") });
+    const [kept] = lead.load([file(M.record(other), "psu.json", "backup")]).changes;
+    assert.equal(kept.absent, 0);
+    // The later draft changes one test and leaves another out.
+    const change = (d) => ((d.tests[0].configuration = "new load"), d.tests.pop());
+    M.apply(other, { type: "import", data: draft("psu", change) });
+    for (const w of [lead, world()]) {
+        const [c] = w.load([file(M.record(other), "psu.json", "backup")]).changes;
+        assert.equal(c.absent, 1);
+        assert.equal(w.project(w.col.suites[0].name).tests.length, total);
+    }
+});
 test("going back to an earlier draft reopens a review of the one between", () => {
     const [a, b] = [draft("psu"), draft("psu", (d) => (d.tests[0].configuration = "new load"))];
     // Both copies start with A then B. One goes back to A, the other reviews B.

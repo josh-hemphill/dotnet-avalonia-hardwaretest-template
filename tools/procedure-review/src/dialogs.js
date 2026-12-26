@@ -56,12 +56,14 @@ function editTest() {
         fields +
             area("intent", "Expected behavior and source references", t.intent, 'maxlength="6000"') +
             deps +
-            refs,
+            refs +
+            actor("Changed by"),
         "Save changes",
         (data, form) =>
             commit({
                 type: "edit",
                 id: t.id,
+                actor: data.actor,
                 intent: data.intent,
                 depends: form.getAll("setup").map(Number),
                 ...(t.key

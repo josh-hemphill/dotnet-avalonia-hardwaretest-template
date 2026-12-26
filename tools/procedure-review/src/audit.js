@@ -532,6 +532,11 @@ async function upToDate() {
             throw Error(
                 "Another tab saved or deleted this work after it was opened here. Reopen it from Projects, then export.",
             );
+        // The workbook also names the suite, the auditor and the conclusions.
+        if (audit && (await store.read(recordId(audit.data.id)))?.version !== audit.version) {
+            audit = await readCollection(audit.data.id);
+            syncSuite();
+        }
     } else {
         const seen = JSON.stringify([audit.version, ...audit.versions]);
         audit = await readCollection(audit.data.id);

@@ -13,6 +13,14 @@ internal sealed partial class ProgressResultListener
     private readonly Dictionary<Guid, List<string>> _skipDetails = [];
     // An analysis step judges readings that another step published.
     private readonly HashSet<Guid> _analyses = [];
+    // An ordinary table can label its rows, and then the step's own result decides. Beside
+    // a skip those labels count, wherever the skip was published.
+    private readonly List<(Guid Id, StoredSample Row, string Verdict)> _rowVerdicts = [];
+
+    private void RememberRowVerdict(Guid id, StoredSample row, string? verdict)
+    {
+        if (verdict is "Fail" or "Error" or "Cancelled" or "Canceled" or "Aborted") _rowVerdicts.Add((id, row, verdict));
+    }
 
     private void Observe(Guid id, Observations outcome)
         => _observations[id] = _observations.GetValueOrDefault(id) | outcome;
@@ -70,11 +78,18 @@ internal sealed partial class ProgressResultListener
     internal OpenTapRunSummary CompleteObservations(OpenTapRunSummary summary)
     {
         if (_skipDetails.Count == 0) return summary;
+        foreach (var (id, row, verdict) in _rowVerdicts)
+        {
+            row.RowVerdict = verdict;
+            ObserveRow(id, row, evaluated: false);
+        }
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
         // A prompt, identity check or shutdown can pass without testing anything. Beside a
         // skip, a step counts as a pass only when it published or judged a reading.
-        var measured = _samples.Where(ObservationVerdict.IsReading).Select(row => row.StepRunId).OfType<Guid>().ToHashSet();
-        measured.UnionWith(_analyses);
+        // An analysis needs a stored reading to judge, as the saved run is checked for one.
+        var readings = _samples.Where(ObservationVerdict.IsReading).ToArray();
+        var measured = readings.Select(row => row.StepRunId).OfType<Guid>().ToHashSet();
+        if (readings.Length > 0) measured.UnionWith(_analyses);
         var rows = summary.SpectrumEnvelopeResults.Any(result => result.Verdict == "Pass") ? Observations.Pass : Observations.None;
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
         foreach (var root in _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)))
@@ -82,14 +97,14 @@ internal sealed partial class ProgressResultListener
         if (_skipDetails.Keys.Any(id => !_completedSteps.ContainsKey(id))) rows |= Observations.Error;
 
         if (summary.Result is RunResult.Error or RunResult.Cancelled or RunResult.Failed) return summary;
-        var verdict = ResolveObservationVerdict(summary.Verdict, rows);
-        return verdict switch
+        var overall = ResolveObservationVerdict(summary.Verdict, rows);
+        return overall switch
         {
-            "Error" => summary with { Result = RunResult.Error, Verdict = verdict, ErrorMessage = "Invalid or incomplete observation evidence. Check verdicts, readings, names and skip reasons." },
-            "Fail" => summary with { Result = RunResult.Failed, Verdict = verdict, ErrorMessage = "One or more observations failed." },
-            "Cancelled" => summary with { Result = RunResult.Cancelled, Verdict = verdict },
-            "Inconclusive" => summary with { Result = RunResult.Unknown, Verdict = verdict },
-            ObservationVerdict.Skipped => summary with { Result = RunResult.Skipped, Verdict = verdict },
+            "Error" => summary with { Result = RunResult.Error, Verdict = overall, ErrorMessage = "Invalid or incomplete observation evidence. Check verdicts, readings, names and skip reasons." },
+            "Fail" => summary with { Result = RunResult.Failed, Verdict = overall, ErrorMessage = "One or more observations failed." },
+            "Cancelled" => summary with { Result = RunResult.Cancelled, Verdict = overall },
+            "Inconclusive" => summary with { Result = RunResult.Unknown, Verdict = overall },
+            ObservationVerdict.Skipped => summary with { Result = RunResult.Skipped, Verdict = overall },
             _ => summary,
         };
 
@@ -99,6 +114,8 @@ internal sealed partial class ProgressResultListener
             if (!_completedSteps.TryGetValue(id, out var step)) return Observations.Pending;
             var evidence = _observations.GetValueOrDefault(id);
             foreach (var child in children[id]) evidence |= Visit(child);
+            // A step can take a reading and explain a skip in separate tables.
+            if (_completedVerdicts[id] == "Pass" && !children.Contains(id) && measured.Contains(id)) evidence |= Observations.Pass;
             if (_measurementOutcomes.ContainsKey(id)) evidence |= Observations.Fail;
             // A negative row in another step also blocks a mixed group, even if
             // the publisher or a container reported Pass to the engine.
@@ -114,7 +131,6 @@ internal sealed partial class ProgressResultListener
                 "Error" => Observations.Error,
                 "Fail" => Observations.Fail,
                 "Cancelled" or "Aborted" => Observations.Cancel,
-                "Pass" when !children.Contains(id) && measured.Contains(id) => Observations.Pass,
                 "Inconclusive" => Observations.Pending,
                 _ => Observations.None,
             });

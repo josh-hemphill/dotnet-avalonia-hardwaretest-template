@@ -224,6 +224,13 @@ internal sealed class ScriptedStation
         if (address != _address || access != AccessModes.ExclusiveLock || timeout is < 1 or > 600000 || Interlocked.Increment(ref _opens) != 1)
             throw Fail("Fixture rejects unmatched or repeated native open.");
         Mark("provider-opened");
+        if (File.Exists(Path.Combine(_directory, "fail-setup-and-release.fixture")))
+        {
+            // The host refuses a session that is not GPIB, and then cannot close it.
+            var wrong = DispatchProxy.Create<Ivi.Visa.IVisaSession, MethodProxy>();
+            ((MethodProxy)(object)wrong).Handle = (method, _) => throw new IOException("Fixture failure in " + method.Name);
+            return wrong;
+        }
         var parts = address.Split("::");
         var raw = DispatchProxy.Create<IMessageBasedRawIO, MethodProxy>();
         ((MethodProxy)(object)raw).Handle = Guard((method, arguments) =>

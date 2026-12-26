@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace HardwareTest.Core.Settings;
@@ -14,17 +16,35 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
     [JsonIgnore]
     public bool IsMapped => Version is not null || Scenarios is not null;
 
+    /// A scripted station, in either format, never reaches physical equipment.
     internal static void ValidateStation(AppSettings settings)
     {
-        if (settings.NativeGpibSimulation is { IsMapped: true } profile)
+        if (settings.NativeGpibSimulation is not { } profile) return;
+        if (profile.IsMapped) profile.ValidateMap();
+        if (!settings.UseMockVisa || (profile.IsMapped && settings.NativeGpibEndpoints is not { Count: > 0 })
+            || settings.NativeGpibEndpoints?.Any(route => route is null || route.EnableInterfaceClearOnSafetyStop) == true
+            || (profile.IsMapped && settings.SerialEndpoints is null)
+            || settings.SerialEndpoints?.Any(item => item is null || !StationSerialEndpoint.IsMockAddress(item.Address)) == true)
         {
-            profile.ValidateMap();
-            if (!settings.UseMockVisa || settings.NativeGpibEndpoints is not { Count: > 0 }
-                || settings.NativeGpibEndpoints.Any(route => route is null || route.EnableInterfaceClearOnSafetyStop)
-                || settings.SerialEndpoints is null || settings.SerialEndpoints.Any(item => item is null || !StationSerialEndpoint.IsMockAddress(item.Address)))
-            {
-                throw new InvalidDataException("Native GPIB scenarios require mock VISA and mock-only endpoints without interface clear.");
-            }
+            throw new InvalidDataException("Native GPIB scenarios require mock VISA and mock-only endpoints without interface clear.");
+        }
+    }
+
+    /// Whether a settings file means to describe a scripted station, even when the rest of it
+    /// cannot be read. Such a file must never be replaced by defaults or an ordinary backup.
+    internal static bool IsDeclared(ReadOnlySpan<byte> settings)
+    {
+        const string key = "nativeGpibSimulation";
+        try
+        {
+            var reader = new Utf8JsonReader(settings.StartsWith("\uFEFF"u8) ? settings[3..] : settings);
+            using var document = JsonDocument.ParseValue(ref reader);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.EnumerateObject()
+                .Any(item => string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind != JsonValueKind.Null);
+        }
+        catch (JsonException)
+        {
+            return Encoding.UTF8.GetString(settings).Contains('"' + key + '"', StringComparison.OrdinalIgnoreCase);
         }
     }
 

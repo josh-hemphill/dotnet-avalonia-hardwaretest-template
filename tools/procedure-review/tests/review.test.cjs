@@ -427,6 +427,10 @@ test("the history says who reopened, flagged, repointed and added evidence", () 
     assert.equal(last(), "Raised by Lee · Pat · Why?");
     M.apply(p, { type: "evidence", kind: "Mock", id: 1, text: "Run 1", actor: "Lee" });
     assert.equal(last(), "Mock evidence by Lee · Run 1");
+    M.apply(p, { ...edit(1, [], "worksheet 4"), actor: "Lee" });
+    assert.equal(last(), "Test details changed by Lee · expected behavior");
+    M.apply(p, edit(1, [], "worksheet 5"));
+    assert.equal(last(), "Test details changed");
     // Files saved before names were kept still open.
     M.apply(p, { type: "flag", id: 1, owner: "Pat", text: "When?" });
     assert.equal(last(), "Pat · When?");

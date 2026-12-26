@@ -223,17 +223,17 @@ public partial class StepTreeViewModel
         HierarchyRollup.Apply(_fullHierarchy);
         foreach (var stage in Stages)
         {
-            HierarchyRollup.ApplyToStage(stage, _fullHierarchy);
+            HierarchyRollup.ApplyToStage(stage, _fullHierarchy, _programOutcome);
         }
 
         foreach (var subsection in Subsections)
         {
-            HierarchyRollup.ApplyToStage(subsection, _fullHierarchy);
+            HierarchyRollup.ApplyToStage(subsection, _fullHierarchy, _programOutcome);
         }
 
         foreach (var nested in NestedSubsections)
         {
-            HierarchyRollup.ApplyToStage(nested, _fullHierarchy);
+            HierarchyRollup.ApplyToStage(nested, _fullHierarchy, _programOutcome);
         }
 
         ReorderStagesByPriority();
@@ -252,9 +252,13 @@ public partial class StepTreeViewModel
         RollupParentStatuses();
     }
 
+    // The whole program has no step of its own to carry the engine's result.
+    private string? _programOutcome;
+
     /// Projects the finished run's per-step verdicts onto the tree.
-    public void ApplyStepResults(IEnumerable<StepResultRecord> steps)
+    public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown)
     {
+        _programOutcome = result == RunResult.Skipped ? ObservationVerdict.Skipped : null;
         var finished = steps.ToArray();
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
@@ -276,7 +280,7 @@ public partial class StepTreeViewModel
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
             if (vm.Children.Count > 0)
-                vm.CompletedGroupFailure = StatusChip.NeedsAttention(vm.ChipText) ? vm.ChipText : null;
+                vm.CompletedGroupOutcome = StatusChip.NeedsAttention(vm.ChipText) || vm.ChipText == "Skipped" ? vm.ChipText : null;
             if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
@@ -318,7 +322,7 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
-            if (statusText == "Running") vm.CompletedGroupFailure = null;
+            if (statusText == "Running") vm.CompletedGroupOutcome = _programOutcome = null;
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }
@@ -352,9 +356,10 @@ public partial class StepTreeViewModel
     public void ClearRunState()
     {
         ReplaceReferenceAcceptanceResults([]);
+        _programOutcome = null;
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
-            step.CompletedGroupFailure = null;
+            step.CompletedGroupOutcome = null;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;

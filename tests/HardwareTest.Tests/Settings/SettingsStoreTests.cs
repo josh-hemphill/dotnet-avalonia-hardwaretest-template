@@ -226,6 +226,64 @@ public sealed class SettingsStoreTests
         Assert.Equal(20, loaded.PlotRefreshHz);
     }
 
+    [Theory]
+    [InlineData("{", null)]
+    [InlineData("{", false)]
+    [InlineData("{", true)]
+    [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":"script.json"}""", null)]
+    [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":"script.json"}""", false)]
+    [InlineData("""{"useMockVisa":"yes","nativeGpibSimulation":{"path":"a.json"}}""", false)]
+    [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json","sha256":"x","version":2,"scenarios":[{"unknown":1}]}}""", false)]
+    [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json",""", null)]
+    [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json",""", false)]
+    [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json",""", true)]
+    public async Task An_unreadable_scripted_station_never_opens_with_ordinary_settings(string damaged, bool? scriptedBackup)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        if (scriptedBackup is { } scripted)
+        {
+            store.AppSettings.UseMockVisa = scripted;
+            store.AppSettings.ThemePreference = "Light";
+            if (scripted) store.AppSettings.NativeGpibSimulation = new("native-gpib-simulation.json", new string('a', 64));
+            await store.SaveAppSettingsAsync();
+            File.Copy(store.SettingsPath, store.SettingsPath + ".bak", overwrite: true);
+        }
+        await File.WriteAllTextAsync(store.SettingsPath, damaged);
+        store = new SettingsStore(temp.Path);
+        if (damaged.Contains("nativeGpibSimulation", StringComparison.Ordinal) && scriptedBackup != true)
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync());
+            Assert.Contains("scripted station", error.Message, StringComparison.Ordinal);
+            Assert.Equal(damaged, await File.ReadAllTextAsync(store.SettingsPath));
+            return;
+        }
+        // Any other damaged file follows the ordinary recovery.
+        await store.LoadAsync();
+        Assert.Equal(scriptedBackup == true, store.AppSettings.NativeGpibSimulation is not null);
+        if (scriptedBackup is not null) Assert.Equal("Light", store.AppSettings.ThemePreference);
+    }
+
+    [Theory]
+    [InlineData(false, "MOCK::SERIAL", false)]
+    [InlineData(true, "COM3", false)]
+    [InlineData(true, "MOCK::SERIAL", true)]
+    public async Task A_scripted_station_in_the_first_format_refuses_physical_equipment(bool mock, string serial, bool allowed)
+    {
+        using var temp = new TempDataDirectory();
+        var saved = new AppSettings
+        {
+            UseMockVisa = mock,
+            NativeGpibSimulation = new("native-gpib-simulation.json", new string('a', 64)),
+            NativeGpibEndpoints = [new("GPIB0::18::INSTR")],
+            SerialEndpoints = [new("Fixture serial", serial)],
+        };
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, "settings.json"), JsonSerializer.Serialize(saved, AppJsonContext.Default.AppSettings));
+        var store = new SettingsStore(temp.Path);
+        if (allowed) await store.LoadAsync();
+        else _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync());
+    }
+
     [Fact]
     public async Task Save_rechecks_destination_and_candidate_versions_without_a_load()
     {

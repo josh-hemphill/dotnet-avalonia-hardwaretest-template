@@ -1,4 +1,5 @@
 using HardwareTest.Core.Diagnostics;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Features.Settings;
@@ -238,9 +239,54 @@ public sealed class SettingsViewModelTests
         vm.NativeGpibEndpoints[0].Address = "GPIB0::9::INSTR";
         vm.UseMockVisa = false;
         await vm.SaveCommand.ExecuteAsync();
+        Assert.Contains("Nothing was saved", vm.Status, StringComparison.Ordinal);
+        Assert.True(store.AppSettings.UseMockVisa);
+        vm.UseMockVisa = true;
+        await vm.AddSerialEndpointCommand.ExecuteAsync();
+        var serial = Assert.Single(vm.SerialEndpoints);
+        serial.Slot = "Fixture serial";
+        serial.Address = "COM3";
+        await vm.SaveCommand.ExecuteAsync();
+        Assert.Contains("Nothing was saved", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(0, store.SaveAppCount);
+        serial.Address = "MOCK::SERIAL";
+        await vm.SaveCommand.ExecuteAsync();
         Assert.Contains("Saved at", vm.Status, StringComparison.Ordinal);
         Assert.True(store.AppSettings.UseMockVisa);
         Assert.Equal(approved, store.AppSettings.NativeGpibEndpoints);
+    }
+
+    [Fact]
+    public async Task Changing_a_native_driver_forgets_its_identity_even_after_the_driver_is_restored()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var meter = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
+            var other = new NativeGpibEndpoint("GPIB0::7::INSTR", DriverId: "keysight.34461a");
+            var identities = new FileStationIdnStore(folder.FullName);
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Other", Resource = other.Address, NativeRoute = other });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Mock", Resource = "MOCK::DMM" });
+            var store = new FakeSettingsStore();
+            store.AppSettings.NativeGpibEndpoints = [meter, other];
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
+
+            store.IsSettingsWritable = false;
+            vm.NativeGpibEndpoints[0].DriverId = "hp.3458a";
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal(3, identities.List().Count);
+
+            store.IsSettingsWritable = true;
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal("hp.3458a", store.AppSettings.NativeGpibEndpoints[0].DriverId);
+            Assert.Equal(["Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
+            vm.NativeGpibEndpoints[0].DriverId = meter.DriverId;
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal(meter, store.AppSettings.NativeGpibEndpoints[0]);
+            Assert.Equal(["Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]

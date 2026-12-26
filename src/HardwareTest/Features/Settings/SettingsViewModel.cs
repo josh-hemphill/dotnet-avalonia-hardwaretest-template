@@ -41,6 +41,8 @@ public partial class SettingsViewModel : ReactiveObject
     /// Test seam: routes debounce UI work synchronously instead of through the Avalonia dispatcher.
     public Action<Action>? UiScheduler { get; set; }
 
+    private readonly IStationIdnStore? _identities;
+
     public SettingsViewModel(
         ISettingsStore settingsStore,
         IOpenTapHostCatalog hostCatalog,
@@ -53,9 +55,11 @@ public partial class SettingsViewModel : ReactiveObject
         IEnumerable<IShellApplication>? shellApplications = null,
         SerialFenceRecovery? serialRecovery = null,
         RestorationRecovery? restorationRecovery = null,
-        ElectricalRecovery? electricalRecovery = null)
+        ElectricalRecovery? electricalRecovery = null,
+        IStationIdnStore? identities = null)
     {
         _settingsStore = settingsStore;
+        _identities = identities;
         _hostCatalog = hostCatalog;
         _operatorSession = operatorSession;
         _visaModeController = visaModeController;

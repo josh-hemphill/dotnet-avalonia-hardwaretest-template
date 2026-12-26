@@ -64,4 +64,29 @@ public sealed class CoreCompositionTests
         Assert.True(sp.GetRequiredService<IOperatorCredentialBroker>().CanSignPdf);
         Assert.NotNull(sp.GetRequiredService<IReportAttestationService>());
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Start_forgets_identities_of_connections_that_changed_outside_the_application(bool unreadable)
+    {
+        using var temp = new TempDataDirectory();
+        var route = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
+        var kept = route with { Address = "GPIB0::7::INSTR" };
+        var before = new FileStationIdnStore(temp.Path);
+        before.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = route.Address, NativeRoute = route });
+        before.Upsert(new() { PlanId = "a", SlotName = "Other", Resource = kept.Address, NativeRoute = kept });
+        var store = new SettingsStore(temp.Path);
+        store.AppSettings.NativeGpibEndpoints = [route with { DriverId = "hp.3458a" }, kept];
+        await store.SaveAppSettingsAsync();
+        if (unreadable) await File.WriteAllTextAsync(store.SettingsPath, "{}");
+        store = new SettingsStore(temp.Path);
+        await store.LoadAsync();
+        var services = new ServiceCollection();
+        _ = services.AddHardwareTestCore(store);
+        await using var provider = services.BuildServiceProvider();
+        var identities = provider.GetRequiredService<IStationIdnStore>().List();
+        if (unreadable) Assert.Equal(2, identities.Count);
+        else Assert.Equal("Other", Assert.Single(identities).SlotName);
+    }
 }

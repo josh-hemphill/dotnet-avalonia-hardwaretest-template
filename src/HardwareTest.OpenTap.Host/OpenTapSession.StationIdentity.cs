@@ -41,6 +41,14 @@ public sealed partial class OpenTapSession
             return (instrument, binding);
         }
 
+        // The open can fail after the provider created a session that it could not release.
+        static bool Unreleased(Exception? error)
+        {
+            return error is ResourceSetupException
+                || (error is AggregateException several ? several.InnerExceptions.Any(Unreleased)
+                    : error is not null && Unreleased(error.InnerException));
+        }
+
         var started = _clock.UtcNow;
         var (resource, configured) = Resolve();
         var owner = resource.CreateRunOwner(configured);
@@ -75,7 +83,7 @@ public sealed partial class OpenTapSession
             // A silent or different instrument, or Stop, ends this query like a failed run.
             // The application still asks the station for its own terminal feedback. An
             // unresolved close throws, which leaves physical reuse latched unavailable.
-            catch (Exception error) { failure = error; }
+            catch (Exception error) when (!Unreleased(error)) { failure = error; }
             finally { owner.Close(); }
         }
         finally

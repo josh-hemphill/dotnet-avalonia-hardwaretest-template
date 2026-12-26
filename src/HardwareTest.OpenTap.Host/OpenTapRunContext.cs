@@ -272,9 +272,10 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         {
             if (Control.Token.IsCancellationRequested) return;
             double? value = null;
+            var pauses = 0L;
             try
             {
-                value = Control.ReadPending(request.Id, read);
+                value = Control.ReadPending(request.Id, read, out pauses);
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
@@ -282,7 +283,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             }
             if (value is { } measured && !double.IsFinite(measured)) value = null;
             update = update with { Readout = request.Readout! with { Value = value }, ReadoutSequence = update.ReadoutSequence + 1 };
-            if (Control.UpdatePendingReadout(update))
+            if (Control.UpdatePendingReadout(update, pauses))
             {
                 _progress?.Report(new OpenTapProgress
                 {

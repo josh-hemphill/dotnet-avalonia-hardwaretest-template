@@ -394,10 +394,21 @@ function createModel(validateReview, schema) {
                         ? t.primary
                         : (fields.refs.find((e) => e.role === "legacy")?.id ?? null);
                 }
-                if (Object.keys(fields).every((k) => canonical(fields[k]) === canonical(t[k])))
-                    return false;
+                const edits = Object.keys(fields).filter((k) => canonical(fields[k]) !== canonical(t[k]));
+                if (!edits.length) return false;
                 Object.assign(t, fields);
-                mark(t, "Test details changed");
+                const named = {
+                    ...{ intent: "expected behavior", depends: "required setup", name: "name", group: "group" },
+                    ...{ config: "configuration", refs: "code", primary: "primary source" },
+                };
+                mark(
+                    t,
+                    "Test details changed" +
+                        // Older histories say only that something changed.
+                        (cmd.actor === undefined
+                            ? ""
+                            : byline(cmd) + " · " + edits.map((k) => named[k]).join(", ")),
+                );
                 break;
             }
             case "older": {
