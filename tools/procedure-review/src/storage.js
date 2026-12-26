@@ -20,6 +20,24 @@ const store = (() => {
             request.onsuccess = () => resolve(request.result);
         });
     }
+    // A collection and its suites as they stood at one moment.
+    function group(key) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("projects");
+            const projects = tx.objectStore("projects");
+            const members = new Map();
+            const request = projects.get(key);
+            request.onsuccess = () => {
+                for (const { project } of request.result?.data.suites ?? []) {
+                    if (!project) continue;
+                    const member = projects.get(project);
+                    member.onsuccess = () => member.result && members.set(project, member.result);
+                }
+            };
+            tx.onabort = () => reject(tx.error);
+            tx.oncomplete = () => resolve({ saved: request.result, members });
+        });
+    }
     // Check every version first, then write or delete everything in one transaction.
     // Collections share the store so a batch can never be half saved. A null `data`
     // deletes the record.
@@ -78,5 +96,5 @@ const store = (() => {
             return null;
         }
     }
-    return { open, read, save, put, forget, remember, recall };
+    return { open, read, group, save, put, forget, remember, recall };
 })();

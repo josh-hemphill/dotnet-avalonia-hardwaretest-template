@@ -26,7 +26,22 @@ const reviewFiles = (() => {
         const field = { "procedure-review/1": "draft", "hardwaretest-review/1": "project" }[value?.format];
         return field ? { field, data: value } : null;
     }
-    const plain = (s) => (typeof s === "string" ? s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") : "");
+    // Match names however they are spaced or hyphenated. Signs, symbols and the
+    // separators inside numbers stay, so "1.5 V", "15 V" and "-15 V" are different.
+    const plain = (s) =>
+        s
+            .toLowerCase()
+            .replace(/(^|[\s(])[-\u2013](?=\.?\d)/g, "$1\u2212")
+            .replace(/(?<=\d)[\s_-]+(?=\d)/g, "~")
+            .replace(/(?<=\d)([.,:/])(?=\d)/g, "$1\0")
+            .replace(/\s|(?![%#*@.,:;/])\p{P}|[.,:;/](?!\0)/gu, "")
+            .replaceAll("\0", "");
+    // The suites a list of names could mean. Exact spelling wins over a similar one.
+    function similar(suites, names) {
+        const exact = suites.filter((s) => names.includes(s.name));
+        const wanted = names.map(plain);
+        return exact.length ? exact : suites.filter((s) => wanted.includes(plain(s.name)));
+    }
     // Collection files written by hand or by an agent may keep the drafts somewhere
     // else. Move each one to its suite, and mark any suite whose data is unreadable.
     function arrange(data) {
@@ -38,33 +53,47 @@ const reviewFiles = (() => {
             const found = Object.values(s).map(content).find(Boolean);
             if (found) return { ...kept, [found.field]: found.data };
             const unread = Object.keys(s).filter((k) => !(k in kept) && s[k] !== null && s[k] !== "");
-            return unread.length ? { ...kept, unread, hints: unread.map((k) => plain(s[k])) } : kept;
+            return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
         });
         const loose = Object.entries(data)
             .filter(([k, v]) => !known.includes(k) && v && typeof v === "object")
             .flatMap(([, v]) => (content(v) ? [["", v]] : Object.entries(v)))
             .map(([label, v]) => ({ label, ...content(v) }))
             .filter((x) => x.field);
-        for (const { label, field, data: inner } of loose) {
-            const key =
-                field === "draft"
-                    ? inner.project
-                    : inner.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project;
-            const names = [key, inner.name, /^\d+$/.test(label) ? "" : label.replace(/(\.\w+)+$/, "")]
-                .map(plain)
-                .filter(Boolean);
-            const s = suites.find(
-                (x) =>
-                    x &&
-                    !x.draft &&
-                    !x.project &&
-                    [plain(x.id), plain(x.name), ...(x.hints ?? [])].some((n) => names.includes(n)),
-            );
-            if (s) {
-                s[field] = inner;
-                delete s.unread;
-            } else suites.push({ id: key ?? crypto.randomUUID(), name: inner.name ?? key, [field]: inner });
+        for (const x of loose) {
+            x.key =
+                x.field === "draft"
+                    ? x.data.project
+                    : x.data.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project;
+            const label = /^\d+$/.test(x.label) ? "" : x.label.replace(/(\.[a-z]+)+$/i, "");
+            x.names = [x.key, x.data.name, label].filter((n) => typeof n === "string" && n);
         }
+        // Settle every exact match before a similar name can take its suite. When a
+        // draft could belong to several suites, or several drafts to one, list the
+        // draft on its own instead of guessing.
+        const called = (s) => [s.id, s.name, ...(s.hints ?? [])].filter((n) => typeof n === "string");
+        const same = [
+            (s, x) => s.id === x.key,
+            (s, x) => called(s).some((n) => x.names.includes(n)),
+            (s, x) => called(s).some((n) => x.names.map(plain).includes(plain(n))),
+        ];
+        for (const matches of same) {
+            const free = suites.filter((s) => s && !s.draft && !s.project);
+            const pairs = loose
+                .filter((x) => !x.placed)
+                .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
+            for (const { s, x } of pairs)
+                if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
+                    s[x.field] = x.data;
+                    delete s.unread;
+                    x.placed = true;
+                }
+        }
+        for (const { placed, key, field, data: inner } of loose)
+            if (!placed) {
+                const id = suites.some((s) => s?.id === key) ? undefined : key;
+                suites.push({ id: id ?? crypto.randomUUID(), name: inner.name ?? key, [field]: inner });
+            }
         for (const s of suites) if (s) delete s.hints;
         return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites };
     }
@@ -109,6 +138,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open };
+    return { decode, open, plain, similar };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

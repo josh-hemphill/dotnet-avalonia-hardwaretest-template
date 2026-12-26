@@ -5,7 +5,7 @@ const schema = require("./review.schema.json");
 const files = require("./src/files.js");
 const extract = require("./extract.cjs");
 const M = require("./src/model.js")(require("./validate.js"), schema);
-const C = require("./src/collection.js")(M);
+const C = require("./src/collection.js")(M, files);
 const usage = 'Usage: node collect.cjs "NAME" FILE_OR_FOLDER... [--source SOURCE_ROOT] --out COLLECTION.json';
 function collect(name, inputs, source, skipped = () => {}) {
     const skip = (file, why) => void skipped(file, why);

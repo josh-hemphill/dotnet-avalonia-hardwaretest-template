@@ -596,6 +596,79 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "tabs") {
+        // A draft imported while a manual suite is open belongs to that suite.
+        const draft = (id, change = () => {}) => {
+            const data = structuredClone(example);
+            data.project = id;
+            change(data);
+            return { ...pack(data), name: id + ".json" };
+        };
+        const into = async (chosen) => {
+            await click("Import agent draft");
+            await p.selectOption("[name=into]", "current");
+            await p.setInputFiles("[name=file]", chosen);
+            await click("Import draft");
+        };
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            const manual = M.project("Manual");
+            M.apply(manual, { type: "add", names: ["By hand"], group: "Own" });
+            await store.put("manual", 0, M.record(manual));
+            const data = C.expect(C.create("Tabs", "", "", "tabs"), ["Manual"]);
+            data.suites[0].project = "manual";
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("tabs");
+        });
+        const load = async (chosen) => {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", chosen);
+            await inDialog("Import");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            const text = await p.innerText("dialog");
+            await close();
+            return text;
+        };
+        await load(draft("signals"));
+        await p.locator(".suites button", { hasText: "Manual" }).first().click();
+        await into(draft("signals"));
+        await p.locator(".dialogError", { hasText: "“signals” already uses the project ID signals" }).waitFor();
+        await close();
+        await into(draft("psu"));
+        await p.locator("dialog").waitFor({ state: "hidden" });
+        await p.evaluate(() => openCollection("tabs"));
+        const again = await load(draft("psu", (d) => (d.tests[0].configuration = "75 Ω")));
+        assert.match(again, /0 new · 1 updated/);
+        assert.equal(await p.evaluate(() => audit.data.suites.length), 2);
+        // Another tab saves two suites together, over and over. Each reading of the
+        // collection has to hold both of one save.
+        const other = await ctx.newPage();
+        await other.goto(url);
+        await other.waitForSelector(".suites");
+        const ids = await p.evaluate(() => audit.data.suites.map((s) => s.project));
+        await other.evaluate(async (ids) => {
+            const saved = await Promise.all(ids.map((id) => store.read(id)));
+            const top = Math.max(...saved.map((x) => x.version));
+            // Give both the same version number, so a mixed reading is easy to see.
+            for (const x of saved)
+                for (let v = x.version; v < top; v++) await store.put(x.id, v, x.data);
+            window.writing = (async () => {
+                for (let v = top; !window.enough; v++)
+                    await store.save(saved.map((x) => ({ id: x.id, expected: v, data: x.data })));
+            })();
+        }, ids);
+        const seen = await p.evaluate(async () => {
+            const list = [];
+            for (let i = 0; i < 200; i++) list.push([...(await readCollection("tabs")).versions.values()]);
+            return list;
+        });
+        await other.evaluate(() => ((window.enough = true), window.writing));
+        assert.ok(new Set(seen.map(String)).size > 5, "the other tab saved in between");
+        assert.deepEqual(seen.filter(([a, b]) => a !== b), []);
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "collections") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1204,7 +1277,7 @@ async function run(browser, part) {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
     try {
         // Each part has its own browser context and storage, so they can run together.
-        await Promise.all([run(browser, "collections"), run(browser, "projects")]);
+        await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
         // On its own, so its times mean something.
         await run(browser, "large");
         console.log(

@@ -1,6 +1,6 @@
 // Collection screens. `audit` is the open collection. It stays set while one of
 // its suites is open, so the reviewer can return to the overview.
-const C = createCollections(M);
+const C = createCollections(M, reviewFiles);
 const recordId = (id) => "collection:" + id;
 const tabs = { suites: "Suites", questions: "Open questions", findings: "Findings" };
 let audit,
@@ -11,17 +11,20 @@ const day = (at) => (at ? new Date(at).toLocaleDateString() : "");
 const suiteName = () => audit?.data.suites.find((s) => s.project === projectId)?.name ?? project.name;
 
 async function readCollection(id) {
-    const saved = await store.read(recordId(id));
+    // One snapshot, so another tab can never save half way through the reading.
+    const { saved, members } = await store.group(recordId(id));
     if (!saved) throw Error("Collection unavailable. Choose another from Projects.");
     const projects = new Map(),
         versions = new Map();
     for (const s of saved.data.suites) {
-        const found = s.project && (await store.read(s.project));
+        const found = members.get(s.project);
         if (!found) continue;
         // Replaying is the slow part. Reuse it while the stored version is unchanged.
         const known = audit?.versions.get(s.project) === found.version && audit.projects.get(s.project);
         projects.set(s.project, known || M.replay(found.data));
         versions.set(s.project, found.version);
+        // A draft can be imported while the suite is open, so ask the project itself.
+        s.key = C.keyOf(projects.get(s.project));
     }
     return { data: saved.data, version: saved.version, projects, versions };
 }
@@ -47,6 +50,7 @@ function syncSuite() {
     if (!audit?.data.suites.some((s) => s.project === projectId)) return;
     audit.projects.set(projectId, project);
     audit.versions.set(projectId, version);
+    audit.data.suites.find((s) => s.project === projectId).key = C.keyOf(project);
 }
 const unreviewed = (p) => p.tests.filter((t) => !t.review);
 const reviewable = (p) => unreviewed(p).filter((t) => !M.obstacle(p, t));
@@ -231,6 +235,7 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
         versions.set(id, expected + 1);
         result.next.suites[change.suite].project = id;
     }
+    if (records.length) C.fits(result.next, projects, "Nothing was loaded.");
     if (records.length || JSON.stringify(result.next) !== JSON.stringify(base.data) || !base.version)
         await saveCollection(result.next, records, base);
     // What was just built and saved does not need replaying when the overview opens.
@@ -538,7 +543,7 @@ async function downloadWorkbook() {
     const col = audit?.data ?? { name: project.name, auditor: "", summary: "" };
     const suites =
         audit && !project
-            ? audit.data.suites.map((s) => ({ name: s.name, project: audit.projects.get(s.project) }))
+            ? audit.data.suites.map((s) => ({ id: s.id, name: s.name, project: audit.projects.get(s.project) }))
             : [{ name: suiteName(), project }];
     saveFile(
         (project ? suiteName() : col.name) + ".review.xlsx",
@@ -598,6 +603,7 @@ async function auditAction(action, arg) {
             return downloadWorkbook();
         case "collectionfile":
             await upToDate();
+            C.fits(audit.data, audit.projects, "It was not exported.");
             return saveFile(
                 audit.data.name + ".collection.json",
                 JSON.stringify(C.record(audit.data, audit.projects)),

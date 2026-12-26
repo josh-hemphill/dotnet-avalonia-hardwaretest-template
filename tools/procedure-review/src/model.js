@@ -155,18 +155,21 @@ function createModel(validateReview, schema) {
             citations: note.citations.map(({ excerpt, from, to }) => ({ excerpt, from, to })),
         });
     }
-    // Two notes can share their wording and code while asking for different things.
-    // The first keeps the plain identity, so earlier responses stay where they were.
-    function named(t, note) {
-        const identity = identify(note);
-        const repeat = t.notes.filter((n) => identify(n) === identity).indexOf(note);
-        return repeat > 0 ? identity + "#" + (repeat + 1) : identity;
+    // Responses stay with their note while a refreshed draft still contains it. Notes
+    // can share their wording and code while asking for different things. A response
+    // then follows what its note asked, wherever that note moved, and one that fits
+    // no single note stays with the recorded evidence.
+    const alike = (t, identity) => t.notes.filter((n) => identify(n) === identity);
+    function answers(t, e) {
+        const same = alike(t, e.note);
+        const exact = same.filter((n) => canonical(n) === e.said);
+        if (exact.length) return exact;
+        const asked = same.filter((n) => n.ask === e.ask);
+        if (asked.length === 1) return asked;
+        return same.length === 1 && !e.shared ? same : [];
     }
-    // Responses stay with their note while a refreshed draft still contains it.
-    const responses = (t, note) => {
-        const identity = named(t, note);
-        return t.evidence.filter((e) => e.kind === "Response" && e.note === identity);
-    };
+    const responses = (t, note) =>
+        t.evidence.filter((e) => e.kind === "Response" && answers(t, e).includes(note));
     // Clarifications an agent asked for that nobody has given. They never block.
     const unanswered = (t) => t.notes.filter((n) => n.ask && !responses(t, n).length);
     function manualRef(id, role, file, revision, from, text) {
@@ -506,9 +509,12 @@ function createModel(validateReview, schema) {
                         "Answer this question instead of responding to it.",
                     );
                     const actor = single(cmd.actor);
+                    const identity = identify(note);
                     t.evidence.push({
                         ...{ kind: cmd.kind, text, actor, rev: t.rev, at },
-                        ...{ note: named(t, note), about: note.title },
+                        ...{ note: identity, about: note.title, said: canonical(note) },
+                        ...(note.ask ? { ask: note.ask } : {}),
+                        ...(alike(t, identity).length > 1 ? { shared: true } : {}),
                     });
                     log(t, "Response by " + actor + " to “" + note.title + "” · " + text);
                     break;

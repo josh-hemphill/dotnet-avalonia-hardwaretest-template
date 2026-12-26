@@ -365,6 +365,25 @@ test("requests that share their wording and code each need their own response", 
     assert.equal(M.responses(t, first)[0].text, "Nobody else used it");
     assert.equal(M.responses(t, second)[0].text, "Fixture B");
     assert.deepEqual(M.replay(M.record(p)), p);
+    // A refreshed draft can move, drop or reword one of them. No answer changes owner.
+    const said = (change) => {
+        const next = M.replay(M.record(p)),
+            data = structuredClone(d);
+        change(data.tests[1].notes);
+        M.apply(next, { type: "import", data });
+        const [, u] = M.replay(M.record(next)).tests;
+        assert.equal(u.evidence.length, 2);
+        return u.notes.filter((n) => n.ask).map((n) => [n.ask, ...M.responses(u, n).map((e) => e.text)]);
+    };
+    const one = [note.ask, "Nobody else used it"],
+        two = ["Which fixture was this for?", "Fixture B"];
+    assert.deepEqual(said((notes) => notes.reverse()), [two, one]);
+    const at = d.tests[1].notes.findIndex((n) => n.ask);
+    assert.deepEqual(said((notes) => notes.splice(at, 1)), [two]);
+    assert.deepEqual(said((notes) => notes.pop()), [one]);
+    assert.deepEqual(said((notes) => (notes[at].ask = "Who?")), [["Who?"], two]);
+    assert.deepEqual(said((notes) => (notes.splice(at, 1), (notes.at(-1).ask = "Who?"))), [["Who?"]]);
+    assert.deepEqual(said((notes) => (notes[at].citations[0].comment = "Here")), [one, two]);
 });
 test("the version covers everything a saved file can hold", () => {
     const names = [];

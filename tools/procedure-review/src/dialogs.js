@@ -319,7 +319,7 @@ function chosenFile() {
 }
 async function readChosen(file) {
     // Each project is still held to its own 24 MiB limit when it is loaded.
-    if (file.size > 200 * 1024 * 1024) throw Error("File too large. Limit is 200 MiB.");
+    if (file.size > C.maxBytes) throw Error("File too large. Limit is 200 MiB.");
     const review = reviewFiles.open(new Uint8Array(await file.arrayBuffer()));
     // Say so before asking whether to trust a file that cannot be loaded anyway.
     if (review.kind !== "draft") M.readable(review.data);
@@ -373,7 +373,10 @@ function importDialog() {
             if (kind === "collection") await openCollectionFile(file.name, data);
             else if (kind === "backup") restoreDialog(data);
             else if (into === "new") await openDraft(data);
-            else await commit({ type: "import", data }, "list");
+            else {
+                if (audit) C.accepts(audit.data, projectId, project, data.project);
+                await commit({ type: "import", data }, "list");
+            }
         },
     );
 }
