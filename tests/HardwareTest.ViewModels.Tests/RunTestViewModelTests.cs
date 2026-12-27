@@ -1845,6 +1845,24 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Open_wait_keeps_the_program_progress()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        vm.IsRunning = true;
+        vm.IngestProgress(new OpenTapProgress { Message = "Measured", OverallPercent = 40 });
+        await WaitUntilAsync(() => vm.OverallPercent == 40);
+        var wait = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true);
+        session.BeginInteraction(wait);
+        // The host does not repeat its completion estimate with a prompt.
+        vm.IngestProgress(new OpenTapProgress { Message = "Soak", AwaitingOperator = true, InteractionRequest = wait });
+        await WaitUntilAsync(() => vm.Interaction.IsWaitRunning && vm.Status.StartsWith("Waiting", StringComparison.Ordinal));
+        Assert.Equal(40, vm.OverallPercent);
+        session.Abort();
+    }
+
+    [Fact]
     public void Countdown_seconds_update_the_card_without_rebuilding_the_board()
     {
         var session = new FakeOpenTapSession();

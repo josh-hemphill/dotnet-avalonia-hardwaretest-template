@@ -126,12 +126,12 @@ public sealed class TimedWaitTests
     public async Task Pause_during_a_wait_holds_the_program_before_the_next_step(WaitPausePolicy policy, bool skip)
     {
         var step = new TimedWaitStep { Name = "Soak", DurationSeconds = skip ? 600 : 0.6, Skip = WaitSkipPolicy.WhileWaiting, Pause = policy };
+        // This step never looks at the pause itself, like a step that goes straight to its instrument.
+        var next = new QuietStep { Name = "Next" };
         var held = Task.CompletedTask;
-        var measuredAt = DateTime.MaxValue;
         var resumedAt = DateTime.MinValue;
         var run = await RunAsync(step, (context, value) =>
         {
-            if (value.Sample is not null) measuredAt = DateTime.UtcNow;
             if (value.InteractionRequest is not { Wait: { } wait } request || value.IsInteractionUpdate) return;
             Assert.Equal(policy, wait.Pause);
             context.Pause();
@@ -144,12 +144,12 @@ public sealed class TimedWaitTests
                 resumedAt = DateTime.UtcNow;
                 context.Resume(null, transportOnly: true);
             });
-        }, new PublishBandScalarStep { Name = "Measure" });
+        }, next, new PublishBandScalarStep { Name = "Measure" });
         await held;
 
         Assert.Equal(RunResult.Passed, run.Result);
-        Assert.Equal([skip ? "Skipped" : "Pass", "Pass"], run.Steps.Select(row => row.OutcomeLabel));
-        Assert.True(resumedAt > DateTime.MinValue && measuredAt >= resumedAt, "The next step ran while the program was paused.");
+        Assert.Equal([skip ? "Skipped" : "Pass", "NotSet", "Pass"], run.Steps.Select(row => row.Message));
+        Assert.True(resumedAt > DateTime.MinValue && next.RanAt >= resumedAt, "The next step ran while the program was paused.");
     }
 
     [Theory]
@@ -275,6 +275,16 @@ public sealed class TimedWaitTests
     }
 
     [Fact]
+    public void Host_that_only_acknowledges_a_wait_cannot_pass_it()
+    {
+        var step = new TimedWaitStep { Name = "Soak", DurationSeconds = 600 };
+        StepRuntimeBinder.Attach(step, new AcknowledgingRuntime());
+        var failure = Assert.Throws<InvalidOperationException>(step.Run);
+        Assert.Contains("supports timed waits", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(Verdict.NotSet, step.Verdict);
+    }
+
+    [Fact]
     public async Task Wait_request_cannot_carry_a_Safety_instruction()
     {
         var prompts = 0;
@@ -377,7 +387,10 @@ public sealed class TimedWaitTests
         Assert.Equal(4, worker.PendingInteraction?.ReadoutSequence);
         worker.ApplyFromProgress(new() { Message = "", ClosedInteractionId = "earlier" });
         Assert.Equal(wait.Id, worker.PendingInteraction?.Id);
+        var asked = worker.InteractionVersion;
         worker.ApplyFromProgress(new() { Message = "", ClosedInteractionId = wait.Id });
+        worker.ApplySnapshot(new WorkerSnapshot { IsExecuting = true, IsAwaitingOperator = true, PendingInteraction = update }, asked);
+        Assert.Null(worker.PendingInteraction);
         worker.ApplyFromProgress(new() { Message = "", AwaitingOperator = true, IsInteractionUpdate = true, InteractionRequest = update with { ReadoutSequence = 5 } });
         Assert.Null(worker.PendingInteraction);
     }
@@ -428,7 +441,15 @@ public sealed class TimedWaitTests
 
     public sealed class QuietStep : TestStep
     {
-        public override void Run() { }
+        internal DateTime RanAt { get; private set; }
+        public override void Run() => RanAt = DateTime.UtcNow;
+    }
+
+    /// Answers every prompt at once, like a host that knows nothing about waits.
+    private sealed class AcknowledgingRuntime : IStepRuntime
+    {
+        public void WaitIfPaused() { }
+        public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request) => OperatorInteractionResponse.Continue(request.Id);
     }
 
     public sealed class SafetyWaitStep : RuntimeAwareTestStep
