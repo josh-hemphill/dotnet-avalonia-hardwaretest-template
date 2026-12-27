@@ -379,7 +379,7 @@ public sealed class SkippedObservationTests
     {
         using var temp = new TempDataDirectory();
         var group = new Container(results => { if (row is not null) results.Publish("Evaluated", ["Name", "Value", "Verdict"], "Level", 1.0, row); }, Verdict.NotSet) { Name = "Group" };
-        group.ChildTestSteps.Add(Skip());
+        group.ChildTestSteps.Add(Skip(terminal: Verdict.NotSet));
         var summary = await Execute(temp, new(), group, Reading("Scalar", Verdict.Pass));
         Assert.Equal(expected, summary.Result);
         Assert.Equal(row ?? "Skipped", Assert.Single(summary.Steps, step => step.StepPath?.EndsWith("Group", StringComparison.Ordinal) == true).Message);
