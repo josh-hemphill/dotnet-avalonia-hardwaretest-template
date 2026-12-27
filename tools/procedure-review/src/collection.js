@@ -132,8 +132,8 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             last,
         };
     }
-    // Code and tests are what fills a collection. Decisions are small and are never refused.
-    const fills = (cmd) => ["import", "edit", "older", "add"].includes(cmd.type);
+    // Code edits also save the collection. Decisions check the current size inside the save.
+    const editsCode = (cmd) => ["import", "edit", "older", "add"].includes(cmd.type);
     const states = ["No draft yet", "Not started", "In progress", "Complete"];
     const state = (x) =>
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
@@ -263,15 +263,26 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             const key = packedKey({ [backup ? "project" : "draft"]: x.data });
             const claim = { from: x, id: x.id, key, same: same(x.kind, x.data) };
             if (x.id) return [{ ...claim, own: [x.name], label: [] }];
-            const label = backup ? outer(x.file, x.data.name, names).picks : [stem(x.file, names)];
-            return [{ ...claim, own: [x.name, backup && x.data.name, key].filter(Boolean), label: label ?? [] }];
+            const { label, picks } = backup ? outer(x.file, x.data.name, names) : { label: [stem(x.file, names)] };
+            return [{ ...claim, own: [x.name, backup && x.data.name, key].filter(Boolean), label: picks ?? label, filed: label }];
         });
+        const byInput = new Map();
+        const holders = new Map();
+        for (const s of suites) {
+            if (s.key) holders.set(s.key, s);
+            if (projects.has(s.project)) for (const key of imports(projects.get(s.project))) holders.set(key, s);
+        }
         for (const c of all) {
-            const sure = suites.find((s) => c.id && s.id === c.id) ?? suites.find((s) => c.key &&
-                (s.key === c.key || (projects.has(s.project) && imports(projects.get(s.project)).includes(c.key))));
+            const sure = suites.find((s) => c.id && s.id === c.id) ?? holders.get(c.key);
+            // The backup cannot be applied if even one of its drafts belongs elsewhere.
+            const backup = c.from.kind === "backup" ? c.from.data : c.from.project;
+            if (backup && imports(backup).some((id) => holders.has(id) && holders.get(id) !== sure)) continue;
+            byInput.set(c.from, c);
             if (sure) found.get(sure.id).push({ ...c, sure: true });
             if (sure && !brought.has(sure.id)) continue;
             const fits = similar(listed, c.own);
+            // The import reports a conflicting file name. It must not reserve a place first.
+            if (c.filed && apart(similar(listed, c.filed), fits)) continue;
             for (const s of fits.length ? fits : similar(listed, c.label)) found.get(s.id).push(c);
         }
         // The exact name inside a file says more than its file name, and that more than a similar one.
@@ -280,8 +291,13 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
         // better. When two fit it equally well both leave it, unless both have exactly its name
         // inside. Then either can have it, and their IDs keep the choice the same in any order.
         return (s, from) => {
-            const me = all.find((c) => c.from === from);
-            if (!me) return false;
+            // A suite added by another collection in this batch was not an expected
+            // name. Only an exact match to an empty listing can use it.
+            const me = byInput.get(from);
+            if (!found.has(s.id)) return s.name !== from.name || (brought.has(s.id) && !!me);
+            // A missing or unreadable draft keeps its own listing. It cannot take an
+            // expected suite by a similar name from a draft that will actually load.
+            if (!me) return s.name !== from.name && !!found.get(s.id)?.length;
             const mine = rank(me, s);
             return (found.get(s.id) ?? []).some((c) => {
                 if (c.same === me.same) return false;
@@ -311,7 +327,24 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             return tried.get(data);
         };
         const loads = (x) => !attempt(x).error;
-        for (const input of chosen) {
+        // All collection files compete against the same original list. Adding a suite
+        // while unpacking one file cannot change who fits an earlier expectation.
+        const collections = chosen.filter((x) => x.kind === "collection");
+        const reserved = collections.length && claims(col.suites, projects, chosen, brought, loads);
+        // Read lists of expected names before their drafts. When several collections
+        // add names at once, use their saved identities to settle the order, independent
+        // of the order in which a browser returned the files. Keep loose files in place.
+        const manifest = (x) => {
+            if (!loads(x)) return "";
+            const names = packed(x).map((s) => [s.id, s.name, packedKey(s)]);
+            return JSON.stringify([x.data.id, x.data.edited, names, x.file]);
+        };
+        const order = collections
+            .map((x) => ({ x, key: manifest(x), filled: packed(x).filter((s) => s?.draft || s?.project).length }))
+            .sort((a, b) => a.filled - b.filled || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+        let index = 0;
+        for (const picked of chosen) {
+            const input = picked.kind === "collection" ? order[index++].x : picked;
             if (input.kind !== "collection") inputs.push(input);
             else if (target !== null)
                 throw Error("This file holds a whole collection. Use Import on the collection page instead.");
@@ -319,8 +352,9 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    const queued = unpack(candidate, input.data, projects, claims(candidate.suites, projects, chosen, brought, loads));
-                    for (const x of queued) if (!next.suites.some((s) => s.id === x.id)) brought.add(x.id);
+                    const queued = unpack(candidate, input.data, projects, reserved);
+                    for (const x of queued)
+                        if (x.id && x.data && loads(x) && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
                     inputs.push(...queued);
                     next = candidate;
                 } catch (err) {
@@ -331,7 +365,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
-        const listed = [...next.suites];
+        const listed = next.suites.filter((s) => !brought.has(s.id));
         const leaves = claims(next.suites, projects, inputs, brought, loads);
         for (const input of inputs) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
@@ -629,7 +663,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 // A similar name that the file lists as a suite of its own is not this one.
                 const near = closest(
                     next.suites,
-                    free.filter((x) => open(x) && (x.name === s.name || !names.has(x.name)) && !(packed && leaves(x, s))),
+                    free.filter((x) => open(x) && (x.name === s.name || !names.has(x.name)) && !leaves(x, s)),
                     [s.name],
                 );
                 if (near.length > 1) {
@@ -969,7 +1003,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
         record,
         size,
         projectSize,
-        fills,
+        editsCode,
         fits,
         opens,
         maxBytes,

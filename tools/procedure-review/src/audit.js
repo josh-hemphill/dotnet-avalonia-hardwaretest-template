@@ -59,7 +59,7 @@ function syncSuite() {
 // may have used that ID or the space, so check what is stored now. Saving the collection
 // along with the suite makes the other tab's own change fail if it works from an older copy.
 async function claim(cmd) {
-    if (!audit || !C.fills(cmd)) return [];
+    if (!audit || !C.editsCode(cmd)) return [];
     const draft = cmd.type === "import" && cmd.data;
     await refreshListed(true);
     if (!audit) return [];
@@ -130,7 +130,19 @@ async function saveCollection(data, records = [], base = audit, also) {
     await store.save(
         [...records, { id: recordId(data.id), expected: base.version, data, kind: "collection" }],
         also,
+        checkLinked,
     );
+}
+// Use the cached sizes of unchanged suites, including when another tab updated
+// the collection between opening a project and saving a decision.
+function checkLinked(data, edits, members) {
+    const projects = new Map(edits);
+    for (const x of members) {
+        if (!x) continue;
+        const known = audit?.versions.get(x.id) === x.version && audit.projects.get(x.id);
+        projects.set(x.id, known || x.data);
+    }
+    C.fits(data, projects, "Nothing was changed.");
 }
 // Decisions in another tab make a suite larger and leave the collection's version as it was.
 // So check the size right away, and again in the save itself with the suites stored then.
@@ -249,9 +261,9 @@ async function openAll(form) {
         failed = [];
     for (const file of [...files, ...folder])
         try {
-            inputs.push({ file: file.name, ...(await readChosen(file)) });
+            inputs.push({ file: file.webkitRelativePath || file.name, ...(await readChosen(file)) });
         } catch (err) {
-            failed.push({ file: file.name, message: err.message, err, listed: folder.includes(file) });
+            failed.push({ file: file.webkitRelativePath || file.name, message: err.message, err, listed: folder.includes(file) });
         }
     // A folder often holds plans beside their drafts, and unrelated JSON. Only
     // report what the reviewer picked or what leaves a suite without its code.

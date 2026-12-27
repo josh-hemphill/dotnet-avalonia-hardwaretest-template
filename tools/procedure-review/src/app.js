@@ -245,11 +245,11 @@ async function commit(cmd, after = "stay") {
     const also = await claim(cmd);
     const records = [{ id: projectId, expected: version, data }, ...also];
     const left =
-        audit && C.fills(cmd)
+        also.length
             ? room(audit.data, new Map(audit.projects).set(projectId, next), audit.versions, records, "Nothing was changed.")
             : undefined;
     if (!offline) {
-        await store.save(records, left);
+        await store.save(records, left, checkLinked);
         version++;
         if (also.length) audit.version++;
     }

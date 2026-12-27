@@ -274,6 +274,8 @@ async function run(browser, part) {
         put("a.plan.json", planOf("power-supply"));
         put("more/b.json", { ...example, project: "signals" });
         put("more/c.plan.json", planOf("calibration"));
+        put("draft.json", { ...example, project: "x", tests: [] });
+        put("more/draft.json", { ...example, project: "y", tests: [] });
         put("package.json", { name: "unrelated" });
         // A file from a newer app is refused, and the open collection stays as it was.
         const stored = () => p.evaluate(async () => JSON.stringify(await store.read()));
@@ -296,10 +298,9 @@ async function run(browser, part) {
         await shot("import-files");
         await p.setInputFiles("[name=folder]", folder);
         await inDialog("Import");
-        assert.match(
-            await results(),
-            /2 new · 0 updated · 0 unchanged · 1 not loaded · 2 other files ignored[^]*c\.plan\.json[^]*Calibration/,
-        );
+        const folderResult = await results();
+        assert.match(folderResult, /2 new · 0 updated · 0 unchanged · 3 not loaded · 2 other files ignored[^]*c\.plan\.json[^]*Calibration/);
+        for (const path of ["drafts/draft.json", "drafts/more/draft.json"]) assert.ok(folderResult.includes(path));
         assert.deepEqual(
             (await table()).map((r) => r.slice(0, 2)),
             [
@@ -1332,13 +1333,13 @@ async function run(browser, part) {
         assert.equal(await p.evaluate(() => document.activeElement.tagName), "H1");
         await p.evaluate(() => openCollection("tabs"));
         // Code that would make the collection too large is refused from inside a suite
-        // and from saved projects. A decision still saves.
+        // and from saved projects. Review decisions must leave room for a single backup too.
         await p.evaluate(async () => {
             const spare = M.project("Spare");
             M.apply(spare, { type: "add", names: ["By hand"], group: "Own" });
             await store.put("Spare", 0, M.record(spare));
-            const { fits } = C;
-            C.fits = (col, projects, outcome) => fits(col, projects, outcome, 1000);
+            window.originalFits = C.fits;
+            C.fits = (col, projects, outcome) => window.originalFits(col, projects, outcome, 1000);
         });
         await click("Add suites");
         await p.locator("dialog summary").click();
@@ -1352,6 +1353,18 @@ async function run(browser, part) {
         await failed("Nothing was changed");
         assert.equal(await kept("manual"), before);
         await close();
+        const refused = await p.evaluate(async () => {
+            const limit = C.size(audit.data, audit.projects) + 100;
+            C.fits = (col, projects, outcome) => window.originalFits(col, projects, outcome, limit);
+            const message = await commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "x".repeat(1024) })
+                .then(() => "saved", (err) => err.message);
+            C.fits = window.originalFits;
+            const saved = await readCollection("tabs");
+            C.opens(M.size(C.record(saved.data, saved.projects)), "Backup no longer fits.", limit);
+            return message;
+        });
+        assert.match(refused, /Nothing was changed/);
+        assert.equal(await kept("manual"), before);
         await p.evaluate(() =>
             commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Still saved" }),
         );
@@ -1367,6 +1380,38 @@ async function run(browser, part) {
         assert.equal(await p.evaluate((held) => M.replay(JSON.parse(held)).name, held), "Manual");
         await p.evaluate(() => (M.maxBytes = window.limit));
         assert.equal(JSON.parse((await exported(p, "Download project backup · JSON"))[1]).name, "Renamed elsewhere");
+        // Two findings on different suites fit individually but not together. Both
+        // tabs start from the same overview, so only the transaction sees the race.
+        const limit = await p.evaluate(async () => {
+            const data = C.create("Small", "", "", "small");
+            const records = ["left", "right"].map((id) => {
+                const own = M.project(id);
+                M.apply(own, { type: "add", names: ["One"], group: "Own" });
+                data.suites.push({ id, name: id, key: null, project: id });
+                return { id, expected: 0, data: M.record(own) };
+            });
+            await saveCollection(data, records, { version: 0 });
+            await openCollection("small");
+            return C.size(audit.data, audit.projects) + 1600;
+        });
+        for (const [page, id] of [[p, "left"], [other, "right"]])
+            await page.evaluate(async ({ id, limit }) => {
+                await openCollection("small");
+                await loadProject(id);
+                const { fits } = C;
+                C.fits = (col, projects, outcome) => fits(col, projects, outcome, limit);
+            }, { id, limit });
+        const findings = await Promise.all([p, other].map((page) =>
+            page.evaluate(() => commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "x".repeat(1024) })
+                .then(() => "saved", (err) => err.message)),
+        ));
+        assert.equal(findings.filter((x) => x === "saved").length, 1);
+        assert.match(findings.find((x) => x !== "saved"), /Nothing was changed/);
+        assert.deepEqual([await kept("left"), await kept("right")].sort(), [1, 2]);
+        assert.ok(await p.evaluate(async (limit) => {
+            const now = await readCollection("small");
+            return M.size(C.record(now.data, now.projects)) <= limit;
+        }, limit));
         assert.deepEqual(errors, []);
         return ctx.close();
     }

@@ -58,7 +58,7 @@ const store = (() => {
     // Collections share the store so a batch can never be half saved. A null `data`
     // deletes the record, and `alone` changes it only while no collection lists it. `also.check` gets the records in `also.ids` as they are stored
     // at that moment, and nothing is saved when it throws.
-    function save(records, also = { ids: [] }) {
+    function save(records, also = { ids: [] }, checkLinked) {
         return new Promise((resolve, reject) => {
             const tx = db.transaction("projects", "readwrite");
             const projects = tx.objectStore("projects");
@@ -70,16 +70,48 @@ const store = (() => {
                 refused = why;
                 tx.abort();
             };
+            // Keep every size check in the write transaction, including a collection
+            // whose only member is the project being saved.
+            function checkMembers(ids, check) {
+                const stored = [];
+                const validate = () => {
+                    if (refused) return;
+                    try {
+                        check(stored.filter(Boolean));
+                    } catch (err) {
+                        stop(err);
+                    }
+                };
+                if (!ids.length) return validate();
+                for (const id of ids) {
+                    const request = projects.get(id);
+                    request.onsuccess = () => {
+                        if (stored.push(request.result) === ids.length) validate();
+                    };
+                }
+            }
             // Another tab may have put a review into a collection since this one offered
             // to delete or rename it. No collection can lose a review it still lists, or outgrow
             // its file by a longer name that nobody measured with it.
             const gone = new Set(records.filter((x) => !x.data || x.alone).map((x) => x.id));
-            if (gone.size) {
+            // A decision changes the size of every collection that lists the project.
+            // Check the stored membership and the other suites in this same transaction.
+            const edits = new Map(records.filter((x) => checkLinked && x.expected && x.data && !x.kind && !x.alone)
+                .map((x) => [x.id, x.data]));
+            if (gone.size || edits.size) {
                 const request = projects.getAll(IDBKeyRange.bound("collection:", "collection:\uffff"));
                 request.onsuccess = () => {
                     const saving = new Map(records.map((x) => [x.id, x.data]));
                     const lists = request.result.map((x) => (saving.has(x.id) ? saving.get(x.id) : x.data));
-                    if (!refused && lists.some((c) => c?.suites.some((s) => gone.has(s.project)))) stop();
+                    if (refused) return;
+                    if (lists.some((c) => c?.suites.some((s) => gone.has(s.project)))) return stop();
+                    // Collections saved in this batch already have their own size check.
+                    for (const { id, data } of request.result) {
+                        if (saving.has(id) || !data.suites.some((s) => edits.has(s.project))) continue;
+                        const rest = data.suites.map((s) => s.project).filter((key) => key && !edits.has(key));
+                        checkMembers(rest, (members) => checkLinked(data, edits, members));
+                        if (refused) return;
+                    }
                 };
             }
             for (const { id, expected, data, kind } of records) {
@@ -97,18 +129,7 @@ const store = (() => {
                     else projects.delete(id);
                 };
             }
-            const stored = [];
-            for (const id of also.ids) {
-                const request = projects.get(id);
-                request.onsuccess = () => {
-                    if (stored.push(request.result) < also.ids.length || refused) return;
-                    try {
-                        also.check(stored.filter(Boolean));
-                    } catch (err) {
-                        stop(err);
-                    }
-                };
-            }
+            if (also.ids.length) checkMembers(also.ids, also.check);
             tx.onabort = () => reject(refused ?? tx.error ?? new Error("Unable to save the project."));
             tx.oncomplete = () => resolve();
         });
