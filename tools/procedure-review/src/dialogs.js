@@ -361,8 +361,9 @@ function restoreDialog(data) {
  <p>This backup includes recorded human decisions. Only restore it if you trust who sent it. It opens as a separate copy.</p>`,
         "Restore as copy",
         async () => {
-            restored.name = restored.name.slice(0, 170) + " (copy)";
-            await newProject(restored);
+            // The longer name must not make a backup too large that fits without it.
+            const copy = { ...restored, name: restored.name.slice(0, 170) + " (copy)" };
+            await newProject(M.size(M.record(copy)) > M.maxBytes ? restored : copy);
         },
     );
 }

@@ -150,6 +150,36 @@ public sealed class SkippedObservationUiTests
         Assert.Equal(second, tree.FullHierarchy[1].ChipText);
     }
 
+    [Theory]
+    [InlineData(RunResult.Failed, "Fail")]
+    [InlineData(RunResult.Error, "Error")]
+    [InlineData(RunResult.Cancelled, "Cancelled")]
+    public void A_program_that_failed_outside_its_steps_never_shows_a_pass(RunResult result, string expected)
+    {
+        OpenTapStepNode[] nodes = [new() { Name = "Rail", Id = "rail", Path = "Rail" }, new() { Name = "Erase", Id = "memory", Path = "Erase" }];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        StepResultRecord[] steps = [new() { StepId = "rail", StepPath = "Rail", Passed = true, Message = "Pass" },
+            new() { StepId = "memory", StepPath = "Erase", Message = "Skipped" }];
+        string Program()
+        {
+            return Assert.Single(tree.Stages, stage => stage.Step is null).ChipText;
+        }
+        // The envelope of a spectrum has no step in the program.
+        tree.ApplyStepResults([.. steps, new() { StepId = "spectrum:noise", StepPath = "Spectrum acceptance/noise", Message = "Fail" }], result);
+        Assert.Equal(expected, Program());
+        Assert.Equal(["Pass", "Skipped"], tree.FullHierarchy.Select(step => step.ChipText));
+        _ = tree.ApplyLiveStep("rail", "Rail", "Running", null, null);
+        tree.SyncFromNodes();
+        Assert.Equal("Running", Program());
+        tree.ApplyStepResults([steps[0]], RunResult.Passed, selectionOnly: true);
+        Assert.Equal(expected, Program());
+        tree.ClearRunState();
+        Assert.Equal("Pending", Program());
+        tree.ApplyStepResults(steps, RunResult.Passed);
+        Assert.Equal("Pass", Program());
+    }
+
     [Fact]
     public void A_skipped_program_says_nothing_about_the_next_program()
     {

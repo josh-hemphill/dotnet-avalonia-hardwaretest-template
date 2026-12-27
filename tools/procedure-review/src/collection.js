@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, similar }) {
+function createCollections(M, { plain, similar, stem }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     const maxBytes = 200 * 1024 * 1024;
@@ -45,6 +45,16 @@ function createCollections(M, { plain, similar }) {
     }
     function create(name, auditor, summary, id = crypto.randomUUID(), edited = new Date().toISOString()) {
         return { id, edited, ...details(name, auditor, summary), suites: [] };
+    }
+    // Where two copies meet, the newest names and notes win. So only a change to one of
+    // them counts as an edit, not a form saved as it was or a suite added or removed.
+    function stamp(next, old) {
+        const text = (v) => String(v ?? "").replace(/\r\n?/g, "\n").trim();
+        const was = new Map(old.suites.map((s) => [s.id, s.name]));
+        const same =
+            ["name", "auditor", "summary"].every((k) => text(next[k]) === text(old[k])) &&
+            next.suites.every((s) => !was.has(s.id) || was.get(s.id) === s.name);
+        return { ...next, edited: same ? old.edited : new Date().toISOString() };
     }
     // Expected suites keep missing drafts visible. `skipped` collects the names that
     // were already listed, with the suite each one matched.
@@ -121,8 +131,8 @@ function createCollections(M, { plain, similar }) {
             last,
         };
     }
-    // Code is what fills a collection. Decisions are small and are never refused.
-    const fills = (cmd) => ["import", "edit", "older"].includes(cmd.type);
+    // Code and tests are what fills a collection. Decisions are small and are never refused.
+    const fills = (cmd) => ["import", "edit", "older", "add"].includes(cmd.type);
     const states = ["No draft yet", "Not started", "In progress", "Complete"];
     const state = (x) =>
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
@@ -240,10 +250,16 @@ function createCollections(M, { plain, similar }) {
         }
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
-        for (const { file, kind, data, id, name, unread, near, clash } of inputs) {
+        for (const { file, kind, data, id, name, unread, several, near, clash } of inputs) {
             try {
                 if (clash) throw misfiled(clash.filed, clash.meant);
                 if (near) called(near, near.map((s) => s.name));
+                if (several)
+                    throw Error(
+                        "The file has more than one draft or backup for this suite, under: " +
+                            unread.join(", ") +
+                            ". None was loaded. Keep one of them in the file.",
+                    );
                 if (unread)
                     throw Error(
                         "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
@@ -253,7 +269,7 @@ function createCollections(M, { plain, similar }) {
                 const restored = kind === "backup" ? M.replay(data) : null;
                 const key = restored ? keyOf(restored) : data.project;
                 const own = [name, restored?.name, key].filter(Boolean);
-                const label = file.replace(/(\.[a-z]+)+$/i, "");
+                const label = stem(file, next.suites.map((x) => x.name));
                 let s =
                     next.suites.find((x) => id && x.id === id) ??
                     next.suites.find((x) => key && x.key === key) ??
@@ -531,7 +547,7 @@ function createCollections(M, { plain, similar }) {
                     id: known?.id ?? s.id,
                     name: s.name,
                 });
-            else if (s.unread) queued.push({ file: s.name, unread: s.unread });
+            else if (s.unread) queued.push({ file: s.name, unread: s.unread, several: s.several });
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return queued;
@@ -700,6 +716,7 @@ function createCollections(M, { plain, similar }) {
                         q.owner,
                         q.text,
                         q.agent ? q.explanation : "",
+                        q.agent ? q.provenance : "",
                         q.answer,
                     ]);
                 for (const e of t.evidence)
@@ -781,10 +798,10 @@ function createCollections(M, { plain, similar }) {
             {
                 name: "Questions",
                 rows: [
-                    [...id, "State", "Raised by", "Owner", "Question", "Explanation", "Decision"],
+                    [...id, "State", "Raised by", "Owner", "Question", "Explanation", "Code and comments", "Decision"],
                     ...questions,
                 ],
-                widths: [24, 6, 34, 12, 18, 20, 50, 60, 50],
+                widths: [24, 6, 34, 12, 18, 20, 50, 60, 50, 50],
             },
             {
                 name: "Findings and evidence",
@@ -811,6 +828,7 @@ function createCollections(M, { plain, similar }) {
     }
     return {
         create,
+        stamp,
         details,
         suiteName,
         expect,

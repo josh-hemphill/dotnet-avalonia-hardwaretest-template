@@ -95,6 +95,17 @@ public sealed class TransferFunctionTests
         Assert.Contains("TF_GRID", ex.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("filter")]
+    [InlineData("filtfilt")]
+    public void ApplyToSeries_refuses_a_filter_that_grows_without_end(string method)
+    {
+        var step = new ApplyTransferFunctionStep { Numerator = [1], Denominator = [1, -10], TsSeconds = 0.005, Method = method };
+        double[] values = [.. Enumerable.Repeat(1.0, 400)], elapsed = [.. Enumerable.Range(0, 400).Select(index => index * 5.0)];
+        var ex = Assert.Throws<InvalidOperationException>(() => step.ApplyToSeries(values, elapsed));
+        Assert.Contains("TF_OUTPUT", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ApplyToSeries_mixed_null_elapsed_fails_uniform()
     {

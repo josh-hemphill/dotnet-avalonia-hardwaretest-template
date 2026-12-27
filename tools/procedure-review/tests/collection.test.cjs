@@ -286,6 +286,8 @@ test("signs, decimals and number groups keep suite names apart", () => {
     assert.deepEqual(skipped, [["psu_1.5v", "PSU 1.5V"], ["Rev 1 2", "Rev 1-2"]]);
     const w = world(col);
     w.load([file(draft("psu-15v"), "psu-15v.review.json")]);
+    const marked = ["CS low", "/CS low", "!CS low", "\\\\CS low"];
+    assert.deepEqual(C.expect(C.create("Audit"), [...marked, "(CS) low", "/cs-low", "I/O", "I O", "Rack / PSU", "Rack PSU"]).suites.map((s) => s.name), [...marked, "I/O", "Rack / PSU"]);
     const loaded = () => w.col.suites.filter((s) => s.project).map((s) => s.name);
     assert.deepEqual(loaded(), ["PSU 15V"]);
     w.load([file(draft("psu-1.5v"), "psu-1.5v.review.json")]);
@@ -334,6 +336,56 @@ test("loose drafts in a collection file keep signs and decimals apart", () => {
 });
 test("a collection file from a newer app says so before anything else", () => {
     assert.throws(() => C.read({ format: world().file().format, level: M.level + 1, suites: null }), /needs version/);
+});
+test("a suite entry with a draft and a backup loads neither and says so", () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    const backup = M.record(w.project("psu"));
+    for (const extra of [{ draft: draft("psu"), backup }, { backup, draft: draft("psu") }, { draft: draft("psu"), project: backup }, { a: draft("a"), b: draft("b") }]) {
+        const data = { ...w.file(), suites: [{ id: "one", name: "One", ...extra }, { id: "two", name: "Two", draft: draft("two") }], drafts: { "one.json": draft("one") } };
+        const { kind, data: opened } = files.open(Buffer.from(JSON.stringify(data)));
+        const target = world();
+        const r = target.load([file(opened, "all.json", kind)]);
+        assert.deepEqual(r.problems.map((p) => p.file), ["One"]);
+        assert.match(r.problems[0].message, new RegExp("more than one draft or backup.*" + Object.keys(extra).join(", ")));
+        assert.equal(target.col.suites.find((s) => s.name === "One").project, null);
+        assert.equal(target.project("Two").tests[0].key.split("/")[0], "two");
+    }
+});
+test("a suite name with a dot is not taken for a file ending", () => {
+    for (const [name, ending] of [["DMM.A", ".review.json"], ["DMM.A", ".json"], ["DMM.Backup", ".json"], ["DMM.Backup", ".project.json"]]) {
+        const col = C.expect(C.create("Audit"), ["DMM", name]);
+        const w = world(structuredClone(col));
+        w.load([file(draft("x"), name + ending)]);
+        assert.deepEqual(w.col.suites.map((s) => !!s.project), [false, true], name + ending);
+        // The same file inside a collection file, beside the suites it lists.
+        const data = { ...world(col).file(), drafts: { [name + ending]: draft("y") } };
+        const v = world();
+        v.load([file(files.open(Buffer.from(JSON.stringify(data))).data, "all.json", "collection")]);
+        assert.deepEqual(v.col.suites.map((s) => [s.name, !!s.project]), [["DMM", false], [name, true]]);
+    }
+    const w = world(C.expect(C.create("Audit"), ["DMM", "Scope"]));
+    w.load([file(draft("x"), "DMM.A.review.json"), file(draft("y"), "scope.review.json")]);
+    assert.deepEqual(w.col.suites.map((s) => [s.name, !!s.project]), [["DMM", false], ["Scope", true], ["x", true]]);
+});
+test("only a changed name or note makes a copy newer", () => {
+    const old = { ...C.expect(C.create("Audit", "Mel", "Line 1\nLine 2"), ["a", "b"]), edited: "2026-01-01T00:00:00.000Z" };
+    const same = { ...structuredClone(old), ...C.details("Audit ", "Mel", "Line 1\r\nLine 2\r\n") };
+    assert.equal(C.stamp(same, old).edited, old.edited);
+    assert.equal(C.stamp({ ...old, suites: old.suites.slice(1) }, old).edited, old.edited);
+    assert.equal(C.stamp(C.expect(old, ["c"]), old).edited, old.edited);
+    const renamed = structuredClone(old);
+    renamed.suites[1].name = "c";
+    for (const next of [renamed, { ...old, summary: "Other" }, { ...old, auditor: "" }, { ...old, name: "Rack" }])
+        assert.ok(C.stamp(next, old).edited > old.edited);
+    // The reviewer who only looked at the notes does not undo the one who changed them.
+    const looked = world(C.stamp(same, old)),
+        wrote = world(C.stamp({ ...old, summary: "Accepted" }, old));
+    wrote.load([file(looked.file(), "c.json", "collection")]);
+    assert.equal(wrote.col.summary, "Accepted");
+    looked.load([file(wrote.file(), "c.json", "collection")]);
+    assert.equal(looked.col.summary, "Accepted");
 });
 test("copies that gave one suite different drafts never mix them", () => {
     const start = C.expect(C.create("Audit"), ["Bench"]);
@@ -957,6 +1009,18 @@ test("the collect command builds one file and rebuilding it keeps the audit note
         suites("e.json").map((s) => s.draft.generator === "Old extraction"),
         [false, true],
     );
+    // Drafts in subfolders count, and other JSON there is named and left out.
+    fs.mkdirSync(path.join(input, "nested/deep"), { recursive: true });
+    fs.writeFileSync(path.join(input, "nested/deep/5.json"), JSON.stringify(draft("deep")));
+    fs.writeFileSync(path.join(input, "nested/package.json"), "{}");
+    const nested = run("f.json");
+    assert.equal(nested.status, 0, nested.stderr.toString());
+    assert.match(nested.stdout.toString(), /Skipped .*package\.json · not a draft/);
+    assert.deepEqual(suites("f.json").map((s) => s.name), ["signals", "fixture-demo", "deep"]);
+    const alone = (...inputs) => spawnSync(process.execPath, [path.join(__dirname, "../collect.cjs"), "x", ...inputs, "--out", path.join(dir, "g.json")]).stderr.toString();
+    assert.match(alone(path.join(input, "nested/package.json")), /not a draft/);
+    fs.rmSync(path.join(input, "nested/deep"), { recursive: true });
+    assert.match(alone(path.join(input, "nested")), /No drafts/);
 });
 test("a finding is attributed, replays and leaves the test reviewable", () => {
     const p = M.project("Bench");

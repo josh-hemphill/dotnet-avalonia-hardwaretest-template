@@ -44,14 +44,13 @@ public static partial class SpectrumEnvelopeEvaluator
                 throw new InvalidDataException("The resolved spectrum mode does not match the frozen envelope revision.");
             }
 
-            if (resolved.Mode != SpectrumFrequencyBinding.Proportional) continue;
             // Recomputing the geometry alone cannot show that the referenced capture still exists.
             if (string.IsNullOrWhiteSpace(result.CaptureId) || result.StepRunId is null || run.Samples is null
                 || !run.Samples.Any(row => row is not null && row.CaptureId == result.CaptureId
                     && row.StepRunId == result.StepRunId && row.EffectiveMetricKey == envelope.MetricKey
                     && IsExpectedCapture(envelope, row)))
             {
-                throw new InvalidDataException("The proportional spectrum result has no matching capture in this run.");
+                throw new InvalidDataException("The spectrum result has no matching capture in this run.");
             }
 
             var (expected, _) = ResolveFrequency(envelope, run.SessionFields, run.Samples, result.CaptureId, result.StepRunId);
@@ -60,7 +59,7 @@ public static partial class SpectrumEnvelopeEvaluator
                 || resolved.SourceIterationIndex != expected.SourceIterationIndex || resolved.SourceTimestamp != expected.SourceTimestamp
                 || !SameGeometry(expected, resolved))
             {
-                throw new InvalidDataException("The proportional spectrum geometry does not match the frozen input and envelope.");
+                throw new InvalidDataException("The resolved spectrum geometry does not match the frozen input and envelope.");
             }
         }
 

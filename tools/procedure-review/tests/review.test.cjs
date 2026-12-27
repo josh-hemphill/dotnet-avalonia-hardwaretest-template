@@ -451,12 +451,39 @@ test("the version covers everything a saved file can hold", () => {
     };
     walk(schema, "");
     const source = fs.readFileSync(path.join(__dirname, "../src/model.js"), "utf8");
-    const operations = [...source.matchAll(/case "(\w+)"|cmd\.(\w+)|"(\w+)"\]\.includes\(cmd/g)].map((m) => m.slice(1).join(""));
+    // A field counts once for each operation, so adding one to another operation shows too.
+    let operation = "";
+    const operations = [...source.matchAll(/case "(\w+)"|cmd\.(\w+)|"(\w+)"\]\.includes\(cmd/g)].map(([, name, field, other]) => {
+        if (name) operation = name;
+        return name ?? other ?? operation + "." + field;
+    });
     const holds = [...names, ...new Set(operations)].sort().join("\n");
     const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
     // When this fails, a file may now hold something older apps cannot read. If so,
     // raise `level` in src/model.js. Then record the new pair here.
-    assert.deepEqual([M.level, digest], [2, "b39af7dff976"]);
+    assert.deepEqual([M.level, digest], [2, "64341e1f1e7b"]);
+});
+test("two dropped questions that differ only in a comment can be told apart", () => {
+    const data = packet();
+    const note = data.tests[0].notes.find((n) => n.kind === "question");
+    const [citation] = note.citations;
+    const ask = (comment) => ({ ...note, citations: [{ ...citation, comment }] });
+    data.tests[0].notes = [ask("Lower limit"), ask("Upper limit")];
+    const p = M.project("x");
+    M.apply(p, { type: "import", data });
+    const next = structuredClone(data);
+    next.tests[0].notes = [{ ...note, kind: "observation" }];
+    M.apply(p, { type: "import", data: next });
+    const check = (q) => {
+        const [a, b] = q.tests[0].questions.map(M.concern);
+        assert.match(a, /Previous draft[^]*Lower limit$/);
+        assert.match(b, /Upper limit$/);
+    };
+    check(p);
+    M.apply(p, { type: "resolve", id: 1, index: 1, actor: "Sam", answer: "Upper only" });
+    const again = M.replay(M.record(p));
+    check(again);
+    assert.match(again.tests[0].history.at(-1).message, /Upper limit[^]*Upper only/);
 });
 test("a backup from a newer app is refused, and older ones still open", () => {
     const backup = M.record(sample());

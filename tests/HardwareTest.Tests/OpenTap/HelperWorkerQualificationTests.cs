@@ -399,6 +399,7 @@ public sealed class HelperWorkerQualificationTests
     [InlineData("unreadable")]
     [InlineData("early-stop")]
     [InlineData("stop")]
+    [InlineData("stop-clear")]
     [InlineData("late-stop")]
     [InlineData("recording-stop")]
     [InlineData("program-changed")]
@@ -409,10 +410,10 @@ public sealed class HelperWorkerQualificationTests
         using var root = new TempDataDirectory();
         const string driver = "keysight.34461a";
         var query = Query("*IDN?", scenario == "unreadable" ? "garbled" : "Keysight,34461A,MY0000,1.0");
-        if (scenario == "stop") query["blockUntilAbort"] = true;
+        if (scenario is "stop" or "stop-clear") query["blockUntilAbort"] = true;
         var transcript = new JsonArray { query, new JsonObject { ["kind"] = "close" } };
         await File.WriteAllTextAsync(Path.Combine(root.Path, "worker-transport-script.json"),
-            new JsonObject { ["Address"] = Address, ["Script"] = transcript }.ToJsonString());
+            new JsonObject { ["Address"] = Address, ["Script"] = transcript, ["InterfaceClear"] = scenario == "stop-clear" }.ToJsonString());
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(new DeviceOperationStep
         {
@@ -428,7 +429,7 @@ public sealed class HelperWorkerQualificationTests
         {
             UseMockVisa = false,
             DataDirectory = root.Path,
-            NativeGpibEndpoints = [new(Address, DriverId: driver)],
+            NativeGpibEndpoints = [new(Address, DriverId: driver) { EnableInterfaceClearOnSafetyStop = scenario == "stop-clear" }],
         };
         var bench = new BenchOperationCoordinator();
         using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, bench: bench,
@@ -471,9 +472,16 @@ public sealed class HelperWorkerQualificationTests
             await Marker(root.Path, "provider-stop-observed");
             await File.WriteAllTextAsync(Path.Combine(root.Path, "release-provider"), "");
         }
+        if (scenario == "stop-clear")
+        {
+            // Only the interface clear ends this read.
+            await Marker(root.Path, "provider-entered");
+            worker.StopRun(() => { });
+            await Marker(root.Path, "provider-interface-cleared");
+        }
 
         if (scenario == "recorded") await asking.WaitAsync(TimeSpan.FromSeconds(45));
-        else if (scenario is "early-stop" or "stop" or "late-stop" or "recording-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        else if (scenario is "early-stop" or "stop" or "stop-clear" or "late-stop" or "recording-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
         else _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
 
         Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);

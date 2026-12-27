@@ -31,16 +31,27 @@ const reviewFiles = (() => {
     // symbols and the separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V"
     // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12". The
     // case of a prefix counts where both are common, so "10 mΩ" is not "10 MΩ" and "mΩ range"
-    // is not "MΩ range".
+    // is not "MΩ range". A mark right before a word can negate it, so "/CS" is not "CS".
     const plain = (s) =>
         s
             .replace(/(?:(?<!\p{L})m(?=(?:[ΩΩ]|ohms?)(?!\p{L}))|(?<=\d\s*)m(?=[vaw](?!\p{L})))/giu, (m) => (m === "M" ? "mega" : m))
             .toLowerCase()
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\.?\d)/gu, "\u2212")
+            .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
-            .replace(/\s|(?![%#*@.,:;/])\p{P}|[.,:;/](?!\0)/gu, "")
+            .replace(/\s|(?![%#*@.,:;/]|[!\\]\0)\p{P}|[.,:;/](?!\0)/gu, "")
             .replaceAll("\0", "");
+    // The names a file could stand for, most exact first. Only the endings this app and its
+    // commands use are dropped, because "DMM.A" can be the name of a suite.
+    function stems(file) {
+        const names = [file.replace(/\.json$/i, "")];
+        for (let short; (short = names.at(-1).replace(/\.(review|draft|plan|project|backup|collection)$/i, "")) !== names.at(-1); )
+            names.push(short);
+        return names;
+    }
+    const stem = (file, names) =>
+        stems(file).find((n) => names.some((x) => plain(x) === plain(n))) ?? stems(file).at(-1);
     // The suites a list of names could mean. Exact spelling wins over a similar one.
     function similar(suites, names) {
         const exact = suites.filter((s) => names.includes(s.name));
@@ -53,10 +64,12 @@ const reviewFiles = (() => {
         if (!Array.isArray(data.suites)) return data;
         const known = ["format", "level", "id", "edited", "name", "auditor", "summary", "suites"];
         const suites = data.suites.map((s) => {
-            if (!s || typeof s !== "object" || (s.project?.format && s.draft?.format)) return s;
+            if (!s || typeof s !== "object") return s;
             const kept = { id: s.id, name: s.name };
-            const found = Object.values(s).map(content).find(Boolean);
-            if (found) return { ...kept, [found.field]: found.data };
+            const found = Object.entries(s).flatMap(([k, v]) => content(v) ? [{ k, ...content(v) }] : []);
+            // Choosing one would lose the other, which can hold somebody's decisions.
+            if (found.length > 1) return { ...kept, unread: found.map((x) => x.k), several: true };
+            if (found.length) return { ...kept, [found[0].field]: found[0].data };
             const unread = Object.keys(s).filter((k) => !(k in kept) && s[k] !== null && s[k] !== "");
             return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
         });
@@ -65,18 +78,19 @@ const reviewFiles = (() => {
             .flatMap(([, v]) => (content(v) ? [["", v]] : Object.entries(v)))
             .map(([label, v]) => ({ label, ...content(v) }))
             .filter((x) => x.field);
+        const called = (s) => [s.id, s.name, ...(s.hints ?? [])].filter((n) => typeof n === "string");
+        const listed = suites.flatMap((s) => (s ? called(s) : []));
         for (const x of loose) {
             x.key =
                 x.field === "draft"
                     ? x.data.project
                     : x.data.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project;
-            x.file = /^\d+$/.test(x.label) ? "" : x.label.replace(/(\.[a-z]+)+$/i, "");
+            x.file = /^\d+$/.test(x.label) ? "" : stem(x.label, listed);
             x.names = [x.key, x.data.name, x.file].filter((n) => typeof n === "string" && n);
         }
         // Settle every exact match before a similar name can take its suite. When a
         // draft could belong to several suites, or several drafts to one, list the
         // draft on its own instead of guessing.
-        const called = (s) => [s.id, s.name, ...(s.hints ?? [])].filter((n) => typeof n === "string");
         const same = [
             (s, x) => s.id === x.key,
             (s, x) => called(s).some((n) => x.names.includes(n)),
@@ -84,7 +98,7 @@ const reviewFiles = (() => {
         ];
         const clashes = [];
         for (const matches of same) {
-            const free = suites.filter((s) => s && !s.draft && !s.project);
+            const free = suites.filter((s) => s && !s.draft && !s.project && !s.several);
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
             const fits = (names) => {
@@ -158,6 +172,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, similar };
+    return { decode, open, plain, similar, stem };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

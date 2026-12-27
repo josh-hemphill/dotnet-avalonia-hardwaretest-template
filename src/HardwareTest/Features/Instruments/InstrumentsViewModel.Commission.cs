@@ -140,13 +140,12 @@ public partial class InstrumentsViewModel
     private Func<StationIdnRecord, bool> FindRebound()
     {
         var bindings = SlotOverrides.ToLookup(slot => (slot.PlanId.ToUpperInvariant(), slot.SlotName.ToUpperInvariant()), slot => slot.EffectiveResource);
-        var now = DateTimeOffset.UtcNow;
         return record =>
         {
             var bound = bindings[(record.PlanId.ToUpperInvariant(), record.SlotName.ToUpperInvariant())];
-            // A program that failed to load says nothing about its bindings. A reply that arrived
-            // since then belongs to its own address.
-            return record.QueriedAt <= now && bound.Any() && !bound.Contains(record.Resource, StringComparer.Ordinal);
+            // A program that failed to load says nothing about its bindings. The time of the record
+            // does not count, because the station clock may have been set back since.
+            return bound.Any() && !bound.Contains(record.Resource, StringComparer.Ordinal);
         };
     }
 

@@ -132,6 +132,7 @@ public static class HierarchyRollup
 
         if (completed == total)
         {
+            if (outcome is not null && StatusChip.NeedsAttention(outcome)) return (outcome, completed, total, failed);
             // A prompt or cleanup step can pass beside a skip without qualifying anything.
             var skipped = outcome == ObservationVerdict.Skipped || !chips.Contains("Pass");
             return (skipped ? "Skipped" : "Pass", completed, total, failed);

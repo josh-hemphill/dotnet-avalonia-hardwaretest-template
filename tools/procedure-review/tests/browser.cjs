@@ -903,6 +903,13 @@ async function run(browser, part) {
                 .then(() => "saved", (err) => err.message);
         });
         assert.match(await p.evaluate(() => window.older), /Nothing was changed/);
+        // So are tests that somebody lists by hand.
+        const unlisted = await p.evaluate(async () => (await store.read(projectId)).version);
+        const byHand = await p.evaluate(() =>
+            commit({ type: "add", names: Array.from({ length: 90 }, (_, i) => i + " " + "n".repeat(150)), group: "Own" })
+                .then(() => "saved", (err) => err.message));
+        assert.match(byHand, /Nothing was changed/);
+        assert.equal(await p.evaluate(async () => (await store.read(projectId)).version), unlisted);
         for (const page of [p, second]) await page.evaluate(() => (C.fits = window.fits));
         // Another tab deletes the collection and restores it from its file. The copy that is
         // still open here lists projects that are gone, so it must not be saved again.
@@ -1044,6 +1051,23 @@ async function run(browser, part) {
         assert.equal(await second.evaluate(async () => (await store.read("moved")).data.name), "Moved");
         await second.evaluate(() => (M.maxBytes = window.limit));
         await click("Close dialog", second);
+        // A backup that only just fits is restored without the longer name of a copy.
+        const names = await second.evaluate(async () => {
+            const { data } = await store.read("moved");
+            const names = [];
+            for (const room of [6, 7]) {
+                M.maxBytes = M.size(data) + room;
+                restoreDialog(structuredClone(data));
+                dialog.querySelector("form button.primary").click();
+                while (dialog.open) await new Promise((done) => setTimeout(done, 10));
+                names.push(project.name);
+                await store.save([{ id: projectId, expected: version, data: null }]);
+            }
+            M.maxBytes = window.limit;
+            await loadProject("moved");
+            return names;
+        });
+        assert.deepEqual(names, ["Moved", "Moved (copy)"]);
         // A project that another tab deleted can still be exported. This may be its last copy.
         await second.evaluate(async () => {
             leaveCollection();
@@ -1347,6 +1371,9 @@ async function run(browser, part) {
     await checkCitation("guide");
     await shot("guide");
     await click("Next note");
+    // The focus stays on the button, so a screen reader hears which note is shown.
+    assert.equal(await p.innerText("#spoken"), await p.evaluate(() =>
+        "Note " + (noteIndex + 1) + " of " + selected().notes.length + " · " + selected().notes[noteIndex].title));
     await checkCitation("caller");
     await shot("second-excerpt");
     await click("Previous note");

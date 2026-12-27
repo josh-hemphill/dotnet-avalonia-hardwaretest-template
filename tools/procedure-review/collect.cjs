@@ -9,18 +9,22 @@ const C = require("./src/collection.js")(M, files);
 const usage = 'Usage: node collect.cjs "NAME" FILE_OR_FOLDER... [--source SOURCE_ROOT] --out COLLECTION.json';
 function collect(name, inputs, source, skipped = () => {}) {
     const skip = (file, why) => void skipped(file, why);
-    const list = inputs.flatMap((input) =>
-        fs.statSync(input).isDirectory()
-            ? fs
-                  .readdirSync(input)
-                  .filter((f) => f.toLowerCase().endsWith(".json"))
-                  .sort()
-                  .map((f) => path.join(input, f))
-            : [input],
-    );
+    // A folder can hold other JSON, and drafts in subfolders. A file named on its own must open.
+    const found = new Set();
+    const list = inputs.flatMap((input) => {
+        if (!fs.statSync(input).isDirectory()) return [input];
+        const inside = fs
+            .readdirSync(input, { recursive: true })
+            .filter((f) => f.toLowerCase().endsWith(".json"))
+            .sort()
+            .map((f) => path.join(input, f))
+            .filter((f) => fs.statSync(f).isFile());
+        for (const f of inside) found.add(f);
+        return inside;
+    });
     if (!list.length) throw Error("No JSON files found.");
     const failed = (file, err) => Error(file + " · " + err.message);
-    const read = list.map((file) => {
+    const read = list.flatMap((file) => {
         try {
             const bytes = fs.readFileSync(file);
             try {
@@ -31,9 +35,11 @@ function collect(name, inputs, source, skipped = () => {}) {
                 return { file, kind: "plan", data: JSON.parse(files.decode(bytes)) };
             }
         } catch (err) {
+            if (err.unrelated && found.has(file)) return skip(file, "not a draft, plan or backup") ?? [];
             throw failed(file, err);
         }
     });
+    if (!read.length) throw Error("No drafts, plans or project backups found.");
     const drafted = new Set(read.filter((x) => x.kind === "draft").map((x) => x.data.project));
     const opened = read.map(({ file, kind, data }) => {
         try {

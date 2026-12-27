@@ -152,7 +152,9 @@ public sealed class ScenarioStationTests
     [Theory]
     [InlineData("MOCK::SERIAL", true)]
     [InlineData("COM3", false)]
-    public async Task A_first_format_script_is_staged_only_with_equipment_that_Operator_accepts(string address, bool accepted)
+    [InlineData("MOCK::SERIAL", false, "NativeGpibSimulation")]
+    [InlineData("MOCK::SERIAL", true, "nativeGpibSimulation")]
+    public async Task A_first_format_script_is_staged_only_with_settings_that_Operator_accepts(string address, bool accepted, string? emptyEntry = null)
     {
         using var temp = new TempDataDirectory();
         var script = Path.Combine(temp.Path, "script.json");
@@ -162,8 +164,9 @@ public sealed class ScenarioStationTests
             {"schemaVersion":1,"releaseLock":"pin.json","programId":"bench","programDirectory":"bench",
              "nativeGpibEndpoints":[{"address":"GPIB0::7::INSTR","driverId":"keysight.34461a"}],
              "nativeGpibSimulation":{"source":"script.json","sha256":"{{await DeploymentFiles.HashAsync(script, default)}}"},
-             "serialEndpoints":[{"slot":"DUT","address":"{{address}}"}]}
+             "serialEndpoints":[{"slot":"DUT","address":"{{address}}"}]{{(emptyEntry is null ? "" : ",\"stationSettings\":\"seed.json\"")}}}
             """);
+        File.WriteAllText(Path.Combine(temp.Path, "seed.json"), $$"""{"schemaVersion":1,"useMockVisa":true,"{{emptyEntry}}":null}""");
         var program = Assert.Single(StationDeployment.ReadPrograms(recipe).Programs);
         Task Stage()
         {
@@ -196,6 +199,8 @@ public sealed class ScenarioStationTests
     [InlineData(""" "nativeGpibSimulaton":{"path":"a.json"} """, null, false)]
     [InlineData(""" "NativeGpibSimulation":null """, null, false)]
     [InlineData(""" "station":{"nativeGpibSimulation":{"path":"a.json"}} """, null, false)]
+    [InlineData(""" "station":[{"nativeGpibSimulation":null}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"MOCK::SERIAL"}],"planSlotOverrides":[{"planId":"nativeGpibSimulationDemo","slotName":"DMM","resource":"MOCK::DMM"}] """, null, true)]
     public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted, bool omitMode = false)
     {
         using var temp = new TempDataDirectory();
@@ -228,6 +233,7 @@ public sealed class ScenarioStationTests
     [InlineData("serial")]
     [InlineData("legacy")]
     [InlineData("map")]
+    [InlineData("empty")]
     public async Task Scenario_staging_rejects_changed_bytes_and_conflicting_seeds(string change)
     {
         using var temp = new TempDataDirectory();
@@ -243,6 +249,7 @@ public sealed class ScenarioStationTests
             case "serial": settings["serialEndpoints"] = JsonNode.Parse("""[{"slot":"a","address":"COM4"}]"""); break;
             case "legacy": settings["nativeGpibSimulation"] = new JsonObject(); break;
             case "map": settings["nativeGpibSimulations"] = new JsonArray(); break;
+            case "empty": settings["NativeGpibSimulation"] = null; break;
         }
         File.WriteAllText(Path.Combine(temp.Path, "seed.json"), settings.ToJsonString());
         var output = Path.Combine(temp.Path, "output");

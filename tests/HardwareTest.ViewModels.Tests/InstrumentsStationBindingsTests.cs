@@ -958,6 +958,62 @@ public sealed class InstrumentsStationBindingsTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("""{"records":[{"planId":null,"slotName":"DMM","useMockVisa":true}]}""")]
+    [InlineData("""{"records":[{"planId":"sample","slotName":null,"useMockVisa":true}]}""")]
+    [InlineData("""{"records":[{"planId":"sample","slotName":"DMM","resource":null,"useMockVisa":true}]}""")]
+    public async Task An_incomplete_identity_record_does_not_stop_the_page_from_opening(string damaged)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, FileStationIdnStore.FileName);
+            await File.WriteAllTextAsync(path, damaged);
+            var settings = new FakeSettingsStore();
+            settings.AppSettings.UseMockVisa = true;
+            settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM" }];
+            var history = new FileStationIdnStore(folder.FullName);
+            var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(),
+                new MockVisaSessionFactory(new VisaSessionGate()), idnStore: history);
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            vm.FocusProgram("sample", "DMM");
+            Assert.False(vm.SelectedSlot!.HasLastIdn);
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.Equal("MOCK::DMM", Assert.Single(history.List()).Resource);
+            Assert.Equal(damaged, await File.ReadAllTextAsync(path + ".damaged"));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task A_station_clock_that_was_set_back_does_not_restore_an_old_identity()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var settings = new FakeSettingsStore();
+            settings.AppSettings.UseMockVisa = true;
+            settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM" }];
+            var history = new FileStationIdnStore(folder.FullName);
+            history.Upsert(new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM", UseMockVisa = true,
+                IdnRaw = "A,B,C,D", IdnSummary = "A B", QueriedAt = DateTimeOffset.UtcNow.AddHours(1) });
+            var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(),
+                new MockVisaSessionFactory(new VisaSessionGate()), idnStore: history);
+            vm.FocusProgram("sample", "DMM");
+            Assert.True(vm.SelectedSlot!.HasLastIdn, vm.Status);
+            foreach (var address in new[] { "MOCK::DMM2", "MOCK::DMM" })
+            {
+                vm.SelectedSlot!.OverrideResource = address;
+                await vm.SaveCommand.ExecuteAsync();
+                Assert.Empty(history.List());
+            }
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            vm.FocusProgram("sample", "DMM");
+            Assert.False(vm.SelectedSlot!.HasLastIdn);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task Another_slots_discovered_address_is_not_reported_as_shared()
     {

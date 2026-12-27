@@ -369,7 +369,8 @@ function createModel(validateReview, schema) {
                                     " L" +
                                     c.from +
                                     "–" +
-                                    c.to
+                                    c.to +
+                                    (c.comment ? " · " + c.comment : "")
                                 );
                             })
                             .join("\n");

@@ -136,7 +136,7 @@ function needStorage() {
     if (offline)
         throw Error("Collections need browser storage, which is unavailable here. Open this app in another browser.");
 }
-const edited = (change) => ({ ...structuredClone(audit.data), ...change, edited: new Date().toISOString() });
+const edited = (change) => C.stamp({ ...structuredClone(audit.data), ...change }, audit.data);
 const listNames = (text) =>
     text
         .split("\n")
@@ -451,8 +451,9 @@ function roomFor(name, old, data, projects) {
 async function suiteAction(action, index) {
     const s = audit.data.suites[index];
     const changed = async (change, records = []) => {
-        const data = edited();
-        change(data.suites);
+        const { suites } = structuredClone(audit.data);
+        change(suites);
+        const data = edited({ suites });
         await saveCollection(data, records);
         await openCollection(data.id);
     };
@@ -528,7 +529,7 @@ async function renameCollection(id) {
         input("name", "Collection name", saved.data.name, 'required maxlength="160"'),
         "Rename",
         async ({ name }) => {
-            const data = { ...saved.data, name: C.details(name).name, edited: new Date().toISOString() };
+            const data = C.stamp({ ...saved.data, name: C.details(name).name }, saved.data);
             // One that cannot be opened cannot be exported either, so its size does not matter.
             const opened = await readCollection(id).catch(() => null);
             if (opened) roomFor(data.name, saved.data.name, data, opened.projects);

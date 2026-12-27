@@ -151,7 +151,12 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
     {
         lock (_gate)
         {
-            try { return LoadUnlocked(); }
+            try
+            {
+                var doc = new StationIdnDocument();
+                WhenFree(() => doc = LoadUnlocked());
+                return doc;
+            }
             catch (Exception ex)
             {
                 _log?.Warning(ex, "Could not read station IDN sidecar {Path}", _path);
@@ -171,7 +176,9 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
         if (!File.Exists(_path)) return new StationIdnDocument();
         using var stream = File.OpenRead(_path);
         var doc = JsonSerializer.Deserialize(stream, AppJsonContext.Default.StationIdnDocument);
-        return doc?.Records is { } records && records.TrueForAll(record => record is not null)
-            ? doc : throw new JsonException("The identity file has no records or an empty record.");
+        return doc?.Records is { } records && records.TrueForAll(record => record is not null
+                && !string.IsNullOrWhiteSpace(record.PlanId) && !string.IsNullOrWhiteSpace(record.SlotName)
+                && record is { Resource: not null, IdnRaw: not null, IdnSummary: not null })
+            ? doc : throw new JsonException("The identity file has no records or an incomplete record.");
     }
 }

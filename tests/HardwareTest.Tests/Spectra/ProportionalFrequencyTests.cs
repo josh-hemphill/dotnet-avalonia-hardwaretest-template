@@ -358,6 +358,39 @@ public sealed class ProportionalFrequencyTests
     }
 
     [Fact]
+    public async Task A_saved_explicit_offset_keeps_the_positions_it_was_judged_at()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var profile = Profile with { FrequencyBinding = Binding with { Mode = "offset" } };
+        var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(100) };
+        var samples = Capture(200, 2);
+        var outcome = SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields);
+        Assert.Equal("Pass", outcome.Verdict);
+        var run = new TestRunRecord
+        {
+            RunId = "run",
+            PlanId = "plan",
+            Result = RunResult.Passed,
+            Samples = [.. samples],
+            SpectrumEnvelopes = await SpectrumEnvelopeAudit.FreezeAsync(temp.Path, "plan", [profile], DateTimeOffset.UnixEpoch, default),
+            SpectrumEnvelopeResults = [outcome],
+            SessionFields = fields,
+        };
+        await store.SaveAsync(run);
+        var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
+        var data = await File.ReadAllBytesAsync(path);
+        var resolved = outcome.ResolvedFrequency!;
+        foreach (var changed in new[] { resolved with { Knots = [], Bands = [] }, resolved with { Bands = [] },
+            resolved with { Knots = [.. resolved.Knots.Select(knot => knot with { Hz = knot.Hz + 1 })] }, resolved with { InputValue = 101 } })
+        {
+            run.SpectrumEnvelopeResults = [outcome with { ResolvedFrequency = changed }];
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+            Assert.Equal(data, await File.ReadAllBytesAsync(path));
+        }
+    }
+
+    [Fact]
     public async Task Unspecified_mode_keeps_the_offset_contract_and_accepted_revision_identity()
     {
         using var temp = new TempDataDirectory();

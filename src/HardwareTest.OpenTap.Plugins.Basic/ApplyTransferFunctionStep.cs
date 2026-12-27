@@ -90,6 +90,11 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
 
         TransferFunctionGrid.RequireUniform(elapsedMs, TsSeconds);
         var y = Dispatch(Method, Numerator, Denominator, values);
+        if (!y.All(double.IsFinite))
+        {
+            throw new InvalidOperationException("TF_OUTPUT: the filter grew beyond any finite value. Check that its coefficients describe a stable filter.");
+        }
+
         var result = new (double Value, double ElapsedMs)[y.Length];
         for (var i = 0; i < y.Length; i++)
         {

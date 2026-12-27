@@ -128,6 +128,11 @@ public sealed class CoreCompositionTests
         identities.Upsert(new() { PlanId = "a", SlotName = "Load" });
         await release;
         Assert.Equal(["Meter", "Load"], identities.List().Select(record => record.SlotName));
+
+        held = File.Open(path, FileMode.Open, access, share);
+        release = Task.Run(async () => { await Task.Delay(30); await held.DisposeAsync(); });
+        Assert.Equal(["Meter", "Load"], identities.List().Select(record => record.SlotName));
+        await release;
     }
 
     [Fact]
@@ -146,6 +151,9 @@ public sealed class CoreCompositionTests
     [Theory]
     [InlineData("""{"records":[null]}""")]
     [InlineData("""{"records":null}""")]
+    [InlineData("""{"records":[{"planId":null,"slotName":"Meter"}]}""")]
+    [InlineData("""{"records":[{"planId":"a","slotName":null}]}""")]
+    [InlineData("""{"records":[{"planId":"a","slotName":"Meter","resource":null}]}""")]
     [InlineData("null")]
     [InlineData("{}")]
     [InlineData("{")]

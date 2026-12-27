@@ -31,6 +31,15 @@ public sealed partial class StationDeployment
         return true;
     }
 
+    // Finds them by name at any depth, as Operator does.
+    private static IEnumerable<JsonNode?> ScriptEntries(string? name, JsonNode? value)
+        => name?.StartsWith("nativeGpibSimul", StringComparison.OrdinalIgnoreCase) == true ? [value] : value switch
+        {
+            JsonObject entry => entry.SelectMany(item => ScriptEntries(item.Key, item.Value)),
+            JsonArray list => list.SelectMany(item => ScriptEntries(null, item)),
+            _ => [],
+        };
+
     internal static async Task StageSettingsAsync(StationRecipe recipe, string input, string stage, CancellationToken cancellationToken)
     {
         var destination = StagedSettingsPath(stage);
@@ -52,12 +61,13 @@ public sealed partial class StationDeployment
                 throw new InvalidDataException($"Recipe settings overrides require station settings schema {StationSettingsSchemaVersion}.");
             }
         }
-        // Beside a script even an empty entry in other letters is a repeat, which Operator refuses.
-        if (settings.Any(item => item.Key != "nativeGpibSimulation"
-            && ((item.Key.StartsWith("nativeGpibSimul", StringComparison.OrdinalIgnoreCase)
-                    && (item.Value is not null || settings["nativeGpibSimulation"] is not null))
-                || item.Value?.ToJsonString().Contains("\"nativeGpibSimul", StringComparison.OrdinalIgnoreCase) == true)) || (settings["nativeGpibSimulation"] is JsonObject profile
-            && (profile.ContainsKey("scenarios") || profile.ContainsKey("version"))))
+        // Beside a script, also the recipe's own, even an empty entry in other letters is a repeat,
+        // which Operator refuses.
+        var script = settings["nativeGpibSimulation"];
+        var scripted = script is not null || recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null;
+        if (settings.Where(item => item.Key != "nativeGpibSimulation").SelectMany(item => ScriptEntries(item.Key, item.Value))
+                .Any(entry => entry is not null || scripted)
+            || (script is JsonObject profile && (profile.ContainsKey("scenarios") || profile.ContainsKey("version"))))
         {
             throw new InvalidDataException("Supply native GPIB scenarios in the version 2 station recipe.");
         }

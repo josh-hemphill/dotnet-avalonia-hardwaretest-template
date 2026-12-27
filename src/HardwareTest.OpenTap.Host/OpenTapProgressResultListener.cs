@@ -339,6 +339,8 @@ internal sealed partial class ProgressResultListener : ResultListener
             var rawValue = valueCol.Data.GetValue(i);
             // Converting an empty cell gives zero, which would look like a reading.
             var value = rawValue is null or DBNull ? double.NaN : Convert.ToDouble(rawValue);
+            // Converting a Boolean or a named state also gives a number, but beside a skip it is no reading.
+            if (rawValue is bool or Enum) _ = _incompleteRows.Add(stepRunId);
             var channel = channelCol is null ? "VDC" : Convert.ToString(channelCol.Data.GetValue(i)) ?? "VDC";
             var rawIndex = indexCol is not null && i < indexCol.Data.Length ? indexCol.Data.GetValue(i) : null;
             var index = rawIndex is null or DBNull ? (int?)null : Convert.ToInt32(rawIndex);
@@ -534,6 +536,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 // Keep the row beside its skipped siblings so the record shows what failed.
                 value = double.NaN;
             }
+            if (!skipped && cell is (bool or Enum)) _ = _incompleteRows.Add(stepRunId);
             if (skipped && double.IsInfinity(value)) Observe(stepRunId, Observations.Error);
             var name = nameCol is null || i >= nameCol.Data.Length
                 ? "Scalar"

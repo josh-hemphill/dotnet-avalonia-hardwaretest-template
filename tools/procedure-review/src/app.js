@@ -429,7 +429,11 @@ function act(action, arg) {
             folds.clear();
             for (const el of main.querySelectorAll("[data-ref]"))
                 if (el.querySelector("pre")) folds.set(el.dataset.ref, true);
-            return redrawReader('[data-action="' + action + '"]', { note: true });
+            redrawReader('[data-action="' + action + '"]', { note: true });
+            // The focus stays on the button, so say which note is shown now.
+            document.querySelector("#spoken").textContent =
+                "Note " + (noteIndex + 1) + " of " + n + " · " + selected().notes[noteIndex].title;
+            return;
         }
         case "spot": {
             const [ref, number] = arg.split(" ");
