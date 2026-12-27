@@ -59,6 +59,10 @@ public static class HierarchyRollup
         }
     }
 
+    /// Whether anything under these steps took a reading and passed the last time it ran.
+    internal static bool HasReading(IEnumerable<HierarchyStepViewModel> roots)
+        => StepHierarchy.Flatten(roots).Any(step => step.Measured && (step.Children.Count > 0 || step.ChipText == "Pass"));
+
     private static void RollupNode(HierarchyStepViewModel node)
     {
         if (node.Children.Count == 0)

@@ -451,6 +451,42 @@ public sealed class SkippedObservationUiTests
         Assert.Equal(expected, Assert.Single(tree.Stages, stage => stage.Step?.Name == "group").ChipText);
     }
 
+    // Without a finished run of the whole program, its steps decide what it shows.
+    [Theory]
+    [InlineData("Skipped", "confirm=Pass erase=Skipped group=Skipped")]
+    [InlineData("Skipped", "erase=Skipped confirm=Fail group=Fail", "confirm=Pass group=Pass")]
+    [InlineData("Skipped", "erase=Skipped group=Skipped", "confirm=Pass group=Pass")]
+    [InlineData("Pass", "confirm=Pass erase=Skipped group=Skipped", "erase=Pass+ group=Pass")]
+    [InlineData("Pass", "confirm=Pass+ erase=Skipped group=Pass")]
+    public void A_selection_cannot_pass_a_program_in_which_nothing_was_measured(string expected, params string[] runs)
+    {
+        var ids = new[] { "group", "confirm", "erase" }.ToDictionary(name => name, _ => Guid.NewGuid());
+        var tree = new StepTreeViewModel(() => [new()
+        {
+            Name = "group",
+            Id = ids["group"].ToString(),
+            Path = "group",
+            IsStage = true,
+            Children = [new() { Name = "confirm", Id = ids["confirm"].ToString(), Path = "group/confirm" }, new() { Name = "erase", Id = ids["erase"].ToString(), Path = "group/erase" }],
+        }]);
+        tree.RebuildFromHost();
+        foreach (var run in runs)
+        {
+            _ = tree.ApplyLiveStep(ids["group"].ToString(), "group", "Running", null, null);
+            var results = run.Split(' ').Select(item => item.Split('=')).ToArray();
+            tree.ApplyStepResults([.. results.Select(item => new StepResultRecord
+            {
+                StepId = ids[item[0]].ToString(),
+                StepPath = item[0] == "group" ? "group" : "group/" + item[0],
+                Passed = item[1].StartsWith("Pass", StringComparison.Ordinal),
+                Message = item[1].TrimEnd('+'),
+            })], selectionOnly: true,
+                samples: [.. results.Where(item => item[1].EndsWith('+')).Select(item => new StoredSample { ProducerStepId = ids[item[0]], MetricKey = item[0], Value = 5 })]);
+        }
+        Assert.All(tree.Stages, stage => Assert.Equal(expected, stage.ChipText));
+        Assert.Equal(2, tree.Stages.Count);
+    }
+
     [Fact]
     public void A_skipped_program_says_nothing_about_the_next_program()
     {

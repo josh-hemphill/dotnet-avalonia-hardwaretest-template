@@ -221,19 +221,20 @@ public partial class StepTreeViewModel
     public void RollupParentStatuses()
     {
         HierarchyRollup.Apply(_fullHierarchy);
+        var program = _programOutcome ?? (_programUnmeasured ? ObservationVerdict.Skipped : null);
         foreach (var stage in Stages)
         {
-            HierarchyRollup.ApplyToStage(stage, _fullHierarchy, _programOutcome);
+            HierarchyRollup.ApplyToStage(stage, _fullHierarchy, program);
         }
 
         foreach (var subsection in Subsections)
         {
-            HierarchyRollup.ApplyToStage(subsection, _fullHierarchy, _programOutcome);
+            HierarchyRollup.ApplyToStage(subsection, _fullHierarchy, program);
         }
 
         foreach (var nested in NestedSubsections)
         {
-            HierarchyRollup.ApplyToStage(nested, _fullHierarchy, _programOutcome);
+            HierarchyRollup.ApplyToStage(nested, _fullHierarchy, program);
         }
 
         ReorderStagesByPriority();
@@ -257,6 +258,10 @@ public partial class StepTreeViewModel
     // whole program sets this, and it stays until the next one. A selection says nothing about
     // the other steps, nor about what failed outside them.
     private string? _programOutcome;
+
+    // Without such a result, the steps decide. Like a group, they do not pass beside a skip
+    // when none of them measured anything.
+    private bool _programUnmeasured;
 
     /// Projects the finished run's per-step verdicts onto the tree.
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown,
@@ -315,21 +320,16 @@ public partial class StepTreeViewModel
             var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
             var negative = recorded && StatusChip.NeedsAttention(group.ChipText);
             var skipped = recorded && group.ChipText == "Skipped";
-            bool HasReading()
-            {
-                return StepHierarchy.Flatten([group]).Any(step => step.Measured && (step.Children.Count > 0 || step.ChipText == "Pass"));
-            }
-
             if (recorded && (producers.Contains(group.Id) || leaves.Any(leaf => leaf.ChipText == "Skipped" && ran.Contains(leaf))))
             {
                 // The engine lets a group pass beside a skip only for a reading or its analysis.
                 group.Measured = false;
-                group.Measured = !negative && !skipped && !HasReading();
+                group.Measured = !negative && !skipped && !HierarchyRollup.HasReading([group]);
             }
             // The engine judges only what ran, and a failure hides the skip. What the steps last
             // did tells whether anything was measured, whichever runs that took.
             var unmeasured = selectionOnly || !recorded
-                ? (skipped || leaves.Any(leaf => leaf.ChipText == "Skipped")) && !HasReading()
+                ? (skipped || leaves.Any(leaf => leaf.ChipText == "Skipped")) && !HierarchyRollup.HasReading([group])
                 : skipped;
             group.CompletedGroupOutcome = negative ? group.ChipText
                 : unmeasured ? "Skipped"
@@ -337,6 +337,8 @@ public partial class StepTreeViewModel
                 : recorded && message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
         }
 
+        _programUnmeasured = flat.Any(step => step.ChipText == "Skipped" || step.CompletedGroupOutcome == "Skipped")
+            && !HierarchyRollup.HasReading(_fullHierarchy);
         RollupParentStatuses();
         _refreshHero();
     }
@@ -413,6 +415,7 @@ public partial class StepTreeViewModel
     {
         ReplaceReferenceAcceptanceResults([]);
         if (!keepProgramOutcome) _programOutcome = null;
+        _programUnmeasured = false;
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
             step.CompletedGroupOutcome = null;
