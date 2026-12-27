@@ -28,34 +28,36 @@ public static class AuthoringWaits
     /// with an unusable time is its own problem, so the total waits until that is fixed.
     internal static (Guid NodeId, string Message)? TotalIssue(ProgramDraft draft)
     {
-        if (In(draft).Any(item => !BasicExecutionLimits.IsValidWait(item.Wait.DurationSeconds))) return null;
         var parts = draft.Setup.OfType<TimedWaitSetup>()
-            .Select(action => (action.NodeId, IsWait: true, action.Wait.DurationSeconds))
-            .Concat(Dwell(draft.Measure, 1))
-            .Where(part => double.IsFinite(part.DurationSeconds) && part.DurationSeconds > 0).ToArray();
-        var total = parts.Sum(part => part.DurationSeconds);
-        const double Limit = BasicExecutionLimits.MaximumPlannedDwellMilliseconds / 1_000d;
-        if (total <= Limit || !parts.Any(part => part.IsWait)) return null;
-        static string Seconds(double value)
+            .Select(action => (action.NodeId, IsWait: true, Milliseconds: WaitMilliseconds(action.Wait)))
+            .Concat(Dwell(draft.Measure, 1)).ToArray();
+        var total = parts.Sum(part => part.Milliseconds);
+        const long Limit = BasicExecutionLimits.MaximumPlannedDwellMilliseconds;
+        if (!(total > Limit) || !parts.Any(part => part.IsWait)) return null;
+        static string Seconds(double milliseconds)
         {
-            return value.ToString("0.#", CultureInfo.InvariantCulture);
+            return (milliseconds / 1_000).ToString("0.###", CultureInfo.InvariantCulture);
         }
 
-        return (parts.Where(part => part.IsWait).MaxBy(part => part.DurationSeconds).NodeId,
+        return (parts.Where(part => part.IsWait).MaxBy(part => part.Milliseconds).NodeId,
             $"Waits and timed acquisitions take {Seconds(total)} s in one run, repeats included. Operator refuses to run a program above {Seconds(Limit)} s. Shorten a wait or repeat it less often.");
     }
 
-    private static IEnumerable<(Guid NodeId, bool IsWait, double DurationSeconds)> Dwell(IEnumerable<MeasureNode> nodes, double times)
+    private static IEnumerable<(Guid NodeId, bool IsWait, double Milliseconds)> Dwell(IEnumerable<MeasureNode> nodes, double times)
         => nodes.SelectMany(node => node switch
         {
-            WaitNode wait => [(wait.NodeId, true, wait.Wait.DurationSeconds * times)],
+            WaitNode wait => [(wait.NodeId, true, WaitMilliseconds(wait.Wait) * times)],
             SectionNode section => Dwell(section.Children, times),
-            RepeatNode repeat => Dwell(repeat.Children, times * Math.Max(repeat.Count, 0)),
-            MetricNode { Metric.Source: MeasureSource source } => [(node.NodeId, false, AcquisitionSeconds(source) * times)],
+            RepeatNode repeat => Dwell(repeat.Children, times * Math.Max(repeat.Count, 1)),
+            MetricNode { Metric.Source: MeasureSource source } => [(node.NodeId, false, AcquisitionMilliseconds(source) * times)],
             _ => Array.Empty<(Guid, bool, double)>(),
         });
 
-    private static double AcquisitionSeconds(MeasureSource source)
+    /// An unusable time makes the total not a number, so it cannot exceed the limit.
+    private static double WaitMilliseconds(TimedWaitDraft wait)
+        => BasicExecutionLimits.IsValidWait(wait.DurationSeconds) ? BasicExecutionLimits.WaitMilliseconds(wait.DurationSeconds) : double.NaN;
+
+    private static double AcquisitionMilliseconds(MeasureSource source)
     {
         var count = source.FunctionId switch
         {
@@ -66,7 +68,7 @@ public static class AuthoringWaits
         return count is not null
             && int.TryParse(source.Settings.GetValueOrDefault(count), CultureInfo.InvariantCulture, out var samples)
             && int.TryParse(source.Settings.GetValueOrDefault("IntervalMs"), CultureInfo.InvariantCulture, out var interval)
-            ? (samples - 1d) * interval / 1_000 : 0;
+            ? Math.Max(samples - 1d, 0) * Math.Max(interval, 0) : 0;
     }
 
     internal static IEnumerable<(Guid NodeId, TimedWaitDraft Wait)> In(ProgramDraft draft)

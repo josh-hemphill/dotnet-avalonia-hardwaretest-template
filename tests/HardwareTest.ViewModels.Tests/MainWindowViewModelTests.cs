@@ -530,14 +530,22 @@ public sealed class MainWindowViewModelTests
             runTest.Interaction.RequestFocusFirstField += (_, _) => focused++;
             await vm.PauseResumeCommand.ExecuteAsync();
             Assert.Equal(1, focused);
+            // A pause clicked just before the wait opened still holds the program, so show it and let it be withdrawn.
+            runControl.Pause();
+            Assert.Equal(("Pausing after wait", "Don't pause"), (vm.ControlStatus, vm.PauseResumeLabel));
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.False(runControl.IsPaused);
+            Assert.Equal("View wait", vm.PauseResumeLabel);
             openTap.Abort();
             return;
         }
 
-        Assert.Equal("Pause", vm.PauseResumeLabel);
+        Assert.Equal(policy == WaitPausePolicy.AfterWait ? "Pause after wait" : "Pause", vm.PauseResumeLabel);
+        Assert.StartsWith(vm.PauseResumeLabel, vm.PauseResumeTip, StringComparison.Ordinal);
         Assert.True(vm.ShowPauseIcon);
         await vm.PauseResumeCommand.ExecuteAsync();
         Assert.True(runControl.IsPaused);
+        Assert.StartsWith(vm.PauseResumeLabel, vm.PauseResumeTip, StringComparison.Ordinal);
         Assert.True(openTap.IsAwaitingOperator);
         Assert.Equal(undoLabel, vm.PauseResumeLabel);
         Assert.Equal(pausedStatus, vm.ControlStatus);

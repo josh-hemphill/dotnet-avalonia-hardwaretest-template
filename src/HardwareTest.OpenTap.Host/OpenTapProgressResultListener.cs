@@ -156,7 +156,7 @@ internal sealed partial class ProgressResultListener : ResultListener
     public override void OnTestStepRunCompleted(TestStepRun stepRun)
     {
         FlushCoalescedSample();
-        if (!ReserveCompletedStep())
+        if (!ReserveCompletedStep(stepRun.Id))
         {
             return;
         }
@@ -208,12 +208,12 @@ internal sealed partial class ProgressResultListener : ResultListener
 
     private bool ReserveResult(ResultTable result)
     {
-        // A cancelled plan can still publish its final reset event and how long a stopped
-        // wait ran. Charge them to the same retention budget without reopening measurement
-        // or device work.
-        var closing = string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(result.Name, Plugins.Basic.TimedWaitStep.ResultName, StringComparison.OrdinalIgnoreCase);
-        if (!_continueOrdinaryWork() && !(closing && _canRetainCancellationEvidence()))
+        // A cancelled plan can still publish its final reset event. A wait keeps its planned and
+        // counted time even when the run's time limit ended it. Charge both to the same retention
+        // budget without reopening measurement or device work.
+        var wait = string.Equals(result.Name, Plugins.Basic.TimedWaitStep.ResultName, StringComparison.OrdinalIgnoreCase);
+        var closing = string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase);
+        if (!wait && !_continueOrdinaryWork() && !(closing && _canRetainCancellationEvidence()))
         {
             return false;
         }
@@ -227,11 +227,12 @@ internal sealed partial class ProgressResultListener : ResultListener
         return false;
     }
 
-    private bool ReserveCompletedStep()
+    private bool ReserveCompletedStep(Guid stepRunId)
     {
         // An already-started step can finish after Stop. Record its terminal
         // verdict under the same deadline and retention limits as cleanup events.
-        if (!_continueOrdinaryWork() && !_canRetainCancellationEvidence())
+        // A wait's row carries its times, so the time limit does not drop it.
+        if (ExecutionStep(stepRunId) is not Plugins.Basic.TimedWaitStep && !_continueOrdinaryWork() && !_canRetainCancellationEvidence())
         {
             return false;
         }

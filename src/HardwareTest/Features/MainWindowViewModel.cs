@@ -160,7 +160,9 @@ public partial class MainWindowViewModel : ReactiveObject
     public bool IsRunning => RunControl.IsRunning;
     public bool IsSafetyStopping => RunControl.IsSafetyStopping;
     public bool IsAwaitingOperator => _openTap.IsAwaitingOperator;
-    private WaitPausePolicy? RunningWait => IsAwaitingOperator && _openTap.PendingInteraction?.Wait is { Running: true } wait ? wait.Pause : null;
+    /// A pause that was already on its way holds the program after any wait, also one that offers none.
+    private WaitPausePolicy? RunningWait => IsAwaitingOperator && _openTap.PendingInteraction?.Wait is { Running: true } wait
+        ? wait.Pause == WaitPausePolicy.Never && IsPaused ? WaitPausePolicy.AfterWait : wait.Pause : null;
     /// The countdown runs by itself and the author allows no pause, so the button can only show it.
     private bool IsUnpausableWait => RunningWait == WaitPausePolicy.Never;
     /// A prompt takes over the transport button unless it is a wait that the author made pausable.
@@ -208,7 +210,7 @@ public partial class MainWindowViewModel : ReactiveObject
             }
 
             // Nothing is held yet, so there is nothing to resume.
-            if (IsPaused && RunningWait == WaitPausePolicy.AfterWait) return "Don't pause";
+            if (RunningWait == WaitPausePolicy.AfterWait) return IsPaused ? "Don't pause" : "Pause after wait";
             return IsPaused ? "Resume" : "Pause";
         }
     }
@@ -219,7 +221,7 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (IsUnpausableWait) return "Show the timed wait on Run";
 
-            if (RunningWait == WaitPausePolicy.AfterWait) return IsPaused ? "Continue without pausing after this wait" : "Pause the run when this wait ends";
+            if (RunningWait == WaitPausePolicy.AfterWait) return IsPaused ? "Don't pause after this wait" : "Pause after wait. The countdown keeps running.";
             if (RunningWait == WaitPausePolicy.FreezeCountdown) return IsPaused ? "Resume the countdown" : "Pause the countdown";
             if (PromptOwnsTransport)
             {

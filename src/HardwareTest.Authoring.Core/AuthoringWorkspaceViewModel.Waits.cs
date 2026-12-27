@@ -36,7 +36,6 @@ public sealed partial class AuthoringWorkspaceViewModel
             var valid = TryPositiveFiniteNumber(value, out var seconds) && BasicExecutionLimits.IsValidWait(seconds);
             SetNumericFieldText(nodeId, nameof(WaitDurationSeconds), value, valid,
                 state => UpdateSelectedWait(wait => wait with { DurationSeconds = seconds }, state));
-            OnPropertyChanged(nameof(WaitDurationError));
         }
     }
 

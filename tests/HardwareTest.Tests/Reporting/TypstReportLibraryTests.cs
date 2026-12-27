@@ -589,6 +589,22 @@ public sealed class TypstReportLibraryTests
             Assert.DoesNotContain("Measurement validity", text, StringComparison.Ordinal);
         }
 
+        // A loop puts every attempt in the run's own rows. Each attempt still appears once,
+        // with the session's attempts (a selected run) and without them.
+        run.Steps = [.. soaks];
+        foreach (var session in new[] { true, false })
+        {
+            if (!session) run.StepAttempts = [];
+            var text = ReadText(await reports.CompileReportAsync(run, ReportKinds.Status)).ReplaceLineEndings(" ");
+            for (var index = 0; index < soaks.Length; index++)
+                _ = Assert.Single(System.Text.RegularExpressions.Regex.Matches(text, $"Soak, attempt {index + 1}: {System.Text.RegularExpressions.Regex.Escape(soaks[index].OutcomeDetail!)}"));
+        }
+
+        // Two plans of a suite can use the same step name. Their waits are not attempts of one step.
+        run.SuiteHealthVariances = [];
+        var suite = ReadText(await reports.CompileReportAsync(run, ReportKinds.Status)).ReplaceLineEndings(" ");
+        Assert.All(soaks, soak => Assert.Contains($"Soak: {soak.OutcomeDetail}", suite, StringComparison.Ordinal));
+
         static StepResultRecord Wait(string name, int attempt, double planned, double waited, string outcome)
         {
             var wait = new TimedWaitResult(planned, waited, outcome);

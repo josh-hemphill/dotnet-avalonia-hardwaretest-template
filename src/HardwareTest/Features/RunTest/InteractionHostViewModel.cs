@@ -38,8 +38,10 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     [Reactive] private bool _readoutReady = true;
     private InteractionFieldViewModel? _invalidChoice;
 
-    /// Replaced by tests. Longer than the slowest usual double-click setting.
-    internal Func<Task> SettleDelay { get; set; } = static () => Task.Delay(TimeSpan.FromSeconds(1));
+    /// Longer than the slowest usual double-click setting.
+    private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(1);
+    /// Replaced by tests.
+    internal Func<TimeSpan, Task> SettleDelay { get; set; } = static time => Task.Delay(time);
     private int _settleGeneration;
     private long? _waitCardClosedAt;
     /// Off for a moment after a wait card opens or closes, so the second click of a double-click
@@ -97,8 +99,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         ResetReadout();
         if (request is not null) ApplyReadout(request);
         ContinueOnly = request?.ContinueOnly == true;
-        PromptBorder = request?.Severity == OperatorPromptSeverity.Safety ? SafetyBrush
-            : IsWaitRunning ? WaitBrush : NormalBrush;
+        if (!IsWaitRunning) PromptBorder = request?.Severity == OperatorPromptSeverity.Safety ? SafetyBrush : NormalBrush;
         SeverityLabel = request?.Severity switch
         {
             OperatorPromptSeverity.Safety => "Safety instruction",
@@ -224,13 +225,15 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     {
         if (IsWait) _waitCardClosedAt = Environment.TickCount64;
         var generation = ++_settleGeneration;
-        if (next is null || (next.Wait is null && !(Environment.TickCount64 - _waitCardClosedAt < 1_000)))
+        if (next is null || (next.Wait is null && !(Environment.TickCount64 - _waitCardClosedAt < SettleTime.TotalMilliseconds)))
         {
             ActionsReady = true;
             return;
         }
 
-        var delay = SettleDelay();
+        // A short countdown must leave time to use the actions it offers.
+        var delay = SettleDelay(next.Wait is { Running: true } wait && wait.Seconds / 2 < SettleTime.TotalSeconds
+            ? TimeSpan.FromSeconds(wait.Seconds / 2) : SettleTime);
         ActionsReady = delay.IsCompleted;
         if (delay.IsCompleted) return;
         void Ready()
@@ -244,18 +247,21 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     internal void RefreshWaitPause()
     {
         var paused = isPaused?.Invoke() == true;
-        CanPauseWait = _waitPause != WaitPausePolicy.Never;
+        // A pause that was already on its way holds the program after any wait, also one that offers none.
+        var pause = paused && IsWaitRunning && _waitPause == WaitPausePolicy.Never ? WaitPausePolicy.AfterWait : _waitPause;
+        CanPauseWait = pause != WaitPausePolicy.Never;
         const string Automatic = "The program continues by itself when the time is up.";
-        (PauseWaitLabel, WaitNote) = (_waitPause, paused) switch
+        (PauseWaitLabel, WaitNote) = (pause, paused) switch
         {
             (WaitPausePolicy.AfterWait, false) => ("Pause after wait", Automatic),
             (WaitPausePolicy.AfterWait, true) => ("Don't pause", "The program will pause when this wait ends."),
             (WaitPausePolicy.FreezeCountdown, false) => ("Pause countdown", Automatic),
-            (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", "Countdown paused. The program stops here until you resume it."),
+            (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", "Countdown paused. The program stops here until you resume it." + (CanSkipWait ? " Skipping the wait does not resume it." : "")),
             _ => (string.Empty, IsWaitRunning ? Automatic : IsWait ? "The program stops here until you start or skip this wait." : null),
         };
         // An open pausable countdown that is frozen, as opposed to a pause that has not begun yet.
         IsWaitFrozen = paused && _waitPause == WaitPausePolicy.FreezeCountdown;
+        if (IsWaitRunning) PromptBorder = IsWaitFrozen ? NormalBrush : WaitBrush;
     }
 
     private static string FormatWait(TimeSpan time)

@@ -17,6 +17,13 @@ public static class BasicExecutionLimits
     public static bool IsValidWait(double seconds)
         => seconds is > 0 and <= MaximumWaitSeconds;
 
+    /// What a wait counts toward <see cref="MaximumPlannedDwellMilliseconds"/>. Decimal, because 16.1 * 1000 is above 16100 in binary.
+    public static long WaitMilliseconds(double seconds)
+    {
+        ValidateWait(seconds, nameof(seconds));
+        return (long)decimal.Ceiling((decimal)seconds * 1_000);
+    }
+
     public static bool IsValidSampleCount(int value)
         => value is >= 1 and <= MaximumSampleCount;
 

@@ -41,7 +41,7 @@
                   AutomationProperties.Name="{Binding Interaction.ContinueAutomationName}" />
           <Button x:Name="PauseWaitButton"
                   Content="{Binding Interaction.PauseWaitLabel}"
-                  Command="{Binding PauseWaitCommand}"
+                  Click="OnPauseWait"
                   IsVisible="{Binding Interaction.CanPauseWait}"
                   IsEnabled="{Binding Interaction.ActionsReady}"
                   Margin="0,0,8,0"
@@ -65,10 +65,13 @@
 
       <!-- Docked, so a long message scrolls instead of pushing the countdown out of view. -->
       <StackPanel x:Name="WaitPanel" DockPanel.Dock="Bottom" Spacing="4" Margin="0,6,0,0" IsVisible="{Binding Interaction.IsWait}">
-        <TextBlock x:Name="WaitRemaining" Text="{Binding Interaction.WaitRemainingText}" FontSize="22" FontWeight="Bold"/>
-        <ProgressBar Value="{Binding Interaction.WaitPercent}" Maximum="100" Height="8"
-                     IsVisible="{Binding Interaction.IsWaitRunning}"
-                     AutomationProperties.Name="Timed wait progress"/>
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+          <TextBlock x:Name="WaitRemaining" Text="{Binding Interaction.WaitRemainingText}" FontSize="22" FontWeight="Bold"/>
+          <ProgressBar Grid.Column="1" Value="{Binding Interaction.WaitPercent}" Maximum="100" Height="8"
+                       MinWidth="0" VerticalAlignment="Center"
+                       IsVisible="{Binding Interaction.IsWaitRunning}"
+                       AutomationProperties.Name="Timed wait progress"/>
+        </Grid>
         <TextBlock x:Name="WaitNote" Text="{Binding Interaction.WaitNote}" TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite"
                    IsVisible="{Binding Interaction.WaitNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
@@ -117,7 +120,17 @@
       <ScrollViewer x:Name="PromptBodyScroller"
                     VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Disabled"
-                    MaxHeight="{x:Static shell:OperatorTouchDensity.InteractionHostBodyMaxHeight}">
+                    Classes.wait="{Binding Interaction.IsWait}"
+                    Classes.compact="{Binding IsCompactHeight}">
+        <ScrollViewer.Styles>
+          <Style Selector="ScrollViewer#PromptBodyScroller">
+            <Setter Property="MaxHeight" Value="{x:Static shell:OperatorTouchDensity.InteractionHostBodyMaxHeight}"/>
+          </Style>
+          <!-- A small window keeps the waiting step visible below the card. -->
+          <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact">
+            <Setter Property="MaxHeight" Value="{x:Static shell:OperatorTouchDensity.CompactWaitBodyMaxHeight}"/>
+          </Style>
+        </ScrollViewer.Styles>
         <StackPanel Spacing="6">
           <TextBlock x:Name="PromptMessage" Text="{Binding Interaction.OperatorPromptMessage}"
                      FontWeight="SemiBold"

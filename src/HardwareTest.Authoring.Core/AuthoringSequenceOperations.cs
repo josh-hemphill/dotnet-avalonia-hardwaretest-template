@@ -43,7 +43,7 @@ public static partial class AuthoringSequenceOperations
     public static ProgramDraft Insert(ProgramDraft draft, string recipeId, SequenceRow? target,
         bool before, string? instrumentSlot = null)
     {
-        if (target is not null) target = CurrentTarget(draft, target);
+        if (target is { Kind: not SequenceRowKind.Header }) target = CurrentTarget(draft, target);
         if (recipeId == AuthoringRecipeIds.TestGroup) return AddSection(draft, "New section");
         if (recipeId == AuthoringRecipeIds.Repeat) return Repeat(draft, target);
         if (recipeId == AuthoringRecipeIds.Shutdown) return AuthoringRecipeCatalog.Apply(draft, recipeId, instrumentSlot);
@@ -64,7 +64,7 @@ public static partial class AuthoringSequenceOperations
                     ?? throw Fail("Select a configured instrument slot for Identity Check.");
                 AuthoringInstrumentCatalog.EnsureCompatible(instrument, AuthoringFunctionIds.BasicIdentityCheck);
             }
-            var at = target is null ? draft.Setup.Count : target.IndexPath[0] + (before ? 0 : 1);
+            var at = target is null or { Kind: SequenceRowKind.Header } ? draft.Setup.Count : target.IndexPath[0] + (before ? 0 : 1);
             return draft with { Setup = [.. draft.Setup.Take(at), appended.Setup[^1], .. draft.Setup.Skip(at)] };
         }
         RequireSection(target, SequenceSection.Measure);
@@ -104,7 +104,7 @@ public static partial class AuthoringSequenceOperations
     {
         if (target is not null) target = CurrentTarget(draft, target);
         if (target is not { Section: SequenceSection.Measure, Kind: SequenceRowKind.Metric or SequenceRowKind.Repeat })
-            throw Fail("Select a supported measurement or loop to repeat.");
+            throw Fail("Select a supported measurement or loop to repeat. To repeat a wait with it, add the wait inside the loop.");
         var node = AuthoringSequence.ResolveMeasure(draft, target.IndexPath)!;
         RequireTransparent(draft, node);
         if (AuthoringDependencyIndex.Build(draft).HasOpaqueReferences)

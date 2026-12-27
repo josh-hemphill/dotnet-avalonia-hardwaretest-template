@@ -80,16 +80,16 @@
             <TextBlock Text="Timed wait" Classes="sectionTitle" TextWrapping="Wrap" AutomationProperties.HeadingLevel="3"/>
             <TextBlock Text="Shows a countdown, then continues by itself. The run records the planned and waited time, not a measurement." Classes="purpose" TextWrapping="Wrap"/>
             <TextBlock x:Name="WaitMessageLabel" Text="Message to the operator" TextWrapping="Wrap"/>
-            <TextBox Text="{Binding WaitMessage}" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Wait message" AutomationProperties.LabeledBy="{Binding #WaitMessageLabel}"/>
+            <TextBox Text="{Binding WaitMessage}" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Message to the operator" AutomationProperties.LabeledBy="{Binding #WaitMessageLabel}"/>
             <TextBlock x:Name="WaitDurationLabel" Text="Wait time (seconds)" TextWrapping="Wrap"/>
-            <TextBox x:Name="WaitDurationBox" Text="{Binding WaitDurationSeconds}" AutomationProperties.Name="Wait time in seconds" AutomationProperties.LabeledBy="{Binding #WaitDurationLabel}" AutomationProperties.HelpText="{Binding WaitDurationError}"/>
+            <TextBox x:Name="WaitDurationBox" Text="{Binding WaitDurationSeconds}" AutomationProperties.Name="Wait time (seconds)" AutomationProperties.LabeledBy="{Binding #WaitDurationLabel}" AutomationProperties.HelpText="{Binding WaitDurationError}"/>
             <TextBlock Text="{Binding WaitDurationError}" IsVisible="{Binding WaitDurationError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" Foreground="{DynamicResource AuthoringError}" AutomationProperties.LiveSetting="Polite"/>
             <TextBlock Text="{Binding WaitDurationHelp}" Classes="purpose" TextWrapping="Wrap"/>
             <TextBlock x:Name="WaitSkipLabel" Text="Operator can skip" TextWrapping="Wrap"/>
-            <ComboBox ItemsSource="{Binding WaitSkipOptions}" SelectedItem="{Binding WaitSkip}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can skip the wait" AutomationProperties.LabeledBy="{Binding #WaitSkipLabel}" AutomationProperties.HelpText="{Binding WaitSkipHelp}"/>
+            <ComboBox ItemsSource="{Binding WaitSkipOptions}" SelectedItem="{Binding WaitSkip}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can skip" AutomationProperties.LabeledBy="{Binding #WaitSkipLabel}" AutomationProperties.HelpText="{Binding WaitSkipHelp}"/>
             <TextBlock Text="{Binding WaitSkipHelp}" Classes="purpose" TextWrapping="Wrap"/>
             <TextBlock x:Name="WaitPauseLabel" Text="Operator can pause" TextWrapping="Wrap"/>
-            <ComboBox ItemsSource="{Binding WaitPauseOptions}" SelectedItem="{Binding WaitPause}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can pause the wait" AutomationProperties.LabeledBy="{Binding #WaitPauseLabel}" AutomationProperties.HelpText="{Binding WaitPauseHelp}"/>
+            <ComboBox ItemsSource="{Binding WaitPauseOptions}" SelectedItem="{Binding WaitPause}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can pause" AutomationProperties.LabeledBy="{Binding #WaitPauseLabel}" AutomationProperties.HelpText="{Binding WaitPauseHelp}"/>
             <TextBlock Text="{Binding WaitPauseHelp}" Classes="purpose" TextWrapping="Wrap"/>
           </StackPanel>
           <StackPanel Spacing="10" IsVisible="{Binding HasCleanupEditor}" IsEnabled="{Binding CanEditProgramSettings}">

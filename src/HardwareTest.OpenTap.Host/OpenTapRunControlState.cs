@@ -35,6 +35,7 @@ public sealed class OpenTapRunControlState : IDisposable
         private long? _started = time.GetTimestamp();
         private TimeSpan _beforePause;
         private TaskCompletionSource? _frozen;
+        private bool _ended;
 
         public TimeSpan Counted() => _beforePause + (_started is { } at ? time.GetElapsedTime(at) : TimeSpan.Zero);
         public TimeSpan Remaining() => duration - Counted();
@@ -52,10 +53,18 @@ public sealed class OpenTapRunControlState : IDisposable
 
         public void Resume()
         {
-            if (_started is not null) return;
+            if (_ended || _started is not null) return;
             _started = time.GetTimestamp();
             _frozen?.SetResult();
             _frozen = null;
+        }
+
+        /// Fixes the counted time when a skip or stop is accepted, before the plan thread wakes.
+        public void End()
+        {
+            _beforePause = Counted();
+            _started = null;
+            _ended = true;
         }
     }
 
@@ -225,7 +234,12 @@ public sealed class OpenTapRunControlState : IDisposable
             OperatorPromptMessage = null;
             PendingInteraction = null;
             _manualPause = IsPaused = keepPause;
-            if (!keepPause) _pauseGate.Set();
+            if (!keepPause)
+            {
+                _pauseGate.Set();
+                // A wait that a parallel prompt replaced must not stay frozen without a pause.
+                foreach (var clock in _waitClocks.Values) clock.Resume();
+            }
         }
 
         RaiseOperatorState();
@@ -479,8 +493,9 @@ public sealed class OpenTapRunControlState : IDisposable
             if (!_interactions.TryGetValue(requestId, out var source))
                 throw new InvalidOperationException("The operator interaction is not outstanding.");
             completion = source.Task;
-            // The pause may have arrived just before the countdown.
-            if (_manualPause) clock.Pause();
+            // The answer or the pause may have arrived just before the countdown.
+            if (completion.IsCompleted) clock.End();
+            else if (_manualPause) clock.Pause();
             _waitClocks.Add(requestId, clock);
         }
 
@@ -520,10 +535,12 @@ public sealed class OpenTapRunControlState : IDisposable
         };
     }
 
+    private static OperatorInteractionResponse Elapsed(string requestId) => new() { RequestId = requestId, WaitElapsed = true };
+
     private void CompleteElapsedWait_NoLock(string requestId)
     {
         // A skip or stop that arrived first already owns the answer.
-        var elapsed = new OperatorInteractionResponse { RequestId = requestId, WaitElapsed = true };
+        var elapsed = Elapsed(requestId);
         if (!_interactions[requestId].TrySetResult(elapsed)) return;
         // Another step may have opened a prompt since. It keeps the screen and its own pause.
         if (PendingInteraction?.Id != requestId) return;
@@ -598,14 +615,21 @@ public sealed class OpenTapRunControlState : IDisposable
 
     private void CompleteInteraction_NoLock(OperatorInteractionResponse response)
     {
-        if (_interactions.TryGetValue(response.RequestId, out var completion))
-            _ = completion.TrySetResult(response);
+        if (!_interactions.TryGetValue(response.RequestId, out var completion)) return;
+        if (_waitClocks.TryGetValue(response.RequestId, out var clock))
+        {
+            // A stop that arrives after the time is up cannot take the finished wait back.
+            if (clock.Remaining() <= TimeSpan.Zero) response = Elapsed(response.RequestId);
+            clock.End();
+        }
+
+        _ = completion.TrySetResult(response);
     }
 
     private void CancelInteractions_NoLock()
     {
-        foreach (var interaction in _interactions)
-            _ = interaction.Value.TrySetResult(OperatorInteractionResponse.Cancel(interaction.Key));
+        foreach (var id in _interactions.Keys)
+            CompleteInteraction_NoLock(OperatorInteractionResponse.Cancel(id));
     }
 
     private void RaiseOperatorState() => OperatorStateChanged?.Invoke();

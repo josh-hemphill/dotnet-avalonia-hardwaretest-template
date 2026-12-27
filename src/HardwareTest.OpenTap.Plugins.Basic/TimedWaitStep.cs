@@ -59,22 +59,29 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
     {
         TapThread.ThrowIfAborted();
         BasicExecutionLimits.ValidateWait(DurationSeconds, nameof(DurationSeconds));
-        WaitIfPaused();
+        try
+        {
+            WaitIfPaused();
+        }
+        catch (OperationCanceledException)
+        {
+            Finish(StoppedOutcome, 0);
+            throw;
+        }
+
         if (Skip is WaitSkipPolicy.BeforeStart or WaitSkipPolicy.BeforeStartOrWhileWaiting)
         {
             var offer = RequestInteraction(OperatorInteractionRequest.ForWait(Message, Name, DurationSeconds, canSkip: true, running: false));
-            if (offer.Cancelled)
-            {
-                Finish(StoppedOutcome, 0);
-                return;
-            }
-
-            TapThread.ThrowIfAborted();
-
             if (offer.Skipped)
             {
                 Finish(SkippedOutcome, 0);
-                WaitIfPaused();
+                HoldIfPaused();
+                return;
+            }
+
+            if (offer.Cancelled || TapThread.Current.AbortToken.IsCancellationRequested)
+            {
+                Finish(StoppedOutcome, 0);
                 return;
             }
         }
@@ -88,13 +95,22 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
             return;
         }
 
-        TapThread.ThrowIfAborted();
-
         // A host that merely acknowledges the prompt did not hold the procedure.
         if (!response.Skipped && !response.WaitElapsed)
+        {
+            TapThread.ThrowIfAborted();
             throw new InvalidOperationException("This plan requires a host that supports timed waits.");
+        }
+
+        // Record first. A stop that arrives now ends the program, not the wait that already ended.
         Finish(response.Skipped ? SkippedOutcome : CompletedOutcome, response.WaitedSeconds);
-        // Hold here, not in the next step: not every step can pause before it touches hardware.
+        HoldIfPaused();
+    }
+
+    /// Holds here, not in the next step: not every step can pause before it touches hardware.
+    private void HoldIfPaused()
+    {
+        TapThread.ThrowIfAborted();
         WaitIfPaused();
     }
 

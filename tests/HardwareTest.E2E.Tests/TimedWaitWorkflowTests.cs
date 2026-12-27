@@ -27,7 +27,7 @@ public sealed class TimedWaitWorkflowTests
         var plan = new global::OpenTap.TestPlan();
         plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Warm up", Message = "Let the oven reach temperature.", DurationSeconds = 95, Skip = WaitSkipPolicy.BeforeStartOrWhileWaiting });
         plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Settle supply", Message = "The supply output is settling.", DurationSeconds = 3 });
-        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Cool down", Message = "Let the unit cool before the next measurement.", DurationSeconds = 5, Pause = WaitPausePolicy.AfterWait });
+        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Cool down", Message = string.Join(" ", Enumerable.Repeat("Let the unit cool before the next measurement.", 8)), DurationSeconds = 5, Pause = WaitPausePolicy.AfterWait });
         plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
         plan.Save(path);
         File.WriteAllText(sidecar, """{"displayName":"Timed wait (simulated)","requireSerial":true,"requireOperator":false}""");
@@ -36,16 +36,7 @@ public sealed class TimedWaitWorkflowTests
             using var shown = E2EHarness.ShowMainWindow();
             var window = shown.Window;
             window.Width = 900; window.Height = 600;
-            shown.Main.NavigateToPageId("RunTest");
-            var run = E2EHarness.RunTestVm(shown.Main);
-            await run.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
-            run.ProgramSelection.SelectedProgram = run.ProgramSelection.Programs.Single(item => item.Id == "timed-wait");
-            await E2EHarness.WaitUntilAsync(() => run.StepTree.FullHierarchy.Any(node => node.Name == "Settle supply"), failureMessage: run.Status);
-            run.SessionPanel.DutSerialInput = "WAIT-001";
-            run.SessionPanel.OperatorInput = "Wait QA";
-            await run.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
-            await E2EHarness.WaitUntilAsync(() => run.CanStartRun, TimeSpan.FromSeconds(10), $"Run stayed blocked: {run.Status}");
-            await E2EHarness.PumpUiAsync();
+            var run = await LoadAsync(shown.Main, "timed-wait");
             Press(window, Find(window, "Run"));
 
             await E2EHarness.WaitUntilAsync(() => run.Interaction.CanSkipWait && !run.Interaction.IsWaitRunning);
@@ -74,9 +65,10 @@ public sealed class TimedWaitWorkflowTests
             Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible
                 && AutomationProperties.GetName(button) is "Start wait" or "Continue operator prompt" or "Skip wait");
             Capture(window, "wait-running-required");
+            AssertStepVisible(window, "Settle supply");
             await E2EHarness.WaitUntilAsync(() => run.Interaction.CanPauseWait, failureMessage: "The required wait did not end by itself.");
             await E2EHarness.PumpUiAsync();
-            Assert.Equal("Pause", shown.Main.PauseResumeLabel);
+            Assert.Equal("Pause after wait", shown.Main.PauseResumeLabel);
             await PressWhenReadyAsync(window, "Pause after wait");
             await E2EHarness.PumpUiAsync();
             Assert.Equal("Don't pause", FocusedName(window));
@@ -84,6 +76,7 @@ public sealed class TimedWaitWorkflowTests
             Assert.Equal(2, window.GetVisualDescendants().OfType<Button>().Count(button => button.IsEffectivelyVisible
                 && AutomationProperties.GetName(button) == "Don't pause"));
             Capture(window, "wait-pause-requested");
+            AssertStepVisible(window, "Cool down");
             await E2EHarness.WaitUntilAsync(() => !run.Interaction.IsAwaitingOperator, failureMessage: "The elapsed wait stayed open.");
             // The finished wait shows its own outcome while the pause holds the program.
             await E2EHarness.WaitUntilAsync(() => run.StepTree.FullHierarchy[2].ChipText == "Pass", failureMessage: "The held wait kept looking unfinished.");
@@ -129,6 +122,81 @@ public sealed class TimedWaitWorkflowTests
             File.Delete(path);
             File.Delete(sidecar);
         }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(WaitPausePolicy.FreezeCountdown, "Pause countdown", "Resume countdown")]
+    [InlineData(WaitPausePolicy.AfterWait, "Pause after wait", "Don't pause")]
+    public async Task Double_click_pauses_once_and_the_keyboard_keeps_its_place(WaitPausePolicy policy, string pause, string resume)
+    {
+        var programs = Path.Combine(AppContext.BaseDirectory, "Programs");
+        _ = Directory.CreateDirectory(programs);
+        var program = $"timed-wait-{policy}".ToLowerInvariant();
+        var path = Path.Combine(programs, program + ".TapPlan");
+        var sidecar = Path.ChangeExtension(path, ".program.json");
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", Message = "The unit is soaking.", DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = policy });
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
+        plan.Save(path);
+        File.WriteAllText(sidecar, $$"""{"displayName":"{{program}}","requireSerial":true,"requireOperator":false}""");
+        try
+        {
+            using var shown = E2EHarness.ShowMainWindow();
+            var window = shown.Window;
+            (window.Width, window.Height) = (900, 600);
+            var run = await LoadAsync(shown.Main, program);
+            Press(window, Find(window, "Run"));
+            await E2EHarness.WaitUntilAsync(() => run.Interaction is { IsWaitRunning: true, ActionsReady: true });
+            var card = Find(window, pause);
+            var transport = window.GetVisualDescendants().OfType<Button>().Single(button => button is { Name: "PauseButton" or "CompactPauseButton", IsEffectivelyVisible: true });
+            foreach (var button in new[] { card, transport })
+            {
+                await ClickAsync(window, button, 2);
+                await E2EHarness.WaitUntilAsync(() => run.Interaction.PauseWaitLabel == resume, failureMessage: $"A double-click on {button.Name} did not pause.");
+                await Task.Delay(200);
+                await E2EHarness.PumpUiAsync();
+                Assert.Equal(resume, run.Interaction.PauseWaitLabel);
+                await Task.Delay(600); // Longer than a double-click, so the next click counts by itself.
+                await ClickAsync(window, button, 1);
+                await E2EHarness.WaitUntilAsync(() => run.Interaction.PauseWaitLabel == pause, failureMessage: $"A later click on {button.Name} did not resume.");
+                await Task.Delay(600);
+            }
+
+            for (var press = 0; press < 6; press++)
+            {
+                Press(window, card);
+                await E2EHarness.PumpUiAsync();
+                Assert.Equal(press % 2 == 0 ? resume : pause, run.Interaction.PauseWaitLabel);
+                Assert.Same(card, window.FocusManager?.GetFocusedElement());
+            }
+
+            await shown.Main.SafetyStopCommand.ExecuteAsync();
+            await E2EHarness.WaitUntilAsync(() => !run.IsRunning);
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(sidecar);
+        }
+    }
+
+    private static async Task ClickAsync(Window window, Button button, int count)
+    {
+        var point = button.TranslatePoint(new(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+        window.MouseMove(point);
+        for (var click = 0; click < count; click++)
+        {
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+            await E2EHarness.PumpUiAsync();
+        }
+    }
+
+    /// A small window must still show which step is waiting, whatever the card's message needs.
+    private static void AssertStepVisible(Window window, string name)
+    {
+        var row = window.GetVisualDescendants().OfType<ListBoxItem>().Single(item => item.IsEffectivelyVisible && item.DataContext is StepListItemViewModel step && step.DisplayName == name);
+        OperatorWorkflowUiTests.Inside(row, window);
     }
 
     [AvaloniaTheory]
@@ -203,6 +271,21 @@ public sealed class TimedWaitWorkflowTests
         card.IsAwaitingOperator = false;
     }
 
+    private static async Task<RunTestViewModel> LoadAsync(Features.MainWindowViewModel main, string program)
+    {
+        main.NavigateToPageId("RunTest");
+        var run = E2EHarness.RunTestVm(main);
+        await run.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        run.ProgramSelection.SelectedProgram = run.ProgramSelection.Programs.Single(item => item.Id == program);
+        await E2EHarness.WaitUntilAsync(() => run.StepTree.FullHierarchy.Any(node => node.Name == "Measure"), failureMessage: run.Status);
+        run.SessionPanel.DutSerialInput = "WAIT-001";
+        run.SessionPanel.OperatorInput = "Wait QA";
+        await run.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        await E2EHarness.WaitUntilAsync(() => run.CanStartRun, TimeSpan.FromSeconds(10), $"Run stayed blocked: {run.Status}");
+        await E2EHarness.PumpUiAsync();
+        return run;
+    }
+
     /// Wait actions stay off for a moment after their card changes.
     private static async Task PressWhenReadyAsync(Window window, string name)
     {
@@ -213,8 +296,13 @@ public sealed class TimedWaitWorkflowTests
     private static string? FocusedName(Window window)
         => window.FocusManager?.GetFocusedElement() is Control focused ? AutomationProperties.GetName(focused) : null;
 
+    /// The transport bar can offer an action of the card under the same name. The card's own button is meant then.
     private static Button Find(Window window, string name)
-        => window.GetVisualDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible && AutomationProperties.GetName(button) == name);
+    {
+        var buttons = window.GetVisualDescendants().OfType<Button>()
+            .Where(button => button.IsEffectivelyVisible && AutomationProperties.GetName(button) == name).ToArray();
+        return buttons.Length == 1 ? buttons[0] : buttons.Single(button => button.FindAncestorOfType<InteractionHostView>() is not null);
+    }
 
     private static void Press(Window window, Button button)
     {

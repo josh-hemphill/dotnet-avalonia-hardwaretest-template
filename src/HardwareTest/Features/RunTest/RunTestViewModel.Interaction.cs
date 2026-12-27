@@ -74,6 +74,8 @@ public partial class RunTestViewModel
     {
         Interaction.RefreshWaitPause();
         if (OpenWaitStatus() is { } waiting) Status = waiting;
+        if (_runSession.PendingInteraction is { Wait: { Running: true, Pause: WaitPausePolicy.FreezeCountdown }, ProducerStepId: { } step })
+            _ = StepTree.ApplyLiveStep(step.ToString(), null, Interaction.IsWaitFrozen ? "Paused" : "Running", null, null);
         RefreshHero();
     }
 
@@ -85,7 +87,7 @@ public partial class RunTestViewModel
     private void TogglePauseWait()
     {
         if (!Interaction.ActionsReady) return;
-        if (_runSession.PendingInteraction?.Wait is not { Running: true, Pause: not WaitPausePolicy.Never }) return;
+        if (!Interaction.CanPauseWait || _runSession.PendingInteraction?.Wait is not { Running: true }) return;
         Session.TouchActivity();
         if (_runControl.IsPaused)
         {
@@ -109,8 +111,8 @@ public partial class RunTestViewModel
 
     /// The engine can report a step as started after that step has already asked the operator.
     private string? StepStatus(StepUpdate update)
-        => update.Status == "Running" && _runSession.PendingInteraction is { Wait: not { Running: true } } open
-            && open.ProducerStepId?.ToString() == update.Id ? "Awaiting operator" : update.Status;
+        => update.Status == "Running" && _runSession.PendingInteraction is { Wait: { } wait } open && open.ProducerStepId?.ToString() == update.Id
+            ? !wait.Running ? "Awaiting operator" : Interaction.IsWaitFrozen ? "Paused" : update.Status : update.Status;
 
     private async Task ContinueOperatorAsync(bool skipWait = false)
     {

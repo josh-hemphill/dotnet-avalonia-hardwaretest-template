@@ -542,15 +542,21 @@ public sealed class TypstReportService(
         return string.Join("\n", lines);
     }
 
-    /// One line per wait. A wait that ran more than once lists every attempt of the session.
+    /// One line per wait. A wait that ran more than once, in a loop or again in the session, lists each attempt.
     private static string FormatTimedWaits(TestRunRecord run)
     {
-        var attempts = run.StepAttempts.SelectMany(ledger => ledger.Attempts)
+        // The suite aggregate joins separate plans, so equal paths there are not attempts of one step.
+        var numbered = run.SuiteHealthVariances is null;
+        var session = run.StepAttempts.SelectMany(ledger => ledger.Attempts)
             .Where(attempt => attempt.TimedWait is not null).ToLookup(attempt => attempt.StepPath);
-        return string.Join("\n", run.Steps.Where(step => step.TimedWait is not null).OrderBy(step => step.StartedAt).SelectMany(step =>
-            attempts[step.StepPath].ToArray() is { Length: > 1 } all
-                ? all.Select(attempt => $"- {step.StepPath}, attempt {attempt.AttemptNumber}: {attempt.TimedWait!.Describe()}")
-                : [$"- {step.StepPath}: {step.TimedWait!.Describe()}"]));
+        return string.Join("\n", run.Steps.Where(step => step.TimedWait is not null).OrderBy(step => step.StartedAt)
+            .GroupBy(step => step.StepPath).SelectMany(rows =>
+            {
+                // The session's attempts already include this run's rows.
+                StepResultRecord[] all = [.. session[rows.Key].Count() >= rows.Count() ? session[rows.Key] : rows];
+                return all.Select((step, index) =>
+                    $"- {step.StepPath}{(numbered && all.Length > 1 ? $", attempt {index + 1}" : "")}: {step.TimedWait!.Describe()}");
+            }));
     }
 
     private static string FormatAttemptSummary(TestRunRecord run)

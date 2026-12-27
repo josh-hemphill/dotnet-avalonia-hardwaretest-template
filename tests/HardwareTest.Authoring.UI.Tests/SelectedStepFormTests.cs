@@ -114,18 +114,18 @@ public sealed class SelectedStepFormTests
         vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => row.Kind == SequenceRowKind.Wait));
         AuthoringUiFixture.Drain();
         Assert.False(fixture.Control<Expander>("Operator display selected step").IsEffectivelyVisible);
-        fixture.Type(fixture.Control<TextBox>("Wait message"), "The chamber is settling.");
-        fixture.Type(fixture.Control<TextBox>("Wait time in seconds"), "0");
+        fixture.Type(fixture.Control<TextBox>("Message to the operator"), "The chamber is settling.");
+        fixture.Type(fixture.Control<TextBox>("Wait time (seconds)"), "0");
         Assert.Contains("greater than 0", vm.WaitDurationError);
         // The finding names the field in plain words and opens it.
         Assert.StartsWith("Wait time: ", vm.SelectedStepErrors, StringComparison.Ordinal);
         var finding = Assert.Single(vm.EditingIssues, issue => issue.Code == AuthoringCompileCodes.WaitDuration);
         Assert.True(fixture.Window!.GetVisualDescendants().OfType<SelectedStepInspectorView>().Single().FocusFinding(vm.NavigateEditingIssue(finding)!));
-        Assert.True(fixture.Control<TextBox>("Wait time in seconds").IsFocused);
-        fixture.Type(fixture.Control<TextBox>("Wait time in seconds"), "90");
+        Assert.True(fixture.Control<TextBox>("Wait time (seconds)").IsFocused);
+        fixture.Type(fixture.Control<TextBox>("Wait time (seconds)"), "90");
         Assert.Empty(vm.SelectedStepErrors);
-        fixture.Control<ComboBox>("Operator can skip the wait").SelectedItem = "While waiting";
-        fixture.Control<ComboBox>("Operator can pause the wait").SelectedItem = "Finish the wait, then pause";
+        fixture.Control<ComboBox>("Operator can skip").SelectedItem = "While waiting";
+        fixture.Control<ComboBox>("Operator can pause").SelectedItem = "Finish the wait, then pause";
         AuthoringUiFixture.Drain();
         Assert.Equal(new TimedWaitDraft("Timed Wait", "The chamber is settling.", 90, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait),
             Assert.IsType<WaitNode>(vm.SelectedMeasure).Wait);
@@ -133,10 +133,10 @@ public sealed class SelectedStepFormTests
 
         vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => row.Kind == SequenceRowKind.Metric));
         AuthoringUiFixture.Drain();
-        Assert.False(fixture.Control<TextBox>("Wait message").IsEffectivelyVisible);
+        Assert.False(fixture.Control<TextBox>("Message to the operator").IsEffectivelyVisible);
         vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => row.Kind == SequenceRowKind.Wait));
         AuthoringUiFixture.Drain();
-        Assert.Equal("Finish the wait, then pause", fixture.Control<ComboBox>("Operator can pause the wait").SelectedItem);
+        Assert.Equal("Finish the wait, then pause", fixture.Control<ComboBox>("Operator can pause").SelectedItem);
     }
 
     private static void Capture(Window window, string name)

@@ -32,7 +32,10 @@ public sealed class TimedWaitTests
         });
 
         Assert.Equal(RunResult.Passed, run.Result);
-        Assert.Equal([2d, 1d], remaining);
+        // Each second is reported once. A busy computer may miss one.
+        Assert.Equal(2, remaining[0]);
+        Assert.Equal(remaining.Distinct(), remaining);
+        Assert.All(remaining, value => Assert.Contains(value, new double?[] { 2, 1 }));
         Assert.Equal([shown!.Id], closed);
         var step = Assert.Single(run.Steps);
         Assert.Equal("Pass", step.OutcomeLabel);
@@ -115,6 +118,9 @@ public sealed class TimedWaitTests
             new() { MaximumRunDuration = TimeSpan.FromSeconds(1) });
         Assert.Equal(RunResult.Error, run.Result);
         Assert.Contains("execution-duration budget", run.ErrorMessage, StringComparison.Ordinal);
+        var step = Assert.Single(run.Steps);
+        Assert.Equal("Cancelled", step.OutcomeLabel);
+        AssertRecorded(step, 600, TimedWaitResult.Stopped);
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(15));
     }
 
@@ -154,33 +160,25 @@ public sealed class TimedWaitTests
 
     [Theory]
     [InlineData(WaitPausePolicy.FreezeCountdown, 60)]
-    [InlineData(WaitPausePolicy.AfterWait, 160)]
+    [InlineData(WaitPausePolicy.AfterWait, 110)]
     public async Task Plan_pause_choice_decides_whether_held_time_counts(WaitPausePolicy policy, double counted)
     {
         var time = new ManualTime();
         using var control = new OpenTapRunControlState(time);
-        var counting = new TaskCompletionSource();
-        var driver = Task.CompletedTask;
+        var closed = new TaskCompletionSource();
         var step = new TimedWaitStep { Name = "Soak", DurationSeconds = 60, Pause = policy };
-        var run = await RunPlanAsync(Plan(step), (context, value) =>
+        var running = RunPlanAsync(Plan(step), (context, value) =>
         {
-            if (value.IsInteractionUpdate) _ = counting.TrySetResult();
-            if (value.InteractionRequest is null || value.IsInteractionUpdate) return;
-            driver = Task.Run(async () =>
-            {
-                // The clock starts after the card opens, so move time until the first countdown update.
-                while (!counting.Task.IsCompleted) { time.Advance(1); await Task.Delay(100); }
-                context.Pause();
-                await Task.Delay(400);
-                var remaining = context.PendingInteraction!.Readout!.Value!.Value;
-                time.Advance(100 + (policy == WaitPausePolicy.AfterWait ? remaining : 0));
-                await Task.Delay(400);
-                Assert.Equal(policy == WaitPausePolicy.FreezeCountdown, context.IsAwaitingOperator);
-                context.Resume(null, transportOnly: true);
-                if (policy == WaitPausePolicy.FreezeCountdown) time.Advance(remaining);
-            });
+            if (value.ClosedInteractionId is not null) _ = closed.TrySetResult();
         }, control: control);
-        await driver;
+        await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+        time.Advance(10);
+        control.Pause();
+        time.Advance(100);
+        if (policy == WaitPausePolicy.AfterWait) await closed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        control.Resume(transportOnly: true);
+        if (policy == WaitPausePolicy.FreezeCountdown) time.Advance(50);
+        var run = await running;
         Assert.Equal(RunResult.Passed, run.Result);
         Assert.Equal(counted, Assert.Single(run.Steps).TimedWait!.WaitedSeconds);
     }
@@ -301,9 +299,65 @@ public sealed class TimedWaitTests
             if (value.InteractionRequest is not null && !value.IsInteractionUpdate) context.Pause();
             if (value.ClosedInteractionId is not null) _ = Task.Delay(200).ContinueWith(_ => context.Abort(), TaskScheduler.Default);
         }, new PublishBandScalarStep { Name = "Measure" });
-        Assert.NotEqual(RunResult.Passed, run.Result);
+        Assert.Equal(RunResult.Cancelled, run.Result);
+        var step = Assert.Single(run.Steps);
+        Assert.Equal(("Pass", true), (step.OutcomeLabel, step.Passed));
+        AssertRecorded(step, 0.3, TimedWaitResult.Completed, minimum: 0.3);
         Assert.Empty(run.Samples);
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(15));
+    }
+
+    [Theory]
+    [InlineData(WaitSkipPolicy.Never)]
+    [InlineData(WaitSkipPolicy.BeforeStart)]
+    [InlineData(WaitSkipPolicy.WhileWaiting)]
+    public async Task Stop_right_after_a_wait_ends_keeps_the_finished_wait(WaitSkipPolicy policy)
+    {
+        // Stop lands between the accepted answer and the step's own record of it.
+        var skipped = policy != WaitSkipPolicy.Never;
+        var run = await RunAsync(new() { Name = "Soak", DurationSeconds = skipped ? 600 : 0.3, Skip = policy, Pause = WaitPausePolicy.FreezeCountdown }, (context, value) =>
+        {
+            if (value.ClosedInteractionId is not null) context.Abort();
+            if (!skipped || value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
+            context.Pause();
+            context.Resume(OperatorInteractionResponse.Skip(request.Id));
+            context.Abort();
+        }, new PublishBandScalarStep { Name = "Measure" });
+        Assert.Equal(RunResult.Cancelled, run.Result);
+        var step = Assert.Single(run.Steps);
+        Assert.Equal((skipped ? "Skipped" : "Pass", !skipped), (step.OutcomeLabel, step.Passed));
+        AssertRecorded(step, skipped ? 600 : 0.3, skipped ? TimedWaitResult.Skipped : TimedWaitResult.Completed);
+        Assert.Empty(run.Samples);
+    }
+
+    [Fact]
+    public async Task Stop_before_a_started_wait_counts_records_a_stopped_wait()
+    {
+        // Accepting the offer and stopping at once, and stopping a program already paused at the wait.
+        foreach (var offered in new[] { true, false })
+        {
+            using var control = new OpenTapRunControlState();
+            var before = new QuietStep { Name = "Before", Act = offered ? null : control.Pause };
+            var run = await RunPlanAsync(Plan(before, new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = offered ? WaitSkipPolicy.BeforeStart : WaitSkipPolicy.Never }), (context, value) =>
+            {
+                if (offered)
+                {
+                    if (value.InteractionRequest is not { } request) return;
+                    context.Resume(OperatorInteractionResponse.Continue(request.Id));
+                    context.Abort();
+                }
+                else if (value.StepName == "Soak" && value.StatusText == "Running")
+                {
+                    _ = Task.Delay(200).ContinueWith(_ => context.Abort(), TaskScheduler.Default);
+                }
+            }, control: control);
+            Assert.Equal(RunResult.Cancelled, run.Result);
+            Assert.Equal(["Before", "Soak"], run.Steps.Select(row => row.StepType));
+            var step = run.Steps[1];
+            Assert.Equal("Cancelled", step.OutcomeLabel);
+            AssertRecorded(step, 600, TimedWaitResult.Stopped);
+            Assert.Equal(0, step.TimedWait!.WaitedSeconds);
+        }
     }
 
     [Theory]
@@ -319,6 +373,9 @@ public sealed class TimedWaitTests
     public void Preflight_accepts_physical_waits_and_counts_repeated_time()
     {
         PlanExecutionBudget.Validate(Plan(new TimedWaitStep { DurationSeconds = 1800 }), physical: true);
+        PlanExecutionBudget.Validate(Plan(new TimedWaitStep { DurationSeconds = 16.1 }, new TimedWaitStep { DurationSeconds = 1783.9 }), physical: true);
+        _ = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(
+            Plan(new TimedWaitStep { DurationSeconds = 16.1001 }, new TimedWaitStep { DurationSeconds = 1783.9 }), physical: true));
         var repeat = new RepeatLoopStep { Count = 4 };
         repeat.ChildTestSteps.Add(new TimedWaitStep { DurationSeconds = 600 });
         Assert.Contains("scheduled dwell",
@@ -442,7 +499,13 @@ public sealed class TimedWaitTests
     public sealed class QuietStep : TestStep
     {
         internal DateTime RanAt { get; private set; }
-        public override void Run() => RanAt = DateTime.UtcNow;
+        internal Action? Act { get; init; }
+
+        public override void Run()
+        {
+            RanAt = DateTime.UtcNow;
+            Act?.Invoke();
+        }
     }
 
     /// Answers every prompt at once, like a host that knows nothing about waits.

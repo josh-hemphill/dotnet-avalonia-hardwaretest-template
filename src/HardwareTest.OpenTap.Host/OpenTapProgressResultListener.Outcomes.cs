@@ -60,9 +60,16 @@ internal sealed partial class ProgressResultListener
         if (!_waits.TryGetValue(runId, out var wait)) return;
         step.TimedWait = wait;
         step.OutcomeDetail = wait.Describe();
-        if (wait.Outcome != TimedWaitResult.Skipped || step.Message != nameof(Verdict.NotSet)) return;
-        step.Message = _completedVerdicts[runId] = ObservationVerdict.Skipped;
-        step.Passed = false;
+        // A stop while the program is held after the wait ends the run, not the finished wait.
+        var verdict = (wait.Outcome, step.Message) switch
+        {
+            (TimedWaitResult.Completed, "Cancelled") => nameof(Verdict.Pass),
+            (TimedWaitResult.Skipped, "Cancelled" or nameof(Verdict.NotSet)) => ObservationVerdict.Skipped,
+            _ => null,
+        };
+        if (verdict is null) return;
+        step.Message = _completedVerdicts[runId] = verdict;
+        step.Passed = wait.Outcome == TimedWaitResult.Completed;
     }
 
     /// A group or loop whose only work was waits the operator skipped did nothing, although it

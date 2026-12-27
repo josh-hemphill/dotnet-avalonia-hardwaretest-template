@@ -6,7 +6,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     private Guid? _renameSourceId;
     private string? _renameSourceLabel;
 
-    public IReadOnlyList<string> InsertionPositions { get; } = ["End of matching phase", "Before selected", "After selected", "End of section", "End of test steps"];
+    public IReadOnlyList<string> InsertionPositions { get; } = ["End of matching phase", "Before selected", "After selected", "End of section", "End of Setup", "End of test steps"];
     public string InsertionPosition
     {
         get;
@@ -64,6 +64,8 @@ public sealed partial class AuthoringWorkspaceViewModel
         SequenceRow? selected, bool empty)
     {
         if (recipeId == AuthoringRecipeIds.Repeat) return selected;
+        // The heading stands for the end of its phase, which can be empty.
+        if (position == "End of Setup") return rows.FirstOrDefault(row => row is { Section: SequenceSection.Setup, Kind: SequenceRowKind.Header });
         var setupOnly = recipeId is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input;
         if (empty) return setupOnly ? null : rows.FirstOrDefault(row => row.IsSection);
         // A wait fits both phases, so the end of its section or phase is the end of the selected one.

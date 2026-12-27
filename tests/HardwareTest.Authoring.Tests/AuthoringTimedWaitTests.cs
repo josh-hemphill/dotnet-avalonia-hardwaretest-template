@@ -125,6 +125,16 @@ public sealed class AuthoringTimedWaitTests
         PlanExecutionBudget.Validate(TestPlan.Load(path));
         var exact = draft with { Setup = [], Measure = [first, new WaitNode(new("Rest", "Resting", 800))] };
         Assert.Null(AuthoringWaits.TotalIssue(exact));
+        ProgramDraft Fractions(double seconds)
+        {
+            return exact with { Measure = [new WaitNode(new("Rest", "Resting", seconds)), new WaitNode(new("Soak", "Soaking", 1783.9))] };
+        }
+
+        Assert.Null(AuthoringWaits.TotalIssue(Fractions(16.1)));
+        // The compiler runs a loop at least once, so the total counts it once too.
+        Assert.Contains("take 1900 s", AuthoringWaits.TotalIssue(exact with { Measure = [new RepeatNode(0, [first]), new WaitNode(new("Rest", "Resting", 900))] })!.Value.Message, StringComparison.Ordinal);
+        Assert.Null(AuthoringWaits.TotalIssue(exact with { Measure = [new WaitNode(new("Rest", "Resting", 9_000)), new RepeatNode(2, [first])] }));
+        Assert.Contains("take 1800.001 s", AuthoringWaits.TotalIssue(Fractions(16.1001))!.Value.Message, StringComparison.Ordinal);
         var acquisition = draft with { Setup = [], Measure = [.. exact.Measure, draft.Measure[0]] };
         _ = Assert.NotNull(AuthoringWaits.TotalIssue(acquisition));
         Assert.Null(AuthoringWaits.TotalIssue(draft with { Measure = [.. Enumerable.Repeat(draft.Measure[0], 5)] }));
@@ -164,6 +174,59 @@ public sealed class AuthoringTimedWaitTests
             Assert.DoesNotContain(measured.Setup, action => action is TimedWaitSetup);
             _ = Assert.Single(AuthoringWaits.In(measured));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Wait_can_be_the_first_step_of_an_empty_Setup(bool otherSteps)
+    {
+        var vm = Opened("wait-setup");
+        if (otherSteps)
+        {
+            vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
+            vm.InsertSelectedRecipe();
+        }
+
+        Assert.Empty(vm.SelectedProgram!.Setup);
+        vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
+        vm.InsertionPosition = vm.InsertionPositions.Single(position => position == "End of Setup");
+        Assert.True(vm.CanInsertRecipe, vm.SelectedRecipePrerequisites);
+        var prepared = AuthoringWorkspaceViewModel.EvaluateRecipeAvailability(new(Guid.NewGuid(), AuthoringDocumentSnapshot.Capture(vm.SelectedProgram!),
+            vm.SelectedSequence?.NodeId, AuthoringRecipeIds.Wait, vm.InsertionPosition, "", true)).Prepared!;
+        vm.InsertSelectedRecipe();
+        foreach (var draft in new[] { vm.SelectedProgram!, prepared })
+        {
+            _ = Assert.IsType<TimedWaitSetup>(Assert.Single(draft.Setup));
+            Assert.Equal(otherSteps ? 2 : 1, AuthoringWaits.In(draft).Count());
+        }
+
+        Assert.Equal(SequenceSection.Setup, vm.SelectedSequence!.Section);
+        vm.InsertSelectedRecipe();
+        Assert.Equal(2, vm.SelectedProgram!.Setup.Count);
+        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-first-").FullName, "wait.TapPlan");
+        new PlanCompiler().Save(vm.SelectedProgram!, path);
+        Assert.Equal(2, new PlanCompiler().Load(path).Setup.OfType<TimedWaitSetup>().Count());
+
+        foreach (var recipe in new[] { AuthoringRecipeIds.Acquire, AuthoringRecipeIds.Formula })
+        {
+            vm.SelectedRecipeId = recipe;
+            Assert.False(vm.CanInsertRecipe);
+            Assert.StartsWith("Select an insertion point in Measure", vm.SelectedRecipePrerequisites, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"skip\": \"BeforeStart\"", "\"skip\": 99")]
+    [InlineData("\"pause\": \"FreezeCountdown\"", "\"pause\": -1")]
+    public void Source_with_an_unknown_wait_choice_is_refused(string known, string unknown)
+    {
+        var draft = Program();
+        draft = draft with { Measure = [.. draft.Measure, new WaitNode(new("Soak", "Soaking", 5, WaitSkipPolicy.BeforeStart, WaitPausePolicy.FreezeCountdown))] };
+        var json = JsonSerializer.Serialize(AuthoringDocumentDto.FromDraft(draft), AuthoringDocumentJsonContext.Default.AuthoringDocumentDto);
+        Assert.Contains(known, json, StringComparison.Ordinal);
+        var changed = JsonSerializer.Deserialize(json.Replace(known, unknown, StringComparison.Ordinal), AuthoringDocumentJsonContext.Default.AuthoringDocumentDto)!;
+        Assert.Contains("on the wait 'Soak'", Assert.Throws<InvalidDataException>(changed.ToDraft).Message, StringComparison.Ordinal);
     }
 
     [Theory]

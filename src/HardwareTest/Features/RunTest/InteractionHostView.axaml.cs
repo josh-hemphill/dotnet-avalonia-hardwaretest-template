@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using HardwareTest.Features.Shell;
 
 namespace HardwareTest.Features.RunTest;
 
@@ -26,8 +27,7 @@ public partial class InteractionHostView : UserControl
             }, RoutingStrategies.Tunnel);
         }
 
-        // Its command is briefly unavailable while it runs, which takes focus from the button.
-        PauseWaitButton.Click += (_, _) => RestoreLostFocus();
+        RepeatedClicks.Ignore(PauseWaitButton);
         AddHandler(KeyDownEvent, OnChoiceKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
         AttachedToVisualTree += (_, _) => OnDataContextChanged(this, EventArgs.Empty);
@@ -39,6 +39,15 @@ public partial class InteractionHostView : UserControl
             if (change.Property == FontSizeProperty) KeepFocusedFieldVisible();
             if (change.Property == IsVisibleProperty && !IsVisible) CloseDiagram();
         };
+    }
+
+    /// Not a bound command: it would disable the button while it runs, which drops keyboard focus.
+    private void OnPauseWait(object? sender, RoutedEventArgs e)
+    {
+        if (_subscribed is not { } vm) return;
+        ((ICommand)vm.PauseWaitCommand).Execute(null);
+        // The button goes away if a late pause on a wait without pause is withdrawn.
+        RestoreLostFocus();
     }
 
     private void OpenDiagram(object? sender, RoutedEventArgs e)

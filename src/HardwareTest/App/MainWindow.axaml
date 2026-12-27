@@ -78,7 +78,7 @@
 
         <!-- Pause / Resume / Continue -->
         <StackPanel Spacing="2" HorizontalAlignment="Stretch" IsVisible="{Binding !IsNavPaneOpen}">
-          <Button Command="{Binding PauseResumeCommand}"
+          <Button x:Name="CompactPauseButton" Command="{Binding PauseResumeCommand}"
                   Width="{x:Static shell:OperatorTouchDensity.CompactNavTargetSize}"
                   Height="{x:Static shell:OperatorTouchDensity.CompactNavTargetSize}"
                   Padding="0"
@@ -102,7 +102,7 @@
                      Margin="4,0"
                      IsHitTestVisible="False" />
         </StackPanel>
-        <Button Command="{Binding PauseResumeCommand}"
+        <Button x:Name="PauseButton" Command="{Binding PauseResumeCommand}"
                 HorizontalAlignment="Stretch"
                 HorizontalContentAlignment="Center"
                 Padding="12,8"

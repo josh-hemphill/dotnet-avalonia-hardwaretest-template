@@ -150,7 +150,9 @@ public sealed class AuthoringWaitDto
     internal static AuthoringWaitDto From(TimedWaitDraft wait)
         => new() { Message = wait.Message, DurationSeconds = wait.DurationSeconds, Skip = wait.Skip, Pause = wait.Pause };
     internal TimedWaitDraft ToDraft(string name)
-        => new(name, AuthoringSetupDto.Need(Message), DurationSeconds, Skip, Pause);
+        => Enum.IsDefined(Skip) && Enum.IsDefined(Pause)
+            ? new(name, AuthoringSetupDto.Need(Message), DurationSeconds, Skip, Pause)
+            : throw new InvalidDataException($"Unknown skip or pause setting on the wait '{name}'.");
 }
 
 public sealed class AuthoringMeasureDto

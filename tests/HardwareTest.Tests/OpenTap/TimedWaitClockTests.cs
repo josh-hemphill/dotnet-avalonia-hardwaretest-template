@@ -46,7 +46,14 @@ public sealed class TimedWaitClockTests
         using var control = Started(time, out var request, WaitPausePolicy.FreezeCountdown);
         control.Pause();
         var ticks = 0;
-        var wait = Task.Run(() => control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ => Interlocked.Increment(ref ticks), freezes: true));
+        var counting = new TaskCompletionSource();
+        var wait = Task.Run(() => control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), remaining =>
+        {
+            Assert.Equal(TimeSpan.FromSeconds(60), remaining);
+            _ = Interlocked.Increment(ref ticks);
+            _ = counting.TrySetResult();
+        }, freezes: true));
+        await counting.Task.WaitAsync(Limit);
         time.Advance(1_000);
         await Task.Delay(700);
         Assert.False(wait.IsCompleted);
@@ -83,10 +90,42 @@ public sealed class TimedWaitClockTests
             time.Advance(59.5);
             Assert.True(control.TryResume(OperatorInteractionResponse.Skip(request.Id), transportOnly: false));
             Assert.False(control.TryResume(OperatorInteractionResponse.Skip(request.Id), transportOnly: false));
+            time.Advance(2); // The plan thread wakes later. That delay is not part of the wait.
+            control.Resume(transportOnly: true);
         });
         Assert.True(response.Skipped);
         Assert.False(response.WaitElapsed);
         Assert.Equal(59.5, response.WaitedSeconds);
+    }
+
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData(20, true)]
+    [InlineData(60, false)]
+    public void Stop_fixes_the_counted_time_and_cannot_undo_a_finished_wait(double seconds, bool byToken)
+    {
+        var time = new ManualTime();
+        using var stop = new CancellationTokenSource();
+        using var control = Started(time, out var request, WaitPausePolicy.Never, token: stop.Token);
+        var response = control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ =>
+        {
+            time.Advance(seconds);
+            if (byToken) stop.Cancel();
+            else control.Abort();
+            time.Advance(5);
+        });
+        Assert.Equal((seconds < 60, seconds >= 60, seconds), (response.Cancelled, response.WaitElapsed, response.WaitedSeconds));
+    }
+
+    [Fact]
+    public void Skip_that_arrives_before_the_clock_starts_counts_no_time()
+    {
+        var time = new ManualTime();
+        using var control = Started(time, out var request, WaitPausePolicy.Never, canSkip: true);
+        Assert.True(control.TryResume(OperatorInteractionResponse.Skip(request.Id), transportOnly: false));
+        var response = control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ => Assert.Fail("An answered wait must not count."));
+        Assert.True(response.Skipped);
+        Assert.Equal(0, response.WaitedSeconds);
     }
 
     [Theory]
@@ -127,6 +166,28 @@ public sealed class TimedWaitClockTests
         Assert.Equal(!answered, control.IsAwaitingOperator);
     }
 
+    [Fact]
+    public async Task Answering_a_parallel_prompt_also_resumes_the_frozen_wait_it_replaced()
+    {
+        var time = new ManualTime();
+        using var control = Started(time, out var request, WaitPausePolicy.FreezeCountdown);
+        var other = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        control.Pause();
+        using var counting = new ManualResetEventSlim();
+        var held = Task.Run(() => control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ => counting.Set(), freezes: true));
+        Assert.True(counting.Wait(Limit));
+        control.BeginPendingInteraction(other);
+        time.Advance(600);
+        await Task.Delay(200);
+        Assert.False(held.IsCompleted);
+        Assert.True(control.TryResume(OperatorInteractionResponse.Continue(other.Id), transportOnly: false));
+        Assert.False(control.IsPaused);
+        time.Advance(60);
+        var response = await held.WaitAsync(Limit);
+        Assert.True(response.WaitElapsed);
+        Assert.Equal(60, response.WaitedSeconds);
+    }
+
     [Theory]
     [InlineData(OperatorPromptSeverity.Normal)]
     [InlineData(OperatorPromptSeverity.Safety)]
@@ -141,10 +202,11 @@ public sealed class TimedWaitClockTests
         Assert.True(control.TryResume(OperatorInteractionResponse.Continue(prompt.Id), transportOnly: false));
     }
 
-    private static OpenTapRunControlState Started(TimeProvider time, out OperatorInteractionRequest request, WaitPausePolicy policy, bool canSkip = false)
+    private static OpenTapRunControlState Started(TimeProvider time, out OperatorInteractionRequest request, WaitPausePolicy policy,
+        bool canSkip = false, CancellationToken token = default)
     {
         var control = new OpenTapRunControlState(time);
-        control.BeginRun(CancellationToken.None);
+        control.BeginRun(token);
         request = OperatorInteractionRequest.ForWait("Soak", "Soak", 60, canSkip, running: true, policy);
         control.BeginPendingInteraction(request);
         return control;
