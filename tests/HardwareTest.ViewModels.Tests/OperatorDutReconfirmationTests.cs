@@ -281,26 +281,35 @@ public sealed class OperatorDutReconfirmationTests
         {
             return new()
             {
-                Id = "root", Name = "Suite", Path = "Suite", IsStage = true,
+                Id = "root",
+                Name = "Suite",
+                Path = "Suite",
+                IsStage = true,
                 Children = [new() { Id = "first", Name = "Check rail", Path = "Suite/Check rail" }, new() { Id = "second", Name = secondName, Path = "Suite/" + secondName }],
             };
         }
         var runs = 0;
-        var tap = new FakeOpenTapSession(preloadSample: false) { SampleTreeFactory = Tree, ReportSamples = false };
-        tap.RunResponse = id =>
+        var tap = new FakeOpenTapSession(preloadSample: false)
         {
-            // The first run fails the other step, so an earlier result cannot stand in for this one.
-            var failed = failsFirst == (++runs == 2) ? "first" : "second";
-            StepResultRecord Step(string step, string name)
+            SampleTreeFactory = Tree,
+            ReportSamples = false,
+            RunResponse = id =>
             {
-                return new() { StepId = step, StepPath = "Suite/" + name, StepType = "Check", Passed = step != failed, Message = step == failed ? "Fail" : "Pass" };
-            }
-            // Repeated steps publish more than once. The last result of each counts.
-            return new()
-            {
-                RunId = id, PlanName = "Suite", Result = RunResult.Failed,
-                Steps = [Step("first", "Check rail"), Step("second", secondName), Step("first", "Check rail"), Step("second", secondName)],
-            };
+                // The first run fails the other step, so an earlier result cannot stand in for this one.
+                var failed = failsFirst == (++runs == 2) ? "first" : "second";
+                StepResultRecord Step(string step, string name)
+                {
+                    return new() { StepId = step, StepPath = "Suite/" + name, StepType = "Check", Passed = step != failed, Message = step == failed ? "Fail" : "Pass" };
+                }
+                // Repeated steps publish more than once. The last result of each counts.
+                return new()
+                {
+                    RunId = id,
+                    PlanName = "Suite",
+                    Result = RunResult.Failed,
+                    Steps = [Step("first", "Check rail"), Step("second", secondName), Step("first", "Check rail"), Step("second", secondName)],
+                };
+            },
         };
         var temp = Directory.CreateTempSubdirectory("same-names-");
         try

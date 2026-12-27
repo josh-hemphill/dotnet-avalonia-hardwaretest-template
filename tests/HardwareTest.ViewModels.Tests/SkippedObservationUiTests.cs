@@ -333,7 +333,7 @@ public sealed class SkippedObservationUiTests
         };
         var tree = new StepTreeViewModel(() => [root]);
         tree.RebuildFromHost();
-        StepResultRecord Step(string id, string message)
+        static StepResultRecord Step(string id, string message)
         {
             return new() { StepId = id, StepPath = id == "group" ? "Group" : id == "prompt" ? "Group/Prompt" : "Group/Check", Passed = message == "Pass", Message = message };
         }
