@@ -834,7 +834,7 @@ test("a suite ID is not an alternate name for matching a loose review", () => {
     }
 });
 test("a leading M in a title or model number need not be a unit", () => {
-    for (const name of ["Fixture MK2", "My Board", "MC Power", "Main", "Motor Control"]) {
+    for (const name of ["Fixture MK2", "My Board", "MC Power", "Main", "Motor Control", "MR Sensor", "MP Output", "MD Module", "MPAC Bus"]) {
         const key = name.toLowerCase().replaceAll(" ", "-");
         const packed = { ...world().file(), suites: [{ id: "s1", name: key, draft: draft(key) }] };
         for (const input of [file(draft(key)), file(packed, "pack.json", "collection")]) {
@@ -1296,6 +1296,26 @@ test("a malformed loose backup leaves the other entries available", () => {
     assert.deepEqual(actions(r), ["good new"]);
     assert.deepEqual(r.problems.map((p) => p.file), ["Bad"]);
     assert.match(r.problems[0].message, /Invalid or oversized project backup/);
+});
+test("a loose backup keeps its full project name when only the suite label needs shortening", () => {
+    const names = [160, 161, 175, 180].map((length) => "Power " + "x".repeat(length - 6));
+    names.push("x".repeat(159) + "🔋");
+    for (const name of names) {
+        const p = M.project(name);
+        M.apply(p, { type: "import", data: draft("psu") });
+        review(p);
+        for (const projects of [[M.record(p)], { instrument: M.record(p) }]) {
+            const data = { ...world().file(), projects };
+            const w = world();
+            const r = w.load([{ ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" }]);
+            assert.deepEqual(r.problems, []);
+            const label = name.endsWith("🔋") ? "x".repeat(159) : name.slice(0, 160);
+            assert.deepEqual(w.col.suites.map((s) => s.name), [label]);
+            assert.equal(w.project(label).name, name);
+            assert.deepEqual(approvedSuites(w), [label]);
+            assert.equal(w.file().suites[0].project.name, name);
+        }
+    }
 });
 test("invalid loose entry metadata cannot invalidate a healthy sibling", () => {
     const bad = { format: "hardwaretest-review/1", events: { find: 3 } };

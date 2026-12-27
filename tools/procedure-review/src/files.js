@@ -184,13 +184,17 @@ const reviewFiles = (() => {
         }
         // A loose entry has no suite metadata of its own. Keep malformed
         // values in the payload for validation without breaking the manifest.
-        const usable = (v) => typeof v === "string" && v.trim() && v.length <= 160 && !/[\r\n\0]/.test(v);
+        const usable = (v, limit) => typeof v === "string" && v.trim() && v.length <= limit && !/[\r\n\0]/.test(v);
         for (const { placed, key, field, label, data: inner } of loose)
             if (!placed) {
                 const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
                 const id = valid && !suites.some((s) => s?.id === key) ? key : crypto.randomUUID();
                 const title = field === "draft" ? valid && key : inner.name;
-                const name = usable(title) ? title : usable(label) ? label : "Entry " + (suites.length + 1);
+                // Backups allow 180 characters. Shorten only the suite label,
+                // just as when attaching a saved project or packing a file.
+                const name = usable(title, 180)
+                    ? title.trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, "").trimEnd()
+                    : usable(label, 160) ? label : "Entry " + (suites.length + 1);
                 suites.push({ id, name, [field]: inner });
             }
         for (const s of suites) if (s) delete s.hints;
