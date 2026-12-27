@@ -251,8 +251,8 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             (WaitPausePolicy.AfterWait, false) => ("Pause after wait", Automatic),
             (WaitPausePolicy.AfterWait, true) => ("Don't pause", "The program will pause when this wait ends."),
             (WaitPausePolicy.FreezeCountdown, false) => ("Pause countdown", Automatic),
-            (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", "Countdown paused. Nothing runs until you resume it."),
-            _ => (string.Empty, IsWaitRunning ? Automatic : IsWait ? "Nothing runs until you start or skip this wait." : null),
+            (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", "Countdown paused. The program stops here until you resume it."),
+            _ => (string.Empty, IsWaitRunning ? Automatic : IsWait ? "The program stops here until you start or skip this wait." : null),
         };
         // An open pausable countdown that is frozen, as opposed to a pause that has not begun yet.
         IsWaitFrozen = paused && _waitPause == WaitPausePolicy.FreezeCountdown;

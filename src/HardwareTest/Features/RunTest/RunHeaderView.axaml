@@ -124,6 +124,7 @@
                  TextTrimming="CharacterEllipsis"
                  ToolTip.Tip="{Binding HeroStepName}"
                  Focusable="True" KeyboardNavigation.IsTabStop="False"
+                 Padding="6,3" Margin="-6,0,0,0"
                  x:Name="HeroStepNameText" AutomationProperties.Name="{Binding HeroStepName}"
                  AutomationProperties.HelpText="{Binding HeroStatusLine}" />
       <Border Grid.Column="1" CornerRadius="4" Padding="8,2" VerticalAlignment="Center"

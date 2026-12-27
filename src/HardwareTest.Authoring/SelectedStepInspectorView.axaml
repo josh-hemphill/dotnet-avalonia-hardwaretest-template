@@ -78,7 +78,7 @@
           </StackPanel>
           <StackPanel Spacing="6" IsVisible="{Binding HasWaitEditor}">
             <TextBlock Text="Timed wait" Classes="sectionTitle" TextWrapping="Wrap" AutomationProperties.HeadingLevel="3"/>
-            <TextBlock Text="The operator sees a countdown, then the program continues by itself. No hardware action runs and no measurement is made. The run records whether the wait finished or was skipped, with the planned and waited time." Classes="purpose" TextWrapping="Wrap"/>
+            <TextBlock Text="Shows a countdown, then continues by itself. The run records the planned and waited time, not a measurement." Classes="purpose" TextWrapping="Wrap"/>
             <TextBlock x:Name="WaitMessageLabel" Text="Message to the operator" TextWrapping="Wrap"/>
             <TextBox Text="{Binding WaitMessage}" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Wait message" AutomationProperties.LabeledBy="{Binding #WaitMessageLabel}"/>
             <TextBlock x:Name="WaitDurationLabel" Text="Wait time (seconds)" TextWrapping="Wrap"/>

@@ -1693,7 +1693,7 @@ public sealed class RunTestViewModelTests
 
     [Theory]
     [InlineData(WaitPausePolicy.AfterWait, "Pause after wait", "Don't pause", "The program will pause when this wait ends.")]
-    [InlineData(WaitPausePolicy.FreezeCountdown, "Pause countdown", "Resume countdown", "Countdown paused. Nothing runs until you resume it.")]
+    [InlineData(WaitPausePolicy.FreezeCountdown, "Pause countdown", "Resume countdown", "Countdown paused. The program stops here until you resume it.")]
     public async Task Pausable_wait_toggles_pause_and_a_skip_keeps_it(WaitPausePolicy policy, string pause, string resume, string note)
     {
         var session = new FakeOpenTapSession();
@@ -1746,7 +1746,7 @@ public sealed class RunTestViewModelTests
         session.BeginInteraction(OperatorInteractionRequest.ForWait("Warm up", "Warm up", 600, canSkip: true, running: false));
         vm.RevealWaitingOperatorRequest();
         Assert.Equal(("Start wait", "Start wait"), (vm.Interaction.ContinueLabel, vm.Interaction.ContinueAutomationName));
-        Assert.Equal("Nothing runs until you start or skip this wait.", vm.Interaction.WaitNote);
+        Assert.Equal("The program stops here until you start or skip this wait.", vm.Interaction.WaitNote);
         Assert.True(vm.Interaction.CanSkipWait);
         Assert.Equal("Wait time: 10:00", vm.Interaction.WaitRemainingText);
         await (skip ? vm.SkipWaitCommand : vm.ContinueOperatorCommand).ExecuteAsync();

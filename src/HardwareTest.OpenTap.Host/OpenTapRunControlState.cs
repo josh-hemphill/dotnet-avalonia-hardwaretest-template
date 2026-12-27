@@ -33,12 +33,12 @@ public sealed class OpenTapRunControlState : IDisposable
     private sealed class WaitClock(TimeProvider time, TimeSpan duration, bool freezes)
     {
         private long? _started = time.GetTimestamp();
-        private TaskCompletionSource? _frozen;
-
         private TimeSpan _beforePause;
+        private TaskCompletionSource? _frozen;
 
         public TimeSpan Counted() => _beforePause + (_started is { } at ? time.GetElapsedTime(at) : TimeSpan.Zero);
         public TimeSpan Remaining() => duration - Counted();
+
         /// Completes when a frozen countdown resumes. Null while the clock runs.
         public Task? Frozen => _frozen?.Task;
 
