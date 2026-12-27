@@ -1961,6 +1961,60 @@ test("another listed suite does not hide a continuation in an independent export
         assert.deepEqual(w.project("Supply B").events, second.events);
     }
 });
+test("copies restored from a renamed download never change the listed original", () => {
+    for (const label of ["Load meter", "x".repeat(160)])
+        for (const variant of ["unchanged", "signed copy", "both edited"]) {
+            const original = signedManual("DMM");
+            M.apply(original, { type: "reopen", id: 1 });
+            const copy = { ...structuredClone(original), name: files.copyName(label, 170) };
+            if (variant !== "unchanged") review(copy);
+            if (variant === "both edited")
+                M.apply(original, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Original" });
+            const col = manualCollection("listed", { ...packedManual("s1", original), name: label });
+            for (const extra of [manualBackup(copy), looseManual(copy)])
+                for (const pair of [[col, extra], [extra, col]]) {
+                    const w = world();
+                    const r = w.load(structuredClone(pair));
+                    assert.deepEqual(w.project(label).events, original.events);
+                    if (label.length === 160) {
+                        assert.equal(r.problems.length, 1);
+                        assert.ok(r.problems[0].message.includes("shares review history with “" + label + "”"));
+                        assert.deepEqual(approvedSuites(w), []);
+                        assert.equal(w.col.suites.length, 1);
+                    } else {
+                        assert.deepEqual(r.problems, []);
+                        assert.deepEqual(w.project(copy.name).events, copy.events);
+                        assert.deepEqual(r.changes.find((c) => c.name === copy.name).related, [label]);
+                        assert.deepEqual(approvedSuites(w), variant === "unchanged" ? [] : [copy.name]);
+                    }
+                }
+        }
+});
+test("a loose backup cannot bypass a filename conflict through a matching collection", () => {
+    const before = signedManual("DMM");
+    const after = structuredClone(before);
+    M.apply(after, { type: "reopen", id: 1 });
+    for (const p of [before, after])
+        for (const reverse of [false, true]) {
+            const w = world();
+            w.load([manualBackup(before)]);
+            w.col = C.expect(w.col, ["PSU"]);
+            const saved = w.file();
+            const col = file(w.file(), "rack.json", "collection");
+            const loose = file(M.record(p), "PSU.review.json", "backup");
+            const r = w.load(reverse ? [loose, col] : [col, loose]);
+            assert.equal(r.problems.length, 1);
+            assert.equal(r.problems[0].file, loose.file);
+            assert.match(r.problems[0].message, /file name fits “PSU”.*contents fit “DMM”/);
+            assert.deepEqual(w.file(), saved);
+            const fresh = world();
+            const first = fresh.load(reverse ? [loose, col] : [col, loose]);
+            assert.equal(first.problems.length, 1);
+            assert.equal(first.problems[0].file, loose.file);
+            assert.match(first.problems[0].message, /file name fits “PSU”.*contents fit “DMM”/);
+            assert.deepEqual(fresh.file().suites, saved.suites);
+        }
+});
 test("a folder spanning the first draft cannot resurrect a superseded manual sign-off", () => {
     const before = signedManual("DMM");
     const after = structuredClone(before);

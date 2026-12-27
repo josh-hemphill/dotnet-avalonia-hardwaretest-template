@@ -423,10 +423,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // downloads. Compare histories before either snapshot reserves a suite.
     function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives }) {
         const groups = new Map();
+        const expected = [...col.suites];
         for (const input of chosen) {
             if (input.kind !== "backup" && input.kind !== "collection") continue;
             if (!loads(input)) continue;
             const entries = input.kind === "backup" ? [input] : packed(input);
+            if (input.kind === "collection") expected.push(...entries.filter((s) => !s.loose));
             for (const entry of entries) {
                 const p = replayed(entry === input ? input.data : entry.project);
                 if (!p?.events.length || p.events[0].cmd.type === "import") continue;
@@ -446,6 +448,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         const rejected = new Map(), continued = new Map(), consumed = new Set(), disputed = new Set();
         const refuse = (x, message) => rejected.set(x.entry, { file: x.input.file, message });
+        // A downloaded backup uses the current label. Collection files
+        // retain both that label and the underlying project name.
+        const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
+        const fromCopy = (x, original) => [original.p.name, label(original)].some((name) => {
+            const copy = copyName(name, 170);
+            return x.p.name === copy || label(x) === copy;
+        });
+        const copies = (x, y) => fromCopy(x, y) || fromCopy(y, x);
         for (const group of groups.values()) {
             if (group.length < 2) continue;
             // A loose download of a listed project adds no information.
@@ -460,13 +470,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             const repeated = [...together.values()].filter((entries) => entries.length > 1);
             const multipleListings = (x) => repeated.some((entries) =>
-                entries.filter((y) => !copyPair(y.p.name, x.p.name)).length > 1);
+                entries.filter((y) => !copies(x, y)).length > 1);
             // A separate export can continue one member of a group. Compare
             // against that member only, using the file's own IDs and names.
             const member = (entries, x) => {
                 const exact = entries.find((y) => y.entry.id === x.entry.id);
                 if (exact) return exact;
-                const candidates = entries.filter((y) => !copyPair(x.p.name, y.p.name));
+                const candidates = entries.filter((y) => !copies(x, y));
                 const named = candidates.filter((y) => y.p.name === x.p.name || y.entry.name === x.entry.name);
                 if (named.length === 1) return named[0];
                 const linked = (named.length ? named : candidates).filter((y) =>
@@ -490,12 +500,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const owners = [];
             for (const x of preferred) {
                 if (together.get(x.input).length === 1 && repeated.some((entries) =>
-                    entries.some((y) => !copyPair(y.p.name, x.p.name)) && !member(entries, x))) {
+                    entries.some((y) => !copies(x, y)) && !member(entries, x))) {
                     refuse(x, "Several listed suites share this history. Load the backup from the intended suite.");
                     consumed.add(x.entry);
                     continue;
                 }
-                const duplicate = owners.find((y) => !copyPair(y.p.name, x.p.name) &&
+                const duplicate = owners.find((y) => !copies(x, y) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events) && sameListing(x, y));
                 if (!duplicate) owners.push(x);
                 else {
@@ -503,10 +513,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     refuse(x, "An identical review is already listed in " + duplicate.input.file + ".");
                 }
             }
-            const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
             for (const x of group) {
-                if (x.p.name.endsWith(" (copy)")) {
-                    const originals = group.filter((y) => y !== x && copyName(y.p.name, 170) === x.p.name).map(label);
+                if (x.p.name.endsWith(" (copy)") || label(x).endsWith(" (copy)")) {
+                    const originals = group.filter((y) => y !== x && fromCopy(x, y)).map(label);
                     if (originals.length) relatives.set(x.p, originals);
                     if (!x.explicit && originals.includes(label(x))) {
                         refuse(x, "This copy shares review history with “" + label(x) +
@@ -515,7 +524,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                 }
                 if (x.explicit) continue;
-                const duplicate = owners.find((y) => !copyPair(y.p.name, x.p.name) &&
+                // A loose backup can lose its filename when its history is
+                // substituted into a listing. Validate it before doing that.
+                if (x.entry === x.input) {
+                    const { label: filed } = labels(x.input, expected.map((s) => s.name));
+                    const holder = destination(x);
+                    const clash = apart(similar(expected, filed), holder ? [holder] : similar(expected, [x.p.name]));
+                    if (clash) {
+                        refuse(x, misfiled(clash).message);
+                        continue;
+                    }
+                }
+                const duplicate = owners.find((y) => !copies(x, y) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events));
                 if (duplicate) refuse(x, duplicate.p.name === x.p.name
                     ? "This backup is already included in " + duplicate.input.file + "."
@@ -528,7 +548,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (x.key) continue;
                 const { entry, p } = x;
                 const matches = unique.filter((y) => {
-                    if (x === y || copyPair(y.p.name, p.name)) return false;
+                    if (x === y || copies(x, y)) return false;
                     if (!y.key && y.p.events.length < p.events.length && startsWith(p.events, y.p.events)) return false;
                     if (!y.key && y.p.events.length === p.events.length && startsWith(p.events, y.p.events) &&
                         suiteLabel(y.p.name) === suiteLabel(p.name)) return false;
