@@ -708,6 +708,24 @@ async function run(browser, part) {
         assert.equal(await stored(), small);
         await p.evaluate(() => C.fits(audit.data, audit.projects, ""));
         await p.evaluate(() => (C.fits = window.fits));
+        // Only a longer name can make the file too big, so only that one reads every suite first.
+        const { name } = await p.evaluate(() => audit.data);
+        const reads = async (to) => {
+            await p.evaluate(() => {
+                const group = store.group;
+                window.reads = 0;
+                window.ungroup = () => (store.group = group);
+                store.group = (key) => (window.reads++, group(key));
+            });
+            await p.evaluate("renameCollection('Rack-5')");
+            await fill("name", to);
+            await inDialog("Rename");
+            await p.locator("h1", { hasText: to }).waitFor();
+            await p.evaluate(() => ungroup());
+            return p.evaluate(() => window.reads);
+        };
+        assert.equal(await reads(name + "9"), 2);
+        assert.equal(await reads(name + "8"), 1);
         // The name somebody signs with stays while they go from suite to suite.
         const named = async (suite) => {
             await p.locator("[data-action=opensuite]", { hasText: suite }).first().click();

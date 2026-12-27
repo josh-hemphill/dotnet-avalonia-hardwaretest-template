@@ -76,14 +76,14 @@ internal sealed partial class ProgressResultListener
             if (string.Equals(result.Name, "Analyze", StringComparison.OrdinalIgnoreCase))
             {
                 var meanCol = result.Columns.FirstOrDefault(c => c.Name == "Mean");
-                if (meanCol is null || !meanCol.Data.Cast<object?>().All(IsFiniteNumber))
+                double?[] means = meanCol is null ? [] : [.. meanCol.Data.Cast<object?>().Select(FiniteNumber)];
+                if (meanCol is null || means.Contains(null))
                     RequireNoRows(stepRunId, result);
-                else if (meanCol.Data.Length > 0)
+                else if (means.Length > 0)
                     _ = _analyses.Add(stepRunId);
                 // Without a text, the step would go on showing the mean of its previous repeat.
                 var key = meanCol is null ? null
-                    : meanCol.Data.Length > 0 && IsFiniteNumber(meanCol.Data.GetValue(0))
-                        ? $"mean={Convert.ToDouble(meanCol.Data.GetValue(0)):F4}" : "mean=unavailable";
+                    : means.FirstOrDefault() is { } mean ? $"mean={mean:F4}" : "mean=unavailable";
                 if (producer.Id is not null)
                 {
                     _updateNode(producer.Id, producer.Name, producer.Status, producer.Verdict, key);
@@ -138,9 +138,9 @@ internal sealed partial class ProgressResultListener
     }
 
     // Convert would also turn a Boolean or a named state into a number.
-    private static bool IsFiniteNumber(object? cell)
+    private static double? FiniteNumber(object? cell)
     {
-        try { return cell is not (null or DBNull or bool or Enum) && double.IsFinite(Convert.ToDouble(cell)); }
-        catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException) { return false; }
+        try { return cell is not (null or DBNull or bool or Enum) && Convert.ToDouble(cell) is var number && double.IsFinite(number) ? number : null; }
+        catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException) { return null; }
     }
 }

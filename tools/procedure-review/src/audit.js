@@ -531,7 +531,8 @@ async function renameCollection(id) {
         async ({ name }) => {
             const data = C.stamp({ ...saved.data, name: C.details(name).name }, saved.data);
             // One that cannot be opened cannot be exported either, so its size does not matter.
-            const opened = await readCollection(id).catch(() => null);
+            const longer = M.size(data.name) > M.size(saved.data.name);
+            const opened = longer && (await readCollection(id).catch(() => null));
             if (opened) roomFor(data.name, saved.data.name, data, opened.projects);
             await saveCollection(data, [], saved);
             if (audit?.data.id === id) {
