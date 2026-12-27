@@ -1516,6 +1516,7 @@ test("packed labels can identify an empty listing even when the manual project h
                     const result = w.load([structuredClone(input)]);
                     if (duplicate) {
                         assert.equal(result.problems.length, 1);
+                        assert.match(result.problems[0].message, /More than one suite here has this name/);
                         assert.deepEqual(w.file(), snapshot);
                     } else {
                         assert.deepEqual(result.problems, []);

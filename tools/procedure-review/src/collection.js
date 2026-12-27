@@ -362,7 +362,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // the project was renamed. Never infer that from truncation alone.
         const listed = (explicit || name === label) && suites.some((s) => !s.key && !s.project && s.name === label);
         if (listed && !exact.length && !holders.some((s) => s.name === label)) return;
-        if (listed && name === label) {
+        if (listed && (!exact.length || name === label)) {
             throw Error("More than one suite here has this name. Load the file from the suite it belongs to.");
         }
         const holder = exact.length === 1 && projects.get(exact[0].project);
