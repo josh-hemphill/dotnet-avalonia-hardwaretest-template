@@ -288,9 +288,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (backup && imports(backup).some((id) => holders.has(id) && holders.get(id) !== sure)) continue;
             // Reserve the suite the backup will actually update. A
             // renamed project can leave its old name free for a draft.
-            if (!sure && backup && !c.key) {
+            if (!sure && backup) {
                 try {
-                    sure = manualHolder(listed, projects, backup, c.from.name);
+                    sure = backupHolder(listed, projects, backup, c.key, c.from.name);
                 } catch {
                     // Planning reports the ambiguity. A refused file has no claim.
                     continue;
@@ -329,23 +329,43 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             });
         };
     }
-    // Manual projects have no draft ID. Different full names may have
-    // identical shortened labels, so only an exact project can settle those.
-    function manualHolder(suites, projects, backup, label) {
+    // Restore as copy deliberately creates independent work. A matching
+    // name and history can explain a relationship, not choose a destination.
+    function copySources(suites, projects, backup) {
+        if (!backup.name.endsWith(" (copy)") || !Array.isArray(backup.events)) return [];
+        return suites.filter((s) => {
+            const p = projects.get(s.project);
+            return !s.key && p?.events.length && [p.name, s.name].some((n) => copyName(n, 170) === backup.name) &&
+                startsWith(backup.events, p.events);
+        }).map((s) => s.name);
+    }
+    // A manual suite can later receive its first draft. Its project ID
+    // cannot identify the earlier copy. Follow a nonempty shared history
+    // in either direction, and report branches instead of adding a twin.
+    function backupHolder(suites, projects, backup, key, label) {
         const name = backup.name;
         if (typeof name !== "string" || name.length > 180) return;
-        // A renamed suite can still receive a continuation of its original
-        // project. Empty histories cannot identify a project.
-        if (Array.isArray(backup.events) && backup.events.length) {
-            const continued = suites.filter((s) => {
+        const events = backup.events;
+        if (Array.isArray(events) && events.length && events[0]?.cmd?.type !== "import") {
+            const linked = [];
+            let diverged = false;
+            for (const s of suites) {
                 const p = projects.get(s.project);
-                return !s.key && p?.name === name && p.events.length &&
-                    (startsWith(p.events, backup.events) || startsWith(backup.events, p.events));
-            });
-            if (continued.length > 1)
+                if (!p?.events.length || p.events[0].cmd.type === "import" || (s.key && key)) continue;
+                const transition = !!key !== !!s.key;
+                if (p.name !== name && !(transition && (s.name === name || s.name === label))) continue;
+                if (startsWith(p.events, events) || startsWith(events, p.events)) linked.push(s);
+                else if (transition) diverged = true;
+            }
+            if (linked.length > 1)
                 throw Error("More than one suite holds this review history. Load the backup from the intended suite.");
-            if (continued.length && (continued[0].name !== name || (label && label !== name))) return continued[0];
+            if (linked.length) {
+                const [s] = linked;
+                if (key || s.key || s.name !== name || (label && label !== name)) return s;
+            } else if (diverged)
+                throw Error("Both copies contain different review work. The one here was kept. Open the backup separately to compare.");
         }
+        if (key) return;
         // Loose files also match on the unshortened name. Packed entries
         // carry their own label, which might be an explicit rename.
         const explicit = label !== undefined;
@@ -362,6 +382,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // the project was renamed. Never infer that from truncation alone.
         const listed = (explicit || name === label) && suites.some((s) => !s.key && !s.project && s.name === label);
         if (listed && !exact.length && !holders.some((s) => s.name === label)) return;
+        if (!exact.length) {
+            const related = copySources(suites, projects, backup);
+            if (related.length)
+                throw Error("This copy shares review history with " + related.map((n) => "“" + n + "”").join(", ") +
+                    ". The shortened name is ambiguous. Open the intended suite and load its backup there.");
+        }
         if (listed && (!exact.length || name === label)) {
             throw Error("More than one suite here has this name. Load the file from the suite it belongs to.");
         }
@@ -373,6 +399,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             throw Error("The shortened name does not identify one project. Open the intended suite and load its backup there.");
         return exact[0];
     }
+    const earlierManual = (p, backup) => backup?.events.length && startsWith(p.events, backup.events);
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
         // Old collections can have several owners of a draft. The first
@@ -482,7 +509,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const wanted = next.suites[target];
                     if (s && s !== wanted)
                         throw Error("The suite “" + s.name + "” already uses the project ID " + key + ".");
-                    if (current(wanted) && wanted.key && wanted.key !== key && (restored || !held.get(wanted).includes(key)))
+                    if (current(wanted) && wanted.key && wanted.key !== key && (restored || !held.get(wanted).includes(key)) &&
+                        !earlierManual(current(wanted), restored))
                         throw Error(
                             "This file has the project ID " +
                                 (key ?? "(none)") +
@@ -492,8 +520,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         );
                     s = wanted;
                 }
-                if (!s && restored && !key) {
-                    s = manualHolder(listed, projects, restored);
+                if (!s && restored) {
+                    s = backupHolder(listed, projects, restored, key);
                     if (s) {
                         const { label } = labels(input, listed.map((x) => x.name));
                         const wrong = apart(similar(listed, label), [s]);
@@ -535,7 +563,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         );
                 }
                 // The same suite in two copies can have been given different drafts.
-                if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)))
+                if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)) &&
+                    !earlierManual(current(s), restored))
                     throw Error(
                         "“" +
                             s.name +
@@ -604,7 +633,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (before && change.action === "updated") {
                         // An older download may contain only the generated
                         // label. Keep the identity for the next full backup.
-                        if (!key && before.name.length > 160 && restored.name === suiteLabel(before.name))
+                        if (!key && ((before.name.length > 160 && restored.name === suiteLabel(before.name)) ||
+                            (target !== null && copySources([s], projects, restored).length)))
                             result = { ...result, name: before.name };
                         change.reopened ||= lost(before, result);
                     }
@@ -628,15 +658,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         change.reopened = lost(before, result);
                     }
                 }
-                // Restore as copy deliberately creates independent work.
-                // Point out shared history without moving the copy's decisions.
-                if (restored && !key && !before && restored.name.endsWith(" (copy)")) {
-                    const related = listed.filter((x) => {
-                        const p = current(x);
-                        return !x.key && p?.events.length && [p.name, x.name].some((n) => copyName(n, 170) === restored.name) &&
-                            startsWith(restored.events, p.events);
-                    });
-                    if (related.length) change.related = related.map((x) => x.name);
+                if (restored && !key && !before) {
+                    const related = copySources(listed, projects, restored);
+                    if (related.length) change.related = related;
                 }
                 change.absent = absent(result, drafts);
                 if (!s) {
@@ -808,9 +832,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 continue;
             }
             known ??= free.find((x) => key && x.key === key);
-            if (!known && s.project && !key) {
+            if (!known && s.project) {
                 try {
-                    known = manualHolder(stored, projects, s.project, s.name);
+                    known = backupHolder(stored, projects, s.project, key, s.name);
                 } catch (err) {
                     queued.push({ file: s.name, problem: err.message });
                     continue;

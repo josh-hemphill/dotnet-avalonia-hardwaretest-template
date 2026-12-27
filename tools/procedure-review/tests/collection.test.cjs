@@ -1381,6 +1381,51 @@ test("collection ownership checks every distinct imported ID in a project histor
     M.apply(p, { type: "import", data: draft("second") });
     assert.throws(() => C.fits(w.col, w.projects, "Not saved."), /already uses the project ID second/);
 });
+test("backups follow a manual suite across its first draft in either direction", () => {
+    const before = signedManual("DMM");
+    const after = structuredClone(before);
+    M.apply(after, { type: "import", data: draft("meter") });
+    const fork = structuredClone(before);
+    M.apply(fork, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Other review" });
+    for (const [stored, incoming, action] of [[before, after, "updated"], [after, before, "unchanged"],
+        [after, fork, "conflict"], [fork, after, "conflict"]])
+        for (const renamed of [false, true])
+            for (const route of ["backup", "loose", "packed", "target"]) {
+                const w = world();
+                w.load([manualBackup(stored)]);
+                const s = w.col.suites[0];
+                if (renamed) s.name = "Load meter";
+                const snapshot = w.file();
+                const packed = { ...snapshot, suites: [{ id: s.id, name: s.name, project: M.record(incoming) }] };
+                const input = route === "packed" ? file(packed, "rack.json", "collection") :
+                    route === "loose" ? looseManual(incoming) : manualBackup(incoming);
+                const result = w.load([input], route === "target" ? 0 : null);
+                if (action === "conflict") {
+                    assert.equal(result.problems.length, 1);
+                    assert.deepEqual(w.file(), snapshot);
+                } else {
+                    assert.deepEqual(result.problems, []);
+                    assert.deepEqual(actions(result), [s.name + " " + action]);
+                    assert.deepEqual(w.col.suites.map((x) => x.id), [s.id]);
+                    assert.deepEqual(w.project(s.name).events, after.events);
+                    assert.deepEqual(approvedSuites(w), [s.name]);
+                }
+            }
+});
+test("a manual history shared by projects with and without a draft needs an explicit destination", () => {
+    const p = signedManual("DMM");
+    const next = structuredClone(p);
+    M.apply(next, { type: "import", data: draft("meter") });
+    for (const input of [manualBackup(p), looseManual(p)]) {
+        const w = world();
+        const pair = [["manual", p], ["drafted", next]];
+        w.col = C.attach(w.col, w.projects, pair);
+        w.projects = new Map(pair);
+        const snapshot = w.file();
+        assert.match(w.load([input]).problems[0].message, /More than one suite holds/);
+        assert.deepEqual(w.file(), snapshot);
+    }
+});
 test("a restored manual copy reports its source without guessing where its decisions belong", () => {
     for (const name of ["Meter", "Meter " + "x".repeat(170)]) {
         const p = signedManual(name);
@@ -1400,6 +1445,28 @@ test("a restored manual copy reports its source without guessing where its decis
                 assert.deepEqual(w.project("Original 0").events, p.events);
                 assert.deepEqual(w.project(files.suiteLabel(copy.name)).events, copy.events);
             }
+    }
+});
+test("a restored copy with the original shortened label identifies the history before refusing", () => {
+    for (const length of [160, 161, 170, 176, 180]) {
+        const name = "x".repeat(length);
+        const p = signedManual(name);
+        const copy = M.replay({ ...M.record(p), name: files.copyName(name, 170) });
+        M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "From the copy" });
+        for (const input of [manualBackup(copy), looseManual(copy)]) {
+            const w = world();
+            w.load([manualBackup(p)]);
+            const saved = w.file();
+            const r = w.load([input]);
+            assert.equal(r.problems.length, 1);
+            assert.ok(r.problems[0].message.includes("shares review history with “" + files.suiteLabel(name) + "”"));
+            assert.match(r.problems[0].message, /intended suite/);
+            assert.deepEqual(w.file(), saved);
+            assert.deepEqual(w.load([manualBackup(copy)], 0).problems, []);
+            assert.equal(w.col.suites.length, 1);
+            assert.equal(w.project(files.suiteLabel(name)).name, name);
+            assert.deepEqual(w.project(files.suiteLabel(name)).events, copy.events);
+        }
     }
 });
 test("oversized collection files and collect inputs explain the 200 suite limit", () => {
