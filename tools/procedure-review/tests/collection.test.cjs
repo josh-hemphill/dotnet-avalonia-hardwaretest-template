@@ -1759,6 +1759,106 @@ test("a refused manual fork leaves its explicit listing visible as missing", () 
         assert.deepEqual(w.file().suites, [{ id: "s1", name: "DMM" }]);
     }
 });
+const packedManual = (id, p) => ({ id, name: files.suiteLabel(p.name), project: M.record(p) });
+const manualCollection = (name, ...suites) => file({ ...world().file(), suites }, name + ".json", "collection");
+test("two packed downloads follow the stored suite's current label in either order", () => {
+    const original = signedManual("DMM");
+    const before = { ...structuredClone(original), name: "Load meter" };
+    for (const drafted of [false, true]) {
+        const after = structuredClone(before);
+        if (drafted) M.apply(after, { type: "import", data: draft("meter") });
+        M.apply(after, { type: "reopen", id: 1 });
+        for (const pair of [[before, after], [after, before]]) {
+            const w = world();
+            w.load([manualBackup(original)]);
+            const id = w.col.suites[0].id;
+            w.col.suites[0].name = before.name;
+            const r = w.load([manualCollection("two", ...pair.map((p, i) => packedManual("s" + i, p)))]);
+            assert.equal(r.problems.length, 1);
+            assert.deepEqual(actions(r), ["Load meter updated"]);
+            assert.deepEqual(w.col.suites.map((s) => s.id), [id]);
+            assert.deepEqual(w.project(before.name).events, after.events);
+            assert.deepEqual(approvedSuites(w), []);
+            const summary = C.sheets(w.col, [{ name: before.name, project: w.project(before.name) }])[0].rows;
+            assert.equal(summary.find((row) => row[0] === before.name)[3], 0);
+        }
+    }
+});
+test("separate collections cannot revive a superseded approval under independent suite IDs", () => {
+    const before = signedManual("DMM");
+    for (const drafted of [false, true])
+        for (const name of ["DMM", "Load meter"]) {
+            const after = { ...structuredClone(before), name };
+            if (drafted) M.apply(after, { type: "import", data: draft("meter") });
+            M.apply(after, { type: "reopen", id: 1 });
+            const a = manualCollection("early", packedManual("s1", before));
+            const b = manualCollection("late", packedManual("s2", after));
+            for (const pair of [[a, b], [b, a]]) {
+                const w = world();
+                const r = w.load(structuredClone(pair));
+                assert.equal(r.problems.length, 1);
+                assert.equal(r.problems[0].file, a.file);
+                assert.deepEqual(w.col.suites.map((s) => s.id), ["s2"]);
+                assert.deepEqual(w.project(name).events, after.events);
+                assert.deepEqual(approvedSuites(w), []);
+            }
+        }
+});
+test("separate collections with diverged manual histories report both branches", () => {
+    const original = signedManual("DMM"), other = structuredClone(original);
+    M.apply(original, { type: "reopen", id: 1 });
+    M.apply(other, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Fork" });
+    const a = manualCollection("one", packedManual("s1", original));
+    const b = manualCollection("two", packedManual("s2", other));
+    for (const pair of [[a, b], [b, a]]) {
+        const w = world();
+        const r = w.load(structuredClone(pair));
+        assert.equal(r.problems.length, 2);
+        assert.deepEqual(w.col.suites, []);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("a manual copy identifies its original even after both histories changed", () => {
+    for (const name of ["Meter", "x".repeat(170)]) {
+        const original = signedManual(name);
+        const copy = { ...structuredClone(original), name: files.copyName(name, 170) };
+        M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Copy" });
+        M.apply(original, { type: "reopen", id: 1 });
+        for (const input of [manualBackup(copy), looseManual(copy)]) {
+            const w = world();
+            w.load([manualBackup(original)]);
+            const saved = w.file();
+            const r = w.load([input]);
+            if (name.length <= 160) {
+                assert.deepEqual(r.problems, []);
+                assert.deepEqual(r.changes[0].related, [name]);
+                assert.deepEqual(w.project(name).events, original.events);
+            } else {
+                assert.equal(r.problems.length, 1);
+                assert.ok(r.problems[0].message.includes("shares review history with “" + files.suiteLabel(name) + "”"));
+                assert.deepEqual(w.file(), saved);
+            }
+        }
+    }
+});
+test("a loose continuation following two independent collection exports keeps one listing", () => {
+    const before = signedManual("DMM");
+    const next = structuredClone(before);
+    M.apply(next, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Keep me" });
+    const after = { ...structuredClone(next), name: "Load meter" };
+    M.apply(after, { type: "reopen", id: 1 });
+    const a = manualCollection("early", packedManual("s1", before));
+    const b = manualCollection("later", packedManual("s2", next));
+    for (const c of [manualBackup(after), looseManual(after)])
+        for (const inputs of [[a, b, c], [b, a, c], [a, c, b], [b, c, a], [c, a, b], [c, b, a]]) {
+            const w = world();
+            const r = w.load(structuredClone(inputs));
+            assert.equal(r.problems.length, 2);
+            assert.deepEqual(w.col.suites.map((s) => s.id), ["s2"]);
+            assert.deepEqual(w.project("DMM").events, after.events);
+            assert.deepEqual(approvedSuites(w), []);
+        }
+});
 test("a folder spanning the first draft cannot resurrect a superseded manual sign-off", () => {
     const before = signedManual("DMM");
     const after = structuredClone(before);

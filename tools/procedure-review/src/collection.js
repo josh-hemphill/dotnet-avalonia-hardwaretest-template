@@ -335,14 +335,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // name and history can explain a relationship, not choose a destination.
     const copyPair = (a, b) => copyName(a, 170) === b || copyName(b, 170) === a;
     function copySources(suites, projects, backup) {
-        if (!backup.name.endsWith(" (copy)") || !Array.isArray(backup.events)) return [];
+        if (!backup.name.endsWith(" (copy)") || !backup.events?.length) return [];
         return suites.filter((s) => {
             const p = projects.get(s.project);
             if (!p?.events.length || ![p.name, s.name].some((n) => copyName(n, 170) === backup.name)) return false;
-            // A copy can predate the first draft loaded by its original.
-            const first = p.events.findIndex((e) => e.cmd.type === "import");
-            const manual = first < 0 ? p.events : p.events.slice(0, first);
-            return manual.length && startsWith(backup.events, manual);
+            // The original and the copy can both gain work after the split.
+            return p.events[0].cmd.type !== "import" && sameEvent(p.events[0], backup.events[0]);
         }).map((s) => s.name);
     }
     // A manual suite can later receive its first draft. Its project ID
@@ -365,13 +363,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const p = projects.get(s.project);
                 if (!p?.events.length || p.events[0].cmd.type === "import" || (s.key && key)) continue;
                 const transition = !!key !== !!s.key;
-                const sameName = p.name === name || (transition && (s.name === name || s.name === label));
                 const common = sameEvent(p.events[0], events[0]);
+                // A download can carry the suite's new label instead of the
+                // project name. A truncated label alone cannot establish this.
+                const shortened = s.name !== p.name && s.name === suiteLabel(p.name);
+                if (p.name !== name && !transition && shortened && plain(s.name) === plain(label ?? suiteLabel(name))) continue;
+                const sameName = p.name === name || ((transition || common) && (s.name === name || s.name === label));
                 if (!sameName && (!common || copyPair(p.name, name) || copyPair(s.name, name))) continue;
-                // Leave shortened labels and explicit renames to the exact
-                // name checks below when neither side has a draft.
-                if (!sameName && !transition && (s.name === name || s.name === label ||
-                    (p.name.length > 160 && plain(s.name) === plain(label ?? suiteLabel(name))))) continue;
                 // A former name still needs an explicit destination when
                 // both reviewers have added work since their shared start.
                 if (!sameName) aliases.push(s.name);
@@ -446,15 +444,23 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 return undefined; // The import will report the conflict.
             }
         };
-        const rejected = new Map(), continued = new Map(), consumed = new Set();
+        const rejected = new Map(), continued = new Map(), consumed = new Set(), disputed = new Set();
         const refuse = (x, message) => rejected.set(x.entry, { file: x.input.file, message });
         for (const group of groups.values()) {
             if (group.length < 2) continue;
             // A loose download of a listed project adds no information.
             // Never let it erase a separate suite in the same collection.
             const listed = group.filter((x) => x.explicit);
-            const multipleListings = (x) => new Set(listed.filter((y) => !copyPair(y.p.name, x.p.name))
-                .map((y) => y.entry.id)).size > 1;
+            // Independent exports may assign different IDs to one review.
+            // Only IDs listed together establish that the suites are separate.
+            const together = new Map();
+            for (const y of listed) {
+                if (!together.has(y.input)) together.set(y.input, []);
+                together.get(y.input).push(y);
+            }
+            const repeated = [...together.values()].filter((entries) => entries.length > 1);
+            const multipleListings = (x) => repeated.some((entries) =>
+                entries.filter((y) => !copyPair(y.p.name, x.p.name)).length > 1);
             const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
             for (const x of group) {
                 if (x.p.name.endsWith(" (copy)")) {
@@ -485,9 +491,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (!y.key && y.p.events.length === p.events.length && startsWith(p.events, y.p.events) &&
                         suiteLabel(y.p.name) === suiteLabel(p.name)) return false;
                     if (!x.explicit || !y.explicit || y.entry.id === entry.id) return true;
-                    // Distinct listed IDs are separate unless both update one stored suite.
-                    const suite = destination(x);
-                    return suite && suite === destination(y);
+                    const a = destination(x), b = destination(y);
+                    if (a && b) return a === b;
+                    return x.input !== y.input && !multipleListings(x) && !multipleListings(y);
                 });
                 if (!matches.length) continue;
                 const later = matches.sort((a, b) => b.p.events.length - a.p.events.length)[0];
@@ -498,32 +504,47 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         later.p.name + "” in " + later.input.file + ". Check that file’s import result.");
                 } else {
                     const message = "Several histories of “" + p.name + "” share a starting point. Compare them and import one at a time.";
-                    refuse(x, message);
-                    for (const y of matches) refuse(y, message);
+                    // With incompatible independent exports there is no
+                    // authoritative listing to add to the collection.
+                    const branches = [x, ...matches];
+                    if (branches.some((y) => y.explicit && x.explicit && x.input !== y.input && entry.id !== y.entry.id))
+                        for (const y of branches) disputed.add(y.entry);
+                    for (const y of branches) refuse(y, message);
                 }
             }
         }
         if (!rejected.size) return chosen;
         problems.push(...rejected.values());
-        // An older review can carry the newest suite name. Keep the
-        // explicit listing and take only the history from a loose file.
-        // With several versions of that listing, use its latest edit.
-        const replacements = new Map();
+        // A loose continuation belongs with its closest listed ancestor.
+        // For the same suite ID, take the latest edit of its name, even
+        // when that edit accompanied an older version of the review.
+        const replacements = new Map(), ancestors = new Map();
+        for (const [s, later] of continued) {
+            if (later.explicit || rejected.has(later.entry)) continue;
+            const prior = ancestors.get(later.entry);
+            if (!prior || s.project.events.length > prior.project.events.length ||
+                (s.project.events.length === prior.project.events.length && s.id < prior.id))
+                ancestors.set(later.entry, s);
+        }
         const manifests = chosen.filter((x) => x.kind === "collection" && loads(x))
             .sort((a, b) => Date.parse(b.data.edited) - Date.parse(a.data.edited));
         for (const input of manifests) {
             for (const s of packed(input)) {
-                if (!rejected.has(s) || s.loose) continue;
+                if (!rejected.has(s) || s.loose || (disputed.has(s) && !col.suites.some((x) => x.id === s.id))) continue;
                 const later = continued.get(s);
-                if (later && !later.explicit && !rejected.has(later.entry) && !consumed.has(later.entry)) {
-                    const project = later.entry === later.input ? later.input.data : later.entry.project;
-                    replacements.set(s, { ...s, project, [historySource]: later.input.file });
-                    consumed.add(later.entry);
-                } else if (!later || !later.explicit || s.id === later.entry.id) {
-                    // Keep the gap visible and allow a newer name to be retried.
-                    // The refusal was already reported above.
-                    replacements.set(s, { id: s.id, name: s.name, unread: [] });
+                if (later) {
+                    const listing = later.explicit ? later.entry : ancestors.get(later.entry);
+                    if (listing && s.id !== listing.id) continue;
+                    if (!later.explicit && listing && !consumed.has(later.entry)) {
+                        const project = later.entry === later.input ? later.input.data : later.entry.project;
+                        replacements.set(s, { ...s, project, [historySource]: later.input.file });
+                        consumed.add(later.entry);
+                        continue;
+                    }
                 }
+                // Keep a missing listing visible and allow a newer name to
+                // be retried. The refusal was already reported above.
+                replacements.set(s, { id: s.id, name: s.name, unread: [] });
             }
         }
         const omitted = (s) => rejected.has(s) || consumed.has(s);
