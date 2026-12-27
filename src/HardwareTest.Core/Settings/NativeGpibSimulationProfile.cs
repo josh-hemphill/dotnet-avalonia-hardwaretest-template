@@ -81,9 +81,10 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
     [GeneratedRegex(@"\\u00([0-7][0-9A-Fa-f])", RegexOptions.CultureInvariant)]
     private static partial Regex AsciiEscape();
 
-    // An ordinary station can have a program called "scenario-a", so those names need their colon
-    // or the end of a file that was cut short there. A quote around them can be lost.
-    [GeneratedRegex("gpib-?simul|(?<![\\w-])(scenarios?|sha256)\"?\\s*(:|$)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    // An ordinary station can have a program called "scenario-a" or "gpib-simulator-check", so those
+    // names need their colon or the end of a file that was cut short there, and the staged file
+    // its whole name. A quote around them can be lost.
+    [GeneratedRegex(@"gpibsimul|gpib-simulation\.json|(?<![\w-])(scenarios?|sha256)""?\s*(:|$)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ScriptTrace();
 
     // At any depth, because an export can wrap the settings in another object. Also inside an

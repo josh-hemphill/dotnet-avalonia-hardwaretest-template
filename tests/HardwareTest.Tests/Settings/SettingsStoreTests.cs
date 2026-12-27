@@ -294,6 +294,7 @@ public sealed class SettingsStoreTests
     [InlineData("{", false)]
     [InlineData("{", true)]
     [InlineData("""{"useMockVisa":false,"planSlotOverrides":[{"planId":"scenario-a","slotName":"scenario","resource":"sha256-meter""", false)]
+    [InlineData("""{"useMockVisa":false,"planSlotOverrides":[{"planId":"gpib-simulator-check","slotName":"scenario-a",""", false)]
     [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":"script.json"}""", null)]
     [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":"script.json"}""", false)]
     [InlineData("""{"useMockVisa":"yes","nativeGpibSimulation":{"path":"a.json"}}""", false)]

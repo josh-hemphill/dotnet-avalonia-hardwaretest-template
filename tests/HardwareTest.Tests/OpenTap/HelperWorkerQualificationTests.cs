@@ -399,6 +399,7 @@ public sealed class HelperWorkerQualificationTests
     [InlineData("unreadable")]
     [InlineData("early-stop")]
     [InlineData("stop")]
+    [InlineData("stop-unsafe")]
     [InlineData("stop-clear")]
     [InlineData("late-stop")]
     [InlineData("recording-stop")]
@@ -410,7 +411,7 @@ public sealed class HelperWorkerQualificationTests
         using var root = new TempDataDirectory();
         const string driver = "keysight.34461a";
         var query = Query("*IDN?", scenario == "unreadable" ? "garbled" : "Keysight,34461A,MY0000,1.0");
-        if (scenario is "stop" or "stop-clear") query["blockUntilAbort"] = true;
+        if (scenario is "stop" or "stop-unsafe" or "stop-clear") query["blockUntilAbort"] = true;
         var transcript = new JsonArray { query, new JsonObject { ["kind"] = "close" } };
         await File.WriteAllTextAsync(Path.Combine(root.Path, "worker-transport-script.json"),
             new JsonObject { ["Address"] = Address, ["Script"] = transcript, ["InterfaceClear"] = scenario == "stop-clear" }.ToJsonString());
@@ -424,7 +425,7 @@ public sealed class HelperWorkerQualificationTests
         var path = Path.Combine(root.Path, "meter.TapPlan");
         plan.Save(path);
         using var station = PreparePhysicalFixture(root.Path, path);
-        station.Interlock.TerminalSafe = scenario != "unsafe-terminal";
+        station.Interlock.TerminalSafe = scenario is not ("unsafe-terminal" or "stop-unsafe");
         var settings = new AppSettings
         {
             UseMockVisa = false,
@@ -463,7 +464,7 @@ public sealed class HelperWorkerQualificationTests
             await Marker(root.Path, "dispatch-held");
             worker.StopRun(() => { });
         }
-        if (scenario == "stop")
+        if (scenario is "stop" or "stop-unsafe")
         {
             await Marker(root.Path, "provider-entered");
             Assert.False(asking.IsCompleted);
@@ -482,11 +483,16 @@ public sealed class HelperWorkerQualificationTests
 
         if (scenario == "recorded") await asking.WaitAsync(TimeSpan.FromSeconds(45));
         else if (scenario is "early-stop" or "stop" or "stop-clear" or "late-stop" or "recording-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
-        else _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        else
+        {
+            var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+            // Stop must not read like an ordinary cancellation while the station can still be driven.
+            if (scenario == "stop-unsafe") Assert.Contains("did not confirm its safe state", error.Message, StringComparison.Ordinal);
+        }
 
         Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
         Assert.Equal(scenario == "recorded" ? 1 : 0, replies.Count);
-        Assert.Equal(scenario != "unsafe-terminal" && unreleased is null, station.Interlock.IsRecoveryConfirmed);
+        Assert.Equal(scenario is not ("unsafe-terminal" or "stop-unsafe") && unreleased is null, station.Interlock.IsRecoveryConfirmed);
         Assert.Null(bench.Current);
         if (scenario == "no-session") return;
         if (unreleased is not null)
@@ -508,7 +514,7 @@ public sealed class HelperWorkerQualificationTests
             Assert.True(station.Interlock.IsRecoveryConfirmed);
         }
         CheckTerminal(root.Path);
-        if (scenario == "stop") Assert.True(File.Exists(Path.Combine(root.Path, "provider-stop-observed")));
+        if (scenario is "stop" or "stop-unsafe") Assert.True(File.Exists(Path.Combine(root.Path, "provider-stop-observed")));
     }
 
     [Theory]
