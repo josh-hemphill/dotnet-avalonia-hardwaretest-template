@@ -1596,6 +1596,83 @@ test("manual copies arriving with the original identify their shared history", (
             }
     }
 });
+test("a previous label still identifies a shared history after another rename or a fork", () => {
+    for (const drafted of [false, true])
+        for (const [name, label, old, fork] of [
+            ["DMM", "DMM", "Load meter", false],
+            ["Load meter", "Load meter", "DMM", false],
+            ["DMM", "USB meter", "Load meter", true],
+        ]) {
+            const here = signedManual(name);
+            const backup = { ...structuredClone(here), name: old };
+            if (fork) M.apply(backup, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Other branch" });
+            if (drafted) M.apply(here, { type: "import", data: draft("meter") });
+            M.apply(here, { type: "reopen", id: 1 });
+            for (const input of [manualBackup(backup), looseManual(backup)]) {
+                const w = world();
+                w.load([manualBackup(here)]);
+                w.col.suites[0].name = label;
+                const saved = w.file();
+                const r = w.load([input]);
+                assert.equal(r.problems.length, 1);
+                assert.ok(r.problems[0].message.includes("shares review history with “" + label + "”"));
+                assert.match(r.problems[0].message, /intended suite/);
+                assert.deepEqual(w.file(), saved);
+                assert.deepEqual(approvedSuites(w), []);
+            }
+        }
+});
+test("a renamed destination receives the continuation in either order and refuses forks", () => {
+    const before = signedManual("DMM");
+    const after = { ...structuredClone(before), name: "Load meter" };
+    M.apply(after, { type: "import", data: draft("meter") });
+    M.apply(after, { type: "reopen", id: 1 });
+    const fork = structuredClone(before);
+    M.apply(fork, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Other branch" });
+    for (const other of [before, fork])
+        for (const pair of [[other, after], [after, other]])
+            for (const inputs of [pair.map(manualBackup), [looseManual(...pair)]]) {
+                const w = world();
+                w.load([manualBackup(before)]);
+                w.col.suites[0].name = after.name;
+                const saved = w.file();
+                const r = w.load(inputs);
+                if (other === fork) {
+                    assert.equal(r.problems.length, 2);
+                    assert.deepEqual(w.file(), saved);
+                } else {
+                    assert.equal(r.problems.length, 1);
+                    assert.deepEqual(actions(r), ["Load meter updated"]);
+                    assert.deepEqual(w.project(after.name).events, after.events);
+                    assert.deepEqual(approvedSuites(w), []);
+                }
+            }
+});
+test("an unrelated drafted namesake cannot hide the manual destination of two packed backups", () => {
+    const before = signedManual("DMM");
+    const after = structuredClone(before);
+    M.apply(after, { type: "import", data: draft("meter") });
+    M.apply(after, { type: "reopen", id: 1 });
+    const other = M.project("DMM");
+    M.apply(other, { type: "import", data: draft("other") });
+    for (const pair of [[before, after], [after, before]])
+        for (const reverse of [false, true]) {
+            const w = world();
+            const saved = [["manual", before], ["other", other]];
+            if (reverse) saved.reverse();
+            w.col = C.attach(w.col, w.projects, saved);
+            w.projects = new Map(saved);
+            const ids = w.col.suites.map((s) => s.id);
+            const suites = pair.map((p, i) => ({ id: "s" + i, name: p.name, project: M.record(p) }));
+            const r = w.load([file({ ...world().file(), suites }, "two.json", "collection")]);
+            assert.equal(r.problems.length, 1);
+            assert.deepEqual(actions(r), ["DMM updated"]);
+            assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+            assert.deepEqual(w.projects.get("manual").events, after.events);
+            assert.deepEqual(w.projects.get("other"), other);
+            assert.deepEqual(approvedSuites(w), []);
+        }
+});
 test("a folder spanning the first draft cannot resurrect a superseded manual sign-off", () => {
     const before = signedManual("DMM");
     const after = structuredClone(before);

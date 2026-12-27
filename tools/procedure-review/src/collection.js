@@ -372,17 +372,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // name checks below when neither side has a draft.
                 if (!sameName && !transition && (s.name === name || s.name === label ||
                     (p.name.length > 160 && plain(s.name) === plain(label ?? suiteLabel(name))))) continue;
-                if (startsWith(p.events, events) || startsWith(events, p.events)) {
-                    if (sameName) linked.push(s);
-                    else aliases.push(s.name);
-                } else if ((sameName && common) || transition) diverged = true;
+                // A former name still needs an explicit destination when
+                // both reviewers have added work since their shared start.
+                if (!sameName) aliases.push(s.name);
+                else if (startsWith(p.events, events) || startsWith(events, p.events)) linked.push(s);
+                else if (common || transition) diverged = true;
             }
             if (linked.length > 1)
                 throw Error("More than one suite holds this review history. Load the backup from the intended suite.");
             if (linked.length) {
                 const [s] = linked;
                 if (key || s.key || s.name !== name || (label && label !== name) ||
-                    !suites.some((x) => x !== s && x.name === s.name)) return s;
+                    !suites.some((x) => x !== s && !x.key && x.name === s.name)) return s;
             } else if (diverged)
                 throw Error("Both copies contain different review work. The one here was kept. Open the backup separately to compare.");
             else if (aliases.length)
