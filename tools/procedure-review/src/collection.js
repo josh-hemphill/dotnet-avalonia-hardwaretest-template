@@ -421,41 +421,68 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const earlierManual = (p, backup) => backup?.events.length && startsWith(p.events, backup.events);
     // A filename in a collection can match an expected suite which the
     // file itself omits. Check before the entry competes for any suite.
-    function checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems }) {
-        // An outer key can itself have supplied the suite ID. Only the
-        // contents can establish a stored destination independently.
+    function checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt }) {
+        // Only review content can establish a destination independently
+        // of a filename. Never choose the first of several legacy owners.
+        const incoming = expected.slice(col.suites.length).filter((s) =>
+            s.project && s.looseFile === undefined && replayed(s.project));
         const destination = (s) => {
             const key = packedKey(s);
-            const held = key && col.suites.find((x) => x.key === key ||
-                (projects.has(x.project) && imports(projects.get(x.project)).includes(key)));
-            if (held) return held;
+            if (key) {
+                const held = col.suites.filter((x) => x.key === key ||
+                    (projects.has(x.project) && imports(projects.get(x.project)).includes(key)));
+                if (held.length) return held;
+                const listed = incoming.filter((x) => imports(replayed(x.project)).includes(key));
+                if (listed.length) return listed;
+            }
             const backup = replayed(s.project);
-            if (backup) return backupHolder(col.suites, projects, backup, key, s.loose ? s.name : undefined);
+            if (!backup) return [];
+            const stored = backupHolder(col.suites, projects, backup, key, s.loose ? s.name : undefined);
+            if (stored) return [stored];
+            if (!backup.events.length || backup.events[0].cmd.type === "import") return [];
+            return incoming.filter((x) => {
+                const p = replayed(x.project);
+                return p.name === backup.name && p.events.length &&
+                    (startsWith(p.events, backup.events) || startsWith(backup.events, p.events));
+            });
         };
         const names = expected.flatMap((s) => [s.name, s.id]);
-        return chosen.map((input) => {
+        const revisions = new Map();
+        const checked = chosen.map((input) => {
             if (input.kind !== "collection" || !loads(input)) return input;
             const { unplaced = [], clashes: reported = [], ...data } = input.data;
             if (!unplaced.length && !packed(input).some((s) => s.looseFile !== undefined)) return input;
             // Recover a name conflict within a single manifest only for a
             // uniquely identified, still empty listing of the stored suite.
-            const slots = new Map();
+            const slots = new Map(), invalid = new Set();
             for (const [i, entry] of unplaced.entries()) {
-                let stored;
+                const { error } = entry.project ? attempt({ kind: "backup", data: entry.project }) :
+                    attempt({ kind: "draft", data: entry.draft });
+                if (error) {
+                    invalid.add(i);
+                    problems.push({ file: entry.looseFile, message: error.message });
+                    continue;
+                }
+                let owners;
                 try {
-                    stored = destination(entry);
+                    owners = destination(entry);
                 } catch {
                     continue; // Leave the reported conflict in place.
                 }
-                if (!stored) continue;
+                if (owners.length !== 1) continue;
+                const [stored] = owners;
                 const { label, picks } = outer(entry.looseFile, entry.project?.name ?? "", names);
                 const filed = similar(data.suites, label, picks[0]);
                 const [slot] = filed;
-                if (filed.length === 1 && slot.id === stored.id && !slot.draft && !slot.project && !slot.several)
-                    slots.set(slot, slots.has(slot) ? null : i);
+                if (filed.length !== 1 || slot.draft || slot.project || slot.several) continue;
+                // An independently written manifest can use new IDs, but
+                // a reference to an existing, different suite still wins.
+                if (slot.id !== stored.id && (slot.name !== stored.name ||
+                    data.suites.some((x) => x.id === stored.id) || col.suites.some((x) => x.id === slot.id))) continue;
+                slots.set(slot, slots.has(slot) ? null : i);
             }
             const recovered = new Set(slots.values());
-            const clashes = reported.filter((_, i) => !recovered.has(i));
+            const clashes = reported.filter((_, i) => !recovered.has(i) && !invalid.has(i));
             const redirected = new Map();
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
@@ -465,9 +492,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (typeof inside !== "string") return s;
                 const { label, picks } = s.looseFile
                     ? outer(s.looseFile, s.project ? inside : "", names) : { label: [], picks: [] };
-                let stored;
+                let owners;
                 try {
-                    stored = destination(s);
+                    owners = destination(s);
                 } catch (error) {
                     // An unassigned record has no inferred destination to
                     // protect. A listed history may settle it in manualCopies.
@@ -478,17 +505,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Another file can hold the listed history for a manual
                 // review. Let manualCopies compare those before names.
                 const first = replayed(s.project)?.events[0];
+                const stored = owners.length === 1 ? owners[0] : undefined;
                 if (!stored && first && first.cmd.type !== "import") return s;
-                const meant = stored ? [stored] : contentMatches(expected, [inside.trim()]);
+                const meant = owners.length ? owners : contentMatches(expected, [inside.trim()]);
                 const clash = apart(similar(expected, label, picks[0]), meant);
                 if (clash) {
                     clashes.push({ file: s.looseFile, ...clash });
                     return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 }
+                // A single named revision can accompany its packed review
+                // in another manifest. Keep the backup as the source of
+                // history and apply the draft to it after acceptance.
+                if (s.draft && stored && incoming.includes(stored) && !data.suites.includes(stored) &&
+                    (s.loose || s.id === stored.id || s.name === stored.name) &&
+                    similar(incoming, label, picks[0]).includes(stored) && loads({ kind: "draft", data: s.draft })) {
+                    revisions.set(stored, revisions.has(stored) ? null : { entry: s, file: input.file });
+                }
                 // A name may have attached this entry to an empty listing
                 // for the old label. Resolve that guess before unpack treats
                 // the listing ID as an explicit assignment.
-                if (!stored || stored.id === s.id) return s;
+                if (!stored || stored.id === s.id || !col.suites.includes(stored)) return s;
                 const target = data.suites.find((x) => x.id === stored.id);
                 // Compare a packed predecessor with its loose continuation
                 // in manualCopies before either one takes the slot.
@@ -511,6 +547,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 suites[index < 0 ? suites.length : index] = { ...slot, ...value, looseFile: entry.looseFile };
             }
             return { ...input, data: { ...data, suites, clashes } };
+        });
+        if (!revisions.size) return checked;
+        const paired = new Set();
+        for (const [owner, revision] of revisions) {
+            if (!revision) continue;
+            paired.add(revision.entry);
+            pending.set(owner.project, revision);
+        }
+        return checked.map((input) => {
+            if (!packed(input).some((s) => paired.has(s))) return input;
+            const suites = packed(input).flatMap((s) =>
+                !paired.has(s) ? s : s.loose ? [] : { id: s.id, name: s.name });
+            return { ...input, data: { ...input.data, suites } };
         });
     }
     // Private import metadata, never read from a file or persisted.
@@ -548,6 +597,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
         const fromCopy = (x, original) => {
             if (x.p.name === original.p.name) return false;
+            // A project downloaded from a renamed suite bears the suite
+            // label. Its packed counterpart still has the former name.
+            if (x.explicit && label(x) !== suiteLabel(x.p.name) && label(x) === label(original)) return false;
             if (x.explicit && original.explicit) {
                 if (x.entry.id === original.entry.id) return false;
                 if (x.stored && x.stored === original.stored) return false;
@@ -777,7 +829,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const expected = [...col.suites];
         for (const input of chosen)
             if (input.kind === "collection" && loads(input)) expected.push(...packed(input).filter((s) => !s.loose));
-        chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems });
+        const pending = new Map();
+        chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt });
         chosen = manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected });
         // All collection files compete against the same original list. Adding a suite
         // while unpacking one file cannot change who fits an earlier expectation.
@@ -992,6 +1045,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             result = { ...result, name: before.name };
                         change.reopened ||= lost(before, result);
                     }
+                    if (pending.has(data)) {
+                        const { entry, file } = pending.get(data);
+                        pending.delete(data);
+                        try {
+                            const draft = entry.draft;
+                            if (returns(result, draft)) change.offered = draft;
+                            else {
+                                const updated = structuredClone(result);
+                                if (M.apply(updated, { type: "import", data: draft })) {
+                                    change.reopened += lost(result, updated);
+                                    if (before) change.action = "updated";
+                                    result = updated;
+                                }
+                                drafts.push(draft);
+                            }
+                            change.revisionFile = file;
+                        } catch (error) {
+                            problems.push({ file: entry.looseFile, message: error.message });
+                        }
+                    }
                     change.reviewed = result.tests.filter((t) => t.review).length;
                     change.reviewers = stats(restored).reviewers;
                 } else {
@@ -1042,6 +1115,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 problems.push({ file, message: err.message });
             }
         }
+        for (const { entry } of pending.values())
+            problems.push({ file: entry.looseFile,
+                message: "The matching backup could not be loaded. Import this draft separately after checking the review." });
         // Finish matching against the original names before applying accepted edits.
         for (const [s, name] of renames) {
             s.name = name;

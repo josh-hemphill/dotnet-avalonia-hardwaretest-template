@@ -340,7 +340,7 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
         if (c.offered)
             offered.push({
                 file: c.name, name: c.name, kind: "draft", data: c.offered,
-                sourceFile: c.sourceFile, sourceName: c.sourceName,
+                sourceFile: c.revisionFile ?? c.sourceFile, sourceName: c.offered.project,
                 owner: c.id, version: versions.get(c.id),
             });
     unloaded = problems;
@@ -351,6 +351,7 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
     const describe = (c) =>
         [
             source(c),
+            c.revisionFile && "Draft from " + c.revisionFile,
             c.related && "This copy shares review history with " + c.related.map((n) => "“" + n + "”").join(", ") +
                 ". It was kept separate. To update the original, load the backup from that suite.",
             c.added && plural(c.added, "test") + " added",
