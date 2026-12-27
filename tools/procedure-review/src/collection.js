@@ -419,6 +419,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         return exact[0];
     }
     const earlierManual = (p, backup) => backup?.events.length && startsWith(p.events, backup.events);
+    // Private import metadata, never read from a file or persisted.
+    const historySource = Symbol("historySource");
     // A manual suite can be renamed or receive its first draft between
     // downloads. Compare histories before either snapshot reserves a suite.
     function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives }) {
@@ -444,7 +446,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 return undefined; // The import will report the conflict.
             }
         };
-        const rejected = new Map();
+        const rejected = new Map(), continued = new Map(), consumed = new Set();
         const refuse = (x, message) => rejected.set(x.entry, { file: x.input.file, message });
         for (const group of groups.values()) {
             if (group.length < 2) continue;
@@ -465,9 +467,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                 }
                 if (x.explicit) continue;
-                const duplicate = listed.find((y) => (y.p.name === x.p.name || y.entry.name === x.p.name) &&
+                const duplicate = listed.find((y) => !copyPair(y.p.name, x.p.name) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events));
-                if (duplicate) refuse(x, "This backup is already included in " + duplicate.input.file + ".");
+                if (duplicate) refuse(x, duplicate.p.name === x.p.name
+                    ? "This backup is already included in " + duplicate.input.file + "."
+                    : "The review is identical to one in " + duplicate.input.file + " under a different name. Kept the listed suite.");
                 else if (multipleListings(x))
                     refuse(x, "Several listed suites share this history. Load the backup from the intended suite.");
             }
@@ -489,6 +493,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const later = matches.sort((a, b) => b.p.events.length - a.p.events.length)[0];
                 if (matches.filter((y) => y.key).length <= 1 && later.p.events.length > p.events.length &&
                     startsWith(later.p.events, p.events) && matches.every((y) => startsWith(later.p.events, y.p.events))) {
+                    if (x.explicit) continued.set(entry, later);
                     refuse(x, "The backup of “" + p.name + "” predates the newer backup of “" +
                         later.p.name + "” in " + later.input.file + ". Check that file’s import result.");
                 } else {
@@ -500,9 +505,32 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         if (!rejected.size) return chosen;
         problems.push(...rejected.values());
-        return chosen.filter((x) => !rejected.has(x)).map((x) => {
-            if (!packed(x).some((s) => rejected.has(s))) return x;
-            return { ...x, data: { ...x.data, suites: x.data.suites.filter((s) => !rejected.has(s)) } };
+        // An older review can carry the newest suite name. Keep the
+        // explicit listing and take only the history from a loose file.
+        // With several versions of that listing, use its latest edit.
+        const replacements = new Map();
+        const manifests = chosen.filter((x) => x.kind === "collection" && loads(x))
+            .sort((a, b) => Date.parse(b.data.edited) - Date.parse(a.data.edited));
+        for (const input of manifests) {
+            for (const s of packed(input)) {
+                if (!rejected.has(s) || s.loose) continue;
+                const later = continued.get(s);
+                if (later && !later.explicit && !rejected.has(later.entry) && !consumed.has(later.entry)) {
+                    const project = later.entry === later.input ? later.input.data : later.entry.project;
+                    replacements.set(s, { ...s, project, [historySource]: later.input.file });
+                    consumed.add(later.entry);
+                } else if (!later || !later.explicit || s.id === later.entry.id) {
+                    // Keep the gap visible and allow a newer name to be retried.
+                    // The refusal was already reported above.
+                    replacements.set(s, { id: s.id, name: s.name, unread: [] });
+                }
+            }
+        }
+        const omitted = (s) => rejected.has(s) || consumed.has(s);
+        return chosen.filter((x) => !omitted(x)).map((x) => {
+            if (!packed(x).some(omitted)) return x;
+            const suites = x.data.suites.flatMap((s) => replacements.get(s) ?? (omitted(s) ? [] : s));
+            return { ...x, data: { ...x.data, suites } };
         });
     }
     function plan(col, projects, chosen, target = null) {
@@ -563,7 +591,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const candidate = structuredClone(next);
                     const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed);
                     for (const x of queued) {
-                        x.sourceFile = input.file;
+                        x.sourceFile ??= input.file;
                         if (x.id && x.data && loads(x) && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
                     }
                     inputs.push(...queued);
@@ -1010,9 +1038,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     data: packed,
                     id: known.id,
                     name: s.name,
+                    sourceFile: s[historySource],
                     ...(rename && { rename, edited: source.edited }),
                 });
-            else if (s.unread) queued.push({ file: s.name, unread: s.unread, several: s.several });
+            else if (s.unread?.length) queued.push({ file: s.name, unread: s.unread, several: s.several });
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return queued;

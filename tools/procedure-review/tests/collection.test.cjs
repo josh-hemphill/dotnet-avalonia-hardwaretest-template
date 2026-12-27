@@ -1673,6 +1673,92 @@ test("an unrelated drafted namesake cannot hide the manual destination of two pa
             assert.deepEqual(approvedSuites(w), []);
         }
 });
+test("a collection rename survives a longer manual history in another file", () => {
+    const before = signedManual("DMM");
+    for (const drafted of [false, true]) {
+        const after = structuredClone(before);
+        if (drafted) M.apply(after, { type: "import", data: draft("meter") });
+        M.apply(after, { type: "reopen", id: 1 });
+        for (const reverse of [false, true])
+            for (const kind of ["backup", "loose", "collection"]) {
+                const w = world();
+                w.load([manualBackup(before)]);
+                const id = w.col.suites[0].id;
+                const renamed = w.file(), continued = w.file();
+                renamed.edited = new Date(Date.parse(renamed.edited) + 1000).toISOString();
+                renamed.suites[0].name = "Load meter";
+                continued.suites[0].project = M.record(after);
+                const a = file(renamed, "renamed.json", "collection");
+                const b = kind === "backup" ? manualBackup(after) : kind === "loose" ? looseManual(after) :
+                    file(continued, "continued.json", "collection");
+                const r = w.load(reverse ? [a, b] : [b, a]);
+                assert.equal(r.problems.length, 1);
+                assert.equal(r.changes[0].sourceFile, b.file);
+                assert.deepEqual(approvedSuites(w), []);
+                assert.deepEqual(w.load([a]).problems, []);
+                assert.deepEqual(w.col.suites.map((s) => [s.id, s.name]), [[id, "Load meter"]]);
+                assert.deepEqual(w.project("Load meter").events, after.events);
+                assert.deepEqual(approvedSuites(w), []);
+            }
+    }
+});
+test("a newer suite label follows a retained reviewer and finding after retry and replay", () => {
+    for (const reverse of [false, true])
+        for (const kind of ["backup", "loose", "collection"]) {
+            const w = world();
+            const before = signedManual("DMM");
+            w.load([manualBackup(before)]);
+            const id = w.col.suites[0].id;
+            const newer = w.file(), older = w.file();
+            newer.edited = new Date(Date.parse(newer.edited) + 2000).toISOString();
+            older.edited = new Date(Date.parse(older.edited) + 1000).toISOString();
+            newer.suites[0].name = "Load meter";
+            const after = structuredClone(before);
+            M.apply(after, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Keep me" });
+            older.suites[0].project = M.record(after);
+            const a = file(newer, "renamed.json", "collection");
+            after.name = "Load meter";
+            const b = kind === "backup" ? manualBackup(after) : kind === "loose" ? looseManual(after) :
+                file(older, "continued.json", "collection");
+            assert.equal(w.load(reverse ? [a, b] : [b, a]).problems.length, 1);
+            assert.deepEqual(w.load([a]).problems, []);
+            assert.deepEqual(w.col.suites.map((s) => [s.id, s.name]), [[id, "Load meter"]]);
+            const restored = world();
+            restored.load([file(w.file(), "again.json", "collection")]);
+            assert.deepEqual(restored.project("Load meter").events, after.events);
+            assert.deepEqual(approvedSuites(restored), ["Load meter"]);
+        }
+});
+test("an identical download under a new name defers to the explicit listing", () => {
+    const p = signedManual("DMM");
+    const alias = { ...structuredClone(p), name: "Load meter" };
+    const listed = file({ ...world().file(), suites: [{ id: "s1", name: "DMM", project: M.record(p) }] },
+        "explicit.json", "collection");
+    for (const extra of [manualBackup(alias), looseManual(alias)])
+        for (const inputs of [[extra, listed], [listed, extra]]) {
+            const w = world();
+            const r = w.load(structuredClone(inputs));
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /identical.*name/i);
+            assert.deepEqual(approvedSuites(w), ["DMM"]);
+            assert.equal(w.col.suites[0].id, "s1");
+        }
+});
+test("a refused manual fork leaves its explicit listing visible as missing", () => {
+    const p = signedManual("DMM");
+    const other = structuredClone(p);
+    M.apply(p, { type: "reopen", id: 1 });
+    M.apply(other, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Fork" });
+    const listed = file({ ...world().file(), suites: [{ id: "s1", name: "DMM", project: M.record(p) }] },
+        "explicit.json", "collection");
+    for (const inputs of [[manualBackup(other), listed], [listed, manualBackup(other)]]) {
+        const w = world();
+        const r = w.load(structuredClone(inputs));
+        assert.equal(r.problems.length, 2);
+        assert.deepEqual(r.without, ["DMM"]);
+        assert.deepEqual(w.file().suites, [{ id: "s1", name: "DMM" }]);
+    }
+});
 test("a folder spanning the first draft cannot resurrect a superseded manual sign-off", () => {
     const before = signedManual("DMM");
     const after = structuredClone(before);
