@@ -60,6 +60,9 @@ public sealed class RunTriageSummary
     /// Steps that share a name share a path. Each of them has its own latest attempt.
     private static IEnumerable<StepResultRecord> LatestAttempts(StepAttemptSummary ledger, IEnumerable<StepResultRecord> steps)
     {
+        // Nearly every path belongs to one step.
+        if (ledger.Attempts.All(attempt => string.Equals(attempt.StepId, ledger.Attempts[0].StepId, StringComparison.OrdinalIgnoreCase)))
+            return LatestAttempt(ledger) is { } latestOfOne ? [latestOfOne] : [];
         var ids = steps.Select(step => step.StepId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var latest = ledger.Attempts.Where(attempt => ids.Contains(attempt.StepId))
             .GroupBy(attempt => attempt.StepId, StringComparer.OrdinalIgnoreCase)

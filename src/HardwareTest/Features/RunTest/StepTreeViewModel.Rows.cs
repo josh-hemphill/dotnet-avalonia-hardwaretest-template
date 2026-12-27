@@ -307,19 +307,23 @@ public partial class StepTreeViewModel
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
-        foreach (var (group, message) in groups)
+        foreach (var group in flat.Where(step => step.Children.Count > 0))
         {
+            // A run that stops early can end without a result for a group that it started.
+            var recorded = groups.TryGetValue(group, out var message);
+            if (!recorded && group.CompletedGroupOutcome is not null) continue;
             var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
-            var negative = StatusChip.NeedsAttention(group.ChipText);
+            var negative = recorded && StatusChip.NeedsAttention(group.ChipText);
+            var hidden = negative || !recorded;
             // The engine does not see a skipped step that a selection leaves out, and a failure
             // hides the skip. As in the engine, only a reading lets the group pass beside it.
-            group.WasSkipped = group.ChipText == "Skipped" || ((selectionOnly ? group.WasSkipped : negative)
-                && leaves.Any(leaf => leaf.ChipText == "Skipped" && (negative || !ran.Contains(leaf)))
+            group.WasSkipped = (recorded && group.ChipText == "Skipped") || ((selectionOnly ? group.WasSkipped : hidden)
+                && leaves.Any(leaf => leaf.ChipText == "Skipped" && (hidden || !ran.Contains(leaf)))
                 && !StepHierarchy.Flatten([group]).Any(step => step.ChipText == "Pass" && measured.Contains(step)));
             group.CompletedGroupOutcome = negative ? group.ChipText
                 : group.WasSkipped ? "Skipped"
                 // It can judge a reading of its own while everything in it was skipped.
-                : message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
+                : recorded && message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
         }
 
         RollupParentStatuses();

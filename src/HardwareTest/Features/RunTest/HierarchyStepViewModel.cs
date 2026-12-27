@@ -119,9 +119,14 @@ public static class StepHierarchy
         if (!string.IsNullOrWhiteSpace(stepPath))
         {
             // Steps that share a name share a path. The ID tells them apart.
-            var samePath = flat.Where(s => string.Equals(s.Path, stepPath, StringComparison.OrdinalIgnoreCase)).ToList();
-            var byPath = samePath.FirstOrDefault(s => string.Equals(s.Id, stepId, StringComparison.OrdinalIgnoreCase))
-                ?? samePath.FirstOrDefault();
+            HierarchyStepViewModel? byPath = null;
+            foreach (var step in flat)
+            {
+                if (!string.Equals(step.Path, stepPath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(step.Id, stepId, StringComparison.OrdinalIgnoreCase)) return step;
+                byPath ??= step;
+            }
+
             if (byPath is not null)
             {
                 return byPath;

@@ -353,6 +353,9 @@ public sealed class SkippedObservationUiTests
     [InlineData("Skipped", "Cancelled")]
     // The whole run can fail beside the skip too, before anything was measured.
     [InlineData("Error", null)]
+    // A run that is cut short has no result for the group.
+    [InlineData("Skipped", "")]
+    [InlineData("", null)]
     public void A_failed_attempt_does_not_hide_that_nothing_in_the_group_was_measured(string whole, string? attempt)
     {
         string meter = Guid.NewGuid().ToString(), group = Guid.NewGuid().ToString();
@@ -368,7 +371,8 @@ public sealed class SkippedObservationUiTests
         void Run(bool part, string outcome, StoredSample[] samples, params (string Id, string Name, string Message)[] steps)
         {
             if (part) _ = tree.ApplyLiveStep(group, "Group", "Running", null, null);
-            tree.ApplyStepResults([.. steps.Append((group, "", outcome)).Select(step => new StepResultRecord
+            else tree.ClearRunState();
+            tree.ApplyStepResults([.. steps.Append((group, "", outcome)).Where(step => step.Item3.Length > 0).Select(step => new StepResultRecord
             {
                 StepId = step.Item1,
                 StepPath = step.Item2.Length == 0 ? "Group" : "Group/" + step.Item2,
@@ -381,15 +385,17 @@ public sealed class SkippedObservationUiTests
             Assert.Equal(expected, Assert.Single(tree.FullHierarchy).ChipText);
             Assert.Equal(expected, Assert.Single(tree.Stages, stage => stage.Step is not null).ChipText);
         }
-        Run(false, whole, [], ("prompt", "Prompt", whole == "Skipped" ? "Pass" : whole), (meter, "Meter", "Skipped"), ("spare", "Spare", "Skipped"));
-        Shows(whole);
+        Run(false, whole, [], ("prompt", "Prompt", whole == "Error" ? whole : "Pass"), (meter, "Meter", "Skipped"), ("spare", "Spare", "Skipped"));
+        Shows(whole.Length == 0 ? "Skipped" : whole);
         if (attempt is not null)
         {
-            Run(true, attempt, [], ("prompt", "Prompt", attempt));
-            Shows(attempt);
+            var step = attempt.Length == 0 ? "Pass" : attempt;
+            var shown = attempt.Length == 0 ? "Skipped" : attempt;
+            Run(true, attempt, [], ("prompt", "Prompt", step));
+            Shows(shown);
             // Also when a skipped step ran again beside the failure.
-            Run(true, attempt, [], ("prompt", "Prompt", attempt), (meter, "Meter", "Skipped"), ("spare", "Spare", "Skipped"));
-            Shows(attempt);
+            Run(true, attempt, [], ("prompt", "Prompt", step), (meter, "Meter", "Skipped"), ("spare", "Spare", "Skipped"));
+            Shows(shown);
         }
         Run(true, "Pass", [], ("prompt", "Prompt", "Pass"));
         Shows("Skipped");
