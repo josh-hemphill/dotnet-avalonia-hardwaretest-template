@@ -110,7 +110,7 @@ public sealed class CoreCompositionTests
     {
         PlanId = "a",
         SlotName = slot,
-        Resource = route?.Address ?? "MOCK::" + slot,
+        Resource = route?.Address ?? ("MOCK::" + slot),
         NativeRoute = route,
         IdnRaw = "A,B,C,D",
         IdnSummary = "A B",

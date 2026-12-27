@@ -144,11 +144,10 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
         }
     }
 
+    // Replaces the file in one step, so a full disk or a power loss keeps the earlier records.
+    // The caller can be the window thread, so no step of the write may need that thread.
     private void Save(StationIdnDocument doc)
-    {
-        // Replaces the file in one step, so a full disk or a power loss keeps the earlier records.
-        AtomicFile.WriteJsonAsync(_path, doc, AppJsonContext.Default.StationIdnDocument).GetAwaiter().GetResult();
-    }
+        => Task.Run(() => AtomicFile.WriteJsonAsync(_path, doc, AppJsonContext.Default.StationIdnDocument)).GetAwaiter().GetResult();
 
     private StationIdnDocument Load()
     {
