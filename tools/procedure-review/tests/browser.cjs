@@ -1446,7 +1446,7 @@ async function run(browser, part) {
     if (part === "legacy") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const result = await p.evaluate(async (example) => {
+        await p.evaluate(async (example) => {
             const entries = ["Left", "Right", "Third", "Empty"].map((name) => [name, M.project(name)]);
             const data = C.attach(C.create("Legacy", "", "", "old"), new Map(), entries);
             // Earlier versions could save a shared ID in two projects.
@@ -1457,6 +1457,29 @@ async function run(browser, part) {
             }
             await saveCollection(data, [], { version: 0 });
             await openCollection("old");
+            await loadProject("Right");
+            for (const [index, q] of project.tests[0].questions.entries())
+                if (!q.answer) await commit({ type: "resolve", id: 1, index, actor: "Mel", answer: "CR-1" });
+            await commit({ type: "review", id: 1, actor: "Mel" });
+        }, example);
+        const backup = JSON.parse(await download("Download project backup · JSON"));
+        const result = await p.evaluate(async ({ example, backup }) => {
+            await openCollection("old");
+            for (let i = 0; i < 2; i++) {
+                const before = JSON.stringify(await store.read());
+                await load(audit, { inputs: [{ kind: "backup", data: backup, file: "Right.project.json" }], problems: [] });
+                const matched = dialog.innerText;
+                const unchanged = before === JSON.stringify(await store.read());
+                await openCollection("old");
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                const approved = rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
+                if (!unchanged || !matched.includes("More than one suite uses the project ID meter") ||
+                    approved.length !== 1 || approved[0] !== "Right")
+                    throw Error("Ambiguous backup was not refused before saving: " + matched + " Approved: " + approved);
+                await saveCollection({ ...audit.data, suites: audit.data.suites.toReversed() });
+                await openCollection("old");
+            }
             for (const id of ["Left", "Third"]) {
                 await loadProject(id);
                 await commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Kept" });
@@ -1475,7 +1498,7 @@ async function run(browser, part) {
             const refusal = await commit({ type: "import", data: { ...example, project: "meter" } })
                 .then(() => "saved", (err) => err.message);
             return { warning, actors, message, refusal, count: (await readCollection("old")).data.suites.length };
-        }, example);
+        }, { example, backup });
         assert.deepEqual(result.actors, ["Mel", "Mel"]);
         assert.equal(result.count, 5);
         assert.match(result.warning, /Left.*meter.*Right.*Remove from collection/);

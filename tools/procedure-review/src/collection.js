@@ -375,6 +375,12 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
     }
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
+        // Old collections can have several owners of a draft. The first
+        // one in the list is not necessarily the one a backup belongs to.
+        const ambiguous = new Map();
+        for (const { key } of conflicts(col, projects))
+            ambiguous.set(key, "More than one suite uses the project ID " + key +
+                ". Load the file from the suite it belongs to.");
         const inputs = [],
             changes = [],
             problems = [],
@@ -420,7 +426,7 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    const queued = unpack(candidate, input.data, projects, reserved);
+                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous);
                     for (const x of queued) {
                         x.sourceFile = input.file;
                         if (x.id && x.data && loads(x) && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
@@ -462,8 +468,12 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                 // A backup ID can find the suite holding that draft, but it can
                 // lose signs and units that the project name keeps.
                 const own = [name, restored ? restored.name : key].filter(Boolean);
-                let s =
-                    next.suites.find((x) => id && x.id === id) ??
+                let s = next.suites.find((x) => (id && x.id === id) || (input.owner && x.project === input.owner));
+                if (ambiguous.has(key)) {
+                    if (target !== null) s = next.suites[target];
+                    if (!held.get(s)?.includes(key)) throw Error(ambiguous.get(key));
+                }
+                s ??=
                     next.suites.find((x) => key && x.key === key) ??
                     (key ? undefined : next.suites.find((x) => touched.get(x)?.same === same(kind, data))) ??
                     // A suite can hold several drafts, each with an ID of its own.
@@ -682,10 +692,23 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             return p ? sum + ',"project":'.length + projectSize(p) : sum;
         }, M.size(record(col, new Map())));
     }
+    // Each project owns all its past draft IDs, once per ID.
+    function* conflicts(col, projects) {
+        const owners = new Map();
+        for (const suite of col.suites) {
+            const project = projects.get(suite.project);
+            if (!project) continue;
+            for (const key of new Set(imports(project))) {
+                const owner = owners.get(key);
+                if (owner) yield { key, owner, suite };
+                owners.set(key, suite);
+            }
+        }
+    }
     // Earlier versions could save two owners of an ID. Allow further
     // decisions on those projects, but never let a save add another owner.
     function conflict(col, projects, previous = new Map()) {
-        const owners = new Map(), prior = new Map();
+        const prior = new Map();
         const owned = (s, key) => {
             if (!prior.has(s)) {
                 const p = previous.get(s.project);
@@ -693,17 +716,10 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             }
             return prior.get(s).has(key);
         };
-        for (const suite of col.suites) {
-            const project = projects.get(suite.project);
-            if (!project) continue;
-            for (const key of new Set(imports(project))) {
-                const owner = owners.get(key);
-                if (owner && !(owned(owner, key) && owned(suite, key)))
-                    return "In “" + col.name + "”, “" + owner.name + "” already uses the project ID " +
-                        key + " also used by “" + suite.name + "”.";
-                owners.set(key, suite);
-            }
-        }
+        for (const { key, owner, suite } of conflicts(col, projects))
+            if (!(owned(owner, key) && owned(suite, key)))
+                return "In “" + col.name + "”, “" + owner.name + "” already uses the project ID " +
+                    key + " also used by “" + suite.name + "”.";
     }
     function fits(col, projects, outcome, limit = maxBytes, previous) {
         const clash = conflict(col, projects, previous);
@@ -751,7 +767,7 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
     }
     // Merge names, auditor and conclusions, then queue each suite as its own file.
     // The most recently edited description wins. Review work never merges here.
-    function unpack(next, data, projects, leaves) {
+    function unpack(next, data, projects, leaves, ambiguous) {
         const source = read(data);
         const newer = source.id === next.id && source.edited > next.edited;
         if (newer) {
@@ -773,7 +789,14 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
             const key = packedKey(s);
-            let known = free.find((x) => x.id === s.id) ?? free.find((x) => key && x.key === key);
+            let known = free.find((x) => x.id === s.id);
+            // A loose entry in a collection may have been assigned its
+            // draft ID as its suite ID. That supplies no extra identity.
+            if (ambiguous.has(key) && (!known || s.id === key)) {
+                queued.push({ file: s.name, problem: ambiguous.get(key) });
+                continue;
+            }
+            known ??= free.find((x) => key && x.key === key);
             if (!known && s.project && !key) {
                 try {
                     known = manualHolder(stored, projects, s.project, s.name);

@@ -1381,6 +1381,44 @@ test("collection ownership checks every distinct imported ID in a project histor
     M.apply(p, { type: "import", data: draft("second") });
     assert.throws(() => C.fits(w.col, w.projects, "Not saved."), /already uses the project ID second/);
 });
+test("a shared historical draft ID cannot choose the destination of an approval or draft", () => {
+    for (const reverse of [false, true])
+        for (const secondary of [false, true]) {
+            const w = world(C.expect(C.create("Audit"), ["Left", "Right"]));
+            const [left, right] = w.col.suites;
+            for (const s of [left, right]) {
+                const p = M.project(s.name);
+                if (secondary && s === left) M.apply(p, { type: "import", data: draft("first") });
+                M.apply(p, { type: "import", data: draft("meter") });
+                s.project = s.name;
+                s.key = C.keyOf(p);
+                w.projects.set(s.project, p);
+            }
+            // A collection made by collect.cjs can use the draft ID as a suite ID.
+            left.id = "meter";
+            if (reverse) w.col.suites.reverse();
+            const signed = structuredClone(w.project("Right"));
+            review(signed);
+            const changed = draft("meter", (d) => d.tests[0].configuration = "changed");
+            const packed = (id, data) => file({ ...world().file(), suites: [{ id, name: "Right", ...data }] },
+                "legacy.json", "collection");
+            const snapshot = w.file();
+            for (const input of [manualBackup(signed), file(changed), looseManual(signed),
+                packed("fresh", { project: M.record(signed) }), packed("fresh", { draft: changed })]) {
+                const r = w.load([input]);
+                assert.equal(r.problems.length, 1, input.file);
+                assert.match(r.problems[0].message, /More than one suite.*meter/);
+                assert.deepEqual(w.file(), snapshot);
+                assert.deepEqual(approvedSuites(w), []);
+            }
+            const r = reverse
+                ? w.load([packed(right.id, { project: M.record(signed) })])
+                : w.load([manualBackup(signed)], 1);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(approvedSuites(w), ["Right"]);
+            assert.deepEqual(w.project("Left").events, snapshot.suites.find((s) => s.id === left.id).project.events);
+        }
+});
 test("existing duplicate IDs allow review work but never an extra owner or an oversized save", () => {
     const w = world();
     w.load([file(draft("one")), file(draft("two")), file(draft("three"))]);
