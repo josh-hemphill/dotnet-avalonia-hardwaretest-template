@@ -170,15 +170,18 @@ async function newProject(p) {
 async function loadProject(id) {
     const saved = await store.read(id);
     if (!saved) throw Error("Project unavailable. Choose another project or restore a backup.");
-    // Replaying is the slow part. Reuse it while the stored version is unchanged.
-    const known = audit?.versions.get(id) === saved.version && audit.projects.get(id);
     // Another tab may have moved it to another collection, or out of one, since this one listed it.
-    const home = (await store.collections()).find((x) => x.data.suites.some((s) => s.project === id));
+    const homes = (await store.collections()).filter((x) => x.data.suites.some((s) => s.project === id));
+    // Stay in the open collection while it still lists the project, in case another one does too.
+    const home = homes.find((x) => x.data.id === audit?.data.id) ?? homes[0];
     if (!home) leaveCollection();
     else if (home.data.id !== audit?.data.id) {
         audit = await readCollection(home.data.id);
         store.remember("collection", home.data.id);
+        saved.version = audit.versions.get(id) ?? saved.version;
     }
+    // Replaying is the slow part. Reuse it while the stored version is unchanged.
+    const known = audit?.versions.get(id) === saved.version && audit.projects.get(id);
     install(id, saved.version, known || M.replay(saved.data), store.recall(id));
 }
 async function welcome() {

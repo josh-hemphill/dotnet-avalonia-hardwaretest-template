@@ -221,7 +221,7 @@ function createCollections(M, { plain, similar }) {
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    inputs.push(...unpack(candidate, input.data));
+                    inputs.push(...unpack(candidate, input.data, projects));
                     next = candidate;
                 } catch (err) {
                     if (chosen.length === 1) throw err;
@@ -303,9 +303,9 @@ function createCollections(M, { plain, similar }) {
                 }
                 if (s && touched.has(s))
                     throw Error(
-                        s.key === key
-                            ? "Same suite as " + touched.get(s) + ". Give each suite's draft its own project ID."
-                            : "“" + s.name + "” holds this draft and " + touched.get(s) + ". Import this file again to load it too.",
+                        touched.get(s).key === key
+                            ? "Same suite as " + touched.get(s).file + ". Give each suite's draft its own project ID."
+                            : "“" + s.name + "” holds this draft and " + touched.get(s).file + ". Import this file again to load it too.",
                     );
                 const before = current(s);
                 const change = { file, kind, id: s?.project ?? null, action: "new", reopened: 0, absent: 0 };
@@ -380,7 +380,7 @@ function createCollections(M, { plain, similar }) {
                 }
                 s.key = keyOf(result);
                 held.set(s, imports(result));
-                touched.set(s, file);
+                touched.set(s, { file, key });
                 change.name = s.name;
                 change.suite = next.suites.indexOf(s);
                 if (change.action !== "unchanged") change.project = result;
@@ -465,7 +465,7 @@ function createCollections(M, { plain, similar }) {
     }
     // Merge names, auditor and conclusions, then queue each suite as its own file.
     // The most recently edited description wins. Review work never merges here.
-    function unpack(next, data) {
+    function unpack(next, data, projects) {
         const source = read(data);
         const newer = source.id === next.id && source.edited > next.edited;
         if (newer) {
@@ -483,6 +483,22 @@ function createCollections(M, { plain, similar }) {
             const packed = s.project ?? s.draft;
             const key = packedKey(s);
             let known = free.find((x) => x.id === s.id) ?? free.find((x) => key && x.key === key);
+            // A suite can hold several drafts, and this can be a later one of them.
+            const holder =
+                !known && key && next.suites.find((x) => projects.has(x.project) && imports(projects.get(x.project)).includes(key));
+            if (holder) {
+                // Nothing of the file is a suite of its own here. Loading it below reports a
+                // second draft for the same suite, or a backup that cannot join it.
+                used.add(holder);
+                queued.push({
+                    file: s.name,
+                    kind: s.project ? "backup" : "draft",
+                    data: packed,
+                    ...(s.project ? {} : { id: holder.id }),
+                    name: s.name,
+                });
+                continue;
+            }
             if (!known) {
                 // A similar name that the file lists as a suite of its own is not this one.
                 const near = similar(

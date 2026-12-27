@@ -119,12 +119,9 @@ public partial class InstrumentsViewModel
             Status = $"Querying {slot.SlotName} through its native driver…";
             RequireCurrent();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            await worker.QueryStationIdentityAsync(target, dut, async (reply, stop) =>
-            {
-                // Loads the plan again, so keep it off the UI thread.
-                target.RequireCurrent(_settingsStore.AppSettings);
-                await RunOnUiAsync(() => Record(reply, stop)).ConfigureAwait(false);
-            }, deadline.Token).ConfigureAwait(false);
+            // The Worker client checks the program and its files again before it publishes.
+            await worker.QueryStationIdentityAsync(target, dut,
+                (reply, stop) => RunOnUiAsync(() => Record(reply, stop)), deadline.Token).ConfigureAwait(false);
 
             void Record(StationIdentityReply reply, CancellationToken stop)
             {
@@ -188,7 +185,11 @@ public partial class InstrumentsViewModel
             return;
         }
 
-        if (!supports)
+        // An alias says nothing about its interface, so look at the device it stands for.
+        var inventory = _inventory;
+        var route = inventory?.NativeRoute(address);
+        var target = inventory?.ResolveManagedQueryAddress(address);
+        if (!supports && route is null && target is null)
         {
             Status = $"Skipping *IDN? for '{address}' (interface not typically message-based). Verify the model and asset label manually.";
             return;
@@ -197,9 +198,7 @@ public partial class InstrumentsViewModel
         // An explicitly selected matching slot identifies the diagnostic target.
         // Discovery alone must account for every matching declaration, rather
         // than depend on the display ordering of shared-address slots.
-        var inventory = _inventory;
-        var target = inventory?.ResolveManagedQueryAddress(address);
-        var boundSlots = SlotsForIdentityQuery(address, inventory?.NativeRoute(address)?.Address ?? target, out var queriedSlot);
+        var boundSlots = SlotsForIdentityQuery(address, route?.Address ?? target, out var queriedSlot);
         if (boundSlots.Any(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
             || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)))
         {
@@ -209,9 +208,9 @@ public partial class InstrumentsViewModel
                 + ". Verify the model and asset label manually.";
             return;
         }
-        if (inventory?.NativeRoute(address) is { } route)
+        if (route is not null)
         {
-            await QueryNativeIdentityAsync(inventory, route).ConfigureAwait(false);
+            await QueryNativeIdentityAsync(inventory!, route).ConfigureAwait(false);
             return;
         }
 

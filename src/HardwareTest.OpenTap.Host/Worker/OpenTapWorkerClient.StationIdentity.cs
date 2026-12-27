@@ -24,20 +24,25 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
         var token = stop.Token;
         token.ThrowIfCancellationRequested();
         var settings = WorkerStartupConfiguration.CloneSettings(_settings);
-        target.RequireCurrent(settings);
-        // Loading the plan below checks the transcript itself, which can be large.
-        var startup = WorkerStartupConfiguration.PrepareForPlan(settings, TestMachinePolicy, target.PlanPath, verifyFile: false);
         void Cancel()
         {
             try { stop.Cancel(); }
             catch (ObjectDisposedException) { /* The query ended first. */ }
         }
+        Volatile.Write(ref _stopIdentity, Cancel);
+        // This loads the plan, so keep it off the caller's UI thread. Loading it in the Worker
+        // below checks the transcript itself, which can be large.
+        var startup = await Task.Run(() =>
+        {
+            target.RequireCurrent(settings);
+            return WorkerStartupConfiguration.PrepareForPlan(settings, TestMachinePolicy, target.PlanPath, verifyFile: false);
+        }, token).ConfigureAwait(false);
         void RequireCurrent(bool verifyFile)
         {
             token.ThrowIfCancellationRequested();
-            target.RequireCurrent(_settings);
             if (WorkerStartupConfiguration.PrepareForPlan(_settings, TestMachinePolicy, target.PlanPath, verifyFile).Identity != startup.Identity)
                 throw new InvalidOperationException(StationIdentityTarget.Changed);
+            target.RequireCurrent(_settings);
         }
 
         // A commissioning attempt must never replace the Run page's loaded plan, selection or DUT.

@@ -10,9 +10,10 @@ const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
 const day = (at) => (at ? new Date(at).toLocaleDateString() : "");
 const suiteName = () => audit?.data.suites.find((s) => s.project === projectId)?.name ?? project.name;
 
-async function readCollection(id) {
+async function readCollection(id, optional = false) {
     // One snapshot, so another tab can never save half way through the reading.
     const { saved, members } = await store.group(recordId(id));
+    if (!saved && optional) return;
     if (!saved) throw Error("Collection unavailable. Choose another from Projects.");
     const projects = new Map(),
         versions = new Map();
@@ -70,14 +71,16 @@ async function claim(cmd) {
 // Bring this tab's copy of the collection up to date while one of its suites is open.
 // Its version stays the same when only the work inside another suite changed.
 async function refreshListed(suites = false) {
-    const listed = await store.read(recordId(audit.data.id));
-    if (!listed?.data.suites.some((s) => s.project === projectId)) {
+    const { data, version: known } = audit;
+    const same = !suites && (await store.read(recordId(data.id)))?.version === known;
+    const next = same ? audit : await readCollection(data.id, true);
+    if (!next?.data.suites.some((s) => s.project === projectId)) {
         // Another tab deleted the collection or took this suite out of it. The review is
         // complete on its own, and the auditor and conclusions are not about it any more.
         leaveCollection();
         draw();
-    } else if (suites || listed.version !== audit.version) {
-        audit = await readCollection(audit.data.id);
+    } else if (!same) {
+        audit = next;
         syncSuite();
     }
 }
@@ -570,11 +573,11 @@ async function upToDate() {
         // The workbook also names the suite, the auditor and the conclusions.
         if (audit) await refreshListed();
     } else {
-        // After a deletion this can be the last copy, as above.
-        if (!(await store.read(recordId(audit.data.id))))
-            return notice("Another tab deleted this collection. The export holds the copy that is open here.", true);
         const seen = JSON.stringify([audit.version, ...audit.versions]);
-        audit = await readCollection(audit.data.id);
+        const next = await readCollection(audit.data.id, true);
+        // After a deletion this can be the last copy, as above.
+        if (!next) return notice("Another tab deleted this collection. The export holds the copy that is open here.", true);
+        audit = next;
         if (JSON.stringify([audit.version, ...audit.versions]) !== seen) auditPage();
     }
 }

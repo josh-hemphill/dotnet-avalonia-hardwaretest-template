@@ -46,7 +46,8 @@ public sealed record StationIdentityTarget(string PlanId, string PlanPath, OpenT
 
 public sealed record StationIdentityReply(StationIdentityTarget Target, string Identity);
 
-/// Implementations publish under exclusive bench ownership after the Worker closes the instrument.
+/// Implementations publish under exclusive bench ownership after the Worker closes the instrument,
+/// and only while the program, its files and the station settings still match the target.
 public interface IOpenTapStationIdentity
 {
     Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,

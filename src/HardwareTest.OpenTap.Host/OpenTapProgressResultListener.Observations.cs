@@ -110,9 +110,14 @@ internal sealed partial class ProgressResultListener
         // A prompt, identity check or shutdown can pass without testing anything. Beside a
         // skip, a step counts as a pass only when it published or judged a reading.
         // An analysis needs a stored reading to judge, as the saved run is checked for one.
-        var readings = _samples.Where(ObservationVerdict.IsReading).ToArray();
-        var measured = readings.Select(row => row.StepRunId).OfType<Guid>().ToHashSet();
-        if (readings.Length > 0) measured.UnionWith(_analyses);
+        var measured = new HashSet<Guid>();
+        var hasReading = false;
+        foreach (var row in _samples.Where(ObservationVerdict.IsReading))
+        {
+            hasReading = true;
+            if (row.StepRunId is { } producer) _ = measured.Add(producer);
+        }
+        if (hasReading) measured.UnionWith(_analyses);
         var rows = summary.SpectrumEnvelopeResults.Any(result => result.Verdict == "Pass") ? Observations.Pass : Observations.None;
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
         foreach (var root in _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)))

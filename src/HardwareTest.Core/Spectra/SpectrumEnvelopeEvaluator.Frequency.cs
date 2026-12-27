@@ -201,7 +201,7 @@ public static partial class SpectrumEnvelopeEvaluator
             return (null, $"The '{binding.Key}' input is outside its declared range in {binding.Unit}.");
 
         var proportional = binding.Mode == SpectrumFrequencyBinding.Proportional;
-        var referenceHz = proportional ? Scale(value, UnitScale(binding.Unit), 1) : value * UnitScale(binding.Unit);
+        var referenceHz = proportional ? Scale(value, Written(UnitScale(binding.Unit)), Written(1)) : value * UnitScale(binding.Unit);
         var ratio = proportional ? referenceHz / binding.AnchorHz : 1;
         if (proportional && (referenceHz <= 0 || !double.IsFinite(referenceHz) || !double.IsNormal(ratio)))
             return (null, $"The '{binding.Key}' input must give a positive finite reference in Hz and a representable ratio.");
@@ -209,11 +209,12 @@ public static partial class SpectrumEnvelopeEvaluator
         // Two distinct physical positions must never become the same double, even across
         // different bands or between a band edge and a knot. A real DC position is valid.
         Dictionary<double, double>? positions = proportional ? new() : null;
+        var (reference, anchor) = proportional ? (Written(referenceHz), Written(binding.AnchorHz)) : default;
         double Resolve(double hz)
         {
             if (positions is null)
                 return (referenceHz * (binding.ReferenceMultiplier ?? 1)) + ((hz - binding.AnchorHz) * binding.Scale);
-            var result = Scale(hz, referenceHz, binding.AnchorHz);
+            var result = Scale(hz, reference, anchor);
             if ((hz != 0 && !double.IsNormal(result)) || (positions.TryGetValue(result, out var prior) && prior != hz))
                 return double.NaN;
             positions[result] = hz;
@@ -224,7 +225,7 @@ public static partial class SpectrumEnvelopeEvaluator
         {
             StartHz = Resolve(band.StartHz),
             EndHz = Resolve(band.EndHz),
-            MaximumGapHz = proportional ? ScaleGap(band.MaximumGapHz, binding.AnchorHz, referenceHz) : band.MaximumGapHz,
+            MaximumGapHz = proportional ? ScaleGap(band.MaximumGapHz, reference, anchor) : band.MaximumGapHz,
         }).ToArray();
         if (!ValidKnots(knots) || !ValidBands(bands, knots))
             return (null, $"Envelope '{envelope.Id}' resolved to invalid or unordered frequencies.");
@@ -233,24 +234,24 @@ public static partial class SpectrumEnvelopeEvaluator
         { Mode = binding.Mode }, null);
     }
 
-    private static double ScaleGap(double gap, double anchorHz, double referenceHz)
+    private static double ScaleGap(double gap, (BigInteger, int) reference, (BigInteger, int) anchor)
     {
-        var scaled = Scale(gap, referenceHz, anchorHz);
+        var scaled = Scale(gap, reference, anchor);
         return double.IsNormal(scaled) ? scaled : double.NaN;
     }
+
+    private const int ScaleDecimals = 60;
+    private static readonly BigInteger ScalePrecision = BigInteger.Pow(10, ScaleDecimals);
 
     // Binary steps such as 110 / 100 * 100 or 1.001 * 1000 end just beside the exact result,
     // and a limit placed there skips a reading on it. Calculate with the numbers as written
     // and round once. Results outside the range of a double become zero or infinity.
-    private static double Scale(double value, double multiplier, double divisor)
+    private static double Scale(double value, (BigInteger Digits, int Exponent) multiplier, (BigInteger Digits, int Exponent) divisor)
     {
-        const int precision = 60;
         var (left, leftExponent) = Written(value);
-        var (right, rightExponent) = Written(multiplier);
-        var (bottom, bottomExponent) = Written(divisor);
-        var digits = BigInteger.DivRem(left * right * BigInteger.Pow(10, precision), bottom, out var rest);
+        var digits = BigInteger.DivRem(left * multiplier.Digits * ScalePrecision, divisor.Digits, out var rest);
         // A last digit of 1 keeps a longer fraction from looking like an exact half.
-        var exponent = leftExponent + rightExponent - bottomExponent - precision - 1;
+        var exponent = leftExponent + multiplier.Exponent - divisor.Exponent - ScaleDecimals - 1;
         return double.Parse(string.Create(CultureInfo.InvariantCulture, $"{digits}{(rest.IsZero ? 0 : 1)}E{exponent}"), CultureInfo.InvariantCulture);
     }
 

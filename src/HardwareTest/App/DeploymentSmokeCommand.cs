@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Logging;
@@ -207,10 +206,10 @@ internal static class DeploymentSmokeCommand
     private static AppSettings ReadSettings(string path)
     {
         if (!File.Exists(path)) return new AppSettings();
-        var text = File.ReadAllText(path);
-        var settings = JsonSerializer.Deserialize(text, AppJsonContext.Default.AppSettings)
+        var bytes = File.ReadAllBytes(path);
+        var settings = JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)
             ?? throw new InvalidDataException("The station settings document is empty.");
-        NativeGpibSimulationProfile.RequireScript(Encoding.UTF8.GetBytes(text), settings);
+        NativeGpibSimulationProfile.RequireScript(bytes, settings);
         return settings;
     }
 

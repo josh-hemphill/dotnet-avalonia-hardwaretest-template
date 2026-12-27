@@ -475,7 +475,7 @@ public sealed class InstrumentsStationBindingsTests
         var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), sessions)
         {
             SelectedSlot = null,
-            SelectedVisa = new() { Resource = address, Description = "Meter", SupportsMessageQuery = true },
+            SelectedVisa = Discovered(address),
         };
         await vm.QuerySelectedIdnCommand.ExecuteAsync();
         Assert.Equal(0, sessions.Opens);
@@ -623,6 +623,35 @@ public sealed class InstrumentsStationBindingsTests
         Assert.Contains("manually", vm.Status, StringComparison.Ordinal);
     }
 
+    // What the Instruments page lists for a resource that discovery returned.
+    private static DiscoveredResourceItem Discovered(string address)
+    {
+        var info = VisaResourceInfo.FromResource(address);
+        return new() { Resource = info.Resource, Description = info.Description, SupportsMessageQuery = info.SupportsMessageQuery };
+    }
+
+    [Theory]
+    [InlineData("bench-usb-237", true)]
+    [InlineData("bench-pxi-237", false)]
+    [InlineData("unknown-meter", false)]
+    public async Task A_discovered_alias_is_queried_when_its_device_answers_messages(string address, bool queried)
+    {
+        HostBusOwnership.RegisterAlias("bench-usb-237", "USB0::0x0957::0x0607::MY237::INSTR");
+        HostBusOwnership.RegisterAlias("bench-pxi-237", "PXI0::237::INSTR");
+        var store = new FakeSettingsStore();
+        store.AppSettings.UseMockVisa = false;
+        var sessions = new RefusingVisa();
+        var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), sessions)
+        {
+            SelectedSlot = null,
+            SelectedVisa = Discovered(address),
+        };
+        Assert.False(vm.SelectedVisa.SupportsMessageQuery);
+        await vm.QuerySelectedIdnCommand.ExecuteAsync();
+        Assert.Equal(queried ? 1 : 0, sessions.Opens);
+        Assert.Equal(!queried, vm.Status.Contains("Skipping *IDN?", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Reopening_a_slot_requires_a_matching_query_mode_and_exact_resolved_address()
     {
@@ -734,7 +763,7 @@ public sealed class InstrumentsStationBindingsTests
             settings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a")];
             var sessions = new RefusingVisa();
             var records = new FileStationIdnStore(folder.FullName);
-            var worker = new IdentityWorker();
+            var worker = new IdentityWorker { Settings = settings };
             var session = new OperatorSession();
             if (change.Contains("-inputs", StringComparison.Ordinal))
             {
@@ -1065,6 +1094,7 @@ public sealed class InstrumentsStationBindingsTests
         public DutIdentity? Dut { get; private set; }
         public Action? Stopping { get; set; }
         public Task? Gate { get; set; }
+        public AppSettings? Settings { get; init; }
         public void StopStationIdentity() => Stopping?.Invoke();
         public Func<StationIdentityTarget, StationIdentityTarget> BeforeReply { get; set; } = request => request;
         public Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
@@ -1075,7 +1105,10 @@ public sealed class InstrumentsStationBindingsTests
             return Gate is null ? Reply() : Gate.ContinueWith(_ => Reply(), TaskScheduler.Default).Unwrap();
             Task Reply()
             {
-                return publish(new(BeforeReply(target), "Keysight,34461A,TEST,1.0"), cancellationToken);
+                var reply = new StationIdentityReply(BeforeReply(target), "Keysight,34461A,TEST,1.0");
+                // The real client checks the program and its files here, as the interface promises.
+                if (Settings is not null) target.RequireCurrent(Settings);
+                return publish(reply, cancellationToken);
             }
         }
 

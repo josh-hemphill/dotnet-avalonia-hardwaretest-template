@@ -212,6 +212,7 @@ public sealed class SettingsStore : ISettingsStore
                 var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
                 declared |= NativeGpibSimulationProfile.IsDeclared(bytes);
                 _ = DocumentSchemaGate.ReadHeader(bytes, SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, path);
+                // Reading it in full also shows whether recovery will turn to the backup.
                 if (JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)?.NativeGpibSimulation is not null) return true;
                 if (!declared && unopened is null) return false;
                 unreadable ??= new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");

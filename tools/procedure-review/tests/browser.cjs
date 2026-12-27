@@ -457,12 +457,13 @@ async function run(browser, part) {
             const [first] = audit.data.suites;
             const id = crypto.randomUUID();
             const copy = (await store.read(first.project)).data;
-            const data = C.create("Broken", "", "", "broken");
+            // Its ID sorts before that of the open collection, which still has to stay open.
+            const data = C.create("Broken", "", "", "00000000");
             data.suites.push({ ...first }, { ...first, id: "own", name: "Own", key: null, project: id });
             // This review cannot be replayed, so the collection cannot be opened.
             await store.save([
                 { id, expected: 0, data: { ...copy, events: [{}] } },
-                { id: "collection:broken", expected: 0, data, kind: "collection" },
+                { id: "collection:00000000", expected: 0, data, kind: "collection" },
             ]);
         });
         await p.locator("[data-action=opensuite]").first().click();

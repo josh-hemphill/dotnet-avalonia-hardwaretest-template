@@ -666,6 +666,14 @@ test("a draft loaded inside an open suite follows the same rules as the overview
     // Both at once would need two changes to one suite.
     const r = w.load([file(draft("signals"), "signals.json"), changed("Once more")]);
     assert.match(r.problems[0].message, /“Manual” holds this draft and signals.json/);
+    // The same holds inside a collection file, in either order.
+    const pack = (...ids) => file(C.pack("From agent", ids.map((id) => ({ kind: "draft",
+        data: draft(id, (d) => (d.tests[0].name = "Packed " + id)) }))), "pack.json", "collection");
+    assert.deepEqual(actions(w.load([pack("other")])), ["Manual updated"]);
+    assert.equal(w.project("Manual").tests.find((t) => t.name === "Packed other")?.name, "Packed other");
+    for (const ids of [["signals", "other"], ["other", "signals"]])
+        assert.match(w.load([pack(...ids)]).problems[0].message, /“Manual” holds this draft and /);
+    assert.deepEqual(w.col.suites.map((s) => s.key), ["signals", "psu"]);
 });
 test("two numbers in a suite name never become one", () => {
     const pairs = [["CH 1 & 2", "CH 12"], ["CH 1–4", "CH 14"], ["Rev 1 (2)", "Rev 12"], ["PSU[-15V]", "PSU 15V"],
