@@ -490,7 +490,7 @@ public sealed class TimedWaitTests
         using var temp = new TempDataDirectory();
         OpenTapPluginSearch.SearchSerialized();
         using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path }, Serilog.Log.Logger,
-            cancelExecuteWithToken: false, clock: null, referenceAcceptancePrepared: false, referenceAcquisition: false, control, limits);
+            cancelExecuteWithToken: true, clock: null, referenceAcceptancePrepared: false, referenceAcquisition: false, control, limits);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         return await context.ExecuteAsync(plan, "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
             "wait-run", (id, name, status, _, _) => update?.Invoke(id, name, status), (_, name) => name, null, null, null);

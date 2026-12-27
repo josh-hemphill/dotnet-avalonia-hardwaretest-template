@@ -92,7 +92,7 @@
       </StackPanel>
     </Border>
 
-    <WrapPanel x:Name="StepFilters" Grid.Row="2">
+    <WrapPanel Grid.Row="2" x:Name="StepFilters">
       <WrapPanel.IsVisible>
         <MultiBinding Converter="{x:Static BoolConverters.Or}">
           <Binding Path="!IsCompactHeight"/>
