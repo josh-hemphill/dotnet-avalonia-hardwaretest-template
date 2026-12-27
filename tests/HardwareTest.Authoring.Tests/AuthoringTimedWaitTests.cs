@@ -192,6 +192,7 @@ public sealed class AuthoringTimedWaitTests
         vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
         vm.InsertionPosition = vm.InsertionPositions.Single(position => position == "End of Setup");
         Assert.True(vm.CanInsertRecipe, vm.SelectedRecipePrerequisites);
+        if (!otherSteps) Assert.Equal("No steps yet. The first step goes into Setup.", vm.SequenceOperationTarget);
         var prepared = AuthoringWorkspaceViewModel.EvaluateRecipeAvailability(new(Guid.NewGuid(), AuthoringDocumentSnapshot.Capture(vm.SelectedProgram!),
             vm.SelectedSequence?.NodeId, AuthoringRecipeIds.Wait, vm.InsertionPosition, "", true)).Prepared!;
         vm.InsertSelectedRecipe();
@@ -202,6 +203,8 @@ public sealed class AuthoringTimedWaitTests
         }
 
         Assert.Equal(SequenceSection.Setup, vm.SelectedSequence!.Section);
+        Assert.True(vm.HasWaitEditor);
+        Assert.False(vm.HasSectionEditor);
         vm.InsertSelectedRecipe();
         Assert.Equal(2, vm.SelectedProgram!.Setup.Count);
         var path = Path.Combine(Directory.CreateTempSubdirectory("wait-first-").FullName, "wait.TapPlan");

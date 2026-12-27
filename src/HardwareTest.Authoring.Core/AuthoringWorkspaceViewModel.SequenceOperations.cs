@@ -30,7 +30,8 @@ public sealed partial class AuthoringWorkspaceViewModel
         get => _sequenceRename;
         set => SetField(ref _sequenceRename, value);
     }
-    public string SequenceOperationTarget => IsSequenceEmpty ? "No steps yet. The first step goes into its matching phase."
+    public string SequenceOperationTarget => IsSequenceEmpty
+        ? $"No steps yet. The first step goes into {(InsertionPosition == "End of Setup" ? "Setup" : "its matching phase")}."
         : SelectedSequence is { } row ? $"Current sequence step: {row.Label}" : "No selected step";
     public string RemoveSequenceActionTitle => SelectedSequence?.Kind switch
     {

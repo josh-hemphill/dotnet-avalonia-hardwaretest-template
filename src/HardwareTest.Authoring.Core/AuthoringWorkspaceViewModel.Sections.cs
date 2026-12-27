@@ -10,7 +10,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     private Guid? _destinationSelectedNode;
 
     public string NewSectionName { get; set => SetField(ref field, value); } = string.Empty;
-    public bool HasSectionEditor => SelectedMeasure is SectionNode;
+    public bool HasSectionEditor => SelectedSequence?.IsSection == true && SelectedMeasure is SectionNode;
     public bool CanToggleSelectedSection => SelectedSequence?.IsSection == true;
     public string SelectedSectionToggleLabel => SelectedSequence?.SectionToggleLabel ?? "Collapse section";
     public IReadOnlyList<AuthoringSectionDestination> SectionDestinations
