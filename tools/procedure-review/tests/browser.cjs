@@ -901,7 +901,7 @@ async function run(browser, part) {
             await p.evaluate(async () => {
                 await openCollection("two");
                 const x = await store.read("late");
-                const data = C.attach(audit.data, audit.projects, "late", M.replay(x.data));
+                const data = C.attach(audit.data, audit.projects, [["late", M.replay(x.data)]]);
                 await saveCollection(data, [{ id: "late", expected: x.version, data: x.data }]);
             });
             await second.locator("dialog button", { hasText: "Late ·" }).click();
@@ -935,7 +935,7 @@ async function run(browser, part) {
             await openCollection("to");
             await load(audit, { inputs: [{ file: "x.json", kind: "draft", data }], problems: [] }, null);
             const x = await store.read("moved");
-            const next = C.attach(audit.data, audit.projects, "moved", M.replay(x.data));
+            const next = C.attach(audit.data, audit.projects, [["moved", M.replay(x.data)]]);
             await saveCollection(next, [{ id: "moved", expected: x.version, data: x.data }]);
         }, { ...structuredClone(example), project: "moved-id" });
         await second.evaluate(() => loadProject("moved"));
@@ -1252,7 +1252,7 @@ async function run(browser, part) {
         const move = (id) =>
             other.evaluate(async (id) => {
                 const { data, version } = await store.read(recordId("tabs"));
-                const added = C.attach(data, new Map(), id, M.replay((await store.read(id)).data));
+                const added = C.attach(data, new Map(), [[id, M.replay((await store.read(id)).data)]]);
                 await store.put(recordId("tabs"), version, added);
             }, id);
         const kept = (id) => p.evaluate(async (id) => (await store.read(id))?.data.events.length, id);

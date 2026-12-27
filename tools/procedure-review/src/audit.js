@@ -416,17 +416,17 @@ async function addSuites() {
         async ({ names }, form) => {
             const skipped = [];
             let data = C.expect(audit.data, listNames(names), skipped);
-            const projects = new Map(audit.projects),
+            const chosen = [],
                 added = [];
             for (const id of form.getAll("project")) {
                 const x = saved.find((x) => x.id === id);
-                const p = M.replay(x.data);
-                data = C.attach(data, projects, id, p);
-                projects.set(id, p);
+                chosen.push([id, M.replay(x.data)]);
                 // Another tab may have changed or deleted it since the list was drawn. Save
                 // it again, so that a tab which has it open on its own has to reopen it.
                 added.push({ id, expected: x.version, data: x.data });
             }
+            data = C.attach(data, audit.projects, chosen);
+            const projects = new Map([...audit.projects, ...chosen]);
             await saveCollection(data, added, audit, room(data, projects, audit.versions, added, "Nothing was added."));
             await openCollection(data.id);
             sayIfSkipped(skipped);

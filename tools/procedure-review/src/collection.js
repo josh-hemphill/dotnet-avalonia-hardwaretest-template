@@ -138,23 +138,37 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
     const state = (x) =>
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
     const suiteName = (name) => line(name, "a suite name");
-    // Put an existing project into the collection.
-    function attach(col, projects, id, p) {
+    // Put existing projects into the collection, given as [id, project].
+    function attach(col, projects, chosen) {
         const next = structuredClone(col),
-            key = keyOf(p);
-        const clash = owner(next.suites.filter((s) => projects.has(s.project)), projects, imports(p));
-        if (clash) throw taken(clash);
-        const empty = next.suites.filter((s) => !projects.has(s.project));
-        const waiting =
-            empty.find((s) => key && s.key === key) ??
-            called(
-                empty.filter((s) => !s.key),
-                [p.name],
-            );
-        const s = waiting ?? suite(p.name.slice(0, 160));
-        if (!waiting) next.suites.push(s);
+            all = new Map(projects),
+            place = new Map();
+        const empty = () => next.suites.filter((s) => !projects.has(s.project) && ![...place.values()].includes(s));
+        const named = () => empty().filter((s) => !s.key);
+        // Every project first gets the suite that is certainly its own, whatever the order. One
+        // that only has a similar name is left when two of them fit it, or when another suite
+        // has the exact name. A project without a suite becomes one of its own.
+        for (const find of [
+            (p) => empty().find((s) => keyOf(p) && s.key === keyOf(p)),
+            (p) => called(named().filter((s) => s.name === p.name), [p.name]),
+            (p) =>
+                chosen.some(([id, x]) => x !== p && !place.has(id) && plain(x.name) === plain(p.name))
+                    ? undefined
+                    : called(closest(next.suites, named(), [p.name]), [p.name]),
+        ])
+            for (const [id, p] of chosen) {
+                const s = !place.has(id) && find(p);
+                if (s) place.set(id, s);
+            }
+        for (const [id, p] of chosen) {
+            const clash = owner(next.suites.filter((s) => all.has(s.project)), all, imports(p));
+            if (clash) throw taken(clash);
+            const s = place.get(id) ?? suite(p.name.slice(0, 160));
+            if (!place.has(id)) next.suites.push(s);
+            Object.assign(s, { key: keyOf(p), project: id });
+            all.set(id, p);
+        }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
-        Object.assign(s, { key, project: id });
         return next;
     }
     const startsWith = (long, short) =>

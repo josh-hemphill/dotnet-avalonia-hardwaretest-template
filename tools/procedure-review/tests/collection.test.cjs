@@ -430,16 +430,33 @@ test("adding saved projects never drops one that shares an ID or name", () => {
         if (id) M.apply(p, { type: "import", data: draft(id) });
         return p;
     };
-    const add = (...list) => {
-        const projects = new Map();
-        return list.reduce((col, p, i) => {
-            const next = C.attach(col, projects, "p" + i, p);
-            projects.set("p" + i, p);
-            return next;
-        }, C.create("Audit"));
-    };
+    const add = (...list) => C.attach(C.create("Audit"), new Map(), list.map((p, i) => ["p" + i, p]));
     assert.throws(() => add(make("One", "psu"), make("One (copy)", "psu")), /already uses the project ID/);
     assert.deepEqual(add(make("Same"), make("Same")).suites.map((s) => s.project), ["p0", "p1"]);
+});
+test("a saved project never takes a suite with a similar name from the one it fits", () => {
+    const make = (name, id) => {
+        const p = M.project(name);
+        M.apply(p, { type: "import", data: draft(id) });
+        return p;
+    };
+    const suites = (col) => col.suites.map((s) => [s.name, s.project]);
+    // The suite with exactly this name holds another review.
+    const w = world(C.expect(C.create("Audit"), ["Rail A", "Other"]));
+    w.load([file(draft("rails"))], 0);
+    w.col.suites[1].name = "Rail-A";
+    const psu = make("Rail A", "psu");
+    review(psu);
+    const next = C.attach(w.col, w.projects, [["saved", psu]]);
+    assert.deepEqual(suites(next), [["Rail A", "p0"], ["Rail-A", null], ["Rail A", "saved"]]);
+    // Each chosen project gets the suite with its own name, in either order.
+    const [exact, near, other] = [["exact", make("Rail A", "a")], ["near", make("Rail-A", "b")], ["other", make("Rail.A", "c")]];
+    const listed = C.expect(C.create("Audit"), ["Rail A"]);
+    for (const chosen of [[exact, near], [near, exact]])
+        assert.deepEqual(suites(C.attach(listed, new Map(), chosen)), [["Rail A", "exact"], ["Rail-A", "near"]]);
+    // A similar name is enough for one project, and never decides between two.
+    assert.deepEqual(suites(C.attach(listed, new Map(), [near])), [["Rail A", "near"]]);
+    assert.deepEqual(suites(C.attach(listed, new Map(), [near, other])), [["Rail A", null], ["Rail-A", "near"], ["Rail.A", "other"]]);
 });
 test("two suites with the same name both survive a collection file", () => {
     for (const first of ["draft", "empty"]) {
@@ -1032,8 +1049,8 @@ test("a project that loaded two drafts keeps both IDs, in either order", () => {
     review(single);
     for (const [first, second] of [[both, single], [single, both]]) {
         const projects = new Map([["1", first]]);
-        const col = C.attach(C.create("Audit"), new Map(), "1", first);
-        assert.throws(() => C.attach(col, projects, "2", second), /already uses the project ID b/);
+        const col = C.attach(C.create("Audit"), new Map(), [["1", first]]);
+        assert.throws(() => C.attach(col, projects, [["2", second]]), /already uses the project ID b/);
     }
     // The same through backups, where the shared draft is not the first one loaded.
     const w = world();
