@@ -1071,6 +1071,12 @@ async function run(browser, part) {
             if (name.endsWith(".json")) assert.ok(JSON.parse(fs.readFileSync(await copy.path(), "utf8")).suites[0].project.events.length);
         }
         await second.locator("#notice", { hasText: "Another tab deleted this collection" }).waitFor();
+        // The same warning can come again while it still shows.
+        assert.ok(await second.evaluate(async () => {
+            const seen = !!passingNotice();
+            await run(upToDate);
+            return seen && !!passingNotice();
+        }));
         // The example is deleted from the collection menu while a collection lists it.
         const offered = (listed) =>
             second.evaluate(async (listed) => {

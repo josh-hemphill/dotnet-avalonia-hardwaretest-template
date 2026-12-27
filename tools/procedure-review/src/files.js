@@ -51,8 +51,11 @@ const reviewFiles = (() => {
             names.push(short);
         return names;
     }
-    const stem = (file, names) =>
-        stems(file).find((n) => names.some((x) => plain(x) === plain(n))) ?? stems(file).at(-1);
+    function stem(file, names) {
+        const all = stems(file),
+            known = new Set(names.map(plain));
+        return all.find((n) => known.has(plain(n))) ?? all.at(-1);
+    }
     // The suites a list of names could mean. Exact spelling wins over a similar one.
     function similar(suites, names) {
         const exact = suites.filter((s) => names.includes(s.name));
@@ -77,9 +80,7 @@ const reviewFiles = (() => {
             if (found.length > 1) return { ...kept, unread: found.map((x) => x.k), several: true };
             if (found.length) return { ...kept, [found[0].field]: found[0].data };
             const unread = Object.keys(s).filter((k) => !(k in kept) && s[k] !== null && s[k] !== "");
-            if (!unread.length) return kept;
-            const hints = unread.map((k) => s[k]).filter((v) => typeof v === "string");
-            return { ...kept, unread, hints, ...(unread.some((k) => typeof s[k] === "object") ? { opaque: true } : {}) };
+            return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
         });
         const loose = Object.entries(data)
             .filter(([k, v]) => !known.includes(k) && v && typeof v === "object")
@@ -133,7 +134,6 @@ const reviewFiles = (() => {
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
                     delete s.unread;
-                    delete s.opaque;
                     x.placed = true;
                 }
         }

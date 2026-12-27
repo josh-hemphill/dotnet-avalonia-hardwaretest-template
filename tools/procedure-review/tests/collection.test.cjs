@@ -810,10 +810,10 @@ test("a separate copy reports what the file holds twice or unreadably instead of
     const [backup] = w.file().suites;
     assert.deepEqual(fill({ draft: draft("psu"), backup: backup.project }),
         [[], ["The file has more than one draft or backup for this suite"], [false]]);
-    assert.deepEqual(fill({ draft: { format: "something/1" } }),
-        [[], ["No draft found for this suite. The file has other data for it that this app cannot read"], [false]]);
-    // Where the draft was is not the draft, so the one stored here stands in for it.
-    assert.deepEqual(fill({ file: "drafts/psu.json" }), [[name], [], [true]]);
+    for (const data of [{ draft: { format: "something/1" } }, { file: "drafts/psu.json" }])
+        assert.deepEqual(fill(data),
+            [[], ["No draft found for this suite. The file has other data for it that this app cannot read"], [false]]);
+    assert.deepEqual(fill({}), [[name], [], [true]]);
 });
 test("a collection file never takes a suite back to a draft it held before without asking", () => {
     const build = (load) => {
@@ -861,7 +861,7 @@ test("a draft that changed no test is recognized when its file is opened again",
 test("a suite only counts as filled when its data is a draft or a backup", () => {
     const suites = [{ id: "s0", name: "X", meta: { format: "toString" } }];
     const { data } = files.open(Buffer.from(JSON.stringify({ ...world().file(), suites })));
-    assert.deepEqual(data.suites, [{ id: "s0", name: "X", unread: ["meta"], opaque: true }]);
+    assert.deepEqual(data.suites, [{ id: "s0", name: "X", unread: ["meta"] }]);
 });
 test("a damaged collection file is reported beside the files that load", () => {
     for (const suites of [{}, [null], ["psu"], null, 5]) {

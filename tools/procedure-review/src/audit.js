@@ -368,7 +368,7 @@ async function openCollectionFile(file, data) {
                 return confirmLoad(await readCollection(fresh.id), { inputs, problems: [] });
             const name = fresh.name.slice(0, 150) + " (copy)";
             const chosen = { inputs, problems: [] };
-            if (data.suites.some((s) => !s.project && !s.draft)) {
+            if (data.suites.some((s) => !s.project && !s.draft && !s.unread)) {
                 const here = await readCollection(fresh.id);
                 const filled = C.fill(data, here.data, here.projects);
                 chosen.inputs = [{ ...inputs[0], data: filled.data, source: inputs[0] }];

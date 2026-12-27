@@ -568,9 +568,8 @@ function createCollections(M, { plain, similar, stem, apart }) {
         const spare = held.filter((s) => !listed.has(s.id));
         const carried = [];
         const suites = data.suites.map((s) => {
-            // Data that nobody could read may be this suite's draft. Report it instead of hiding
-            // it. A line of text, such as where the draft was, says that the draft is missing.
-            if (s.project || s.draft || s.several || s.opaque) return s;
+            // Data that nobody could read may be this suite's draft. Report it instead of hiding it.
+            if (s.project || s.draft || s.unread) return s;
             let from = held.find((x) => x.id === s.id);
             if (!from && !stored.has(s.id)) {
                 const near = similar(spare, [s.name]);

@@ -19,6 +19,7 @@ function createModel(validateReview, schema) {
         );
     }
     const maxBytes = 24 * 1024 * 1024;
+    const maxDraft = 4 * 1024 * 1024;
     function requireValue(ok, message) {
         if (!ok) throw Error(message);
     }
@@ -291,7 +292,8 @@ function createModel(validateReview, schema) {
     const sign = (fields, data) => canonical({ fields, generator: data.generator });
     // What a valid draft holds for each of its tests, as [key, signature].
     const signatures = (data) => data.tests.map((t) => [data.project + "/" + t.id, sign(draft(t, data), data)]);
-    function apply(p, cmd, at = new Date().toISOString()) {
+    // `sized` says that the data is known to be within the size limit.
+    function apply(p, cmd, at = new Date().toISOString(), sized = false) {
         requireValue(
             typeof at === "string" && new Date(at).toISOString() === at,
             "Invalid history timestamp.",
@@ -323,7 +325,7 @@ function createModel(validateReview, schema) {
                 break;
             case "import": {
                 const data = cmd.data;
-                requireValue(size(data) <= 4194304, "Review exceeds 4 MiB.");
+                requireValue(sized || size(data) <= maxDraft, "Review exceeds 4 MiB.");
                 validateReview(data, schema, true);
                 const rows = [];
                 for (const dto of data.tests) {
@@ -593,17 +595,13 @@ function createModel(validateReview, schema) {
     }
     function replay(file) {
         if (file?.format === format) readable(file);
-        requireValue(
-            file?.format === format &&
-                Array.isArray(file.events) &&
-                file.events.length <= 20000 &&
-                size(file) <= maxBytes,
-            "Invalid or oversized project backup.",
-        );
+        const valid = file?.format === format && Array.isArray(file.events) && file.events.length <= 20000;
+        const bytes = valid && size(file);
+        requireValue(valid && bytes <= maxBytes, "Invalid or oversized project backup.");
         const p = project(file.name);
         for (const event of file.events) {
             requireValue(typeof event?.at === "string", "Missing review timestamp.");
-            requireValue(apply(p, event.cmd, event.at), "Unexpected empty project operation.");
+            requireValue(apply(p, event.cmd, event.at, bytes <= maxDraft), "Unexpected empty project operation.");
         }
         return p;
     }

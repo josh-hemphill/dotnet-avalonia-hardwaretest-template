@@ -155,7 +155,9 @@ function checklist() {
     const all = project.tests,
         n = all.length,
         done = count(all),
-        finished = suiteDone();
+        finished = suiteDone(),
+        by = {};
+    for (const t of all) by[status(t)] = (by[status(t)] || 0) + 1;
     main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>
  <div class="actions"><small>${icon("save")}${offline ? "File mode" : "Saved locally"}</small>
  ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
@@ -170,11 +172,11 @@ function checklist() {
          ? `<div class="between metrics"><div class="flex"><b>${done} of ${n} reviewed</b>${Object.keys(
                states,
            )
-               .filter((s) => s !== "Reviewed" && all.some((t) => status(t) === s))
+               .filter((s) => s !== "Reviewed" && by[s])
                .map(
                    (s) =>
                        "<span>· " +
-                       all.filter((t) => status(t) === s).length +
+                       by[s] +
                        " " +
                        s.toLowerCase() +
                        "</span>",

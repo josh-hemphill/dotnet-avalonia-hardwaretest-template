@@ -25,7 +25,9 @@ function toast(message) {
     toastTimer = setTimeout(() => (el.hidden = true), 3200);
 }
 // `passing` notices go away once something works again. Others describe this tab.
+let notices = 0;
 function notice(message, passing = false) {
+    notices++;
     const el = document.querySelector("#notice");
     // One failed action must not hide that nothing here is being saved.
     if (passing && !el.hidden && !el.dataset.passing) return toast(message);
@@ -465,12 +467,12 @@ function act(action, arg) {
 async function run(fn) {
     if (busy) return;
     busy = true;
-    const earlier = passingNotice()?.textContent;
+    const earlier = notices;
     try {
         await fn();
-        // What went wrong meanwhile has to stay.
-        const now = passingNotice();
-        if (now && now.textContent === earlier) now.hidden = true;
+        // What this action itself reported has to stay.
+        const el = notices === earlier && passingNotice();
+        if (el) el.hidden = true;
     } catch (err) {
         if (dialog.open) {
             const el = dialog.querySelector(".dialogError");
