@@ -1343,6 +1343,36 @@ test("collection ownership checks every distinct imported ID in a project histor
     M.apply(p, { type: "import", data: draft("second") });
     assert.throws(() => C.fits(w.col, w.projects, "Not saved."), /already uses the project ID second/);
 });
+for (const duplicate of [true, false])
+    test("manual imports consider empty suites with " + (duplicate ? "duplicate" : "exact") + " labels", () => {
+        const prefix = "Power " + "x".repeat(154);
+        for (const [label, other] of [["Bench A", "Bench-A"], [prefix, "power-" + "x".repeat(154)]]) {
+            const expected = duplicate ? label : other;
+            const signed = signedManual(expected);
+            for (const input of [manualBackup(signed), looseManual(signed)])
+                for (const reverse of [false, true]) {
+                    const w = world();
+                    w.load([manualBackup(M.project(prefix + "A"))]);
+                    w.col = C.expect(w.col, ["Spare"]);
+                    w.col.suites[0].name = label;
+                    w.col.suites[1].name = expected;
+                    if (reverse) w.col.suites.reverse();
+                    const snapshot = w.file();
+                    const r = w.load([structuredClone(input)]);
+                    if (duplicate) {
+                        assert.equal(r.problems.length, 1);
+                        assert.deepEqual(w.file(), snapshot);
+                        assert.deepEqual(approvedSuites(w), []);
+                    } else {
+                        assert.deepEqual(r.problems, []);
+                        assert.deepEqual(actions(r), [expected + " new"]);
+                        assert.deepEqual(approvedSuites(w), [expected]);
+                        assert.deepEqual(w.project(label).events, []);
+                        assert.equal(w.col.suites.length, 2);
+                    }
+                }
+        }
+    });
 test("similar shortened names cannot transfer a manual approval", () => {
     const prefix = "Power " + "x".repeat(154);
     const other = "power-" + "x".repeat(154);

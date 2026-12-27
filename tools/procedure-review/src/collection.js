@@ -346,6 +346,12 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
         // Older exports used the suite label, as do explicitly renamed
         // suites. Only a unique, literal label can identify such a backup.
         const exact = holders.filter((s) => name === label ? s.name === label : full(s) === name);
+        // An exact empty listing takes precedence over a similar label.
+        // If a stored project has that label too, neither is a safe guess.
+        if (name === label && suites.some((s) => !s.key && !s.project && s.name === label)) {
+            if (!exact.length) return;
+            throw Error("More than one suite here has this name. Load the file from the suite it belongs to.");
+        }
         const holder = exact.length === 1 && projects.get(exact[0].project);
         // Without any common history an old, shortened backup cannot be
         // distinguished from an unrelated project named by the label.
@@ -737,7 +743,7 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             names = new Set(data.suites.map((s) => s.name));
         // A previous entry using a stored project must not hide it from
         // later identity checks. The plan reports repeated assignments.
-        const stored = next.suites.filter((x) => !ids.has(x.id) && projects.has(x.project));
+        const stored = next.suites.filter((x) => !ids.has(x.id));
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.
             const free = next.suites.filter(
