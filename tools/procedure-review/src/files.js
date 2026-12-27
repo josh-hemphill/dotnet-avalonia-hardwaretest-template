@@ -217,7 +217,7 @@ const reviewFiles = (() => {
                 const name = usable(title, 180)
                     ? suiteLabel(title)
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
-                suites.push({ id, name, [field]: inner });
+                suites.push({ id, name, [field]: inner, ...(field === "project" && { loose: true }) });
             }
         for (const s of suites) delete s.hints;
         return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes } : {}) };
