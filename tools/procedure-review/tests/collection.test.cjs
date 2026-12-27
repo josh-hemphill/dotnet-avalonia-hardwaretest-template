@@ -834,7 +834,8 @@ test("a suite ID is not an alternate name for matching a loose review", () => {
     }
 });
 test("a leading M in a title or model number need not be a unit", () => {
-    for (const name of ["Fixture MK2", "My Board", "MC Power", "Main", "Motor Control", "MR Sensor", "MP Output", "MD Module", "MPAC Bus"]) {
+    for (const name of ["Fixture MK2", "My Board", "MC Power", "Main", "Motor Control", "MR Sensor", "MP Output", "MD Module", "MPAC Bus",
+        "MOSFETs", "MCUs", "MAP Sensor", "Map Check", "MVP Board", "5 MP Camera", "Channel 2 Motor", "Rev 3 Main"]) {
         const key = name.toLowerCase().replaceAll(" ", "-");
         const packed = { ...world().file(), suites: [{ id: "s1", name: key, draft: draft(key) }] };
         for (const input of [file(draft(key)), file(packed, "pack.json", "collection")]) {
@@ -845,9 +846,18 @@ test("a leading M in a title or model number need not be a unit", () => {
     }
 });
 test("compound units preserve prefix case through sign-off and export", () => {
-    for (const unit of ["Wh", "Ah", "VA", "VDC", "VAC", "Arms", "Wpeak", "Vpp", "Hz", "F", "H", "S", "Ω", "VArh", "Nm", "Vp", "Vpk", "Wmin"]) {
-        const pair = ["10 m" + unit, "10 M" + unit];
+    const units = ["Wh", "Ah", "VA", "VDC", "VAC", "Arms", "Wpeak", "Vpp", "Hz", "F", "H", "S", "Ω", "VArh", "Nm",
+        "Vp", "Vpk", "Wmin", "J", "T", "bar", "Pa", "Wb", "mol", "rad", "s", "g", "m", "N", "C", "K"];
+    const pairs = units.flatMap((unit) => [
+        ["10 m" + unit, "10 M" + unit],
+        ["m" + unit + " range", "M" + unit + " range"],
+    ]);
+    pairs.push(["DMM mΩ range", "DMM MΩ range"], ["DMM mΩ range", "DMM MΩ range"]);
+    for (const prefix of ["m", "M"])
+        assert.equal(files.plain(prefix + "Ω range"), files.plain(prefix + "Ω range"));
+    for (const pair of pairs) {
         for (const [name, other] of [pair, pair.toReversed()]) {
+            assert.deepEqual(C.expect(C.create("Audit"), [name, other]).suites.map((s) => s.name), [name, other]);
             const p = M.project(name);
             M.apply(p, { type: "import", data: draft("meter") });
             review(p);
@@ -1315,6 +1325,47 @@ test("a loose backup keeps its full project name when only the suite label needs
             assert.deepEqual(approvedSuites(w), [label]);
             assert.equal(w.file().suites[0].project.name, name);
         }
+    }
+});
+test("shortened suite names remain distinct in the serialized workbook on every backup route", () => {
+    const prefix = "x".repeat(159);
+    const names = [prefix + "🔋", prefix + "🧪"];
+    const saved = names.map((name, i) => {
+        const p = M.project(name);
+        M.apply(p, { type: "import", data: draft("meter" + i) });
+        review(p);
+        M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Check " + i });
+        return ["saved" + i, p];
+    });
+    const backups = saved.map(([, p]) => file(M.record(p), files.saved(p.name) + ".project.json", "backup"));
+    for (const route of ["attach", "standalone", "pack", "loose", "legacy"]) {
+        const w = world();
+        if (route === "attach") {
+            w.col = C.attach(w.col, w.projects, saved);
+            w.projects = new Map(saved);
+        } else {
+            let inputs = backups;
+            if (route === "loose") {
+                const data = { ...w.file(), projects: backups.map((b) => b.data) };
+                inputs = [{ ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" }];
+            } else if (route !== "standalone") {
+                const data = C.pack("Audit", backups);
+                if (route === "legacy") data.suites.forEach((s, i) => (s.name = names[i].slice(0, 160)));
+                inputs = [file(data, "rack.json", "collection")];
+            }
+            assert.deepEqual(w.load(inputs).problems, [], route);
+        }
+        const suites = w.file().suites;
+        assert.deepEqual(suites.map((s) => s.project.name), names, route);
+        const sheets = C.sheets(w.col, w.col.suites.map((s) => ({ ...s, project: w.projects.get(s.project) })));
+        const parts = unzip(workbook.build(sheets));
+        for (const sheet of [2, 4]) {
+            const xml = parts["xl/worksheets/sheet" + sheet + ".xml"];
+            const label = route === "legacy" ? prefix + "�" : prefix;
+            for (const id of ["meter0", "meter1"]) assert.ok(xml.includes(label + " [" + id + "]"), route + " " + id);
+            if (route !== "legacy") assert.ok(!xml.includes("�"), route);
+        }
+        if (route !== "legacy") assert.deepEqual(suites.map((s) => s.name), [prefix, prefix], route);
     }
 });
 test("invalid loose entry metadata cannot invalidate a healthy sibling", () => {

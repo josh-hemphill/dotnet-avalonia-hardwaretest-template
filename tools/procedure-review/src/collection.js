@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
+function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer, apart }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     const maxBytes = 200 * 1024 * 1024;
@@ -163,7 +163,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
         for (const [id, p] of chosen) {
             const clash = owner(next.suites.filter((s) => all.has(s.project)), all, imports(p));
             if (clash) throw taken(clash);
-            const s = place.get(id) ?? suite(p.name.slice(0, 160));
+            const s = place.get(id) ?? suite(suiteLabel(p.name));
             if (!place.has(id)) next.suites.push(s);
             Object.assign(s, { key: keyOf(p), project: id });
             all.set(id, p);
@@ -549,7 +549,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 }
                 change.absent = absent(result, drafts);
                 if (!s) {
-                    s = suite(name ?? (restored?.name ?? data.project).slice(0, 160), id);
+                    s = suite(name ?? suiteLabel(restored?.name ?? data.project), id);
                     next.suites.push(s);
                     if (next.suites.length > maxSuites)
                         throw (next.suites.pop(), Error("Split collections larger than 200 suites."));
@@ -790,7 +790,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 throw Error("Two files hold the suite " + key + ": " + holders.get(key) + " and " + file + ". Keep one of them.");
             holders.set(key, file);
             return kind === "backup"
-                ? { id: key, name: data.name.slice(0, 160), project: data }
+                ? { id: key, name: suiteLabel(data.name), project: data }
                 : { id: key, name: key, draft: data };
         });
         const file = { format, level: M.level, id, edited: at, ...details(name), suites };
@@ -805,7 +805,13 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
     const where = (e) => (e ? e.file + " L" + e.from + "–" + e.to : "");
     // Two suites can share a name. Tell them apart the same way on every sheet. The longer
     // name must not be the name of another suite either.
-    function labelled(suites) {
+    function labelled(listed) {
+        // Older backups can already contain a split character. Compare the
+        // labels as they will appear after XML serialization (xlsx.js).
+        const suites = listed.map((s) => ({
+            ...s,
+            name: s.name.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, "\ufffd").toWellFormed(),
+        }));
         const key = (s) => s.project && keyOf(s.project);
         const used = new Set(suites.map((s) => s.name));
         return suites.map((s) => {

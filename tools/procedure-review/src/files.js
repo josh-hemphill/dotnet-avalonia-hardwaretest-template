@@ -32,22 +32,22 @@ const reviewFiles = (() => {
     // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12". The
     // case of a prefix counts where both are common, so "10 mΩ" is not "10 MΩ" and "mΩ range"
     // is not "MΩ range". A mark right before a word can negate it, so "/CS" is not "CS".
+    // Only recognize complete symbols. Guessing from word length, capitals or
+    // a preceding number would turn "MAP Sensor", "MOSFETs" and "5 MP Camera"
+    // into measurements. The same symbols count with and without a quantity.
+    const unitSymbol = /^(?:[JHFTNSsmglL]|bar|Pa|rad|sr|mol|cd|Wb|lm|lx|Bq|Gy|Sv|kat|Nm|eV|[VAW]p)$/;
+    const electrical = /^(?:Ω|ohms?|(?:[VAW]|VA|VAr)(?:h|hrs?|min|ac|dc|rms|pp|pk|peak)?)$/i;
+    function prefix(word, scale, unit) {
+        // mhz is shorthand for MHz in IDs. MC and MK are also ordinary
+        // model names, so mark the explicit milli form in those pairs.
+        if (word === "mHz") return "millihertz";
+        if (word === "mC" || word === "mK") return "milli" + unit;
+        return scale === "M" && (unitSymbol.test(unit) || electrical.test(unit)) ? "mega" + unit : word;
+    }
     const plain = (s) =>
         s
-            // Preserve the prefix before a unit symbol, including compounds
-            // such as MWh and MVDC. Lowercase mhz is the usual shorthand for
-            // MHz in a project ID. An explicit mHz always means millihertz.
-            .replace(/(?<!\p{L})mHz/gu, "millihertz")
-            .replace(/(?<!\p{L})M(\p{L}+)/gu, (word, unit, at, name) => {
-                if (/^hz/i.test(unit)) return word;
-                // MK2 and My Board are names. With a quantity, allow compound
-                // symbols such as Nm, Vp and VArh without listing every suffix.
-                const quantity = /\d[\s._\p{Pd}]*$/u.test(name.slice(0, at));
-                const electrical = /^(?:Ω|ohms?|[vaw](?:h|hr|ac|dc|rms|pp?|pk|peak|a|arh?)?)$/i.test(unit);
-                const compound = /^\p{Lu}.*\p{Ll}/u.test(unit);
-                const symbol = unit.length <= 2 || /^(?:[vw]|a(?:h|mp|rms|c)|ohm|bar|rad|mol|kat)/i.test(unit);
-                return electrical || compound || (quantity && symbol) ? "mega" + unit : word;
-            })
+            .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
+            .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix)
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=\.?\d)/gu, "\u2212")
@@ -56,6 +56,9 @@ const reviewFiles = (() => {
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
             .replace(/\s|(?![%#*@.,:;/]|[!\\]\0)\p{P}|[.,:;/](?!\0)/gu, "")
             .replaceAll("\0", "");
+    // A project name may occupy 180 UTF-16 code units, a suite only 160.
+    // Never leave half a character for the workbook to replace later.
+    const suiteLabel = (name) => name.trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
     // The names a file could stand for, most exact first. Only the endings this app and its
     // commands use are dropped, because "DMM.A" can be the name of a suite.
     function stems(file) {
@@ -193,7 +196,7 @@ const reviewFiles = (() => {
                 // Backups allow 180 characters. Shorten only the suite label,
                 // just as when attaching a saved project or packing a file.
                 const name = usable(title, 180)
-                    ? title.trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, "").trimEnd()
+                    ? suiteLabel(title)
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
                 suites.push({ id, name, [field]: inner });
             }
@@ -241,6 +244,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, similar, closest, stem, saved, outer, apart };
+    return { decode, open, plain, suiteLabel, similar, closest, stem, saved, outer, apart };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;
