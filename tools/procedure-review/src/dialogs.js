@@ -326,10 +326,7 @@ function chosenFile() {
 async function readChosen(file) {
     // Each project is still held to its own 24 MiB limit when it is loaded.
     if (file.size > C.maxBytes) throw Error("File too large. Limit is 200 MiB.");
-    const review = reviewFiles.open(new Uint8Array(await file.arrayBuffer()));
-    // Say so before asking whether to trust a file that cannot be loaded anyway.
-    if (review.kind !== "draft") M.readable(review.data);
-    return review;
+    return reviewFiles.open(new Uint8Array(await file.arrayBuffer()), M.readable);
 }
 async function openDraft(data, name = "") {
     const p = M.project(name.trim() || data.project || "Imported draft");

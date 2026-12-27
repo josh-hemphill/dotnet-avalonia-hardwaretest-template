@@ -1,6 +1,7 @@
 // Read a file someone picked, name what it is and explain what to do when it
 // cannot be opened. Validation of the contents stays with the model.
 const reviewFiles = (() => {
+    "use strict";
     function decode(bytes) {
         // Windows PowerShell 5.1 writes redirected output as UTF-16.
         const label =
@@ -111,16 +112,18 @@ const reviewFiles = (() => {
     // Collection files written by hand or by an agent may keep the drafts somewhere
     // else. Move each one to its suite, and mark any suite whose data is unreadable.
     function arrange(data) {
-        if (!Array.isArray(data.suites)) return data;
+        // A malformed manifest belongs to collection validation. Do not
+        // assign loose entries to invalid rows before that check.
+        if (!Array.isArray(data.suites) || data.suites.some((s) => !s || typeof s !== "object" || Array.isArray(s)))
+            return data;
         const known = ["format", "level", "id", "edited", "name", "auditor", "summary", "suites"];
         const suites = data.suites.map((s) => {
-            if (!s || typeof s !== "object") return s;
             const kept = { id: s.id, name: s.name };
             const found = Object.entries(s).flatMap(([k, v]) => content(v) ? [{ k, ...content(v) }] : []);
             // Choosing one would lose the other, which can hold somebody's decisions.
             if (found.length > 1) return { ...kept, unread: found.map((x) => x.k), several: true };
             if (found.length) return { ...kept, [found[0].field]: found[0].data };
-            const unread = Object.keys(s).filter((k) => !(k in kept) && s[k] !== null && s[k] !== "");
+            const unread = Object.keys(s).filter((k) => !Object.hasOwn(kept, k) && s[k] !== null && s[k] !== "");
             return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
         });
         const loose = Object.entries(data)
@@ -130,7 +133,7 @@ const reviewFiles = (() => {
             .filter((x) => x.field);
         // IDs identify projects and explicit references. They are never
         // alternate spellings of a suite name (e.g. 5-V-rail for +5 V rail).
-        const listed = suites.flatMap((s) => (s ? [s.id, s.name].filter((n) => typeof n === "string") : []));
+        const listed = suites.flatMap((s) => [s.id, s.name].filter((n) => typeof n === "string"));
         for (const x of loose) {
             x.key =
                 x.field === "draft"
@@ -152,21 +155,20 @@ const reviewFiles = (() => {
             x.names.includes(s.name) || (x.reference && s.id === x.reference) ||
             s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label));
         const same = [
-            (s, x) => s.id === x.key,
+            (s, x) => typeof x.key === "string" && s.id === x.key,
             exact,
             // Not when the exact name is taken, as in `closest`.
             (s, x) =>
-                !listing.some((o) => exact(o, x)) &&
+                !suites.some((o) => exact(o, x)) &&
                 typeof s.name === "string" && x.names.map(plain).includes(plain(s.name)),
         ];
-        const clashes = [],
-            listing = suites.filter(Boolean);
+        const clashes = [];
         const alike = (among, names) => {
             const near = names.map(plain);
             return among.filter((s) => typeof s.name === "string" && near.includes(plain(s.name)));
         };
         for (const matches of same) {
-            const free = suites.filter((s) => s && !s.draft && !s.project && !s.several);
+            const free = suites.filter((s) => !s.draft && !s.project && !s.several);
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
             const fits = (names, among, reference) => {
@@ -176,7 +178,7 @@ const reviewFiles = (() => {
             for (const x of matches === same[0] ? [] : loose.filter((x) => !x.placed && x.file)) {
                 const conflict = (among) => apart(fits([x.file], among, x.reference), fits(x.inside, among));
                 // A suite that already has its draft can be the one the contents fit.
-                const clash = conflict(free) ?? conflict(listing);
+                const clash = conflict(free) ?? conflict(suites);
                 if (!clash) continue;
                 clashes.push({ file: x.label, ...clash });
                 x.placed = true;
@@ -207,10 +209,10 @@ const reviewFiles = (() => {
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
                 suites.push({ id, name, [field]: inner });
             }
-        for (const s of suites) if (s) delete s.hints;
+        for (const s of suites) delete s.hints;
         return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes } : {}) };
     }
-    function open(bytes) {
+    function open(bytes, readable) {
         const text = decode(bytes).trim();
         if (!text) throw Error("This file is empty. Check that the command which created it succeeded.");
         let data;
@@ -225,9 +227,12 @@ const reviewFiles = (() => {
                 );
             throw Error("This file contains incomplete or invalid JSON. " + err.message);
         }
-        if (data?.format === "hardwaretest-review/1") return { kind: "backup", data };
-        if (data?.format === "hardwaretest-review-collection/1") 
-            return { kind: "collection", data: arrange(data) };
+        // Check the file version before interpreting any of its contents
+        // using the current collection format.
+        if (data?.format === "hardwaretest-review/1" || data?.format === "hardwaretest-review-collection/1") {
+            readable?.(data);
+            return data.format === "hardwaretest-review/1" ? { kind: "backup", data } : { kind: "collection", data: arrange(data) };
+        }
         if (/^(procedure-review|hardwaretest-review(-collection)?)\/([2-9]|\d{2,})$/.test(data?.format))
             throw Error(
                 "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",

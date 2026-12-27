@@ -1447,9 +1447,16 @@ async function run(browser, part) {
         await p.waitForSelector("button.choice");
         for (const reverse of [false, true]) {
             await p.evaluate(async ({ reverse, example }) => {
+                const damaged = {
+                    ...C.record(C.create("Damaged"), new Map()),
+                    suites: ["s1"],
+                    extra: M.record(M.project("Manual")),
+                };
                 const records = [
                     ["missing.json", { format: "procedure-review/1" }],
                     ["future.json", { format: "hardwaretest-review/1", level: 3 }],
+                    ["future-collection.json", { ...damaged, level: 3 }],
+                    ["damaged.json", damaged],
                     ["broken.json", "{"],
                     ["valid.json", { ...example, project: "power-supply" }],
                     ["exact.json", { ...example, project: "signals" }],
@@ -1461,8 +1468,10 @@ async function run(browser, part) {
                 await load({ data, version: 0, projects: new Map(), versions: new Map() }, await openAll(form));
             }, { reverse, example });
             const text = await p.innerText("dialog");
-            assert.match(text, /2 new · 0 updated · 0 unchanged · 3 not loaded/);
+            assert.match(text, /2 new · 0 updated · 0 unchanged · 5 not loaded/);
             assert.match(text, /future.json\s+This needs version 3/);
+            assert.match(text, /future-collection.json\s+This needs version 3/);
+            assert.match(text, /damaged.json\s+Invalid suite ID in the collection file/);
             assert.match(text, /broken.json\s+This file contains incomplete or invalid JSON/);
             assert.ok(text.includes("missing.json"));
             assert.ok(text.includes("From “power-supply” · valid.json"));

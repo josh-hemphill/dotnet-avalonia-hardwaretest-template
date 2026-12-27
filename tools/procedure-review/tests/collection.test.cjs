@@ -716,6 +716,32 @@ test("a collection from a newer app is refused before anything is read", () => {
     assert.throws(() => open({ format: "hardwaretest-review-collection/2" }), /newer version/);
     assert.equal(C.pack("X", [file(draft("a"))]).level, M.level);
 });
+test("a malformed suite cannot claim a loose file or mask a version error", () => {
+    const open = (data) => files.open(Buffer.from(JSON.stringify(data)));
+    for (const value of ["s1", 1, true, null, false, []])
+        for (const extra of [M.record(M.project("Manual")), { format: "procedure-review/1" }]) {
+            const data = { ...world().file(), suites: [value], extra };
+            const newer = { ...data, level: M.level + 1 };
+            assert.throws(() => files.open(Buffer.from(JSON.stringify(newer)), M.readable), /needs version/);
+            assert.throws(() => C.read(open(newer).data), /needs version/);
+            const damaged = { ...open(data), file: "damaged.json" };
+            const good = file(draft("good"));
+            for (const inputs of [[damaged, good], [good, damaged]]) {
+                const w = world();
+                const r = w.load(inputs);
+                assert.deepEqual(actions(r), ["good new"]);
+                assert.deepEqual(r.problems, [{ file: "damaged.json", message: "Invalid suite ID in the collection file." }]);
+            }
+        }
+});
+test("unknown suite fields are reported even when their names match inherited properties", () => {
+    for (const key of ["toString", "constructor", "valueOf", "__proto__"]) {
+        const data = { ...world().file(), suites: [{ id: "s1", name: "Power", [key]: "unreadable" }] };
+        const input = files.open(Buffer.from(JSON.stringify(data)));
+        assert.deepEqual(input.data.suites[0].unread, [key]);
+        assert.ok(world().load([{ ...input, file: "audit.json" }]).problems[0].message.includes(key));
+    }
+});
 test("a copy takes drafts the file omits from the stored collection", () => {
     const w = world(C.expect(C.create("Audit"), ["Power Supply", "Signals", "Calibration"]));
     w.load([file(draft("power-supply")), file(draft("signals"))]);
