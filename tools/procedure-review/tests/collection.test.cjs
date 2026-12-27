@@ -1412,6 +1412,66 @@ test("backups follow a manual suite across its first draft in either direction",
                 }
             }
 });
+test("an existing manual suite gets one continuation when two packed entries span the first draft", () => {
+    const before = signedManual("DMM");
+    const after = structuredClone(before);
+    M.apply(after, { type: "import", data: draft("meter") });
+    M.apply(after, { type: "reopen", id: 1 });
+    for (const pair of [[before, after], [after, before]])
+        for (const [packed, existing] of [[false, before], [false, after], [true, before], [true, after]]) {
+            const w = world();
+            w.load([manualBackup(existing)]);
+            const original = w.col.suites[0].id;
+            const suites = pair.map((p, i) => ({ id: "s" + i, name: p.name, project: M.record(p) }));
+            const inputs = packed ? [file({ ...world().file(), suites }, "two.json", "collection")] : pair.map(manualBackup);
+            const r = w.load(inputs);
+            assert.equal(r.problems.length, 1);
+            assert.deepEqual(w.col.suites.map((s) => s.id), [original]);
+            assert.deepEqual(approvedSuites(w), []);
+            assert.deepEqual(w.project("DMM").events, after.events);
+        }
+});
+test("manual history comparisons ignore JSON object key order and trim backup names", () => {
+    const p = signedManual("DMM");
+    const after = structuredClone(p);
+    M.apply(after, { type: "import", data: draft("meter") });
+    const backup = JSON.parse(M.canonical(M.record(after)));
+    backup.name = " DMM ";
+    const packed = file({ ...world().file(), suites: [{ id: "other", name: "DMM", project: backup }] },
+        "rack.json", "collection");
+    for (const input of [file(backup, "DMM.project.json", "backup"), packed]) {
+        const w = world();
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        const r = w.load([structuredClone(input)]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r), ["Load meter updated"]);
+        assert.deepEqual(approvedSuites(w), ["Load meter"]);
+        assert.deepEqual(actions(w.load([manualBackup(p)])), ["Load meter unchanged"]);
+    }
+});
+test("restored copies identify their original history after the first draft", () => {
+    for (const name of ["Meter", "x".repeat(160), "x".repeat(170), "x".repeat(180)]) {
+        const p = signedManual(name);
+        const copy = M.replay({ ...M.record(p), name: files.copyName(name, 170) });
+        M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "From the copy" });
+        M.apply(p, { type: "import", data: draft("meter") });
+        for (const input of [manualBackup(copy), looseManual(copy)]) {
+            const w = world();
+            w.load([manualBackup(p)]);
+            const saved = w.file();
+            const r = w.load([input]);
+            if (name.length < 160) {
+                assert.deepEqual(r.problems, []);
+                assert.deepEqual(r.changes[0].related, [name]);
+            } else {
+                assert.equal(r.problems.length, 1);
+                assert.ok(r.problems[0].message.includes("shares review history with “" + files.suiteLabel(name) + "”"), JSON.stringify([name.length, input.kind, r.problems[0].message]));
+                assert.deepEqual(w.file(), saved);
+            }
+        }
+    }
+});
 test("a folder spanning the first draft cannot resurrect a superseded manual sign-off", () => {
     const before = signedManual("DMM");
     const after = structuredClone(before);

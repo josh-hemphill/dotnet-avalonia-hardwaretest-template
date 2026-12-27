@@ -171,8 +171,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return next;
     }
+    // Formatting a backup can reorder object keys without changing the review.
+    const sameEvent = (a, b) => a === b || (a.at === b.at && a.cmd.type === b.cmd.type && M.canonical(a) === M.canonical(b));
     const startsWith = (long, short) =>
-        short.length <= long.length && short.every((e, i) => JSON.stringify(e) === JSON.stringify(long[i]));
+        short.length <= long.length && short.every((e, i) => sameEvent(e, long[i]));
 
     // Two copies of a suite can each hold something the other lacks. Keep the history
     // of `base` and add the drafts only `other` has, which reopens what they change.
@@ -257,7 +259,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const leaf = file.split("/").at(-1);
         return kind === "backup" ? outer(leaf, data.name, names) : { label: [stem(leaf, names)] };
     }
-    function claims(suites, projects, chosen, brought, loads) {
+    function claims(suites, projects, chosen, brought, loads, replayed) {
         const names = suites.map((s) => s.name),
             listed = suites.filter((s) => !brought.has(s.id)),
             found = new Map(suites.map((s) => [s.id, []]));
@@ -284,7 +286,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const c of all) {
             let sure = suites.find((s) => c.id && s.id === c.id) ?? holders.get(c.key);
             // The backup cannot be applied if even one of its drafts belongs elsewhere.
-            const backup = c.from.kind === "backup" ? c.from.data : c.from.project;
+            const backup = replayed(c.from.kind === "backup" ? c.from.data : c.from.project);
             if (backup && imports(backup).some((id) => holders.has(id) && holders.get(id) !== sure)) continue;
             // Reserve the suite the backup will actually update. A
             // renamed project can leave its old name free for a draft.
@@ -335,8 +337,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (!backup.name.endsWith(" (copy)") || !Array.isArray(backup.events)) return [];
         return suites.filter((s) => {
             const p = projects.get(s.project);
-            return !s.key && p?.events.length && [p.name, s.name].some((n) => copyName(n, 170) === backup.name) &&
-                startsWith(backup.events, p.events);
+            if (!p?.events.length || ![p.name, s.name].some((n) => copyName(n, 170) === backup.name)) return false;
+            // A copy can predate the first draft loaded by its original.
+            const first = p.events.findIndex((e) => e.cmd.type === "import");
+            const manual = first < 0 ? p.events : p.events.slice(0, first);
+            return manual.length && startsWith(backup.events, manual);
         }).map((s) => s.name);
     }
     // A manual suite can later receive its first draft. Its project ID
@@ -345,6 +350,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function backupHolder(suites, projects, backup, key, label) {
         const name = backup.name;
         if (typeof name !== "string" || name.length > 180) return;
+        if (name.length > 160 && !suites.some((s) => projects.get(s.project)?.name === name)) {
+            const related = copySources(suites, projects, backup);
+            if (related.includes(label ?? suiteLabel(name)))
+                throw Error("This copy shares review history with " + related.map((n) => "“" + n + "”").join(", ") +
+                    ". The shortened name is ambiguous. Open the intended suite to compare the reviews.");
+        }
         const events = backup.events;
         if (Array.isArray(events) && events.length && events[0]?.cmd?.type !== "import") {
             const linked = [], aliases = [];
@@ -354,7 +365,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!p?.events.length || p.events[0].cmd.type === "import" || (s.key && key)) continue;
                 const transition = !!key !== !!s.key;
                 const sameName = p.name === name || (transition && (s.name === name || s.name === label));
-                const common = JSON.stringify(p.events[0]) === JSON.stringify(events[0]);
+                const common = sameEvent(p.events[0], events[0]);
                 if (!sameName && (!common || s.name === suiteLabel(p.name) || s.name === name || s.name === label || name.endsWith(" (copy)"))) continue;
                 if (startsWith(p.events, events) || startsWith(events, p.events)) {
                     if (sameName) linked.push(s);
@@ -365,7 +376,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 throw Error("More than one suite holds this review history. Load the backup from the intended suite.");
             if (linked.length) {
                 const [s] = linked;
-                if (key || s.key || s.name !== name || (label && label !== name)) return s;
+                if (key || s.key || s.name !== name || (label && label !== name) ||
+                    !suites.some((x) => x !== s && x.name === s.name)) return s;
             } else if (diverged)
                 throw Error("Both copies contain different review work. The one here was kept. Open the backup separately to compare.");
             else if (aliases.length)
@@ -389,12 +401,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // the project was renamed. Never infer that from truncation alone.
         const listed = (explicit || name === label) && suites.some((s) => !s.key && !s.project && s.name === label);
         if (listed && !exact.length && !holders.some((s) => s.name === label)) return;
-        if (!exact.length) {
-            const related = copySources(suites, projects, backup);
-            if (related.length)
-                throw Error("This copy shares review history with " + related.map((n) => "“" + n + "”").join(", ") +
-                    ". The shortened name is ambiguous. Open the intended suite and load its backup there.");
-        }
         if (listed && (!exact.length || name === label)) {
             throw Error("More than one suite here has this name. Load the file from the suite it belongs to.");
         }
@@ -410,15 +416,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A folder can contain backups taken on either side of the first
     // draft. Remove a proven earlier copy before either file reserves a
     // suite. Invalid files never supersede a valid backup.
-    function firstDraftCopies(chosen, loads, problems) {
+    function firstDraftCopies(chosen, loads, problems, replayed, col, projects) {
         const manual = [], drafted = new Map();
         for (const input of chosen) {
             if (input.kind !== "backup" && input.kind !== "collection") continue;
             if (!loads(input)) continue;
             const entries = input.kind === "backup" ? [input] : packed(input);
             for (const entry of entries) {
-                const p = entry === input ? input.data : entry.project;
-                if (!p || !loads({ kind: "backup", data: p }) || !p.events.length || p.events[0].cmd.type === "import") continue;
+                const p = replayed(entry === input ? input.data : entry.project);
+                if (!p?.events.length || p.events[0].cmd.type === "import") continue;
                 if (!keyOf(p)) manual.push({ input, entry, p });
                 else {
                     if (!drafted.has(p.name)) drafted.set(p.name, []);
@@ -426,13 +432,28 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
             }
         }
+        // Even distinct incoming IDs can resolve to the same existing
+        // project. Do not merge two explicitly separate stored suites.
+        const destination = (entry, p) => {
+            const key = keyOf(p);
+            const known = col.suites.find((s) => s.id === entry.id) ?? col.suites.find((s) => key && s.key === key);
+            if (known) return known;
+            try {
+                return backupHolder(col.suites, projects, p, key, entry.name);
+            } catch {
+                return undefined; // The import will report the conflict.
+            }
+        };
         const rejected = new Map();
         for (const { input, entry, p } of manual) {
             // Explicitly listed suites can be distinct despite a shared past.
             // An ID synthesized for a loose entry does not prove that.
-            const matches = drafted.get(p.name)?.filter((x) =>
-                (entry === input || entry.loose || x.entry === x.input || x.entry.loose || x.entry.id === entry.id) &&
-                JSON.stringify(x.p.events[0]) === JSON.stringify(p.events[0]));
+            const matches = drafted.get(p.name)?.filter((x) => {
+                if (!sameEvent(x.p.events[0], p.events[0])) return false;
+                if (entry === input || entry.loose || x.entry === x.input || x.entry.loose || x.entry.id === entry.id) return true;
+                const suite = destination(entry, p);
+                return suite && suite === destination(x.entry, x.p);
+            });
             if (!matches?.length) continue;
             const [later] = matches;
             if (matches.length === 1 && startsWith(later.p.events, p.events)) {
@@ -479,11 +500,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return tried.get(data);
         };
         const loads = (x) => !attempt(x).error;
-        chosen = firstDraftCopies(chosen, loads, problems);
+        const replayed = (data) => data && attempt({ kind: "backup", data }).value;
+        chosen = firstDraftCopies(chosen, loads, problems, replayed, col, projects);
         // All collection files compete against the same original list. Adding a suite
         // while unpacking one file cannot change who fits an earlier expectation.
         const collections = chosen.filter((x) => x.kind === "collection");
-        const reserved = collections.length && claims(col.suites, projects, chosen, brought, loads);
+        const reserved = collections.length && claims(col.suites, projects, chosen, brought, loads, replayed);
         // Read lists of expected names before their drafts. When several collections
         // add names at once, use their saved identities to settle the order, independent
         // of the order in which a browser returned the files. Keep loose files in place.
@@ -505,7 +527,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous);
+                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed);
                     for (const x of queued) {
                         x.sourceFile = input.file;
                         if (x.id && x.data && loads(x) && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
@@ -521,7 +543,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
-        const leaves = claims(next.suites, projects, inputs, brought, loads);
+        const leaves = claims(next.suites, projects, inputs, brought, loads, replayed);
         for (const input of inputs) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
@@ -854,7 +876,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // Merge names, auditor and conclusions, then queue each suite as its own file.
     // The most recently edited description wins. Review work never merges here.
-    function unpack(next, data, projects, leaves, ambiguous) {
+    function unpack(next, data, projects, leaves, ambiguous, replayed) {
         const source = read(data);
         const newer = source.id === next.id && source.edited > next.edited;
         if (newer) {
@@ -886,7 +908,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             known ??= free.find((x) => key && x.key === key);
             if (!known && s.project) {
                 try {
-                    known = backupHolder(stored, projects, s.project, key, s.name);
+                    const backup = replayed(s.project);
+                    if (backup) known = backupHolder(stored, projects, backup, key, s.name);
                 } catch (err) {
                     queued.push({ file: s.name, problem: err.message });
                     continue;
