@@ -292,14 +292,14 @@ async function download(backup) {
     }
     saveFile(named.name + ".project.json", file, "application/json");
 }
-function saveFile(name, content, type) {
+function saveFile(name, content, type, close = true) {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([content], { type }));
     const [, base, ending] = name.match(/^(.*?)((?:\.\w+){2})$/s);
     link.download = reviewFiles.saved(base) + ending;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    dialog.close();
+    if (close) dialog.close();
 }
 function focusControl(selector) {
     // An answered note loses its button. Stay in the notes instead of the page top. A

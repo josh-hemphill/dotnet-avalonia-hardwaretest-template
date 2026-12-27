@@ -1443,6 +1443,49 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "recovery") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const snapshot = await p.evaluate(async (example) => {
+            const entries = ["Left", "Right", "Third"].map((name) => [name, M.project(name)]);
+            const data = C.attach(C.create("Recovery", "", "", "recover"), new Map(), entries);
+            for (const [id, item] of entries) {
+                M.apply(item, { type: "import", data: { ...example, project: id === "Third" ? "other" : "meter" } });
+                M.apply(item, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: id });
+                await store.put(id, 0, M.record(item));
+            }
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("recover");
+            return C.record(audit.data, audit.projects);
+        }, example);
+        const second = await ctx.newPage();
+        await second.goto(url);
+        await second.waitForSelector(".suites");
+        for (const deleted of [false, true]) {
+            if (deleted) {
+                await p.evaluate(() => (store.group = window.originalGroup));
+                await second.evaluate(async () => {
+                    const all = await store.read();
+                    await store.save(all.map((r) => ({ id: r.id, expected: r.version, data: null })));
+                });
+            } else await p.evaluate(() => {
+                window.originalGroup = store.group;
+                store.group = () => { throw new DOMException("Storage cleared", "InvalidStateError"); };
+            });
+            const recovered = JSON.parse(await download("Download collection file · JSON"));
+            assert.deepEqual(recovered, JSON.parse(JSON.stringify(snapshot)));
+            assert.match(await p.innerText("dialog"), /project ID meter.*skip a review/);
+            for (const [i, s] of recovered.suites.entries()) {
+                const [dl] = await Promise.all([p.waitForEvent("download"), click("Download " + (i + 1) + ". " + s.name)]);
+                const backup = JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
+                assert.deepEqual(backup, s.project);
+                assert.equal(await p.evaluate((b) => M.replay(b).name, backup), s.name);
+            }
+            await close();
+        }
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "legacy") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -2317,6 +2360,7 @@ async function run(browser, part) {
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
         await run(browser, "linked");
         await run(browser, "legacy");
+        await run(browser, "recovery");
         await run(browser, "manual");
         await run(browser, "reports");
         await run(browser, "storage");

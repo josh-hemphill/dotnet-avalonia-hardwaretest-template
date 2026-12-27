@@ -1381,6 +1381,33 @@ test("collection ownership checks every distinct imported ID in a project histor
     M.apply(p, { type: "import", data: draft("second") });
     assert.throws(() => C.fits(w.col, w.projects, "Not saved."), /already uses the project ID second/);
 });
+test("a restored manual copy reports its source without guessing where its decisions belong", () => {
+    for (const name of ["Meter", "Meter " + "x".repeat(170)]) {
+        const p = signedManual(name);
+        const copy = M.replay({ ...M.record(p), name: files.copyName(name, 170) });
+        M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "From the copy" });
+        for (const input of [manualBackup(copy), looseManual(copy)])
+            for (const twins of [false, true]) {
+                const w = world();
+                const pair = [["p", p]];
+                if (twins) pair.push(["q", structuredClone(p)]);
+                w.col = C.attach(w.col, w.projects, pair);
+                w.projects = new Map(pair);
+                w.col.suites.forEach((s, i) => (s.name = "Original " + i));
+                const r = w.load([structuredClone(input)]);
+                assert.deepEqual(r.problems, []);
+                assert.deepEqual(r.changes[0].related, twins ? ["Original 0", "Original 1"] : ["Original 0"]);
+                assert.deepEqual(w.project("Original 0").events, p.events);
+                assert.deepEqual(w.project(files.suiteLabel(copy.name)).events, copy.events);
+            }
+    }
+});
+test("oversized collection files and collect inputs explain the 200 suite limit", () => {
+    const inputs = Array.from({ length: 201 }, (_, i) => file({ ...packet, project: "draft-" + i }));
+    assert.throws(() => C.pack("Large", inputs), /Split collections larger than 200 suites/);
+    assert.throws(() => C.read({ ...world().file(), suites: inputs }), /Split collections larger than 200 suites/);
+    assert.throws(() => C.read({ ...world().file(), suites: {} }), /Invalid collection file/);
+});
 test("a shared historical draft ID cannot choose the destination of an approval or draft", () => {
     for (const reverse of [false, true])
         for (const secondary of [false, true]) {

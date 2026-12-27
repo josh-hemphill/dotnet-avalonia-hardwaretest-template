@@ -351,6 +351,8 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
     const describe = (c) =>
         [
             source(c),
+            c.related && "This copy shares review history with " + c.related.map((n) => "“" + n + "”").join(", ") +
+                ". It was kept separate. To update the original, load the backup from that suite.",
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
             c.offered && older,
@@ -648,12 +650,13 @@ function exportCollection() {
 async function upToDate() {
     if (offline) return;
     try {
-        await compareStored();
+        return await compareStored();
     } catch (err) {
         // The browser can lose its storage while a page is open, for example when site data
         // is cleared. Then this can be the last copy.
         if (!(err instanceof DOMException)) throw err;
         notice("Browser storage cannot be read. The export holds the copy that is open here. " + err.message, true);
+        return false;
     }
 }
 async function compareStored() {
@@ -668,9 +671,13 @@ async function compareStored() {
         const seen = JSON.stringify([audit.version, ...audit.versions]);
         const next = await readCollection(audit.data.id, true);
         // After a deletion this can be the last copy, as above.
-        if (!next) return notice("Another tab deleted this collection. The export holds the copy that is open here.", true);
+        if (!next) {
+            notice("Another tab deleted this collection. The export holds the copy that is open here.", true);
+            return false;
+        }
         audit = next;
         if (JSON.stringify([audit.version, ...audit.versions]) !== seen) auditPage();
+        return true;
     }
 }
 async function downloadWorkbook() {
@@ -748,14 +755,31 @@ async function auditAction(action, arg) {
             return suiteAction(action, Number(arg));
         case "workbook":
             return downloadWorkbook();
+        case "recoverproject": {
+            const s = audit.data.suites[Number(arg)];
+            const p = audit.projects.get(s.project);
+            return saveFile((Number(arg) + 1) + "-" + s.name + ".project.json",
+                JSON.stringify(M.record(p)), "application/json", false);
+        }
         case "collectionfile": {
-            await upToDate();
+            const stored = await upToDate();
             const warning = backupWarning();
-            if (warning) throw Error(warning);
+            if (warning && stored) throw Error(warning);
             // Write the file once, and check that one.
             const file = new Blob([JSON.stringify(C.record(audit.data, audit.projects))]);
             C.opens(file.size, "It was not exported.");
-            return saveFile(audit.data.name + ".collection.json", file, "application/json");
+            saveFile(audit.data.name + ".collection.json", file, "application/json");
+            if (warning) {
+                // The open page may hold the only copy. A collection with
+                // duplicate IDs cannot restore every suite in one import.
+                const backups = audit.data.suites.map((s, i) => audit.projects.has(s.project)
+                    ? item("recoverproject", "Download " + (i + 1) + ". " + s.name, i) : "");
+                modal("Save individual project backups",
+                    "<p>" + esc(C.conflict(audit.data, audit.projects)) +
+                    " The collection file contains all the open histories, but opening it can skip a review. " +
+                    "Download each project below before leaving this page. Restore the backups separately with Open a file.</p>" +
+                    backups.join(""));
+            }
         }
         default:
             return humanAction(action, arg);

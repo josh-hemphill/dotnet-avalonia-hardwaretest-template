@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer, apart }) {
+function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, outer, apart }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     const maxBytes = 200 * 1024 * 1024;
@@ -628,6 +628,16 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                         change.reopened = lost(before, result);
                     }
                 }
+                // Restore as copy deliberately creates independent work.
+                // Point out shared history without moving the copy's decisions.
+                if (restored && !key && !before && restored.name.endsWith(" (copy)")) {
+                    const related = listed.filter((x) => {
+                        const p = current(x);
+                        return !x.key && p?.events.length && [p.name, x.name].some((n) => copyName(n, 170) === restored.name) &&
+                            startsWith(restored.events, p.events);
+                    });
+                    if (related.length) change.related = related.map((x) => x.name);
+                }
                 change.absent = absent(result, drafts);
                 if (!s) {
                     s = suite(name ?? suiteLabel(restored?.name ?? data.project), id);
@@ -745,7 +755,8 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
     function read(data) {
         if (data?.format !== format) throw Error("Invalid collection file.");
         M.readable(data);
-        if (!Array.isArray(data.suites) || data.suites.length > maxSuites) throw Error("Invalid collection file.");
+        if (!Array.isArray(data.suites)) throw Error("Invalid collection file.");
+        if (data.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         if (typeof data.edited !== "string" || Number.isNaN(Date.parse(data.edited)))
             throw Error("Invalid edit time in the collection file.");
         const ids = new Set();
