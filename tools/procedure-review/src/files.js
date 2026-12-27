@@ -54,7 +54,9 @@ const reviewFiles = (() => {
         s
             // Preserve siemens without reading the S in P.S.U as a unit.
             .replace(/(?<!\p{L})([pnµμk])S(?!\p{L})/gu, "$1siemens")
-            .replace(/(?:(?<!\S)S(?!\S)|(?<=\d[\s._\p{Pd}]*)S(?!\p{L}))/gu, "siemens")
+            // A bare S needs a separate quantity. I2S, 4S and Phase S
+            // are ordinary hardware names, including in lowercase IDs.
+            .replace(/((?<![\p{L}\p{N}])\d+[\s._\p{Pd}\p{Ps}]+)S(?![\p{L}\p{N}])/gu, "$1siemens")
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix)
             .toLowerCase()

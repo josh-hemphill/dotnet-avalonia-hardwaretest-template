@@ -136,24 +136,27 @@ async function saveCollection(data, records = [], base = audit, also) {
 // Use the cached sizes of unchanged suites, including when another tab updated
 // the collection between opening a project and saving a decision.
 function checkLinked(data, edits, members) {
-    const projects = new Map(edits);
+    const previous = new Map();
     for (const x of members) {
         if (!x) continue;
         const known = audit?.versions.get(x.id) === x.version && audit.projects.get(x.id);
-        projects.set(x.id, known || x.data);
+        previous.set(x.id, known || x.data);
     }
-    C.fits(data, projects, "Nothing was changed.");
+    C.fits(data, new Map([...previous, ...edits]), "Nothing was changed.", C.maxBytes, previous);
 }
 // A linked project can grow or gain draft IDs without changing this
 // collection's version. Recheck newer members during the save.
-function room(data, projects, versions, records, outcome) {
-    C.fits(data, projects, outcome);
+function room(data, projects, base, records, outcome) {
+    C.fits(data, projects, outcome, C.maxBytes, base.projects);
     const saving = new Set(records.map((x) => x.id));
     return {
         ids: data.suites.map((s) => s.project).filter((id) => projects.has(id) && !saving.has(id)),
         check(stored) {
-            const newer = stored.filter((x) => x.version !== versions.get(x.id));
-            if (newer.length) C.fits(data, new Map([...projects, ...newer.map((x) => [x.id, x.data])]), outcome);
+            const newer = stored.filter((x) => x.version !== base.versions.get(x.id));
+            if (newer.length) {
+                const latest = newer.map((x) => [x.id, x.data]);
+                C.fits(data, new Map([...projects, ...latest]), outcome, C.maxBytes, new Map([...base.projects, ...latest]));
+            }
         },
     };
 }
@@ -168,7 +171,13 @@ const listNames = (text) =>
         .map((s) => s.trim())
         .filter(Boolean);
 
+function backupWarning() {
+    const clash = C.conflict(audit.data, audit.projects);
+    return clash && clash + " Before backing up this collection, export each affected project separately. " +
+        "Use Remove from collection on one of the suites and keep its draft and review.";
+}
 function auditPage() {
+    const warning = backupWarning();
     const col = audit.data;
     const suites = col.suites.map((s, index) => {
         const p = audit.projects.get(s.project);
@@ -194,6 +203,9 @@ function auditPage() {
  <div class="page"><div class="between title"><div><div class="caption">Audit collection</div><h1>${esc(col.name)}</h1>
  ${col.auditor ? "<small>Auditor · " + esc(col.auditor) + "</small>" : ""}</div>
  <div class="actions">${button("describe", "Notes and details")}${button("expect", icon("add") + "Add suites")}${button("loadsuites", icon("upload") + "Import files", "primary")}${glyph("collectionmenu", "more", "Collection actions")}</div></div>
+ ${
+     warning ? `<p class="card" role="alert">${esc(warning)}</p>` : ""
+ }
  ${
      suites.length
          ? `<div class="between metrics"><div class="flex"><b>${done} of ${total} tests reviewed</b>${more.map((x) => "<span>· " + x + "</span>").join("")}</div>${
@@ -301,7 +313,7 @@ async function load(base, { inputs, problems, carried = [], kept = [] }, target)
             result.next,
             records,
             base,
-            room(result.next, projects, versions, records, "Nothing was loaded."),
+            room(result.next, projects, base, records, "Nothing was loaded."),
         );
     }
     // What was just built and saved does not need replaying when the overview opens.
@@ -450,7 +462,7 @@ async function addSuites() {
             }
             data = C.attach(data, audit.projects, chosen);
             const projects = new Map([...audit.projects, ...chosen]);
-            await saveCollection(data, added, audit, room(data, projects, audit.versions, added, "Nothing was added."));
+            await saveCollection(data, added, audit, room(data, projects, audit, added, "Nothing was added."));
             await openCollection(data.id);
             sayIfSkipped(skipped);
         },
@@ -484,8 +496,8 @@ function suiteMenu(index) {
     );
 }
 // A longer name takes space too. A shorter one is always fine.
-const roomFor = (name, old, data, { projects, versions }) =>
-    M.size(name) > M.size(old) ? room(data, projects, versions, [], "Nothing was renamed.") : undefined;
+const roomFor = (name, old, data, base) =>
+    M.size(name) > M.size(old) ? room(data, base.projects, base, [], "Nothing was renamed.") : undefined;
 async function suiteAction(action, index) {
     const s = audit.data.suites[index];
     const changed = async (change, records, also) => {
@@ -541,7 +553,7 @@ function describeCollection() {
         "Save",
         async (d) => {
             const data = edited(C.details(d.name, d.auditor, d.summary));
-            await saveCollection(data, [], audit, room(data, audit.projects, audit.versions, [], "Nothing was saved."));
+            await saveCollection(data, [], audit, room(data, audit.projects, audit, [], "Nothing was saved."));
             await openCollection(data.id);
         },
     );
@@ -738,6 +750,8 @@ async function auditAction(action, arg) {
             return downloadWorkbook();
         case "collectionfile": {
             await upToDate();
+            const warning = backupWarning();
+            if (warning) throw Error(warning);
             // Write the file once, and check that one.
             const file = new Blob([JSON.stringify(C.record(audit.data, audit.projects))]);
             C.opens(file.size, "It was not exported.");

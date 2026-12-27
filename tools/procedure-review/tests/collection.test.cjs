@@ -892,6 +892,23 @@ test("a leading M in a title or model number need not be a unit", () => {
         }
     }
 });
+test("ordinary hardware names with S still match their draft IDs and manual backups", () => {
+    const names = ["I2S Bus", "4S Battery", "Phase R", "Phase S", "Phase T"];
+    for (const order of [names, names.toReversed()]) {
+        const w = world(C.expect(C.create("Audit"), names));
+        const r = w.load(order.map((name) => file(draft(name.toLowerCase().replaceAll(" ", "-")))));
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(w.col.suites.map((s) => s.name), names);
+    }
+    for (const name of ["Phase-S", "Phase (S)"]) {
+        const w = world(C.expect(C.create("Audit"), names));
+        assert.deepEqual(actions(w.load([manualBackup(signedManual(name))])), ["Phase S new"]);
+        assert.deepEqual(approvedSuites(w), ["Phase S"]);
+    }
+    assert.equal(files.plain("100 S"), files.plain("100-S"));
+    assert.notEqual(files.plain("100 S"), files.plain("100 s"));
+});
 test("compound units preserve prefix case through sign-off and export", () => {
     const units = ["Wh", "Ah", "VA", "VDC", "VAC", "Arms", "Wpeak", "Vpp", "Hz", "F", "H", "S", "Ω", "VArh", "Nm",
         "Vp", "Vpk", "Wmin", "J", "T", "bar", "Pa", "Wb", "mol", "rad", "s", "g", "m", "N", "C", "K"];
@@ -1334,6 +1351,27 @@ test("a continuing manual history follows its renamed suite ahead of an empty na
         assert.deepEqual(ambiguous.file(), snapshot);
     }
 });
+test("a continuing manual review leaves the original name free for a separate draft", () => {
+    const signed = signedManual("Meter");
+    const before = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    for (const backup of [manualBackup(signed), looseManual(signed)])
+        for (const reverse of [false, true]) {
+            const w = world();
+            w.load([manualBackup(before)]);
+            w.col.suites[0].name = "Load meter";
+            w.col = C.expect(w.col, ["Meter"]);
+            const spare = reverse ? Array.from({ length: 198 }, (_, i) => "Spare " + i) : [];
+            w.col = C.expect(w.col, spare);
+            const ids = w.col.suites.map((s) => s.id);
+            const inputs = [structuredClone(backup), file(draft("Meter"))];
+            const r = w.load(reverse ? inputs.reverse() : inputs);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, spare);
+            assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+            assert.deepEqual(approvedSuites(w), ["Load meter"]);
+            assert.equal(C.keyOf(w.project("Meter")), "Meter");
+        }
+});
 test("collection ownership checks every distinct imported ID in a project history", () => {
     const w = world();
     w.load([file(draft("first")), file(draft("second"))]);
@@ -1342,6 +1380,20 @@ test("collection ownership checks every distinct imported ID in a project histor
     assert.doesNotThrow(() => C.fits(w.col, w.projects, "Not saved."));
     M.apply(p, { type: "import", data: draft("second") });
     assert.throws(() => C.fits(w.col, w.projects, "Not saved."), /already uses the project ID second/);
+});
+test("existing duplicate IDs allow review work but never an extra owner or an oversized save", () => {
+    const w = world();
+    w.load([file(draft("one")), file(draft("two")), file(draft("three"))]);
+    for (const name of ["one", "two"]) M.apply(w.project(name), { type: "import", data: draft("old") });
+    const before = structuredClone(w.projects);
+    review(w.project("three"));
+    for (const reverse of [false, true]) {
+        if (reverse) w.col.suites.reverse();
+        assert.doesNotThrow(() => C.fits(w.col, w.projects, "Not saved.", C.maxBytes, before));
+        assert.throws(() => C.fits(w.col, w.projects, "Not saved.", 1, before), /Split it/);
+    }
+    M.apply(w.project("three"), { type: "import", data: draft("old") });
+    assert.throws(() => C.fits(w.col, w.projects, "Not saved.", C.maxBytes, before), /already uses the project ID old/);
 });
 for (const duplicate of [true, false])
     test("manual imports consider empty suites with " + (duplicate ? "duplicate" : "exact") + " labels", () => {

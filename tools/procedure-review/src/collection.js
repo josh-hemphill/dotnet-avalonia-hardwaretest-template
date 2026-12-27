@@ -282,10 +282,21 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             if (projects.has(s.project)) for (const key of imports(projects.get(s.project))) holders.set(key, s);
         }
         for (const c of all) {
-            const sure = suites.find((s) => c.id && s.id === c.id) ?? holders.get(c.key);
+            let sure = suites.find((s) => c.id && s.id === c.id) ?? holders.get(c.key);
             // The backup cannot be applied if even one of its drafts belongs elsewhere.
             const backup = c.from.kind === "backup" ? c.from.data : c.from.project;
             if (backup && imports(backup).some((id) => holders.has(id) && holders.get(id) !== sure)) continue;
+            // Reserve the suite the backup will actually update. A
+            // renamed project can leave its old name free for a draft.
+            if (!sure && backup && !c.key) {
+                try {
+                    sure = manualHolder(listed, projects, backup, c.from.name);
+                } catch {
+                    // Planning reports the ambiguity. A refused file has no claim.
+                    continue;
+                }
+                if (sure && c.filed && apart(similar(listed, c.filed), [sure])) continue;
+            }
             byInput.set(c.from, c);
             if (sure) found.get(sure.id).push({ ...c, sure: true });
             if (sure && !brought.has(sure.id)) continue;
@@ -669,24 +680,32 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             return p ? sum + ',"project":'.length + projectSize(p) : sum;
         }, M.size(record(col, new Map())));
     }
-    function fits(col, projects, outcome, limit = maxBytes) {
-        // The same project may belong to several collections. Check every
-        // imported ID against the member histories in the write transaction,
-        // since another tab can change them without changing this list.
-        const owners = new Map();
+    // Earlier versions could save two owners of an ID. Allow further
+    // decisions on those projects, but never let a save add another owner.
+    function conflict(col, projects, previous = new Map()) {
+        const owners = new Map(), prior = new Map();
+        const owned = (s, key) => {
+            if (!prior.has(s)) {
+                const p = previous.get(s.project);
+                prior.set(s, new Set(p ? imports(p) : []));
+            }
+            return prior.get(s).has(key);
+        };
         for (const suite of col.suites) {
             const project = projects.get(suite.project);
             if (!project) continue;
-            for (const event of project.events) {
-                if (event?.cmd?.type !== "import") continue;
-                const key = event.cmd.data.project;
+            for (const key of new Set(imports(project))) {
                 const owner = owners.get(key);
-                if (owner && owner !== suite)
-                    throw Error("In “" + col.name + "”, “" + owner.name + "” already uses the project ID " +
-                        key + " also used by “" + suite.name + "”. " + outcome);
+                if (owner && !(owned(owner, key) && owned(suite, key)))
+                    return "In “" + col.name + "”, “" + owner.name + "” already uses the project ID " +
+                        key + " also used by “" + suite.name + "”.";
                 owners.set(key, suite);
             }
         }
+    }
+    function fits(col, projects, outcome, limit = maxBytes, previous) {
+        const clash = conflict(col, projects, previous);
+        if (clash) throw Error(clash + " " + outcome);
         opens(size(col, projects), outcome, limit);
     }
     // Refuse a file of this size, which the app could not open again.
@@ -1143,6 +1162,7 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
         projectSize,
         editsCode,
         fits,
+        conflict,
         opens,
         maxBytes,
         fill,

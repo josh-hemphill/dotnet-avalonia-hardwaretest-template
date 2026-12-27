@@ -108,8 +108,11 @@ const store = (() => {
                     // Collections saved in this batch already have their own size check.
                     for (const { id, data } of request.result) {
                         if (saving.has(id) || !data.suites.some((s) => edits.has(s.project))) continue;
-                        const rest = data.suites.map((s) => s.project).filter((key) => key && !edits.has(key));
-                        checkMembers(rest, (members) => checkLinked(data, edits, members));
+                        // This request was queued before the version reads below,
+                        // so these member reads precede their writes. Include the
+                        // originals of edited projects to detect new ID conflicts.
+                        const ids = data.suites.map((s) => s.project).filter(Boolean);
+                        checkMembers(ids, (members) => checkLinked(data, edits, members));
                         if (refused) return;
                     }
                 };

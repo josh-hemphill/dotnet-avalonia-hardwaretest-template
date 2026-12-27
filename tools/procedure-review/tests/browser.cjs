@@ -1443,6 +1443,47 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "legacy") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const result = await p.evaluate(async (example) => {
+            const entries = ["Left", "Right", "Third", "Empty"].map((name) => [name, M.project(name)]);
+            const data = C.attach(C.create("Legacy", "", "", "old"), new Map(), entries);
+            // Earlier versions could save a shared ID in two projects.
+            for (const [id, item] of entries) {
+                if (id !== "Empty")
+                    M.apply(item, { type: "import", data: { ...example, project: id === "Third" ? "other" : "meter" } });
+                await store.put(id, 0, M.record(item));
+            }
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("old");
+            for (const id of ["Left", "Third"]) {
+                await loadProject(id);
+                await commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Kept" });
+                const questions = project.tests[0].questions;
+                for (const [index, q] of questions.entries())
+                    if (!q.answer) await commit({ type: "resolve", id: 1, index, actor: "Mel", answer: "CR-1" });
+                await commit({ type: "review", id: 1, actor: "Mel" });
+                await openCollection("old");
+            }
+            await load(audit, { inputs: [{ kind: "draft", data: { ...example, project: "new" }, file: "new.json" }], problems: [] });
+            await openCollection("old");
+            const warning = main.querySelector('[role="alert"]')?.textContent;
+            const actors = ["Left", "Third"].map((id) => audit.projects.get(id).tests[0].review?.actor);
+            const message = await auditAction("collectionfile").then(() => "exported", (err) => err.message);
+            await loadProject("Empty");
+            const refusal = await commit({ type: "import", data: { ...example, project: "meter" } })
+                .then(() => "saved", (err) => err.message);
+            return { warning, actors, message, refusal, count: (await readCollection("old")).data.suites.length };
+        }, example);
+        assert.deepEqual(result.actors, ["Mel", "Mel"]);
+        assert.equal(result.count, 5);
+        assert.match(result.warning, /Left.*meter.*Right.*Remove from collection/);
+        assert.match(result.message, /meter.*Remove from collection/);
+        assert.match(result.refusal, /already uses the project ID meter/);
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "linked") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -2252,6 +2293,7 @@ async function run(browser, part) {
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
         await run(browser, "linked");
+        await run(browser, "legacy");
         await run(browser, "manual");
         await run(browser, "reports");
         await run(browser, "storage");

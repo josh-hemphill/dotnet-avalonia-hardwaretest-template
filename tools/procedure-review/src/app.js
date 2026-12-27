@@ -246,7 +246,7 @@ async function commit(cmd, after = "stay") {
     const records = [{ id: projectId, expected: version, data }, ...also];
     const left =
         also.length
-            ? room(audit.data, new Map(audit.projects).set(projectId, next), audit.versions, records, "Nothing was changed.")
+            ? room(audit.data, new Map(audit.projects).set(projectId, next), audit, records, "Nothing was changed.")
             : undefined;
     if (!offline) {
         await store.save(records, left, checkLinked);
