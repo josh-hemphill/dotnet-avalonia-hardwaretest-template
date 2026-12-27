@@ -561,14 +561,18 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             if (known && newer) known.name = line(s.name, "a suite name");
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
-            if (!known) next.suites.push(suite(s.name, s.id));
-            used.add(known ?? next.suites.at(-1));
+            if (!known) {
+                // The stored suite with this ID can hold the draft of another suite in the file.
+                const taken = next.suites.some((x) => x.id === s.id);
+                next.suites.push((known = taken ? suite(s.name) : suite(s.name, s.id)));
+            }
+            used.add(known);
             if (packed)
                 queued.push({
                     file: s.name,
                     kind: s.project ? "backup" : "draft",
                     data: packed,
-                    id: known?.id ?? s.id,
+                    id: known.id,
                     name: s.name,
                 });
             else if (s.unread) queued.push({ file: s.name, unread: s.unread, several: s.several });

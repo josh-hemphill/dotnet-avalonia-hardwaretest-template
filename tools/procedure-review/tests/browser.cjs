@@ -739,6 +739,52 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    const exported = async (page, kind) => {
+        // The browser slows down a page that is not in front.
+        await page.bringToFront();
+        await click("Export", page);
+        const [file] = await Promise.all([page.waitForEvent("download"), click(kind, page)]);
+        return [file.suggestedFilename(), fs.readFileSync(await file.path(), "utf8")];
+    };
+    if (part === "storage") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            const manual = M.project("Manual");
+            M.apply(manual, { type: "add", names: ["By hand"], group: "Own" });
+            M.apply(manual, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Still saved" });
+            await store.put("manual", 0, M.record(manual));
+            const data = C.expect(C.create("Tabs", "", "", "tabs"), ["Manual"]);
+            data.suites[0].project = "manual";
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("tabs");
+        });
+        await p.locator(".suites button", { hasText: "Manual" }).first().click();
+        await p.waitForSelector(".row");
+        // Clearing the site data takes the storage away from pages that are open. Each can
+        // still export what it shows.
+        const overview = await ctx.newPage();
+        await overview.goto(url);
+        // It first opens the last project by itself.
+        await overview.waitForSelector(".row");
+        await overview.evaluate(() => openCollection("tabs"));
+        const browserData = await ctx.newCDPSession(p);
+        await browserData.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "indexeddb" });
+        for (const [page, files] of [
+            [p, [["Download project backup · JSON", ".project.json"], ["Download full checklist handoff · Text", ".handoff.txt"], ["Download Excel workbook", ".review.xlsx"]]],
+            [overview, [["Download collection file · JSON", ".collection.json"], ["Download Excel workbook", ".review.xlsx"]]],
+        ]) {
+            await assert.rejects(page.evaluate(() => store.read("manual")), /transaction/);
+            for (const [kind, ending] of files) {
+                const [name, text] = await exported(page, kind);
+                assert.ok(name.endsWith(ending), name);
+                if (!ending.endsWith("xlsx")) assert.match(text, /Still saved/);
+                await page.locator("#notice,#toast", { hasText: "Browser storage cannot be read" }).first().waitFor();
+            }
+        }
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "tabs") {
         // A draft imported while a manual suite is open belongs to that suite.
         const draft = (id, change = () => {}) => {
@@ -1289,13 +1335,6 @@ async function run(browser, part) {
             commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Still saved" }),
         );
         assert.equal(await kept("manual"), before + 1);
-        const exported = async (page, kind) => {
-            // The browser slows down a page that is not in front.
-            await page.bringToFront();
-            await click("Export", page);
-            const [file] = await Promise.all([page.waitForEvent("download"), click(kind, page)]);
-            return [file.suggestedFilename(), fs.readFileSync(await file.path(), "utf8")];
-        };
         // A backup that only just fits keeps the shorter name of its project inside.
         await p.evaluate(() => {
             window.limit = M.maxBytes;
@@ -1307,27 +1346,6 @@ async function run(browser, part) {
         assert.equal(await p.evaluate((held) => M.replay(JSON.parse(held)).name, held), "Manual");
         await p.evaluate(() => (M.maxBytes = window.limit));
         assert.equal(JSON.parse((await exported(p, "Download project backup · JSON"))[1]).name, "Renamed elsewhere");
-        // Clearing the site data takes the storage away from pages that are open. Each can
-        // still export what it shows.
-        const overview = await ctx.newPage();
-        await overview.goto(url);
-        // It first opens the last project by itself.
-        await overview.waitForSelector(".row");
-        await overview.evaluate(() => openCollection("tabs"));
-        const browserData = await ctx.newCDPSession(p);
-        await browserData.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "indexeddb" });
-        for (const [page, files] of [
-            [p, [["Download project backup · JSON", ".project.json"], ["Download full checklist handoff · Text", ".handoff.txt"], ["Download Excel workbook", ".review.xlsx"]]],
-            [overview, [["Download collection file · JSON", ".collection.json"], ["Download Excel workbook", ".review.xlsx"]]],
-        ]) {
-            await assert.rejects(page.evaluate(() => store.read("manual")), /transaction/);
-            for (const [kind, ending] of files) {
-                const [name, text] = await exported(page, kind);
-                assert.ok(name.endsWith(ending), name);
-                if (!ending.endsWith("xlsx")) assert.match(text, /Still saved/);
-                await page.locator("#notice,#toast", { hasText: "Browser storage cannot be read" }).first().waitFor();
-            }
-        }
         assert.deepEqual(errors, []);
         return ctx.close();
     }
@@ -1969,6 +1987,7 @@ async function run(browser, part) {
     try {
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
+        await run(browser, "storage");
         await run(browser, "drafts");
         // On its own, so its times mean something.
         await run(browser, "large");

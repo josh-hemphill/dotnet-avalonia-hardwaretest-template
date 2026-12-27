@@ -428,13 +428,16 @@ public sealed class SkippedObservationUiTests
         {
             return new() { Name = name, Id = ids[name].ToString(), Path = Path(name), IsStage = name == "group", Children = [.. children] };
         }
-        static string Path(string name) => name is "group" or "other" ? name : "group/" + name;
+        static string Path(string name)
+        {
+            return name is "group" or "other" ? name : "group/" + name;
+        }
         var tree = new StepTreeViewModel(() => [Node("other"), Node("group", [.. new[] { "meter", "check", "spare" }.Where(name => runs.Any(run => run.Contains(name, StringComparison.Ordinal))).Select(name => Node(name))])]);
         tree.RebuildFromHost();
         foreach (var run in runs)
         {
             var results = run.Split(' ')[1..].Select(item => item.Split('=')).Select(item => (Name: item[0], Verdict: item[1].TrimEnd('+'), Reading: item[1].EndsWith('+'))).ToArray();
-            foreach (var step in results) _ = tree.ApplyLiveStep(ids[step.Name].ToString(), Path(step.Name), "Running", null, null);
+            foreach (var (name, _, _) in results) _ = tree.ApplyLiveStep(ids[name].ToString(), Path(name), "Running", null, null);
             tree.ApplyStepResults([.. results.Select(step => new StepResultRecord
             {
                 StepId = ids[step.Name].ToString(),

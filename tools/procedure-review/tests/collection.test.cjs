@@ -1326,3 +1326,32 @@ test("a loose draft whose file name and contents fit different suites goes to ne
     const own = [{ id: "power-supply", name: "Rack" }, { id: "s2", name: "signals" }];
     assert.deepEqual(filled(world().load([build("signals.json", "power-supply", own)])), ["Rack"]);
 });
+test("a suite whose ID another suite's draft already took gets an ID of its own", () => {
+    for (const other of [null, draft("k2")]) {
+        const stored = C.create("Audit", "", "", "audit");
+        stored.suites.push({ id: "A", name: "PSU", key: null, project: null });
+        const w = world(stored);
+        w.load([file(draft("k1"))], 0);
+        // Another auditor loaded the same draft into the suite that comes first here.
+        const shared = {
+            ...w.file(),
+            suites: [
+                { id: "Z", name: "Supply", draft: draft("k1") },
+                { id: "A", name: "PSU", ...(other ? { draft: other } : {}) },
+            ],
+        };
+        for (let again = 0; again < 2; again++) {
+            const r = w.load([file(structuredClone(shared), "shared.json", "collection")]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(
+                w.col.suites.map((s) => [s.name, s.key]),
+                [
+                    ["PSU", "k1"],
+                    ["PSU", other && "k2"],
+                ],
+            );
+            // The file of this collection opens again.
+            assert.equal(C.read(w.file()).id, "audit");
+        }
+    }
+});
