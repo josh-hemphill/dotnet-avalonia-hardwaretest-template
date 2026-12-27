@@ -1693,7 +1693,7 @@ public sealed class RunTestViewModelTests
 
     [Theory]
     [InlineData(WaitPausePolicy.AfterWait, "Pause after wait", "Don't pause", "The program will pause when this wait ends.")]
-    [InlineData(WaitPausePolicy.FreezeCountdown, "Pause countdown", "Resume countdown", "Countdown paused. The program stops here until you resume it. Skipping the wait does not resume it.")]
+    [InlineData(WaitPausePolicy.FreezeCountdown, "Pause countdown", "Resume countdown", "Countdown paused. Skipping the wait does not resume the program.")]
     public async Task Pausable_wait_toggles_pause_and_a_skip_keeps_it(WaitPausePolicy policy, string pause, string resume, string note)
     {
         var session = new FakeOpenTapSession();

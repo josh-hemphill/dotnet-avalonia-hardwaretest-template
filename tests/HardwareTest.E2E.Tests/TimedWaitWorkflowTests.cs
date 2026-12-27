@@ -135,7 +135,8 @@ public sealed class TimedWaitWorkflowTests
         var path = Path.Combine(programs, program + ".TapPlan");
         var sidecar = Path.ChangeExtension(path, ".program.json");
         var plan = new global::OpenTap.TestPlan();
-        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", Message = "The unit is soaking.", DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = policy });
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Before" });
+        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", Message = string.Join(" ", Enumerable.Repeat("The unit is soaking.", 12)), DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = policy });
         plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
         plan.Save(path);
         File.WriteAllText(sidecar, $$"""{"displayName":"{{program}}","requireSerial":true,"requireOperator":false}""");
@@ -156,6 +157,7 @@ public sealed class TimedWaitWorkflowTests
                 await Task.Delay(200);
                 await E2EHarness.PumpUiAsync();
                 Assert.Equal(resume, run.Interaction.PauseWaitLabel);
+                AssertStepVisible(window, "Soak");
                 await Task.Delay(600); // Longer than a double-click, so the next click counts by itself.
                 await ClickAsync(window, button, 1);
                 await E2EHarness.WaitUntilAsync(() => run.Interaction.PauseWaitLabel == pause, failureMessage: $"A later click on {button.Name} did not resume.");
