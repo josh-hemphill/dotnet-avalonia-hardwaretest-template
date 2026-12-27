@@ -769,6 +769,47 @@ test("a backup goes by the name inside it, not by the file name it was saved und
         assert.equal(read.suites.find((s) => s.name === other).project, undefined);
     }
 });
+test("a backup's project ID can identify a holder but is not a second suite name", () => {
+    for (const [name, other, key] of [["+5 V rail", "5 V rail", "5-V-rail"], ["/CS low", "CS low", "CS-low"], ["10 mHz", "10 MHz", "10mhz"]]) {
+        const p = M.project(name);
+        M.apply(p, { type: "import", data: draft(key) });
+        review(p);
+        const backup = file(M.record(p), files.saved(name) + ".project.json", "backup");
+        for (const names of [[other], [other, name], [name, other]]) {
+            const suites = names.map((name, i) => ({ id: "s" + i, name }));
+            const data = { ...world().file(), suites, entries: { [backup.file]: backup.data } };
+            const loose = { ...files.open(Buffer.from(JSON.stringify(data))), file: "pack.json" };
+            const packed = file({ ...world().file(), suites: [{ id: "p", name, project: backup.data }] }, "all.json", "collection");
+            const saved = world(C.expect(C.create("Audit"), names));
+            saved.col = C.attach(saved.col, saved.projects, [["saved", p]]);
+            saved.projects.set("saved", p);
+            const load = (input) => {
+                const w = world(C.expect(C.create("Audit"), input === loose ? [] : names));
+                assert.deepEqual(w.load([input]).problems, []);
+                return w;
+            };
+            for (const w of [load(backup), load(loose), load(packed), saved]) {
+                assert.equal(w.col.suites.length, 2);
+                assert.equal(w.project(other), undefined);
+                assert.deepEqual(w.project(name).tests[0].review, p.tests[0].review);
+                const listed = w.col.suites.map((s) => ({ name: s.name, project: w.projects.get(s.project) }));
+                const rows = C.sheets(w.col, listed).find((s) => s.name === "Tests").rows;
+                assert.deepEqual(rows.filter((r) => r.includes("Mel")).map((r) => r[0]), [name]);
+            }
+        }
+        const sibling = file(draft("other"), other + ".json");
+        for (const pair of [[sibling, backup], [backup, sibling]]) {
+            const w = world(C.expect(C.create("Audit"), [other]));
+            assert.deepEqual(w.load(pair).problems, []);
+            assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [[other, "other"], [name, key]]);
+        }
+        const held = world(C.expect(C.create("Audit"), ["Assigned", name]));
+        held.load([file(draft(key))], 0);
+        assert.deepEqual(held.load([backup]).problems, []);
+        assert.deepEqual(held.project("Assigned").tests[0].review, p.tests[0].review);
+        assert.equal(held.project(name), undefined);
+    }
+});
 test("an expected suite waits for the file with its exact name, in any order", () => {
     const named = (name, key) => file({ ...M.record(M.project(name)), events: imported(key) }, key + ".project.json", "backup");
     const imported = (key) => {
@@ -1132,6 +1173,24 @@ test("a project that loaded two drafts keeps both IDs, in either order", () => {
     const kept = world({ ...C.read(x.file()), id: "copy" });
     assert.deepEqual(kept.load([file(x.file(), "c.json", "collection")]).problems, []);
     assert.equal(kept.projects.size, 2);
+});
+test("a packed suite name with a slash reports the owner of a secondary project ID", () => {
+    const name = "5V / 12V";
+    const w = world(C.expect(C.create("Audit"), [name, "12V"]));
+    w.load([file(draft("a"))], 0);
+    M.apply(w.project(name), { type: "import", data: draft("b") });
+    const p = M.project(name);
+    M.apply(p, { type: "import", data: draft("b") });
+    const pack = { ...world().file(), suites: [{ id: "s0", name, project: M.record(p) }] };
+    const before = w.file();
+    const r = w.load([file(pack, "pack.json", "collection")]);
+    assert.deepEqual(r.problems.map((x) => x.message), ["The suite “5V / 12V” already uses the project ID b."]);
+    assert.deepEqual(w.file(), before);
+});
+test("prefix case is significant even at the start of a suite name", () => {
+    const w = world(C.expect(C.create("Audit"), ["MW Link", "10 mW", "10 MW"]));
+    w.load([file(draft("mw-link"))]);
+    assert.deepEqual(w.col.suites.map((s) => s.key), [null, null, null, "mw-link"]);
 });
 test("a non-text suite name is reported without interrupting a folder import", () => {
     const open = (file, data) => ({ file, ...files.open(Buffer.from(JSON.stringify(data))) });

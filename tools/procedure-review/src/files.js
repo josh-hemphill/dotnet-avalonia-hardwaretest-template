@@ -119,7 +119,7 @@ const reviewFiles = (() => {
             const backup = x.field === "project" && typeof x.data.name === "string";
             const { label, picks } = backup ? outer(x.label, x.data.name, listed) : outer(x.label, "", listed);
             x.file = /^\d+$/.test(x.label) ? "" : (label[0] ?? "");
-            x.names = [x.key, x.data.name, x.file && picks[0]].filter((n) => typeof n === "string" && n);
+            x.names = [backup ? x.data.name : x.key, x.file && picks[0]].filter((n) => typeof n === "string" && n);
         }
         // Settle every exact match before a similar name can take its suite. When a
         // draft could belong to several suites, or several drafts to one, list the

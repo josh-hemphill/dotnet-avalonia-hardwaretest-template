@@ -250,7 +250,10 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
     const same = (kind, data) => packedKey({ [kind === "backup" ? "project" : "draft"]: data }) ?? "\0" + data.name;
     // Keep the relative path for reports. Only file inputs have paths. A key
     // inside a collection, such as "/CS low", is already a suite label.
-    function labels({ file, kind, data }, names) {
+    function labels({ file, kind, data, name }, names) {
+        // An unpacked entry already supplies its suite name. Its report
+        // label adds no file name, even when it has a slash or extension.
+        if (name !== undefined) return { label: [] };
         const leaf = file.split("/").at(-1);
         return kind === "backup" ? outer(leaf, data.name, names) : { label: [stem(leaf, names)] };
     }
@@ -270,7 +273,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             const claim = { from: x, id: x.id, key, same: same(x.kind, x.data) };
             if (x.id) return [{ ...claim, own: [x.name], label: [] }];
             const { label, picks } = labels(x, names);
-            return [{ ...claim, own: [x.name, backup && x.data.name, key].filter(Boolean), label: picks ?? label, filed: label }];
+            return [{ ...claim, own: [x.name, backup ? x.data.name : key].filter(Boolean), label: picks ?? label, filed: label }];
         });
         const byInput = new Map();
         const holders = new Map();
@@ -397,7 +400,9 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 if (error) throw error;
                 const restored = kind === "backup" ? value : null;
                 const key = restored ? keyOf(restored) : data.project;
-                const own = [name, restored?.name, key].filter(Boolean);
+                // A backup ID can find the suite holding that draft, but it can
+                // lose signs and units that the project name keeps.
+                const own = [name, restored ? restored.name : key].filter(Boolean);
                 let s =
                     next.suites.find((x) => id && x.id === id) ??
                     next.suites.find((x) => key && x.key === key) ??
