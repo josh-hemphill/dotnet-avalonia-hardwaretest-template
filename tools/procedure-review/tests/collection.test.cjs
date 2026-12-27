@@ -835,7 +835,8 @@ test("a suite ID is not an alternate name for matching a loose review", () => {
 });
 test("a leading M in a title or model number need not be a unit", () => {
     for (const name of ["Fixture MK2", "My Board", "MC Power", "Main", "Motor Control", "MR Sensor", "MP Output", "MD Module", "MPAC Bus",
-        "MOSFETs", "MCUs", "MAP Sensor", "Map Check", "MVP Board", "5 MP Camera", "Channel 2 Motor", "Rev 3 Main"]) {
+        "MOSFETs", "MCUs", "MAP Sensor", "Map Check", "Pin Map", "Register Map", "Memory Map",
+        "MVP Board", "5 MP Camera", "Channel 2 Motor", "Rev 3 Main"]) {
         const key = name.toLowerCase().replaceAll(" ", "-");
         const packed = { ...world().file(), suites: [{ id: "s1", name: key, draft: draft(key) }] };
         for (const input of [file(draft(key)), file(packed, "pack.json", "collection")]) {
@@ -1371,6 +1372,7 @@ test("shortened suite names remain distinct in the serialized workbook on every 
 test("invalid loose entry metadata cannot invalidate a healthy sibling", () => {
     const bad = { format: "hardwaretest-review/1", events: { find: 3 } };
     for (const broken of [bad, { ...bad, name: 123 }, { ...bad, name: "x".repeat(200) },
+        { ...bad, name: "\uD800" }, { ...bad, name: "\uDFFF" },
         ...["bad id", null, {}, 123, "x".repeat(81)].map((project) => draft(project))]) {
         const good = draft("good");
         for (const entries of [{ broken, good }, { good, broken }]) {

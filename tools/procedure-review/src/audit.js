@@ -384,7 +384,7 @@ async function openCollectionFile(file, data) {
         async ({ into }) => {
             if (into === "update")
                 return confirmLoad(await readCollection(fresh.id), { inputs, problems: [] });
-            const name = fresh.name.slice(0, 150) + " (copy)";
+            const name = reviewFiles.copyName(fresh.name, 150);
             const chosen = { inputs, problems: [] };
             if (data.suites.some((s) => !s.project && !s.draft && !s.unread)) {
                 const here = await readCollection(fresh.id);

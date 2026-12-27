@@ -362,7 +362,7 @@ function restoreDialog(data) {
         "Restore as copy",
         async () => {
             // The longer name must not make a backup too large that fits without it.
-            const copy = { ...restored, name: restored.name.slice(0, 170) + " (copy)" };
+            const copy = { ...restored, name: reviewFiles.copyName(restored.name, 170) };
             await newProject(C.projectSize(copy) > M.maxBytes ? restored : copy);
         },
     );

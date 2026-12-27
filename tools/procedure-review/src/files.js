@@ -58,7 +58,10 @@ const reviewFiles = (() => {
             .replaceAll("\0", "");
     // A project name may occupy 180 UTF-16 code units, a suite only 160.
     // Never leave half a character for the workbook to replace later.
-    const suiteLabel = (name) => name.trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+    const shorten = (name, limit) =>
+        name.trim().toWellFormed().slice(0, limit).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+    const suiteLabel = (name) => shorten(name, 160);
+    const copyName = (name, limit) => shorten(name, limit) + " (copy)";
     // The names a file could stand for, most exact first. Only the endings this app and its
     // commands use are dropped, because "DMM.A" can be the name of a suite.
     function stems(file) {
@@ -187,7 +190,8 @@ const reviewFiles = (() => {
         }
         // A loose entry has no suite metadata of its own. Keep malformed
         // values in the payload for validation without breaking the manifest.
-        const usable = (v, limit) => typeof v === "string" && v.trim() && v.length <= limit && !/[\r\n\0]/.test(v);
+        const usable = (v, limit) =>
+            typeof v === "string" && v.length <= limit && v.isWellFormed() && v.trim() && !/[\r\n\0]/.test(v);
         for (const { placed, key, field, label, data: inner } of loose)
             if (!placed) {
                 const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
@@ -244,6 +248,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, suiteLabel, similar, closest, stem, saved, outer, apart };
+    return { decode, open, plain, suiteLabel, copyName, similar, closest, stem, saved, outer, apart };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

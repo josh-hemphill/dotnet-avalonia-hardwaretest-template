@@ -313,12 +313,14 @@ async function run(browser, part) {
         const original = await p.evaluate(() => [audit.data.id, ...audit.projects.keys()]);
         await click("Projects");
         await inDialog("Open a file");
-        await p.setInputFiles("[name=file]", pack(bare));
+        const longTitle = "x".repeat(149);
+        await p.setInputFiles("[name=file]", pack({ ...bare, name: longTitle + "🔋" }));
         await inDialog("Open");
         await p.selectOption("[name=into]", "copy");
         await inDialog("Continue");
         assert.match(await results(), /no draft for 2 suites: Power Supply, signals\. They were copied/);
-        await heading("Rack 4 audit (copy)");
+        assert.equal(await p.evaluate(() => audit.data.name), longTitle + " (copy)");
+        await heading(longTitle + " (copy)");
         assert.deepEqual(
             (await table()).map((r) => r[1]),
             ["Not started", "No draft yet", "Not started"],
@@ -1201,9 +1203,11 @@ async function run(browser, part) {
         const names = await second.evaluate(async () => {
             const { data } = await store.read("moved");
             const names = [];
-            for (const room of [6, 7]) {
+            for (const room of [6, 7, 1000]) {
                 M.maxBytes = M.size(data) + room;
-                restoreDialog(structuredClone(data));
+                const backup = structuredClone(data);
+                if (room === 1000) backup.name = "x".repeat(169) + "🔋";
+                restoreDialog(backup);
                 dialog.querySelector("form button.primary").click();
                 while (dialog.open) await new Promise((done) => setTimeout(done, 10));
                 names.push(project.name);
@@ -1213,7 +1217,7 @@ async function run(browser, part) {
             await loadProject("moved");
             return names;
         });
-        assert.deepEqual(names, ["Moved", "Moved (copy)"]);
+        assert.deepEqual(names, ["Moved", "Moved (copy)", "x".repeat(169) + " (copy)"]);
         // A project that another tab deleted can still be exported. This may be its last copy.
         await second.evaluate(async () => {
             leaveCollection();
