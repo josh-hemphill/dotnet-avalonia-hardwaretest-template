@@ -110,29 +110,34 @@ public sealed class CoreCompositionTests
     [Theory]
     [InlineData(FileAccess.ReadWrite, FileShare.None)]
     [InlineData(FileAccess.Read, FileShare.Read)]
-    public async Task A_short_lock_on_the_identity_file_keeps_its_identities(FileAccess access, FileShare share)
+    public void A_short_lock_on_the_identity_file_keeps_its_identities(FileAccess access, FileShare share)
     {
         using var temp = new TempDataDirectory();
-        var identities = new FileStationIdnStore(temp.Path);
+        var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
+        FileStream? held = null;
+        var pauses = 0;
+        // The last of the four attempts finds the file free.
+        var identities = new FileStationIdnStore(temp.Path) { Pause = () => { if (++pauses == 3) held!.Dispose(); } };
         identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
         identities.Upsert(new() { PlanId = "a", SlotName = "Source", NativeRoute = new("GPIB0::9::INSTR") });
-        var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
-        var held = File.Open(path, FileMode.Open, access, share);
-        var release = Task.Run(async () => { await Task.Delay(30); await held.DisposeAsync(); });
+
+        Hold();
         Assert.Null(identities.ForgetChangedRoutes([]));
-        await release;
         Assert.Equal("Meter", Assert.Single(identities.List()).SlotName);
 
-        held = File.Open(path, FileMode.Open, access, share);
-        release = Task.Run(async () => { await Task.Delay(30); await held.DisposeAsync(); });
+        Hold();
         identities.Upsert(new() { PlanId = "a", SlotName = "Load" });
-        await release;
         Assert.Equal(["Meter", "Load"], identities.List().Select(record => record.SlotName));
 
-        held = File.Open(path, FileMode.Open, access, share);
-        release = Task.Run(async () => { await Task.Delay(30); await held.DisposeAsync(); });
+        Hold();
         Assert.Equal(["Meter", "Load"], identities.List().Select(record => record.SlotName));
-        await release;
+        held!.Dispose();
+
+        void Hold()
+        {
+            pauses = 0;
+            held = File.Open(path, FileMode.Open, access, share);
+        }
     }
 
     [Fact]

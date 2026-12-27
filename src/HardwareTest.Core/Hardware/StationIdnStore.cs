@@ -68,6 +68,9 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
     private readonly object _gate = new();
     private bool _outdated;
 
+    /// How long a locked file gets before the next attempt. Tests replace it to free the file.
+    internal Action Pause { get; init; } = () => Thread.Sleep(50);
+
     public IReadOnlyList<StationIdnRecord> List() => Load().Records.ToList();
 
     public StationIdnRecord? Find(string planId, string slotName)
@@ -100,7 +103,7 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
 
     // A backup or virus scanner holds the file only for a moment. It can block the reading, or
     // only the writing.
-    private static void WhenFree(Action change)
+    private void WhenFree(Action change)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -109,7 +112,7 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
                 change();
                 return;
             }
-            catch (IOException) when (attempt < 4) { Thread.Sleep(50); }
+            catch (IOException) when (attempt < 4) { Pause(); }
         }
     }
 

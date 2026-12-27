@@ -995,8 +995,16 @@ public sealed class InstrumentsStationBindingsTests
             settings.AppSettings.UseMockVisa = true;
             settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM" }];
             var history = new FileStationIdnStore(folder.FullName);
-            history.Upsert(new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM", UseMockVisa = true,
-                IdnRaw = "A,B,C,D", IdnSummary = "A B", QueriedAt = DateTimeOffset.UtcNow.AddHours(1) });
+            history.Upsert(new()
+            {
+                PlanId = "sample",
+                SlotName = "DMM",
+                Resource = "MOCK::DMM",
+                UseMockVisa = true,
+                IdnRaw = "A,B,C,D",
+                IdnSummary = "A B",
+                QueriedAt = DateTimeOffset.UtcNow.AddHours(1),
+            });
             var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(),
                 new MockVisaSessionFactory(new VisaSessionGate()), idnStore: history);
             vm.FocusProgram("sample", "DMM");

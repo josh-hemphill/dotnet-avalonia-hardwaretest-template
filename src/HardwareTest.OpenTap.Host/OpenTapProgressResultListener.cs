@@ -536,7 +536,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 // Keep the row beside its skipped siblings so the record shows what failed.
                 value = double.NaN;
             }
-            if (!skipped && cell is (bool or Enum)) _ = _incompleteRows.Add(stepRunId);
+            if (!skipped && cell is bool or Enum) _ = _incompleteRows.Add(stepRunId);
             if (skipped && double.IsInfinity(value)) Observe(stepRunId, Observations.Error);
             var name = nameCol is null || i >= nameCol.Data.Length
                 ? "Scalar"

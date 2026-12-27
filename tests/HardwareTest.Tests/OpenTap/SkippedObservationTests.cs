@@ -519,15 +519,24 @@ public sealed class SkippedObservationTests
         object value = state ? Verdict.Pass : true;
         foreach (var valueFirst in new[] { true, false })
         {
+            object[] beside = valueFirst ? [value, null!] : [value, true];
             var reading = new Publisher(results =>
             {
-                if (table == "Sample") results.PublishTable(table, ["Channel", "Value"], new[] { "VDC" }, new[] { value });
-                else if (table == "Scalar") results.PublishTable(table, ["Name", "Value"], new[] { "Level" }, new[] { value });
-                else if (table == "Evaluated") results.PublishTable(table, ["Name", "Value", "Verdict"], new[] { "Level" }, new[] { value }, new[] { "Pass" });
-                else
+                switch (table)
                 {
-                    results.PublishTable("Evaluated", ["Name", "Value", "Verdict", "SkipReason"], new[] { "Level", "Erase" },
-                        valueFirst ? new[] { value, null! } : new[] { value, true }, new[] { "Pass", "Skipped" }, new[] { "", "Not fitted" });
+                    case "Sample":
+                        results.PublishTable(table, ["Channel", "Value"], new[] { "VDC" }, new[] { value });
+                        break;
+                    case "Scalar":
+                        results.PublishTable(table, ["Name", "Value"], new[] { "Level" }, new[] { value });
+                        break;
+                    case "Evaluated":
+                        results.PublishTable(table, ["Name", "Value", "Verdict"], new[] { "Level" }, new[] { value }, new[] { "Pass" });
+                        break;
+                    default:
+                        results.PublishTable("Evaluated", ["Name", "Value", "Verdict", "SkipReason"], new[] { "Level", "Erase" },
+                            beside, new[] { "Pass", "Skipped" }, new[] { "", "Not fitted" });
+                        break;
                 }
             })
             { Name = "Reading" };
