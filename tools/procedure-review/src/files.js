@@ -34,10 +34,16 @@ const reviewFiles = (() => {
     // is not "MΩ range". A mark right before a word can negate it, so "/CS" is not "CS".
     const plain = (s) =>
         s
-            // Keep the familiar lowercase "10mhz" spelling of MHz, but honor an
-            // explicit millihertz symbol before folding the rest of the name.
-            .replace(/(?<!\p{L})mHz(?!\p{L})/gu, "millihertz")
-            .replace(/(?<!\p{L})m(?=(?:Ω|ohms?|[vaw])(?!\p{L}))/giu, (m) => (m === "M" ? "mega" : m))
+            // Preserve the prefix before a unit symbol, including compounds
+            // such as MWh and MVDC. Lowercase mhz is the usual shorthand for
+            // MHz in a project ID. An explicit mHz always means millihertz.
+            .replace(/(?<!\p{L})mHz/gu, "millihertz")
+            .replace(/(?<!\p{L})M(\p{L}+)/gu, (word, unit) => {
+                if (/^hz/i.test(unit)) return word;
+                const symbol = /^(?:[a-zΩΩ]|ohms?|bar|pa|rad|mol|cd|wb|lm|lx|bq|gy|sv|kat|var|va|wh|ah|vah)$/i;
+                const base = unit.replace(/(?:ac|dc|rms|pp|pk|peak|hrs?)$/i, "");
+                return symbol.test(unit) || symbol.test(base) ? "mega" + unit : word;
+            })
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=\.?\d)/gu, "\u2212")
@@ -109,8 +115,9 @@ const reviewFiles = (() => {
             .flatMap(([, v]) => (content(v) ? [["", v]] : Object.entries(v)))
             .map(([label, v]) => ({ label, ...content(v) }))
             .filter((x) => x.field);
-        const called = (s) => [s.id, s.name, ...(s.hints ?? [])].filter((n) => typeof n === "string");
-        const listed = suites.flatMap((s) => (s ? called(s) : []));
+        // IDs identify projects and explicit references. They are never
+        // alternate spellings of a suite name (e.g. 5-V-rail for +5 V rail).
+        const listed = suites.flatMap((s) => (s ? [s.id, s.name].filter((n) => typeof n === "string") : []));
         for (const x of loose) {
             x.key =
                 x.field === "draft"
@@ -119,37 +126,42 @@ const reviewFiles = (() => {
             const backup = x.field === "project" && typeof x.data.name === "string";
             const { label, picks } = backup ? outer(x.label, x.data.name, listed) : outer(x.label, "", listed);
             x.file = /^\d+$/.test(x.label) ? "" : (label[0] ?? "");
-            x.names = [backup ? x.data.name : x.key, x.file && picks[0]].filter((n) => typeof n === "string" && n);
+            x.inside = [backup ? x.data.name : x.key].filter((n) => typeof n === "string" && n);
+            x.reference = x.file && picks[0];
+            x.names = x.reference ? [...x.inside, x.reference] : x.inside;
         }
         // Settle every exact match before a similar name can take its suite. When a
         // draft could belong to several suites, or several drafts to one, list the
         // draft on its own instead of guessing.
+        const exact = (s, x) =>
+            x.names.includes(s.name) || (x.reference && s.id === x.reference) ||
+            s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label));
         const same = [
             (s, x) => s.id === x.key,
-            (s, x) => called(s).some((n) => x.names.includes(n)),
+            exact,
             // Not when the exact name is taken, as in `closest`.
             (s, x) =>
-                !listing.some((o) => called(o).some((n) => x.names.includes(n))) &&
-                called(s).some((n) => x.names.map(plain).includes(plain(n))),
+                !listing.some((o) => exact(o, x)) &&
+                typeof s.name === "string" && x.names.map(plain).includes(plain(s.name)),
         ];
         const clashes = [],
             listing = suites.filter(Boolean);
         const alike = (among, names) => {
             const near = names.map(plain);
-            return among.filter((s) => called(s).some((n) => near.includes(plain(n))));
+            return among.filter((s) => typeof s.name === "string" && near.includes(plain(s.name)));
         };
         for (const matches of same) {
             const free = suites.filter((s) => s && !s.draft && !s.project && !s.several);
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
-            const fits = (names, among = free) => {
-                const exact = among.filter((s) => called(s).some((n) => names.includes(n)));
+            const fits = (names, among, reference) => {
+                const exact = among.filter((s) => names.includes(s.name) || (reference && reference === s.id));
                 return exact.length ? exact : alike(among, names);
             };
             for (const x of matches === same[0] ? [] : loose.filter((x) => !x.placed && x.file)) {
-                const inside = x.names.filter((n) => n !== x.file);
+                const conflict = (among) => apart(fits([x.file], among, x.reference), fits(x.inside, among));
                 // A suite that already has its draft can be the one the contents fit.
-                const clash = apart(fits([x.file]), fits(inside)) ?? apart(fits([x.file], listing), fits(inside, listing));
+                const clash = conflict(free) ?? conflict(listing);
                 if (!clash) continue;
                 clashes.push({ file: x.label, ...clash });
                 x.placed = true;

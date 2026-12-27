@@ -324,6 +324,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             changes = [],
             problems = [],
             touched = new Map(),
+            renames = new Map(),
             brought = new Set(),
             tried = new Map();
         // Every backup is replayed once. A draft is tried on a project of its own.
@@ -556,7 +557,8 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 s.key = keyOf(result);
                 held.set(s, imports(result));
                 touched.set(s, { file, key, same: same(kind, data) });
-                change.name = s.name;
+                if (input.rename && input.edited === next.edited) renames.set(s, input.rename);
+                change.name = renames.get(s) ?? s.name;
                 change.suite = next.suites.indexOf(s);
                 if (change.action !== "unchanged") change.project = result;
                 changes.push(change);
@@ -564,6 +566,8 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 problems.push({ file, message: err.message });
             }
         }
+        // Finish matching against the original names before applying accepted edits.
+        for (const [s, name] of renames) s.name = name;
         const without = next.suites.filter((s) => !touched.has(s) && !current(s)).map((s) => s.name);
         return { next, changes, problems, without };
     }
@@ -691,7 +695,10 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 }
                 known = near[0];
             }
-            if (known && newer) known.name = line(s.name, "a suite name");
+            // A packed draft or backup can still be rejected. Its proposed
+            // name must not relabel the review that remains here.
+            const rename = known && newer && !s.unread ? line(s.name, "a suite name") : undefined;
+            if (rename && !packed) known.name = rename;
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
             if (!known) {
@@ -707,6 +714,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                     data: packed,
                     id: known.id,
                     name: s.name,
+                    ...(rename && { rename, edited: source.edited }),
                 });
             else if (s.unread) queued.push({ file: s.name, unread: s.unread, several: s.several });
         }

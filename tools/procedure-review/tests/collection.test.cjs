@@ -387,6 +387,39 @@ test("only a changed name or note makes a copy newer", () => {
     looked.load([file(wrote.file(), "c.json", "collection")]);
     assert.equal(looked.col.summary, "Accepted");
 });
+function approvedSuites(w) {
+    const listed = w.col.suites.map((s) => ({ name: s.name, project: w.projects.get(s.project) }));
+    const rows = C.sheets(w.col, listed).find((s) => s.name === "Tests").rows;
+    return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
+}
+test("a rejected draft or backup cannot rename an existing review", () => {
+    const start = C.expect(C.create("Audit"), ["Bench", "Spare"]);
+    const here = world(structuredClone(start));
+    here.load([file(draft("psu-a"))], 0);
+    review(here.project("Bench"));
+    here.col.suites[0].name = "Rail A";
+    const other = world(structuredClone(start));
+    other.load([file(draft("psu-b"))], 0);
+    other.col.suites[0].name = "Rail B";
+    other.col.suites[1].name = "Scope";
+    const packed = other.file().suites[0];
+    const { project, ...label } = packed;
+    for (const entry of [packed, { ...label, draft: draft("psu-b") }, { ...label, project: { ...project, events: [{}] } }, { ...label, unread: ["lost"] }]) {
+        const newer = { ...other.file(), edited: new Date(Date.parse(here.col.edited) + 1000).toISOString() };
+        newer.suites[0] = entry;
+        const result = here.load([file(newer, "there.json", "collection")]);
+        assert.equal(result.problems.length, 1);
+        assert.deepEqual(here.col.suites.map((s) => s.name), ["Rail A", "Scope"]);
+        const reopened = world();
+        assert.deepEqual(reopened.load([file(here.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(reopened), ["Rail A"]);
+    }
+    const good = here.file();
+    good.edited = new Date(Date.parse(good.edited) + 1000).toISOString();
+    good.suites[0].name = "New name";
+    assert.deepEqual(here.load([file(good, "update.json", "collection")]).problems, []);
+    assert.deepEqual(approvedSuites(here), ["New name"]);
+});
 test("copies that gave one suite different drafts never mix them", () => {
     const start = C.expect(C.create("Audit"), ["Bench"]);
     const [here, there] = ["psu-a", "psu-b"].map((id) => {
@@ -769,6 +802,44 @@ test("a backup goes by the name inside it, not by the file name it was saved und
         assert.equal(read.suites.find((s) => s.name === other).project, undefined);
     }
 });
+test("a suite ID is not an alternate name for matching a loose review", () => {
+    for (const [id, name, other] of [["5-V-rail", "+5 V rail", "5 V rail"], ["CS-low", "/CS low", "CS low"], ["10mhz", "10 mHz", "10 MHz"]]) {
+        const p = M.project(other);
+        M.apply(p, { type: "import", data: draft("p1") });
+        review(p);
+        for (const projects of [[M.record(p)], { [files.saved(other) + ".project.json"]: M.record(p) }]) {
+            const raw = { ...world().file(), suites: [{ id, name }], projects };
+            const w = world();
+            const r = w.load([{ ...files.open(Buffer.from(JSON.stringify(raw))), file: "rack.json" }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [null, "p1"]);
+            assert.deepEqual(approvedSuites(w), [other]);
+        }
+    }
+});
+test("compound units preserve prefix case through sign-off and export", () => {
+    for (const unit of ["Wh", "Ah", "VA", "VDC", "VAC", "Arms", "Wpeak", "Vpp", "Hz", "F", "H", "S", "Ω"]) {
+        const pair = ["10 m" + unit, "10 M" + unit];
+        for (const [name, other] of [pair, pair.toReversed()]) {
+            const p = M.project(name);
+            M.apply(p, { type: "import", data: draft("meter") });
+            review(p);
+            const backup = file(M.record(p), files.saved(name) + ".project.json", "backup");
+            const packed = file({ ...world().file(), suites: [{ id: "s1", name, project: backup.data }] }, "all.json", "collection");
+            const listed = C.expect(C.create("Audit"), [other]);
+            for (const input of [backup, packed, null]) {
+                const w = world(listed);
+                if (input) assert.deepEqual(w.load([input]).problems, []);
+                else {
+                    w.col = C.attach(w.col, w.projects, [["saved", p]]);
+                    w.projects.set("saved", p);
+                }
+                assert.deepEqual(w.col.suites.map((s) => s.key), [null, "meter"], name);
+                assert.deepEqual(approvedSuites(w), [name]);
+            }
+        }
+    }
+});
 test("a backup's project ID can identify a holder but is not a second suite name", () => {
     for (const [name, other, key] of [["+5 V rail", "5 V rail", "5-V-rail"], ["/CS low", "CS low", "CS-low"], ["10 mHz", "10 MHz", "10mhz"]]) {
         const p = M.project(name);
@@ -792,9 +863,7 @@ test("a backup's project ID can identify a holder but is not a second suite name
                 assert.equal(w.col.suites.length, 2);
                 assert.equal(w.project(other), undefined);
                 assert.deepEqual(w.project(name).tests[0].review, p.tests[0].review);
-                const listed = w.col.suites.map((s) => ({ name: s.name, project: w.projects.get(s.project) }));
-                const rows = C.sheets(w.col, listed).find((s) => s.name === "Tests").rows;
-                assert.deepEqual(rows.filter((r) => r.includes("Mel")).map((r) => r[0]), [name]);
+                assert.deepEqual(approvedSuites(w), [name]);
             }
         }
         const sibling = file(draft("other"), other + ".json");
@@ -943,7 +1012,7 @@ test("two numbers in a suite name never become one", () => {
             assert.deepEqual(C.expect(C.create("Audit"), names).suites.map((s) => s.name), names);
     assert.equal(C.expect(C.create("Audit"), ["CH 1-4", "CH 1–4", "ch_1 — 4"]).suites.length, 1);
     assert.equal(C.expect(C.create("Audit"), ["Load 10 \u00b5A", "Load 10 \u03bcA"]).suites.length, 1);
-    assert.equal(C.expect(C.create("Audit"), ["10 MHz", "10mhz", "CH 1 Main", "ch 1 main"]).suites.length, 2);
+    assert.equal(C.expect(C.create("Audit"), ["10 MHz", "10mhz", "CH 1 Main", "ch 1 main", "CH 1 MAIN"]).suites.length, 2);
     const clocks = world(C.expect(C.create("Audit"), ["Clock MHz range"]));
     clocks.load([file(draft("Clock-mHz-range"), "Clock-mHz-range.json")]);
     assert.deepEqual(clocks.col.suites.map((s) => s.key), [null, "Clock-mHz-range"]);
