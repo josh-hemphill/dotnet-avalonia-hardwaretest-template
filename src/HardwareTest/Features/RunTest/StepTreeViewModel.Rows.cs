@@ -284,7 +284,6 @@ public partial class StepTreeViewModel
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
         var producers = (samples ?? []).Where(ObservationVerdict.IsReading).Select(row => row.ProducerStepId).Distinct()
             .Select(id => id?.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var measured = new HashSet<HierarchyStepViewModel>();
         foreach (var step in finished)
         {
             // A spectrum result has no row, and a step of the program can have the same name.
@@ -301,27 +300,39 @@ public partial class StepTreeViewModel
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
             _ = ran.Add(vm);
-            if (producers.Contains(step.StepId)) _ = measured.Add(vm);
             if (vm.Children.Count > 0) groups[vm] = step.Message;
+            else vm.Measured = producers.Contains(step.StepId);
             if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
-        foreach (var group in flat.Where(step => step.Children.Count > 0))
+        // Inner groups first, because an outer one asks what they measured.
+        foreach (var group in flat.Where(step => step.Children.Count > 0).Reverse())
         {
             // A run that stops early can end without a result for a group that it started.
             var recorded = groups.TryGetValue(group, out var message);
             if (!recorded && group.CompletedGroupOutcome is not null) continue;
             var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
             var negative = recorded && StatusChip.NeedsAttention(group.ChipText);
-            var hidden = negative || !recorded;
-            // The engine does not see a skipped step that a selection leaves out, and a failure
-            // hides the skip. As in the engine, only a reading lets the group pass beside it.
-            group.WasSkipped = (recorded && group.ChipText == "Skipped") || ((selectionOnly ? group.WasSkipped : hidden)
-                && leaves.Any(leaf => leaf.ChipText == "Skipped" && (hidden || !ran.Contains(leaf)))
-                && !StepHierarchy.Flatten([group]).Any(step => step.ChipText == "Pass" && measured.Contains(step)));
+            var skipped = recorded && group.ChipText == "Skipped";
+            bool HasReading()
+            {
+                return StepHierarchy.Flatten([group]).Any(step => step.Measured && (step.Children.Count > 0 || step.ChipText == "Pass"));
+            }
+
+            if (recorded && (producers.Contains(group.Id) || leaves.Any(leaf => leaf.ChipText == "Skipped" && ran.Contains(leaf))))
+            {
+                // The engine lets a group pass beside a skip only for a reading or its analysis.
+                group.Measured = false;
+                group.Measured = !negative && !skipped && !HasReading();
+            }
+            // The engine judges only what ran, and a failure hides the skip. What the steps last
+            // did tells whether anything was measured, whichever runs that took.
+            var unmeasured = selectionOnly || !recorded
+                ? (skipped || leaves.Any(leaf => leaf.ChipText == "Skipped")) && !HasReading()
+                : skipped;
             group.CompletedGroupOutcome = negative ? group.ChipText
-                : group.WasSkipped ? "Skipped"
+                : unmeasured ? "Skipped"
                 // It can judge a reading of its own while everything in it was skipped.
                 : recorded && message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
         }
@@ -362,7 +373,12 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
-            if (statusText == "Running") vm.CompletedGroupOutcome = null;
+            if (statusText == "Running")
+            {
+                vm.CompletedGroupOutcome = null;
+                // Its next result says again whether it measured. A group may run only in part.
+                if (vm.Children.Count == 0) vm.Measured = false;
+            }
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }
@@ -400,7 +416,7 @@ public partial class StepTreeViewModel
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
             step.CompletedGroupOutcome = null;
-            step.WasSkipped = false;
+            step.Measured = false;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;

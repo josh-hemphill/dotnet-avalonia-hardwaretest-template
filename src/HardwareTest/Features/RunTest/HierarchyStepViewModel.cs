@@ -27,9 +27,9 @@ public partial class HierarchyStepViewModel : ReactiveObject
     /// What the engine decided for a finished group, when its steps alone could suggest otherwise.
     internal string? CompletedGroupOutcome { get; set; }
 
-    // Nothing in the group was measured beside a skip. A selection may run only a part of the
-    // group, so this stays known while it runs again and after it fails.
-    internal bool WasSkipped { get; set; }
+    /// The step took a reading the last time it ran. For a group, the engine found one in it
+    /// that no step below shows, such as an analysis of readings from elsewhere.
+    internal bool Measured { get; set; }
 
     public string Id { get; }
     public string Name { get; }
