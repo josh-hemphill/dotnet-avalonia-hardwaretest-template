@@ -279,14 +279,16 @@ async function commit(cmd, after = "stay") {
 async function download(backup) {
     await upToDate();
     // The suite can have been renamed since the project was made.
-    let named = { ...project, name: suiteName() };
+    const named = { ...project, name: suiteName() };
+    if (!backup) return saveFile(named.name + ".handoff.txt", M.handoff(named), "text/plain;charset=utf-8");
+    const packed = (p) => new Blob([JSON.stringify(M.record(p))]);
+    let file = packed(named);
     // A longer name must not make a backup that cannot be opened again.
-    if (backup && C.projectSize(named) > M.maxBytes) {
-        named = project;
-        notice("The name “" + suiteName() + "” does not fit in this backup. It holds the name “" + project.name + "”.", true);
+    if (file.size > M.maxBytes) {
+        file = packed(project);
+        notice("The name “" + named.name + "” does not fit in this backup. It holds the name “" + project.name + "”.", true);
     }
-    if (backup) saveFile(suiteName() + ".project.json", JSON.stringify(M.record(named)), "application/json");
-    else saveFile(named.name + ".handoff.txt", M.handoff(named), "text/plain;charset=utf-8");
+    saveFile(named.name + ".project.json", file, "application/json");
 }
 function saveFile(name, content, type) {
     const link = document.createElement("a");

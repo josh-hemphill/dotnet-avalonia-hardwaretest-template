@@ -1372,3 +1372,19 @@ test("a suite whose ID another suite's draft already took gets an ID of its own"
         }
     }
 });
+test("the order of the files never decides which similarly named suite one gets", () => {
+    const made = world();
+    made.load([file(draft("alpha"))]);
+    review(made.project("alpha"));
+    const backup = file(M.record(made.project("alpha")), "Rail_A.project.json", "backup");
+    const exact = file(draft("Rail_A"), "other.json");
+    for (const first of [file(draft("alpha"), "Rail_A.json"), backup])
+        for (const chosen of [[first, exact], [exact, first]]) {
+            const w = world(C.expect(C.create("Audit"), ["Rail_A", "Other"]));
+            w.col.suites[1].name = "Rail-A";
+            const { problems } = w.load(structuredClone(chosen));
+            assert.equal(problems.length, 1);
+            assert.match(problems[0].message, /“Rail_A” (is the suite of another file|already holds something else), and “Rail-A” only has a similar name/);
+            assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Rail_A", "Rail_A"], ["Rail-A", null]]);
+        }
+});

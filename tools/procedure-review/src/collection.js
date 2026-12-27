@@ -327,14 +327,16 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                     if (wrong) throw misfiled(wrong);
                     const wanted = [...own, ...(picks ?? label)];
                     s = called(both.length ? both : free, wanted);
-                    // A suite with a similar name is not the one, when the exact one is taken.
+                    // A suite with a similar name is not the one, when the exact one is taken or
+                    // waits for another of these files.
                     const exact = s && !wanted.includes(s.name)
-                        ? next.suites.find((x) => wanted.includes(x.name) && (current(x) || touched.has(x))) : undefined;
+                        ? next.suites.find((x) => wanted.includes(x.name)) : undefined;
                     if (exact)
                         throw Error(
                             "“" +
                                 exact.name +
-                                "” already holds something else, and “" +
+                                (current(exact) || touched.has(exact) ? "” already holds something else" : "” is the suite of another file") +
+                                ", and “" +
                                 s.name +
                                 "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
                         );
