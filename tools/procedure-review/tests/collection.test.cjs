@@ -830,17 +830,82 @@ test("a draft loaded inside an open suite follows the same rules as the overview
         assert.match(w.load([pack(...ids)]).problems[0].message, /“Manual” holds this draft and /);
     assert.deepEqual(w.col.suites.map((s) => s.key), ["signals", "psu"]);
 });
+test("a slash in a collection label is part of the suite name, not a path", () => {
+    for (const [name, other] of [["/CS low", "CS low"], ["5V / 12V", "12V"]]) {
+        const p = M.project(name);
+        M.apply(p, { type: "import", data: draft("p1") });
+        review(p);
+        for (const value of [draft("p1"), M.record(p)]) {
+            const suites = [{ id: "s0", name }, { id: "s1", name: other }];
+            const data = { ...world().file(), suites, entries: { [name]: value } };
+            const w = world();
+            const r = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["p1", null]);
+            if (value.events) assert.deepEqual(w.project(name).tests[0].review, p.tests[0].review);
+        }
+    }
+});
+test("a file with an exact file name leaves a similar suite to another draft", () => {
+    const exact = file(draft("Rail.A"), "rack/Rail A.json");
+    const near = file(draft("Rail_A"), "other.json");
+    for (const taken of [true, false])
+        for (const inputs of [[exact, near], [near, exact]]) {
+            const w = world(C.expect(C.create("Audit"), ["Rail A", "Other"]));
+            if (taken) w.load([file(draft("rails"))], 0);
+            w.col.suites[1].name = "Rail-A";
+            const { problems } = w.load(inputs);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [taken ? "rails" : "Rail.A", "Rail_A"]);
+            assert.deepEqual(problems.map((p) => p.file), taken ? [exact.file] : []);
+            if (taken) assert.match(problems[0].message, /already holds something else/);
+        }
+});
+test("millihertz and megahertz stay with their own suites across review workflows", () => {
+    for (const sep of ["-", "_"]) {
+        const id = "10" + sep + "mHz", other = "10" + sep + "MHz";
+        const data = draft(id);
+        const p = M.project(id);
+        M.apply(p, { type: "import", data });
+        review(p);
+        const backup = M.record(p);
+        const packed = { ...world().file(), suites: [{ id: "s1", name: id, project: backup }] };
+        const inputs = [
+            file(data, id + ".review.json"),
+            file(backup, id + ".project.json", "backup"),
+            file(packed, "pack.json", "collection"),
+        ];
+        for (const names of [["10 mHz", "10 MHz"], ["10 MHz", "10 mHz"]]) {
+            const listed = C.expect(C.create("Audit"), names);
+            for (const input of inputs) {
+                const w = world(listed);
+                assert.deepEqual(w.load([input]).problems, []);
+                assert.deepEqual(w.col.suites.map((s) => s.key), names.map((n) => n === "10 mHz" ? id : null));
+                if (input.kind !== "draft") assert.deepEqual(w.project("10 mHz").tests[0].review, p.tests[0].review);
+            }
+            const attached = C.attach(listed, new Map(), [["saved", p]]);
+            assert.deepEqual(attached.suites.map((s) => s.project), names.map((n) => n === "10 mHz" ? "saved" : null));
+            const w = world(listed);
+            w.load([inputs[0], file(draft(other), other + ".review.json")]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), names.map((n) => n === "10 mHz" ? id : other));
+        }
+    }
+});
 test("two numbers in a suite name never become one", () => {
     const pairs = [["CH 1 & 2", "CH 12"], ["CH 1–4", "CH 14"], ["Rev 1 (2)", "Rev 12"], ["PSU[-15V]", "PSU 15V"],
         ["PSU 1, 5", "PSU 1,5"], ["PSU 1 .5", "PSU 1.5"], ["Load 10% 5", "Load 10 5"], ["PSU=-5V", "PSU=5V"],
         ["Load 10 mΩ", "Load 10 MΩ"], ["Load 10mV", "Load 10MV"], ["5 mohm", "5 Mohm"], ["Load 1E-3 A", "Load 1E3 A"],
-        ["10 mHz", "10 MHz"], ["DMM mΩ range", "DMM MΩ range"]];
+        ["10 mHz", "10 MHz"], ["DMM mΩ range", "DMM MΩ range"],
+        ...["Hz", "V", "A", "W", "Ω"].flatMap((unit) =>
+            [" ", "-", "_", "."].map((sep) => ["Clock" + sep + "m" + unit + sep + "range", "Clock M" + unit + " range"]))];
     for (const pair of pairs)
         for (const names of [pair, pair.toReversed()])
             assert.deepEqual(C.expect(C.create("Audit"), names).suites.map((s) => s.name), names);
     assert.equal(C.expect(C.create("Audit"), ["CH 1-4", "CH 1–4", "ch_1 — 4"]).suites.length, 1);
     assert.equal(C.expect(C.create("Audit"), ["Load 10 \u00b5A", "Load 10 \u03bcA"]).suites.length, 1);
     assert.equal(C.expect(C.create("Audit"), ["10 MHz", "10mhz", "CH 1 Main", "ch 1 main"]).suites.length, 2);
+    const clocks = world(C.expect(C.create("Audit"), ["Clock MHz range"]));
+    clocks.load([file(draft("Clock-mHz-range"), "Clock-mHz-range.json")]);
+    assert.deepEqual(clocks.col.suites.map((s) => s.key), [null, "Clock-mHz-range"]);
     const w = world(C.expect(C.create("Audit"), ["CH 1 & 2"]));
     w.load([file(draft("ch-12"), "ch-12.json")]);
     assert.deepEqual(w.col.suites.map((s) => [s.name, !!s.project]), [["CH 1 & 2", false], ["ch-12", true]]);
@@ -1067,6 +1132,21 @@ test("a project that loaded two drafts keeps both IDs, in either order", () => {
     const kept = world({ ...C.read(x.file()), id: "copy" });
     assert.deepEqual(kept.load([file(x.file(), "c.json", "collection")]).problems, []);
     assert.equal(kept.projects.size, 2);
+});
+test("a non-text suite name is reported without interrupting a folder import", () => {
+    const open = (file, data) => ({ file, ...files.open(Buffer.from(JSON.stringify(data))) });
+    const good = open("good.json", draft("good"));
+    for (const name of [123, true, ["good"], {}]) {
+        const bad = open("bad.json", { ...world().file(), suites: [{ id: "s1", name, draft: draft("bad") }] });
+        for (const inputs of [[bad, good], [good, bad]]) {
+            const w = world();
+            const r = w.load(inputs);
+            assert.deepEqual(actions(r), ["good new"]);
+            assert.deepEqual(r.problems.map((p) => p.file), ["bad.json"]);
+            assert.match(r.problems[0].message, /suite name/);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["good"]);
+        }
+    }
 });
 test("an invalid collection file does not stop the other files or change anything", () => {
     const w = world(C.create("Audit", "Mel", "Mine"));

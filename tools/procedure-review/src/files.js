@@ -28,8 +28,7 @@ const reviewFiles = (() => {
     }
     // Match names however they are spaced or punctuated. A hyphen before a number is a
     // hyphen right after a word, number or closing bracket, and a sign anywhere else and in
-    // "1E-3". Signs,
-    // symbols and the separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V"
+    // "1E-3". Signs, symbols and separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V"
     // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12". The
     // case of a prefix counts where both are common, so "10 mΩ" is not "10 MΩ" and "mΩ range"
     // is not "MΩ range". A mark right before a word can negate it, so "/CS" is not "CS".
@@ -37,8 +36,8 @@ const reviewFiles = (() => {
         s
             // Keep the familiar lowercase "10mhz" spelling of MHz, but honor an
             // explicit millihertz symbol before folding the rest of the name.
-            .replace(/(?<=\d\s*)mHz(?!\p{L})/gu, "millihertz")
-            .replace(/(?:(?<!\p{L})m(?=(?:[ΩΩ]|ohms?)(?!\p{L}))|(?<=\d\s*)m(?=[vaw](?!\p{L})))/giu, (m) => (m === "M" ? "mega" : m))
+            .replace(/(?<!\p{L})mHz(?!\p{L})/gu, "millihertz")
+            .replace(/(?<!\p{L})m(?=(?:Ω|ohms?|[vaw])(?!\p{L}))/giu, (m) => (m === "M" ? "mega" : m))
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=\.?\d)/gu, "\u2212")
@@ -50,8 +49,7 @@ const reviewFiles = (() => {
     // The names a file could stand for, most exact first. Only the endings this app and its
     // commands use are dropped, because "DMM.A" can be the name of a suite.
     function stems(file) {
-        // A folder import keeps the relative path for its report. Only the leaf names a suite.
-        const names = [file.split("/").at(-1).replace(/\.json$/i, "")];
+        const names = [file.replace(/\.json$/i, "")];
         for (let short; (short = names.at(-1).replace(/\.(review|draft|plan|project|backup|collection)$/i, "")) !== names.at(-1); )
             names.push(short);
         return names;

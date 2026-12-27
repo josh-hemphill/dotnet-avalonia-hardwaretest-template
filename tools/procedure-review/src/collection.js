@@ -248,6 +248,12 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
     // cannot be loaded fits nothing, so it never keeps a suite from the others.
     // A project made by hand has no ID, so its name stands for it.
     const same = (kind, data) => packedKey({ [kind === "backup" ? "project" : "draft"]: data }) ?? "\0" + data.name;
+    // Keep the relative path for reports. Only file inputs have paths. A key
+    // inside a collection, such as "/CS low", is already a suite label.
+    function labels({ file, kind, data }, names) {
+        const leaf = file.split("/").at(-1);
+        return kind === "backup" ? outer(leaf, data.name, names) : { label: [stem(leaf, names)] };
+    }
     function claims(suites, projects, chosen, brought, loads) {
         const names = suites.map((s) => s.name),
             listed = suites.filter((s) => !brought.has(s.id)),
@@ -263,7 +269,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             const key = packedKey({ [backup ? "project" : "draft"]: x.data });
             const claim = { from: x, id: x.id, key, same: same(x.kind, x.data) };
             if (x.id) return [{ ...claim, own: [x.name], label: [] }];
-            const { label, picks } = backup ? outer(x.file, x.data.name, names) : { label: [stem(x.file, names)] };
+            const { label, picks } = labels(x, names);
             return [{ ...claim, own: [x.name, backup && x.data.name, key].filter(Boolean), label: picks ?? label, filed: label }];
         });
         const byInput = new Map();
@@ -283,7 +289,10 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             const fits = similar(listed, c.own);
             // The import reports a conflicting file name. It must not reserve a place first.
             if (c.filed && apart(similar(listed, c.filed), fits)) continue;
-            for (const s of fits.length ? fits : similar(listed, c.label)) found.get(s.id).push(c);
+            // An exact file name narrows a similar match inside the file.
+            // It cannot also reserve a sibling that only looks like that name.
+            const candidates = fits.length ? fits : similar(listed, c.label);
+            for (const s of closest(listed, candidates, [...c.own, ...c.label])) found.get(s.id).push(c);
         }
         // The exact name inside a file says more than its file name, and that more than a similar one.
         const rank = (c, s) => (c.own.includes(s.name) ? 3 : c.label.includes(s.name) ? 2 : 1);
@@ -413,7 +422,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 // Names that differ only in punctuation can still belong to different drafts.
                 if (!s) {
                     const names = listed.map((x) => x.name);
-                    const { label, picks } = restored ? outer(file, restored.name, names) : { label: [stem(file, names)] };
+                    const { label, picks } = labels(input, names);
                     // The backup of a suite made by hand has no project ID, so its name finds that suite.
                     const loaded = restored && !key
                         ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
@@ -428,15 +437,18 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                     s = called(both.length ? both : free, wanted);
                     // A suite with a similar name is not the one, when the exact one is taken or
                     // waits for another of these files.
-                    const exact = s && !wanted.includes(s.name)
+                    const exact = !s || !wanted.includes(s.name)
                         ? listed.find((x) => wanted.includes(x.name)) : undefined;
-                    if (exact)
+                    // A sibling filled by another file in this batch was still
+                    // empty at the start. Report the same conflict in either order.
+                    const sibling = exact && (s ?? similar(listed.filter((x) => !current(x) && !wanted.includes(x.name)), wanted)[0]);
+                    if (sibling)
                         throw Error(
                             "“" +
                                 exact.name +
                                 (current(exact) || touched.has(exact) ? "” already holds something else" : "” is the suite of another file") +
                                 ", and “" +
-                                s.name +
+                                sibling.name +
                                 "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
                         );
                 }
@@ -608,6 +620,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
         const ids = new Set();
         for (const s of data.suites) {
             token(s?.id, "suite ID");
+            if (typeof s.name !== "string") throw Error("Invalid suite name in the collection file. Enter a name as text.");
             line(s.name, "a suite name");
             if (ids.has(s.id)) throw Error("The collection file repeats the suite ID " + s.id + ".");
             if (s.project && s.draft) throw Error("“" + s.name + "” has both a draft and a project.");
