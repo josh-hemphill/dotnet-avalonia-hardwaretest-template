@@ -1311,6 +1311,8 @@ async function run(browser, part) {
         // still export what it shows.
         const overview = await ctx.newPage();
         await overview.goto(url);
+        // It first opens the last project by itself.
+        await overview.waitForSelector(".row");
         await overview.evaluate(() => openCollection("tabs"));
         const browserData = await ctx.newCDPSession(p);
         await browserData.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "indexeddb" });
