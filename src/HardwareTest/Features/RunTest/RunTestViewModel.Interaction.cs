@@ -31,6 +31,7 @@ public partial class RunTestViewModel
             Interaction.IsAwaitingOperator = true;
             _ = PinWaitingStep();
             RefreshHero();
+            Interaction.RequestAttention();
         }
     }
 
@@ -65,11 +66,23 @@ public partial class RunTestViewModel
 
     private void ReportPauseAfterWait()
     {
-        if (_runControl.IsPaused) Status = "Paused after the wait. Select Resume to continue.";
+        if (_runControl.IsPaused) Status = "Paused. Select Resume to continue.";
     }
+
+    /// Pause and Resume can come from the wait card, the transport bar or the host.
+    private void RefreshPauseState()
+    {
+        Interaction.RefreshWaitPause();
+        if (Interaction.IsWaitRunning) Status = WaitStatus(Interaction.ProducerStepName);
+        RefreshHero();
+    }
+
+    private string WaitStatus(string? step)
+        => $"{(Interaction.IsWaitFrozen ? "Paused" : "Waiting")} — {step ?? "Timed wait"}";
 
     private void TogglePauseWait()
     {
+        if (!Interaction.ActionsReady) return;
         if (_runSession.PendingInteraction?.Wait is not { Running: true, Pause: not WaitPausePolicy.Never }) return;
         Session.TouchActivity();
         if (_runControl.IsPaused)
@@ -86,8 +99,9 @@ public partial class RunTestViewModel
 
     private string FrameStatus(PendingFrame frame)
     {
-        if (frame.Awaiting && frame.InteractionRequest?.Wait is { Running: true } wait)
-            return $"{(_runControl.IsPaused && wait.Pause == WaitPausePolicy.FreezeCountdown ? "Paused" : "Waiting")} — {frame.Status}";
+        // The message of a coalesced frame can still be the step's own "Running …" line.
+        if (frame.Awaiting && frame.InteractionRequest is { Wait: { } wait } request)
+            return wait.Running ? WaitStatus(request.ProducerStepName) : $"Awaiting — {request.ProducerStepName ?? "Timed wait"}";
         return _runControl.IsPaused ? $"Paused — {frame.Status}"
             : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status!;
     }
@@ -95,7 +109,7 @@ public partial class RunTestViewModel
     private async Task ContinueOperatorAsync(bool skipWait = false)
     {
         if (Interaction.IsWaitRunning && !skipWait) return;
-        if (_submittingOperatorResponse || Interaction.IsDiagramExpanded
+        if (_submittingOperatorResponse || Interaction.IsDiagramExpanded || !Interaction.ActionsReady
             || (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator))
         {
             return;

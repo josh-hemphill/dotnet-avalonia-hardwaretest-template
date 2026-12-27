@@ -40,11 +40,38 @@ public sealed partial class AuthoringWorkspaceViewModel
         }
     }
 
+    /// The selected wait's own problem, or the total that it contributes to.
     public string WaitDurationError
-        => SelectedWait is { } wait && (!BasicExecutionLimits.IsValidWait(wait.DurationSeconds)
-            || SelectedProgram!.AuthoringState.IncompleteNumericText.ContainsKey(
-                AuthoringDocumentState.FieldKey(SelectedSequence!.NodeId!.Value, nameof(WaitDurationSeconds))))
-            ? AuthoringWaits.DurationRequirement : string.Empty;
+    {
+        get
+        {
+            if (SelectedWait is not { } wait || SelectedProgram is not { } program || SelectedSequence?.NodeId is not { } nodeId) return string.Empty;
+            return !BasicExecutionLimits.IsValidWait(wait.DurationSeconds)
+                || program.AuthoringState.IncompleteNumericText.ContainsKey(AuthoringDocumentState.FieldKey(nodeId, nameof(WaitDurationSeconds)))
+                ? AuthoringWaits.DurationRequirement
+                : AuthoringWaits.TotalIssue(program)?.Message ?? string.Empty;
+        }
+    }
+
+    public string WaitDurationHelp => AuthoringWaits.DurationHelp;
+
+    /// Says what the choice means for the program and the operator, next to the list.
+    public string WaitSkipHelp => SelectedWait?.Skip switch
+    {
+        WaitSkipPolicy.BeforeStart => "The program stops here until the operator starts or skips the wait. Once started, it runs to the end.",
+        WaitSkipPolicy.WhileWaiting => "The countdown starts by itself. The operator can end it early.",
+        WaitSkipPolicy.BeforeStartOrWhileWaiting => "The program stops here until the operator starts or skips the wait. They can also end it early.",
+        WaitSkipPolicy.Never => "The countdown starts by itself and runs to the end.",
+        _ => string.Empty,
+    };
+
+    public string WaitPauseHelp => SelectedWait?.Pause switch
+    {
+        WaitPausePolicy.AfterWait => "The time still passes. The program then holds until the operator resumes it.",
+        WaitPausePolicy.FreezeCountdown => "The clock stops while paused, so the wait takes longer than its set time.",
+        WaitPausePolicy.Never => "The program goes on as soon as the wait ends.",
+        _ => string.Empty,
+    };
 
     public string? WaitSkip
     {
@@ -88,6 +115,8 @@ public sealed partial class AuthoringWorkspaceViewModel
         OnPropertyChanged(nameof(WaitDurationSeconds));
         OnPropertyChanged(nameof(WaitDurationError));
         OnPropertyChanged(nameof(WaitSkip));
+        OnPropertyChanged(nameof(WaitSkipHelp));
+        OnPropertyChanged(nameof(WaitPauseHelp));
         OnPropertyChanged(nameof(WaitPause));
     }
 

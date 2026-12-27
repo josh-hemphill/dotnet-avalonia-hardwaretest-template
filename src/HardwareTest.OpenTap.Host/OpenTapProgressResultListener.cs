@@ -100,7 +100,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _executions.Clear();
         _completedVerdicts.Clear();
         _measurementOutcomes.Clear();
-        _skippedWaits.Clear();
+        _waits.Clear();
         _completedSteps.Clear();
         _observations.Clear();
         _skipDetails.Clear();
@@ -166,8 +166,6 @@ internal sealed partial class ProgressResultListener : ResultListener
         var verdict = stepRun.Verdict.ToString();
         if (_isCancellationRequested() && stepRun.Verdict is Verdict.Error or Verdict.Aborted)
             verdict = "Cancelled";
-        else if (stepRun.Verdict == Verdict.NotSet && _skippedWaits.ContainsKey(stepRun.Id))
-            verdict = ObservationVerdict.Skipped;
         _completedVerdicts[stepRun.Id] = verdict;
         var passed = stepRun.Verdict is Verdict.Pass or Verdict.NotSet;
         var completed = new StepResultRecord
@@ -176,13 +174,14 @@ internal sealed partial class ProgressResultListener : ResultListener
             StepId = id,
             StepType = stepRun.TestStepName,
             StepPath = _resolvePath(id, stepRun.TestStepName) ?? string.Empty,
-            Passed = passed && verdict != ObservationVerdict.Skipped,
+            Passed = passed,
             Message = verdict,
             StartedAt = started,
             CompletedAt = _clock.UtcNow,
         };
         _completedSteps[stepRun.Id] = completed;
         if (_measurementOutcomes.TryGetValue(stepRun.Id, out var outcomeDetail)) completed.OutcomeDetail = outcomeDetail;
+        RecordWait(stepRun.Id, completed);
         ApplyObservations(stepRun.Id, completed, _observations.GetValueOrDefault(stepRun.Id));
         verdict = completed.Message!;
         _steps.Add(completed);
@@ -209,10 +208,12 @@ internal sealed partial class ProgressResultListener : ResultListener
 
     private bool ReserveResult(ResultTable result)
     {
-        // A cancelled plan can still publish its final reset event. Charge it to
-        // the same retention budget without reopening measurement or device work.
-        if (!_continueOrdinaryWork() && !(string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase)
-            && _canRetainCancellationEvidence()))
+        // A cancelled plan can still publish its final reset event and how long a stopped
+        // wait ran. Charge them to the same retention budget without reopening measurement
+        // or device work.
+        var closing = string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(result.Name, Plugins.Basic.TimedWaitStep.ResultName, StringComparison.OrdinalIgnoreCase);
+        if (!_continueOrdinaryWork() && !(closing && _canRetainCancellationEvidence()))
         {
             return false;
         }

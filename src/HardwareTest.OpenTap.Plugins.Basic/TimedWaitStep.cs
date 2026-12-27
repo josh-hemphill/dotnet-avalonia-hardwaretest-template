@@ -29,12 +29,14 @@ public enum WaitPausePolicy
 
 /// Holds the procedure for a fixed time and shows a countdown. It performs no hardware work and
 /// publishes no measurement: Pass means the full wait elapsed, NotSet means the operator skipped it.
+/// The planned and counted seconds are recorded either way, also when the run stops during the wait.
 [Display("Timed Wait", Groups: ["HardwareTest", "Operator"], Description: "Wait for a fixed time with a countdown on the Run board. No hardware actions or measurements.")]
 public sealed class TimedWaitStep : RuntimeAwareTestStep
 {
     public const string ResultName = "OperatorWait";
     public const string CompletedOutcome = "Completed";
     public const string SkippedOutcome = "Skipped";
+    public const string StoppedOutcome = "Stopped";
 
     [Display("Message", Order: 1, Description: "Tells the technician what the procedure is waiting for.")]
     public string Message { get; set; } = "Waiting before the next step.";
@@ -61,12 +63,13 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
         if (Skip is WaitSkipPolicy.BeforeStart or WaitSkipPolicy.BeforeStartOrWhileWaiting)
         {
             var offer = RequestInteraction(OperatorInteractionRequest.ForWait(Message, Name, DurationSeconds, canSkip: true, running: false));
-            TapThread.ThrowIfAborted();
             if (offer.Cancelled)
             {
-                UpgradeVerdict(Verdict.Aborted);
+                Finish(StoppedOutcome, 0);
                 return;
             }
+
+            TapThread.ThrowIfAborted();
 
             if (offer.Skipped)
             {
@@ -79,12 +82,13 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
         Log.Info("Timed wait: {0} s. {1}", DurationSeconds, Message);
         var response = RequestInteraction(OperatorInteractionRequest.ForWait(Message, Name, DurationSeconds,
             canSkip: Skip is WaitSkipPolicy.WhileWaiting or WaitSkipPolicy.BeforeStartOrWhileWaiting, running: true, Pause));
-        TapThread.ThrowIfAborted();
         if (response.Cancelled)
         {
-            UpgradeVerdict(Verdict.Aborted);
+            Finish(StoppedOutcome, response.WaitedSeconds);
             return;
         }
+
+        TapThread.ThrowIfAborted();
 
         // A host that merely acknowledges the prompt did not hold the procedure.
         if (!response.Skipped && !response.WaitElapsed)
@@ -97,7 +101,14 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
     private void Finish(string outcome, double elapsed)
     {
         Results.Publish(ResultName, ["Outcome", "PlannedSeconds", "ElapsedSeconds"], outcome, DurationSeconds, Math.Round(elapsed, 3));
-        if (outcome == CompletedOutcome) UpgradeVerdict(Verdict.Pass);
-        else Log.Info("Timed wait skipped by the operator.");
+        switch (outcome)
+        {
+            case CompletedOutcome: UpgradeVerdict(Verdict.Pass); break;
+            case StoppedOutcome:
+                UpgradeVerdict(Verdict.Aborted);
+                TapThread.ThrowIfAborted();
+                break;
+            default: Log.Info("Timed wait skipped by the operator."); break;
+        }
     }
 }

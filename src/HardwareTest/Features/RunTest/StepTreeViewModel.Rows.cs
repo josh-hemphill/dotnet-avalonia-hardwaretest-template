@@ -256,10 +256,13 @@ public partial class StepTreeViewModel
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps)
     {
         var finished = steps.ToArray();
-        var includesSkips = finished.Any(step => step.OutcomeLabel == ObservationVerdict.Skipped);
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
+        // A skipped observation leaves older NotSet steps unresolved. A skipped wait measured nothing,
+        // so neither it nor a group of such waits changes how the other steps read.
+        var includesSkips = finished.Any(step => step.OutcomeLabel == ObservationVerdict.Skipped && step.TimedWait is null
+            && StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType) is not { Children.Count: > 0 });
         foreach (var step in finished)
         {
             var vm = step.StepId.StartsWith("reference:", StringComparison.Ordinal)
@@ -279,7 +282,7 @@ public partial class StepTreeViewModel
             vm.ChipText = StatusChip.FromStatus(status);
             if (vm.Children.Count > 0)
                 vm.CompletedGroupFailure = StatusChip.NeedsAttention(vm.ChipText) ? vm.ChipText : null;
-            if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
+            if ((status == ObservationVerdict.Skipped || step.TimedWait is not null) && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 

@@ -36,7 +36,10 @@ public sealed partial class AuthoringWorkspaceViewModel
             if (SelectedProgram is null || SelectedSequence?.NodeId is not { } id) return string.Empty;
             var errors = SelectedProgram.AuthoringState.IncompleteNumericText
                 .Where(pair => pair.Key.StartsWith($"{id:D}/", StringComparison.Ordinal))
-                .Select(pair => $"{pair.Key[(pair.Key.IndexOf('/') + 1)..]}: Enter a valid finite number; incomplete text is saved.")
+                .Select(pair => pair.Key[(pair.Key.IndexOf('/') + 1)..])
+                .Select(name => name == nameof(WaitDurationSeconds)
+                    ? $"Wait time: {AuthoringWaits.DurationRequirement} Your text is saved."
+                    : $"{name}: Enter a valid finite number; incomplete text is saved.")
                 .ToList();
             if (HasMetricPresentation && SelectedMetric is { } metric)
             {

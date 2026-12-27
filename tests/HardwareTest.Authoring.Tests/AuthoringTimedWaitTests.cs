@@ -90,9 +90,93 @@ public sealed class AuthoringTimedWaitTests
         var draft = Program();
         draft = draft with { Measure = [.. draft.Measure, node] };
         var issue = Assert.Single(AuthoringIssueService.GetIssues(draft), issue => issue.Code == AuthoringCompileCodes.WaitDuration);
-        Assert.Equal(node.NodeId, issue.NodeId);
+        Assert.Equal((node.NodeId, nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)), (issue.NodeId, issue.Field));
         var path = Path.Combine(Directory.CreateTempSubdirectory("wait-invalid-").FullName, "sample.TapPlan");
         Assert.Contains(AuthoringCompileCodes.WaitDuration, Assert.Throws<AuthoringWorkspaceException>(() => new PlanCompiler().Save(draft, path)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Waits_that_exceed_the_run_budget_are_reported_and_block_compilation()
+    {
+        var first = new WaitNode(new("Warm up", "Warming", 1_000));
+        var second = new WaitNode(new("Soak", "Soaking", 400));
+        var draft = Program();
+        ProgramDraft With(int repeats)
+        {
+            return draft with
+            {
+                Setup = [.. draft.Setup, new TimedWaitSetup(new("Settle", "Settling", 1.5))],
+                Measure = [.. draft.Measure, first, new RepeatNode(repeats, [second])],
+            };
+        }
+
+        Assert.DoesNotContain(AuthoringIssueService.GetIssues(With(1)), issue => issue.Code == AuthoringCompileCodes.WaitTotal);
+        var over = With(3);
+        var issue = Assert.Single(AuthoringIssueService.GetIssues(over), issue => issue.Code == AuthoringCompileCodes.WaitTotal);
+        Assert.Equal(second.NodeId, issue.NodeId); // 1,200 s in the loop is more than the 1,000 s wait.
+        Assert.Contains("2,20", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("1,800 s", issue.Message, StringComparison.Ordinal);
+        Assert.Equal("Edit wait time", issue.RecoveryLabel);
+        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-total-").FullName, "sample.TapPlan");
+        Assert.Contains(AuthoringCompileCodes.WaitTotal, Assert.Throws<AuthoringWorkspaceException>(() => new PlanCompiler().Save(over, path)).Message, StringComparison.Ordinal);
+
+        // Authoring and the host agree on both sides of the limit, acquisitions included.
+        new PlanCompiler().Save(With(1), path);
+        PlanExecutionBudget.Validate(TestPlan.Load(path));
+        var exact = draft with { Setup = [], Measure = [first, new WaitNode(new("Rest", "Resting", 800))] };
+        Assert.Null(AuthoringWaits.TotalIssue(exact));
+        var acquisition = draft with { Setup = [], Measure = [.. exact.Measure, draft.Measure[0]] };
+        Assert.NotNull(AuthoringWaits.TotalIssue(acquisition));
+        Assert.Null(AuthoringWaits.TotalIssue(draft with { Measure = [.. Enumerable.Repeat(draft.Measure[0], 5)] }));
+    }
+
+    [Theory]
+    [InlineData("End of section")]
+    [InlineData("End of matching phase")]
+    public void Wait_added_at_the_end_follows_the_selected_phase(string position)
+    {
+        foreach (var asynchronous in new[] { false, true })
+        {
+            var draft = Program();
+            var first = Row(draft, draft.Setup[0].NodeId);
+            ProgramDraft Insert(SequenceRow selected)
+            {
+                if (asynchronous)
+                {
+                    return AuthoringWorkspaceViewModel.EvaluateRecipeAvailability(new(Guid.NewGuid(), AuthoringDocumentSnapshot.Capture(draft),
+                        selected.NodeId, AuthoringRecipeIds.Wait, position, "", true)).Prepared!;
+                }
+
+                var vm = Opened("wait-end", demo: true);
+                vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Prompt);
+                vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Acquire);
+                vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Prompt);
+                vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => selected.Section == SequenceSection.Setup
+                    ? row.Kind == SequenceRowKind.Setup : row.Kind == SequenceRowKind.Metric));
+                vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
+                vm.InsertionPosition = position;
+                vm.InsertSelectedRecipe();
+                return vm.SelectedProgram!;
+            }
+
+            _ = Assert.IsType<TimedWaitSetup>(Insert(first).Setup[^1]);
+            var measured = Insert(Row(draft, draft.Measure[0].NodeId));
+            Assert.DoesNotContain(measured.Setup, action => action is TimedWaitSetup);
+            Assert.Single(AuthoringWaits.In(measured));
+        }
+    }
+
+    [Theory]
+    [InlineData("delay")]
+    [InlineData("soak")]
+    [InlineData("settle")]
+    [InlineData("warm up")]
+    [InlineData("countdown")]
+    public void Palette_finds_the_wait_by_the_words_an_author_would_use(string words)
+    {
+        var vm = Opened("wait-search");
+        vm.RecipeSearch = words;
+        Assert.Contains(vm.Recipes, recipe => recipe.Id == AuthoringRecipeIds.Wait);
     }
 
     [Fact]
@@ -104,11 +188,7 @@ public sealed class AuthoringTimedWaitTests
     [InlineData(SequenceSection.Measure)]
     public void Inspector_edits_settings_and_keeps_an_incomplete_duration(SequenceSection section)
     {
-        var root = Directory.CreateTempSubdirectory("wait-editor-").FullName;
-        File.WriteAllText(Path.Combine(root, "authoring.json"), """{"schemaVersion":2,"displayName":"Wait","plansDirectory":"."}""");
-        var vm = new AuthoringWorkspaceViewModel();
-        vm.Open(root);
-        _ = vm.InitializePlan(new("wait"));
+        var vm = Opened("wait-editor");
         vm.SelectedRecipeId = AuthoringRecipeIds.Prompt;
         vm.InsertSelectedRecipe();
         vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
@@ -118,6 +198,7 @@ public sealed class AuthoringTimedWaitTests
         Assert.Equal(section, vm.SelectedSequence!.Section);
         Assert.True(vm.HasWaitEditor);
         Assert.False(vm.HasMetricPresentation);
+        Assert.False(vm.HasSetupEditor);
         Assert.Equal(["Not allowed", "Before it starts", "While waiting", "Before it starts or while waiting"], vm.WaitSkipOptions);
         Assert.Equal(["Not allowed", "Finish the wait, then pause", "Freeze the countdown"], vm.WaitPauseOptions);
 
@@ -128,10 +209,23 @@ public sealed class AuthoringTimedWaitTests
         Assert.Equal("2000", vm.WaitDurationSeconds);
         Assert.NotEmpty(vm.WaitDurationError);
         Assert.Equal(30, Selected(vm).DurationSeconds);
+        Assert.Equal($"Wait time: {AuthoringWaits.DurationRequirement} Your text is saved.", vm.SelectedStepErrors);
+        var issue = Assert.Single(vm.EditingIssues, item => item.NodeId == vm.SelectedSequence.NodeId);
+        Assert.Equal($"'Timed Wait': {AuthoringWaits.DurationRequirement} Saved input: '2000'.", issue.Message);
+        Assert.Equal(nameof(vm.WaitDurationSeconds), vm.NavigateEditingIssue(issue)!.Field);
+        Assert.Contains("operator can end it early", vm.WaitSkipHelp, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("holds until the operator resumes", vm.WaitPauseHelp, StringComparison.Ordinal);
         vm.WaitDurationSeconds = "45.5";
         Assert.Empty(vm.WaitDurationError);
         Assert.Equal(new TimedWaitDraft("Timed Wait", "Chamber settling", 45.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait), Selected(vm));
         Assert.Equal("Wait 45.5 s · can skip · can pause", vm.SelectedSequence.Detail);
+        // A total that Operator would refuse shows at the field, not only in Issues.
+        vm.WaitDurationSeconds = "1000";
+        Assert.Empty(vm.WaitDurationError);
+        vm.DuplicateSelectedSequence();
+        Assert.Contains("take 2,000 s in one run", vm.WaitDurationError, StringComparison.Ordinal);
+        vm.Undo();
+        vm.WaitDurationSeconds = "45.5";
         // Clearing a selection list must not reset the stored choice.
         vm.WaitPause = null;
         Assert.Equal(WaitPausePolicy.AfterWait, Selected(vm).Pause);
@@ -145,6 +239,17 @@ public sealed class AuthoringTimedWaitTests
         vm.RemoveSelectedSequence();
         Assert.False(vm.HasWaitEditor);
         Assert.DoesNotContain(AuthoringWaits.In(vm.SelectedProgram!), _ => true);
+    }
+
+    private static AuthoringWorkspaceViewModel Opened(string name, bool demo = false)
+    {
+        var root = Directory.CreateTempSubdirectory(name + "-").FullName;
+        File.WriteAllText(Path.Combine(root, "authoring.json"), """{"schemaVersion":2,"displayName":"Wait","plansDirectory":"."}""");
+        var vm = new AuthoringWorkspaceViewModel();
+        vm.Open(root);
+        if (demo) vm.CreateDemoProgram("wait");
+        else _ = vm.InitializePlan(new("wait"));
+        return vm;
     }
 
     private static TimedWaitDraft Selected(AuthoringWorkspaceViewModel vm)

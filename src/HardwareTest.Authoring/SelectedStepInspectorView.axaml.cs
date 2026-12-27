@@ -184,6 +184,11 @@ public partial class SelectedStepInspectorView : UserControl
             LimitLowBox.BringIntoView();
             return LimitLowBox.Focus();
         }
+        if (target.Field == nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) && vm.HasWaitEditor)
+        {
+            WaitDurationBox.BringIntoView();
+            return WaitDurationBox.Focus();
+        }
         if (target.Field == "ChannelKey" && vm.HasMetricPresentation)
         {
             ChannelKeyBox.BringIntoView();

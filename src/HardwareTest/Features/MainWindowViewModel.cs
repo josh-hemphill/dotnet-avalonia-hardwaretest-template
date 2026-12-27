@@ -161,7 +161,8 @@ public partial class MainWindowViewModel : ReactiveObject
     public bool IsSafetyStopping => RunControl.IsSafetyStopping;
     public bool IsAwaitingOperator => _openTap.IsAwaitingOperator;
     private WaitPausePolicy? RunningWait => IsAwaitingOperator && _openTap.PendingInteraction?.Wait is { Running: true } wait ? wait.Pause : null;
-    private bool IsTimedWait => RunningWait == WaitPausePolicy.Never;
+    /// The countdown runs by itself and the author allows no pause, so the button can only show it.
+    private bool IsUnpausableWait => RunningWait == WaitPausePolicy.Never;
     /// A prompt takes over the transport button unless it is a wait that the author made pausable.
     private bool PromptOwnsTransport => IsAwaitingOperator && RunningWait is null or WaitPausePolicy.Never;
 
@@ -177,7 +178,7 @@ public partial class MainWindowViewModel : ReactiveObject
     /// Resume (play) when soft-paused and not awaiting operator input.
     public bool ShowResumeIcon => IsPaused && !PromptOwnsTransport;
     /// Continue when the host is waiting on an operator interaction.
-    public bool ShowContinueIcon => PromptOwnsTransport;
+    public bool ShowContinueIcon => PromptOwnsTransport && !IsUnpausableWait;
 
     /// Single glyph for the Pause/Resume/Continue footer button (always visible).
     public FASymbol PauseResumeSymbol
@@ -186,9 +187,11 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (PromptOwnsTransport)
             {
-                return IsTimedWait ? FASymbol.Clock : FASymbol.Accept;
+                return IsUnpausableWait ? FASymbol.Clock : FASymbol.Accept;
             }
 
+            // This withdraws a pause that has not begun. Nothing is held that could play.
+            if (IsPaused && RunningWait == WaitPausePolicy.AfterWait) return FASymbol.Undo;
             return IsPaused ? FASymbol.PlayFilled : FASymbol.PauseFilled;
         }
     }
@@ -197,7 +200,7 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         get
         {
-            if (IsTimedWait) return "View wait";
+            if (IsUnpausableWait) return "View wait";
 
             if (PromptOwnsTransport)
             {
@@ -214,7 +217,7 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         get
         {
-            if (IsTimedWait) return "Show the timed wait on Run";
+            if (IsUnpausableWait) return "Show the timed wait on Run";
 
             if (RunningWait == WaitPausePolicy.AfterWait) return IsPaused ? "Continue without pausing after this wait" : "Pause the run when this wait ends";
             if (RunningWait == WaitPausePolicy.FreezeCountdown) return IsPaused ? "Resume the countdown" : "Pause the countdown";

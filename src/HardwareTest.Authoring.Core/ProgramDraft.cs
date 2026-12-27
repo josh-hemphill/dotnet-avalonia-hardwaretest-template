@@ -271,4 +271,5 @@ public static class AuthoringCompileCodes
     public const string TfGrid = "TF_GRID";
     public const string TfMethod = "TF_METHOD";
     public const string WaitDuration = "WAIT_DURATION";
+    public const string WaitTotal = "WAIT_TOTAL";
 }

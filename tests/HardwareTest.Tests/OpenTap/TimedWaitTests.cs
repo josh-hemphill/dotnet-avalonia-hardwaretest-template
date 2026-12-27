@@ -37,6 +37,8 @@ public sealed class TimedWaitTests
         var step = Assert.Single(run.Steps);
         Assert.Equal("Pass", step.OutcomeLabel);
         Assert.True(step.CompletedAt - step.StartedAt >= TimeSpan.FromSeconds(1.2));
+        AssertRecorded(step, 1.2, TimedWaitResult.Completed, minimum: 1.2);
+        Assert.StartsWith("Waited 1.", step.OutcomeDetail, StringComparison.Ordinal);
         AssertNoMeasurements(run);
     }
 
@@ -61,6 +63,9 @@ public sealed class TimedWaitTests
         Assert.Equal(policy == WaitSkipPolicy.WhileWaiting, Assert.Single(requests).Running);
         Assert.Equal(["Skipped", "Pass"], run.Steps.Select(row => row.OutcomeLabel));
         Assert.False(run.Steps[0].Passed);
+        AssertRecorded(run.Steps[0], 600, TimedWaitResult.Skipped);
+        Assert.Matches("^Skipped after [0-9.]+ of 600 s$", run.Steps[0].OutcomeDetail);
+        if (policy != WaitSkipPolicy.WhileWaiting) Assert.Equal(0, run.Steps[0].TimedWait!.WaitedSeconds);
         Assert.Equal("Skipped", live[^1]);
         _ = Assert.Single(run.Samples);
         // A skipped wait is neither a pass nor a failure in the triage counts.
@@ -86,37 +91,38 @@ public sealed class TimedWaitTests
     }
 
     [Fact]
-    public async Task Stop_ends_a_required_wait()
+    public async Task Stop_ends_a_wait_and_records_how_long_it_ran()
     {
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        var run = await RunAsync(new() { Name = "Soak", DurationSeconds = 600 }, (context, value) =>
+        foreach (var offered in new[] { false, true })
         {
-            if (value.InteractionRequest is not null) context.Abort();
-        });
-        Assert.NotEqual(RunResult.Passed, run.Result);
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(15));
+            var run = await RunAsync(new() { Name = "Soak", DurationSeconds = 600, Skip = offered ? WaitSkipPolicy.BeforeStart : WaitSkipPolicy.Never },
+                (context, value) => { if (value.InteractionRequest is not null) context.Abort(); });
+            Assert.Equal(RunResult.Cancelled, run.Result);
+            var step = Assert.Single(run.Steps);
+            Assert.Equal("Cancelled", step.OutcomeLabel);
+            AssertRecorded(step, 600, TimedWaitResult.Stopped);
+        }
     }
 
-    [Fact]
-    public void Elapsed_wait_keeps_a_manual_pause()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_time_limit_ends_an_unanswered_offer_and_a_frozen_wait(bool frozen)
     {
-        using var control = new OpenTapRunControlState();
-        control.BeginRun(CancellationToken.None);
-        var request = OperatorInteractionRequest.ForWait("Settle", "Settle", 0.05, canSkip: false, running: true);
-        control.BeginPendingInteraction(request);
-        control.Pause();
-        var response = control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(0.05), _ => { });
-        Assert.True(response.WaitElapsed);
-        Assert.False(control.IsAwaitingOperator);
-        Assert.True(control.IsPaused);
-        control.Resume(transportOnly: true);
-        Assert.False(control.IsPaused);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var run = await RunPlanAsync(Plan(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = frozen ? WaitSkipPolicy.Never : WaitSkipPolicy.BeforeStart, Pause = WaitPausePolicy.FreezeCountdown }),
+            (context, value) => { if (frozen && value.InteractionRequest is not null) context.Pause(); },
+            new() { MaximumRunDuration = TimeSpan.FromSeconds(1) });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("execution-duration budget", run.ErrorMessage, StringComparison.Ordinal);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(15));
     }
 
     [Theory]
     [InlineData(WaitPausePolicy.AfterWait, false)]
     [InlineData(WaitPausePolicy.AfterWait, true)]
     [InlineData(WaitPausePolicy.FreezeCountdown, true)]
+    // The step's own setting must reach the clock: only a freezing wait excludes the held time.
     public async Task Pause_during_a_wait_holds_the_program_before_the_next_step(WaitPausePolicy policy, bool skip)
     {
         var step = new TimedWaitStep { Name = "Soak", DurationSeconds = skip ? 600 : 0.6, Skip = WaitSkipPolicy.WhileWaiting, Pause = policy };
@@ -146,6 +152,135 @@ public sealed class TimedWaitTests
         Assert.True(resumedAt > DateTime.MinValue && measuredAt >= resumedAt, "The next step ran while the program was paused.");
     }
 
+    [Theory]
+    [InlineData(WaitPausePolicy.FreezeCountdown, 60)]
+    [InlineData(WaitPausePolicy.AfterWait, 160)]
+    public async Task Plan_pause_choice_decides_whether_held_time_counts(WaitPausePolicy policy, double counted)
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        var counting = new TaskCompletionSource();
+        var driver = Task.CompletedTask;
+        var step = new TimedWaitStep { Name = "Soak", DurationSeconds = 60, Pause = policy };
+        var run = await RunPlanAsync(Plan(step), (context, value) =>
+        {
+            if (value.IsInteractionUpdate) _ = counting.TrySetResult();
+            if (value.InteractionRequest is null || value.IsInteractionUpdate) return;
+            driver = Task.Run(async () =>
+            {
+                // The clock starts after the card opens, so move time until the first countdown update.
+                while (!counting.Task.IsCompleted) { time.Advance(1); await Task.Delay(100); }
+                context.Pause();
+                await Task.Delay(400);
+                var remaining = context.PendingInteraction!.Readout!.Value!.Value;
+                time.Advance(100 + (policy == WaitPausePolicy.AfterWait ? remaining : 0));
+                await Task.Delay(400);
+                Assert.Equal(policy == WaitPausePolicy.FreezeCountdown, context.IsAwaitingOperator);
+                context.Resume(null, transportOnly: true);
+                if (policy == WaitPausePolicy.FreezeCountdown) time.Advance(remaining);
+            });
+        }, control: control);
+        await driver;
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal(counted, Assert.Single(run.Steps).TimedWait!.WaitedSeconds);
+    }
+
+    [Fact]
+    public async Task Group_or_loop_of_skipped_waits_is_skipped_and_so_is_a_run_that_did_nothing_else()
+    {
+        var group = new TestGroupStep { Name = "Warm up" };
+        group.ChildTestSteps.Add(Skippable("Oven"));
+        var loop = new RepeatLoopStep { Name = "Soaks", Count = 2 };
+        loop.ChildTestSteps.Add(Skippable("Soak"));
+        var final = new Dictionary<string, string>();
+        var run = await RunPlanAsync(Plan(group, loop), SkipAll, update: (_, name, status) => final[name!] = status);
+        Assert.Equal(RunResult.Skipped, run.Result);
+        Assert.All(run.Steps, step => Assert.Equal(("Skipped", false), (step.OutcomeLabel, step.Passed)));
+        Assert.All(["Warm up", "Soaks"], name => Assert.Equal("Skipped", final[name]));
+
+        // The saved record accepts a run that only skipped waits, and rejects one that shows none.
+        var record = new TestRunRecord { Result = run.Result, Steps = run.Steps };
+        RunExecutionScopes.RequireConsistentEvidence(record);
+        foreach (var step in run.Steps) step.TimedWait = null;
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(record));
+    }
+
+    [Fact]
+    public async Task Any_other_work_keeps_the_group_and_run_verdict()
+    {
+        var group = new TestGroupStep { Name = "Mixed" };
+        group.ChildTestSteps.Add(Skippable("Oven"));
+        group.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
+        var loop = new RepeatLoopStep { Name = "Soaks", Count = 2 };
+        loop.ChildTestSteps.Add(Skippable("Soak", seconds: 0.2));
+        var loops = 0;
+        var run = await RunPlanAsync(Plan(group, loop), (context, value) =>
+        {
+            if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
+            if (request.ProducerStepName == "Oven" || loops++ == 0) context.Resume(OperatorInteractionResponse.Skip(request.Id));
+        });
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal(["Skipped", "Pass", "Pass", "Skipped", "Pass", "Pass"], run.Steps.Select(step => step.OutcomeLabel));
+
+        // An older step without a verdict is work too. The skip changes nothing about it.
+        var legacy = await RunPlanAsync(Plan(Skippable("Oven"), new QuietStep { Name = "Legacy" }), SkipAll);
+        Assert.Equal(RunResult.Unknown, legacy.Result);
+        Assert.Equal(["Skipped", "NotSet"], legacy.Steps.Select(step => step.Message));
+    }
+
+    [Fact]
+    public void Record_rejects_invalid_or_older_wait_evidence()
+    {
+        static TestRunRecord Record(TimedWaitResult wait, int schema)
+        {
+            return new() { SchemaVersion = schema, Steps = [new() { StepPath = "Soak", Message = "Pass", Passed = true, TimedWait = wait }] };
+        }
+
+        var valid = new TimedWaitResult(90, 90.02, TimedWaitResult.Completed);
+        Assert.Equal("Waited 90 of 90 s", valid.Describe());
+        RunExecutionScopes.RequireConsistentEvidence(Record(valid, 11));
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Record(valid, 10)));
+        foreach (var invalid in new[] { valid with { PlannedSeconds = 0 }, valid with { WaitedSeconds = -1 }, valid with { WaitedSeconds = double.NaN }, valid with { Outcome = "Later" } })
+            _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Record(invalid, 11)));
+    }
+
+    [Fact]
+    public void Station_can_leave_a_wait_out_but_not_change_it()
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var step = Skippable("Soak");
+        var plan = Plan(step);
+        Assert.False(OpenTapParameterBridge.TrySet(step, nameof(TimedWaitStep.DurationSeconds), "1", out _));
+        Assert.False(OpenTapParameterBridge.TrySet(step, nameof(TimedWaitStep.Message), "Go", out _));
+        Assert.Equal(600, step.DurationSeconds);
+        Assert.Equal([nameof(ITestStep.Enabled)], OpenTapParameterBridge.Enumerate(step, "s", step.Id.ToString(), "Soak", includeReadOnly: true)
+            .Select(item => item.MemberKey[(item.MemberKey.LastIndexOf('/') + 1)..]));
+        Assert.True(OpenTapParameterBridge.TrySet(step, nameof(ITestStep.Enabled), "false", out _));
+        Assert.False(step.Enabled);
+        // The author can still forward the duration on purpose, within its limits.
+        _ = TypeData.GetTypeData(step).GetMember(nameof(TimedWaitStep.DurationSeconds)).Parameterize(target: plan, source: step, name: "Soak time");
+        Assert.False(OpenTapParameterBridge.TrySet(plan, "Soak time", "1801", out _));
+        Assert.True(OpenTapParameterBridge.TrySet(plan, "Soak time", "30", out _));
+        Assert.Equal(30, step.DurationSeconds);
+    }
+
+    [Fact]
+    public async Task Disabled_wait_neither_holds_the_program_nor_leaves_a_record()
+    {
+        var prompts = 0;
+        var run = await RunAsync(new() { Name = "Soak", DurationSeconds = 600, Enabled = false },
+            (_, value) => { if (value.InteractionRequest is not null) prompts++; }, new PublishBandScalarStep { Name = "Measure" });
+        Assert.Equal(0, prompts);
+        Assert.Equal("Measure", Assert.Single(run.Steps).StepType);
+    }
+
+    [Fact]
+    public async Task Wait_request_cannot_carry_a_Safety_instruction()
+    {
+        var run = await RunPlanAsync(Plan(new SafetyWaitStep { Name = "Unsafe" }), (_, value) => Assert.Null(value.InteractionRequest));
+        Assert.Equal(RunResult.Error, run.Result);
+    }
+
     [Fact]
     public async Task Stop_ends_a_program_held_after_a_wait()
     {
@@ -158,36 +293,6 @@ public sealed class TimedWaitTests
         Assert.NotEqual(RunResult.Passed, run.Result);
         Assert.Empty(run.Samples);
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(15));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Only_a_freezing_pause_stops_the_countdown(bool freezes)
-    {
-        using var control = new OpenTapRunControlState();
-        control.BeginRun(CancellationToken.None);
-        var request = OperatorInteractionRequest.ForWait("Soak", "Soak", 0.5, canSkip: false, running: true,
-            freezes ? WaitPausePolicy.FreezeCountdown : WaitPausePolicy.AfterWait);
-        control.BeginPendingInteraction(request);
-        control.Pause();
-        var wait = Task.Run(() => control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(0.5), _ => { }, freezes));
-        if (!freezes)
-        {
-            Assert.True((await wait.WaitAsync(TimeSpan.FromSeconds(10))).WaitElapsed);
-            Assert.True(control.IsPaused);
-            return;
-        }
-
-        await Task.Delay(1_200);
-        Assert.False(wait.IsCompleted);
-        control.Resume(transportOnly: true);
-        Assert.Equal(request.Id, control.PendingInteraction?.Id);
-        var response = await wait.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.True(response.WaitElapsed);
-        // Frozen time is not reported as time waited.
-        Assert.InRange(response.WaitedSeconds, 0.5, 1.1);
-        Assert.False(control.IsPaused);
     }
 
     [Theory]
@@ -232,15 +337,70 @@ public sealed class TimedWaitTests
         Assert.True(await skip);
         Assert.Equal(RunResult.Passed, run.Result);
         Assert.Equal(["Pass", "Skipped"], run.Steps.Select(row => row.OutcomeLabel));
+        AssertRecorded(run.Steps[0], 1, TimedWaitResult.Completed, minimum: 1);
+        AssertRecorded(run.Steps[1], 600, TimedWaitResult.Skipped);
         Assert.Equal(["Pass", "Skipped"], worker.StepTree.Select(node => node.StatusText));
         AssertNoMeasurements(run);
+    }
+
+    [Fact]
+    public async Task Losing_the_worker_during_a_wait_closes_the_card_and_never_passes()
+    {
+        using var temp = new TempDataDirectory();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path, CrashEnabled = false });
+        OpenTapPluginSearch.SearchSerialized();
+        var path = Path.Combine(temp.Path, "wait.TapPlan");
+        Plan(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Pause = WaitPausePolicy.FreezeCountdown }).Save(path);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await worker.LoadPlanAsync(path, timeout.Token);
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient)
+            .GetField("_process", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(worker)!;
+        var run = await worker.RunAsync(new Observer(value =>
+        {
+            if (value.IsInteractionUpdate) process.KillTree();
+        }), timeout.Token);
+        Assert.NotNull(run.WorkerLoss);
+        Assert.Equal(RunResult.Cancelled, run.Result); // The usual result for a simulated run.
+        Assert.Null(worker.PendingInteraction);
+        Assert.False(worker.IsAwaitingOperator);
+    }
+
+    [Fact]
+    public void A_late_control_reply_cannot_reopen_a_closed_wait()
+    {
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true });
+        var wait = OperatorInteractionRequest.ForWait("Soak", "Soak", 5, canSkip: false, running: true);
+        worker.ApplyFromProgress(new() { Message = "Soak", AwaitingOperator = true, InteractionRequest = wait });
+        var update = wait with { Readout = new("Time remaining", "s", 1), ReadoutSequence = 4 };
+        worker.ApplyFromProgress(new() { Message = "", AwaitingOperator = true, IsInteractionUpdate = true, InteractionRequest = update });
+        Assert.Equal(4, worker.PendingInteraction?.ReadoutSequence);
+        worker.ApplyFromProgress(new() { Message = "", ClosedInteractionId = "earlier" });
+        Assert.Equal(wait.Id, worker.PendingInteraction?.Id);
+        worker.ApplyFromProgress(new() { Message = "", ClosedInteractionId = wait.Id });
+        worker.ApplyFromProgress(new() { Message = "", AwaitingOperator = true, IsInteractionUpdate = true, InteractionRequest = update with { ReadoutSequence = 5 } });
+        Assert.Null(worker.PendingInteraction);
+    }
+
+    private static void AssertRecorded(StepResultRecord step, double planned, string outcome, double minimum = 0)
+    {
+        var wait = Assert.IsType<TimedWaitResult>(step.TimedWait);
+        Assert.Equal((planned, outcome), (wait.PlannedSeconds, wait.Outcome));
+        Assert.InRange(wait.WaitedSeconds, minimum, (step.CompletedAt - step.StartedAt).TotalSeconds + 0.1);
+        Assert.Equal(wait.Describe(), step.OutcomeDetail);
     }
 
     private static void AssertNoMeasurements(OpenTapRunSummary run)
     {
         Assert.Empty(run.Samples);
         Assert.Empty(run.Events);
-        Assert.All(run.Steps, step => Assert.Null(step.OutcomeDetail));
+    }
+
+    private static TimedWaitStep Skippable(string name, double seconds = 600)
+        => new() { Name = name, DurationSeconds = seconds, Skip = WaitSkipPolicy.WhileWaiting };
+
+    private static void SkipAll(OpenTapRunContext context, OpenTapProgress value)
+    {
+        if (value.InteractionRequest is { } request && !value.IsInteractionUpdate) context.Resume(OperatorInteractionResponse.Skip(request.Id));
     }
 
     private static TestPlan Plan(params ITestStep[] steps)
@@ -250,14 +410,31 @@ public sealed class TimedWaitTests
         return plan;
     }
 
-    private static async Task<OpenTapRunSummary> RunAsync(TimedWaitStep step, Action<OpenTapRunContext, OpenTapProgress> observe, params ITestStep[] rest)
+    private static Task<OpenTapRunSummary> RunAsync(TimedWaitStep step, Action<OpenTapRunContext, OpenTapProgress> observe, params ITestStep[] rest)
+        => RunPlanAsync(Plan([step, .. rest]), observe);
+
+    private static async Task<OpenTapRunSummary> RunPlanAsync(TestPlan plan, Action<OpenTapRunContext, OpenTapProgress> observe,
+        ExecutionResourceLimits? limits = null, OpenTapRunControlState? control = null, Action<string, string?, string>? update = null)
     {
         using var temp = new TempDataDirectory();
         OpenTapPluginSearch.SearchSerialized();
-        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path }, Serilog.Log.Logger);
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path }, Serilog.Log.Logger,
+            cancelExecuteWithToken: false, clock: null, referenceAcceptancePrepared: false, referenceAcquisition: false, control, limits);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        return await context.ExecuteAsync(Plan([step, .. rest]), "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
-            "wait-run", (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        return await context.ExecuteAsync(plan, "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
+            "wait-run", (id, name, status, _, _) => update?.Invoke(id, name, status), (_, name) => name, null, null, null);
+    }
+
+    public sealed class QuietStep : TestStep
+    {
+        public override void Run() { }
+    }
+
+    public sealed class SafetyWaitStep : RuntimeAwareTestStep
+    {
+        public override void Run()
+            => RequestInteraction(OperatorInteractionRequest.ForWait("Remove the shorting bar", Name, 1, canSkip: true, running: true)
+                with { Severity = OperatorPromptSeverity.Safety });
     }
 
     private sealed class Observer(Action<OpenTapProgress> report) : IProgress<OpenTapProgress>

@@ -448,12 +448,14 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             if (HeroChipText is not "Fail")
             {
                 // A running countdown needs no operator action.
-                HeroChipText = Interaction.IsWaitRunning ? "Running" : "Awaiting";
+                HeroChipText = Interaction.IsWaitFrozen ? "Paused" : Interaction.IsWaitRunning ? "Running" : "Awaiting";
             }
 
             return;
         }
 
+        // A finished wait can hold the program. Its own outcome is on the step, not here.
+        if (IsRunning && _runControl.IsPaused && !StatusChip.NeedsAttention(HeroChipText)) HeroChipText = "Paused";
         HeroStatusLine = string.IsNullOrWhiteSpace(IterationText)
             ? Status
             : string.IsNullOrWhiteSpace(Status) ? $"iter {IterationText}" : $"{Status} · iter {IterationText}";

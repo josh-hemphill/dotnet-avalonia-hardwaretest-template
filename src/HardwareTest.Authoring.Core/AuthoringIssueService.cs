@@ -67,7 +67,16 @@ public static class AuthoringIssueService
         }
 
         foreach (var (nodeId, wait) in AuthoringWaits.In(draft).Where(item => !BasicExecutionLimits.IsValidWait(item.Wait.DurationSeconds)))
-            issues.Add(new(AuthoringCompileCodes.WaitDuration, $"'{wait.Name}': {AuthoringWaits.DurationRequirement}", draft.PlanId, nodeId));
+            issues.Add(WaitDurationIssue(nodeId, wait, string.Empty));
+        if (AuthoringWaits.TotalIssue(draft) is { } total)
+            issues.Add(new(AuthoringCompileCodes.WaitTotal, total.Message, draft.PlanId, total.NodeId)
+            { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) });
+
+        AuthoringEditingIssue WaitDurationIssue(Guid nodeId, TimedWaitDraft wait, string suffix)
+        {
+            return new(AuthoringCompileCodes.WaitDuration, $"'{wait.Name}': {AuthoringWaits.DurationRequirement}{suffix}", draft.PlanId, nodeId)
+            { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) };
+        }
 
         foreach (var incomplete in draft.AuthoringState.IncompleteNumericText)
         {
@@ -79,6 +88,13 @@ public static class AuthoringIssueService
                 && node.Metric.Source is ExpressionAlgorithm or TransferFunctionAlgorithm
                     or AlgorithmSource { AlgorithmId: AuthoringFunctionIds.BasicChannelAverage }))
             {
+                continue;
+            }
+
+            if (parts[1] == nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)
+                && AuthoringWaits.In(draft).FirstOrDefault(item => item.NodeId == nodeId).Wait is { } edited)
+            {
+                issues.Add(WaitDurationIssue(nodeId, edited, $" Saved input: '{incomplete.Value}'."));
                 continue;
             }
 

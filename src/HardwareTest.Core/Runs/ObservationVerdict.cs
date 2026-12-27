@@ -44,9 +44,15 @@ public static class ObservationVerdict
             }
         }
 
+        var waits = (run.Steps ?? []).Concat((run.StepAttempts ?? []).SelectMany(ledger => ledger?.Attempts ?? []))
+            .Select(step => step?.TimedWait).OfType<TimedWaitResult>().ToArray();
+        if (waits.Length > 0 && run.SchemaVersion < SchemaVersions.TimedWaits)
+            throw new InvalidDataException("Timed waits require run schema 11 or later.");
+        if (waits.Any(wait => !wait.IsValid()))
+            throw new InvalidDataException("A timed wait has an invalid duration or outcome.");
         if (legacy) return;
-        if (!hasSkipped && run.Result == RunResult.Skipped)
-            throw new InvalidDataException("A skipped run requires an explicit skipped observation.");
+        if (!hasSkipped && run.Result == RunResult.Skipped && !waits.Any(wait => wait.Outcome == TimedWaitResult.Skipped))
+            throw new InvalidDataException("A skipped run requires an explicit skipped observation or timed wait.");
         if (hasSkipped && run.Result == RunResult.Passed
             && !run.Samples.Any(row => row.RowVerdict == "Pass" && double.IsFinite(row.Value))
             && run.Steps?.Any(step => step is { Passed: true, Message: "Pass" }) != true)

@@ -217,8 +217,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             if (request.Wait is { } wait)
             {
                 BasicExecutionLimits.ValidateWait(wait.Seconds, nameof(request));
-                if (live || request.Restoration is not null || request.Fields.Count > 0)
-                    throw new ArgumentException("A timed wait cannot collect input, a live reading or a restoration duty.", nameof(request));
+                if (live || request.Restoration is not null || request.Fields.Count > 0 || request.Severity != OperatorPromptSeverity.Normal)
+                    throw new ArgumentException("A timed wait cannot collect input or a live reading, or carry a Safety duty.", nameof(request));
             }
 
             var response = PresentPrompt(request, read);

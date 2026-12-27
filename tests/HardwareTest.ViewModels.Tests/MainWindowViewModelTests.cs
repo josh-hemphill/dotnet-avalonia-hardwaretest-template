@@ -521,9 +521,15 @@ public sealed class MainWindowViewModelTests
         if (pausedStatus is null)
         {
             Assert.Equal("View wait", vm.PauseResumeLabel);
+            Assert.False(vm.ShowContinueIcon); // Showing the wait is not an acknowledgement.
             await vm.PauseResumeCommand.ExecuteAsync();
             Assert.False(runControl.IsPaused);
             Assert.Equal("RunTest", vm.SelectedItem?.Id);
+            // On Run, the button brings focus to the card.
+            var focused = 0;
+            runTest.Interaction.RequestFocusFirstField += (_, _) => focused++;
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.Equal(1, focused);
             openTap.Abort();
             return;
         }
@@ -535,6 +541,7 @@ public sealed class MainWindowViewModelTests
         Assert.True(openTap.IsAwaitingOperator);
         Assert.Equal(undoLabel, vm.PauseResumeLabel);
         Assert.Equal(pausedStatus, vm.ControlStatus);
+        Assert.Equal(policy == WaitPausePolicy.AfterWait ? FluentAvalonia.UI.Controls.FASymbol.Undo : FluentAvalonia.UI.Controls.FASymbol.PlayFilled, vm.PauseResumeSymbol);
         await vm.PauseResumeCommand.ExecuteAsync();
         Assert.False(runControl.IsPaused);
         Assert.True(openTap.IsAwaitingOperator);

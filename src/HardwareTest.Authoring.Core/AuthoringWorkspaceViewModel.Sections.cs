@@ -59,12 +59,6 @@ public sealed partial class AuthoringWorkspaceViewModel
         return rows.Where(row => row.Section != SequenceSection.Measure || !hiddenParents.Any(parent =>
             row.IndexPath.Count > parent.IndexPath.Count && row.IndexPath.Take(parent.IndexPath.Count).SequenceEqual(parent.IndexPath))).ToArray();
     }
-    private SequenceRow? EndOfSelectedSection()
-    {
-        if (SelectedSequence is not { Section: SequenceSection.Measure } selected) return null;
-        return AuthoringSequence.Flatten(SelectedProgram).LastOrDefault(row => row.IsSection &&
-            row.IndexPath.Count <= selected.IndexPath.Count && selected.IndexPath.Take(row.IndexPath.Count).SequenceEqual(row.IndexPath));
-    }
     private void RaiseSectionProperties()
     {
         OnPropertyChanged(nameof(HasSectionEditor));

@@ -52,6 +52,30 @@ public sealed class SkippedObservationUiTests
     }
 
     [Theory]
+    [InlineData(true, "Pass")]
+    [InlineData(false, "Pending")]
+    public void A_skipped_wait_leaves_an_older_step_without_a_verdict_as_it_was(bool wait, string older)
+    {
+        OpenTapStepNode[] nodes =
+        [
+            new() { Name = "Warm up", Id = "group", Path = "Warm up", IsStage = true, Children = [new() { Name = "Oven", Id = "oven", Path = "Warm up/Oven" }] },
+            new() { Name = "Legacy", Id = "legacy", Path = "Legacy" },
+        ];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        tree.ApplyStepResults([
+            new() { StepId = "oven", StepPath = "Warm up/Oven", Message = "Skipped", OutcomeDetail = "Skipped after 2.4 of 600 s",
+                TimedWait = wait ? new(600, 2.4, TimedWaitResult.Skipped) : null },
+            new() { StepId = "group", StepPath = "Warm up", Message = "Skipped" },
+            new() { StepId = "legacy", StepPath = "Legacy", Message = "NotSet", Passed = true },
+        ]);
+        var group = tree.FullHierarchy[0];
+        Assert.Equal(("Skipped", "Skipped"), (group.ChipText, group.Children[0].ChipText));
+        Assert.Equal("Skipped after 2.4 of 600 s", group.Children[0].KeyValue);
+        Assert.Equal(older, tree.FullHierarchy[1].ChipText);
+    }
+
+    [Theory]
     [InlineData("Fail")]
     [InlineData("Error")]
     [InlineData("Cancelled")]

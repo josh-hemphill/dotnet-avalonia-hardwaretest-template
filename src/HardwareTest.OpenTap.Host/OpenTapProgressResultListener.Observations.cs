@@ -66,7 +66,7 @@ internal sealed partial class ProgressResultListener
     // are merged. Container Pass and legacy NotSet cannot qualify an all-skipped run.
     internal OpenTapRunSummary CompleteObservations(OpenTapRunSummary summary)
     {
-        if (_skipDetails.Count == 0) return summary;
+        if (_skipDetails.Count == 0) return CompleteSkippedWaits(summary);
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
         var rows = Observations.None;
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
@@ -98,9 +98,7 @@ internal sealed partial class ProgressResultListener
             ApplyObservations(id, step, evidence);
             if (latest.Contains(step) && (evidence.HasFlag(Observations.Skip) || step.Message != _completedVerdicts[id]))
             {
-                var status = step.Message!;
-                _updateNode(step.StepId, step.StepType, status, status, step.OutcomeDetail);
-                ReportStepProgress($"{step.StepType}: {status}", step.StepType, step.StepId, status, status);
+                Republish(step);
             }
             return evidence | (step.Message switch
             {

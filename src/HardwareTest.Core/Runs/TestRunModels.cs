@@ -307,6 +307,29 @@ public sealed class SuiteRunRecord
     public int StoredSchemaVersion { get; set; }
 }
 
+/// How long a timed wait was meant to hold the program and how long it did. Waited seconds
+/// exclude a frozen countdown. A pause kept after the wait is visible in the step's own times.
+public sealed record TimedWaitResult(double PlannedSeconds, double WaitedSeconds, string Outcome)
+{
+    public const string Completed = "Completed";
+    public const string Skipped = "Skipped";
+    public const string Stopped = "Stopped";
+
+    public string Describe()
+    {
+        static string Seconds(double value)
+        {
+            return value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        var counted = $"{Seconds(WaitedSeconds)} of {Seconds(PlannedSeconds)} s";
+        return Outcome == Completed ? "Waited " + counted : $"{Outcome} after {counted}";
+    }
+
+    internal bool IsValid() => double.IsFinite(PlannedSeconds) && PlannedSeconds > 0
+        && double.IsFinite(WaitedSeconds) && WaitedSeconds >= 0 && Outcome is Completed or Skipped or Stopped;
+}
+
 public sealed class StepResultRecord
 {
     public CommissioningUse? Commissioning { get; set; }
@@ -317,6 +340,9 @@ public sealed class StepResultRecord
     public bool Passed { get; set; }
     public string? Message { get; set; }
     public string? OutcomeDetail { get; set; }
+    /// Planned and counted seconds. Present only for a timed wait.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimedWaitResult? TimedWait { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset CompletedAt { get; set; }
     [JsonIgnore]

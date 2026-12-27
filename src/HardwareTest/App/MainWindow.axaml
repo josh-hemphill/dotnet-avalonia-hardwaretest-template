@@ -61,6 +61,7 @@
         <TextBlock Text="{Binding ControlStatus}"
                    FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
                    Margin="12,0"
+                   MaxLines="1"
                    TextTrimming="CharacterEllipsis"
                    Opacity="0.85"
                    AutomationProperties.LiveSetting="{Binding ControlStatusLiveSetting}"

@@ -32,6 +32,11 @@
   #sys.inputs.measurementOutcomes
 ]
 
+#if sys.inputs.at("timedWaits", default: "") != "" [
+  == Timed waits
+  #sys.inputs.timedWaits
+]
+
 #if sys.inputs.executionScopeKind == "reference-acquisition" [
   #text(fill: orange)[*REFERENCE ACQUISITION — NOT CERTIFIED*]
   Dependent reference acceptance was not evaluated. This is not production acceptance.

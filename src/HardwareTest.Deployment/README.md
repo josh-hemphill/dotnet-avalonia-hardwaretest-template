@@ -137,7 +137,7 @@ For a program with [version 2 session fields](../../docs/session-fields-and-repo
 
 Use matching Deployment, Authoring and Operator/Worker builds for version 2. A receipt with `session-fields-v2` (or `bench-references-v1+session-fields-v2` for a reference program) is required for the staged pair. An existing receipt with a different capability stops assembly. Prepare the program again to upgrade. Existing basic arrays and their receipts remain valid.
 
-Programs with [explicit spectrum frequency modes](../../docs/advanced-instrument-workflows.md#frequency-dependent-spectrum-acceptance) require `spectrum-frequency-v2`. This feature comes last in a combined receipt, for example `bench-references-v1+report-plots-v1+session-fields-v2+spectrum-frequency-v2`. An omitted mode keeps the original offset calculation and needs no new capability. Deploy a matched release with Worker protocol 14 and run schema 10. Rebuild the complete folder and run smoke with a valid reference before deployment.
+Programs with [explicit spectrum frequency modes](../../docs/advanced-instrument-workflows.md#frequency-dependent-spectrum-acceptance) require `spectrum-frequency-v2`. This feature comes last in a combined receipt, for example `bench-references-v1+report-plots-v1+session-fields-v2+spectrum-frequency-v2`. An omitted mode keeps the original offset calculation and needs no new capability. Deploy a matched release with Worker protocol 14 and run schema 10 or later. Rebuild the complete folder and run smoke with a valid reference before deployment.
 
 ### Approved OpenTAP dependencies
 

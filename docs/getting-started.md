@@ -76,7 +76,7 @@ Never add OpenTAP **Dialog** steps. The validator rejects them.
 
 ### Wait without doing anything — Timed Wait
 
-**Timed Wait.** Set the message and the time in seconds. The Run board shows a countdown and the program continues by itself. Choose whether the operator can skip it or pause the program there. It records only whether the wait finished. [Timed waits](adapting.md#timed-waits)
+**Timed Wait.** Set the message and the time in seconds. The Run board shows a countdown and the program continues by itself. Choose whether the operator can skip it or pause the program there. It records how long the wait was meant to take, how long it took and whether it finished. [Timed waits](adapting.md#timed-waits)
 
 ### Operator typed input — Operator Input
 

@@ -56,14 +56,32 @@ public sealed partial class AuthoringWorkspaceViewModel
     public string SelectedRecipePrerequisites => SelectedRecipe is null ? "Search and choose a step."
         : RecipePreflight() ?? $"Ready to add {SelectedRecipe.Title}.";
 
-    private SequenceRow? InsertionTarget => SelectedRecipe?.Id == AuthoringRecipeIds.Repeat ? SelectedSequence
-        : IsSequenceEmpty ? SelectedRecipe?.Id is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input
-            ? null : SequenceItems.FirstOrDefault(row => row.IsSection)
-        : InsertionPosition is "End of matching phase" or "End of test steps" or "End of Measure" ? null
-        : InsertionPosition == "End of section"
-            ? SelectedRecipe?.Id is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input
-                ? null : EndOfSelectedSection()
-            : SelectedSequence;
+    private SequenceRow? InsertionTarget
+        => ResolveInsertionTarget(SelectedRecipe?.Id, InsertionPosition, SequenceItems, SelectedSequence, IsSequenceEmpty);
+
+    /// The row to insert next to or into. Null appends to the recipe's own phase.
+    private static SequenceRow? ResolveInsertionTarget(string? recipeId, string? position, IReadOnlyCollection<SequenceRow> rows,
+        SequenceRow? selected, bool empty)
+    {
+        if (recipeId == AuthoringRecipeIds.Repeat) return selected;
+        var setupOnly = recipeId is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input;
+        if (empty) return setupOnly ? null : rows.FirstOrDefault(row => row.IsSection);
+        // A wait fits both phases, so the end of its section or phase is the end of the selected one.
+        if (recipeId == AuthoringRecipeIds.Wait && selected?.Section == SequenceSection.Setup
+            && position is "End of matching phase" or "End of section")
+        {
+            return rows.LastOrDefault(row => row.Kind == SequenceRowKind.Setup);
+        }
+
+        return position switch
+        {
+            "End of matching phase" or "End of test steps" or "End of Measure" => null,
+            "End of section" when setupOnly || selected is not { Section: SequenceSection.Measure } => null,
+            "End of section" => rows.LastOrDefault(row => row.IsSection && row.IndexPath.Count <= selected.IndexPath.Count
+                && selected.IndexPath.Take(row.IndexPath.Count).SequenceEqual(row.IndexPath)),
+            _ => selected,
+        };
+    }
 
     private string? RecipePreflight()
     {

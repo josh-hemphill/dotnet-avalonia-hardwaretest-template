@@ -563,6 +563,40 @@ public sealed class TypstReportLibraryTests
     }
 
     [Fact]
+    public async Task Built_in_reports_list_the_planned_and_waited_time_of_every_wait()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        var run = Run();
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+            Assert.DoesNotContain("Timed waits", ReadText(await reports.CompileReportAsync(run, kind)), StringComparison.Ordinal);
+
+        StepResultRecord[] soaks = [Wait("Soak", 1, 90, 90.04, TimedWaitResult.Completed), Wait("Soak", 2, 90, 12.5, TimedWaitResult.Skipped)];
+        run.Steps = [Wait("Warm up", 1, 600, 0, TimedWaitResult.Skipped), soaks[1]];
+        run.StepAttempts = [new() { StepName = "Soak", StepPath = "Soak", Attempts = [.. soaks] }];
+        await store.SaveAsync(run);
+        var reopened = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(run.Steps.Select(step => step.TimedWait), reopened.Steps.Select(step => step.TimedWait));
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+        {
+            var text = ReadText(await reports.CompileReportAsync(reopened, kind)).ReplaceLineEndings(" ");
+            Assert.Contains("Timed waits", text, StringComparison.Ordinal);
+            Assert.Contains($"Warm up: {run.Steps[0].OutcomeDetail}", text, StringComparison.Ordinal);
+            Assert.Contains($"Soak, attempt 1: {soaks[0].OutcomeDetail}", text, StringComparison.Ordinal);
+            Assert.Contains($"Soak, attempt 2: {soaks[1].OutcomeDetail}", text, StringComparison.Ordinal);
+            // A wait is not a measurement.
+            Assert.DoesNotContain("Measurement validity", text, StringComparison.Ordinal);
+        }
+
+        static StepResultRecord Wait(string name, int attempt, double planned, double waited, string outcome)
+        {
+            var wait = new TimedWaitResult(planned, waited, outcome);
+            return new() { StepType = name, StepPath = name, AttemptNumber = attempt, TimedWait = wait, OutcomeDetail = wait.Describe() };
+        }
+    }
+
+    [Fact]
     public async Task Built_in_reports_keep_legacy_station_stored_plot_overrides_callable()
     {
         using var temp = new TempDataDirectory();

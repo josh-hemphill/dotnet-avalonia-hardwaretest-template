@@ -42,7 +42,7 @@ public static class AuthoringRecipeCatalog
         new(AuthoringRecipeIds.Identity, "Identity Check", "Check", "Confirm DUT serial against the instrument."),
         new(AuthoringRecipeIds.Prompt, "Operator Prompt", "Operator action", "Pause for the operator to confirm a message."),
         new(AuthoringRecipeIds.Input, "Operator Input", "Operator action", "Typed fixture / operator fields."),
-        new(AuthoringRecipeIds.Wait, "Timed Wait", "Operator action", "Wait with a countdown and no hardware actions. Can go in Setup, between test steps, or in a loop."),
+        new(AuthoringRecipeIds.Wait, "Timed Wait", "Operator action", "Delay to settle, soak, warm up or cool down, with a countdown and no hardware actions. Can go in Setup, between test steps, or in a loop."),
         new(AuthoringRecipeIds.Acquire, "Acquire Voltage", "Measure", "Waveform timeseries (ChannelKey VDC)."),
         new(AuthoringRecipeIds.MeanGte, "Mean GTE", "Check", "Scalar threshold on VDC.mean. Requires LimitSpec."),
         new(AuthoringRecipeIds.BandScalar, "Publish Band Scalar", "Check", "Passband with Limit low / Limit high."),

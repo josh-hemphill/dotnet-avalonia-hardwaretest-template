@@ -33,7 +33,9 @@ internal static class AuthoringFindingNavigation
         var metric = matches[0].Kind == SequenceRowKind.Metric
             ? (AuthoringSequence.ResolveMeasure(draft, matches[0].IndexPath) as MetricNode)?.Metric : null;
         var sourceField = AuthoringReferenceRules.BaseField(target.Field);
-        var supported = metric is not null && (sourceField switch
+        var supported = sourceField == nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)
+            ? AuthoringWaits.In(draft).Any(item => item.NodeId == id)
+            : metric is not null && (sourceField switch
         {
             "Threshold" => AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true,
             "LimitLow" => AuthoringCriteria.Requirements(metric)?.RequiresBand == true,

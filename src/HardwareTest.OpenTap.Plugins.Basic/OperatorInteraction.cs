@@ -82,6 +82,8 @@ public sealed record OperatorInteractionRequest
 
     public OperatorRestoration? Restoration { get; init; }
     public OperatorPromptSeverity Severity { get; init; }
+    /// A stray Enter, such as a scanner suffix, or an answer without this request's ID is refused.
+    /// Waits need this too: neither may start or skip one.
     [System.Text.Json.Serialization.JsonIgnore]
     public bool RequiresDeliberateConfirmation => Restoration is not null || Wait is not null || Severity is not (OperatorPromptSeverity.Normal or OperatorPromptSeverity.Caution);
     public bool ContinueOnly { get; init; }

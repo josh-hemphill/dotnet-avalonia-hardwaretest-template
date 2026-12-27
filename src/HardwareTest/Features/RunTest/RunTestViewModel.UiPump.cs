@@ -136,6 +136,13 @@ public partial class RunTestViewModel
 
     private void IngestReadout(OperatorInteractionRequest? update)
     {
+        if (update?.Wait is not null)
+        {
+            // A countdown second changes the card only. Do not rebuild the step tree for it.
+            PostToUi(() => { if (Interaction.RequestId == update.Id) Interaction.Apply(update, fallbackMessage: null); });
+            return;
+        }
+
         lock (_progressSync)
         {
             if (update is null || _runSession.PendingInteraction?.Id != update.Id)
@@ -313,11 +320,6 @@ public partial class RunTestViewModel
     private void PublishFrame(PendingFrame frame)
     {
         OverallPercent = frame.Percent;
-        if (frame.Status is not null)
-        {
-            Status = FrameStatus(frame);
-        }
-
         var pending = _runSession.PendingInteraction;
         if (frame.Awaiting && (frame.InteractionRequest is null || frame.InteractionRequest.Id == pending?.Id))
         {
@@ -325,6 +327,7 @@ public partial class RunTestViewModel
             Interaction.IsAwaitingOperator = true;
         }
 
+        if (frame.Status is not null) Status = FrameStatus(frame);
         if (frame.Details is not null)
         {
             _ = StepDetail.AppendDetailLines(frame.Details, MaxDetailLinesPerFlush);

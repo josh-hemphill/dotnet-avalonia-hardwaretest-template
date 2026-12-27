@@ -14,7 +14,8 @@ using ReactiveUI.SourceGenerators;
 namespace HardwareTest.Features.RunTest;
 
 /// Mid-run operator interaction card: prompt, typed fields and response validation.
-public partial class InteractionHostViewModel(Func<string?>? planPath = null, Func<bool>? isPaused = null) : ReactiveObject
+public partial class InteractionHostViewModel(Func<string?>? planPath = null, Func<bool>? isPaused = null,
+    Action<Action>? post = null) : ReactiveObject
 {
     public ObservableCollection<InteractionFieldViewModel> InteractionFields { get; } = [];
 
@@ -37,14 +38,24 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     [Reactive] private bool _readoutReady = true;
     private InteractionFieldViewModel? _invalidChoice;
 
+    /// Replaced by tests. Longer than the slowest usual double-click setting.
+    internal Func<Task> SettleDelay { get; set; } = static () => Task.Delay(TimeSpan.FromSeconds(1));
+    private int _settleGeneration;
+    private long? _waitCardClosedAt;
+    /// Off for a moment after a wait card opens or closes, so the second click of a double-click
+    /// cannot answer a card that the operator has not seen.
+    [Reactive] private bool _actionsReady = true;
+    [Reactive] private string _continueAutomationName = "Continue operator prompt";
+    [Reactive] private bool _isWait;
     [Reactive] private bool _isWaitRunning;
     [Reactive] private bool _canSkipWait;
     [Reactive] private string? _waitRemainingText;
     [Reactive] private double _waitPercent;
     private WaitPausePolicy _waitPause;
+    internal bool IsWaitFrozen { get; private set; }
     [Reactive] private bool _canPauseWait;
     [Reactive] private string _pauseWaitLabel = string.Empty;
-    [Reactive] private string? _waitPauseNote;
+    [Reactive] private string? _waitNote;
 
     internal string? RequestId { get; private set; }
     internal Guid? ProducerStepId { get; private set; }
@@ -69,10 +80,13 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             return;
         }
 
+        SettleActions(request);
         _severity = request?.Severity ?? OperatorPromptSeverity.Normal;
         RequiresDeliberateConfirmation = request?.RequiresDeliberateConfirmation == true;
         ContinueLabel = request?.Wait is not null ? "Start wait"
             : RequiresDeliberateConfirmation ? "Acknowledge and continue" : "Continue";
+        ContinueAutomationName = request?.Wait is not null ? "Start wait" : "Continue operator prompt";
+        IsWait = request?.Wait is not null;
         IsWaitRunning = request?.Wait?.Running == true;
         CanSkipWait = request?.Wait?.CanSkip == true;
         _waitPause = IsWaitRunning ? request!.Wait!.Pause : WaitPausePolicy.Never;
@@ -122,11 +136,14 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
 
     public void Clear()
     {
+        SettleActions(null);
         RequestId = null;
         _severity = OperatorPromptSeverity.Normal;
         RequiresDeliberateConfirmation = false;
         ContinueLabel = "Continue";
+        ContinueAutomationName = "Continue operator prompt";
         ResetReadout();
+        IsWait = false;
         IsWaitRunning = false;
         CanSkipWait = false;
         _waitPause = WaitPausePolicy.Never;
@@ -200,19 +217,45 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         ReadoutGauge = null;
     }
 
+    /// Brings keyboard and screen reader focus to the open card.
+    internal void RequestAttention() => RequestFocusFirstField?.Invoke(this, EventArgs.Empty);
+
+    private void SettleActions(OperatorInteractionRequest? next)
+    {
+        if (IsWait) _waitCardClosedAt = Environment.TickCount64;
+        var generation = ++_settleGeneration;
+        if (next is null || (next.Wait is null && !(Environment.TickCount64 - _waitCardClosedAt < 1_000)))
+        {
+            ActionsReady = true;
+            return;
+        }
+
+        var delay = SettleDelay();
+        ActionsReady = delay.IsCompleted;
+        if (delay.IsCompleted) return;
+        void Ready()
+        {
+            if (generation == _settleGeneration) ActionsReady = true;
+        }
+        _ = delay.ContinueWith(_ => (post ?? (action => action()))(Ready), TaskScheduler.Default);
+    }
+
     /// Matches the pause button and note to the run's current pause state.
     internal void RefreshWaitPause()
     {
         var paused = isPaused?.Invoke() == true;
         CanPauseWait = _waitPause != WaitPausePolicy.Never;
-        (PauseWaitLabel, WaitPauseNote) = (_waitPause, paused) switch
+        const string Automatic = "The program continues by itself when the time is up.";
+        (PauseWaitLabel, WaitNote) = (_waitPause, paused) switch
         {
-            (WaitPausePolicy.AfterWait, false) => ("Pause after wait", null),
+            (WaitPausePolicy.AfterWait, false) => ("Pause after wait", Automatic),
             (WaitPausePolicy.AfterWait, true) => ("Don't pause", "The program will pause when this wait ends."),
-            (WaitPausePolicy.FreezeCountdown, false) => ("Pause countdown", null),
-            (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", "Countdown paused."),
-            _ => (string.Empty, null),
+            (WaitPausePolicy.FreezeCountdown, false) => ("Pause countdown", Automatic),
+            (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", "Countdown paused. Nothing runs until you resume it."),
+            _ => (string.Empty, IsWaitRunning ? Automatic : IsWait ? "Nothing runs until you start or skip this wait." : null),
         };
+        // An open pausable countdown that is frozen, as opposed to a pause that has not begun yet.
+        IsWaitFrozen = paused && _waitPause == WaitPausePolicy.FreezeCountdown;
     }
 
     private static string FormatWait(TimeSpan time)

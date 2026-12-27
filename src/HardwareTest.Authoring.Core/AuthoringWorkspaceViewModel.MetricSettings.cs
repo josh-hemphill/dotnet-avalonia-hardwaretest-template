@@ -9,7 +9,7 @@ public sealed partial class AuthoringWorkspaceViewModel
 
     public bool HasRepeatEditor => SelectedSequence?.Kind == SequenceRowKind.Repeat;
 
-    public bool HasSetupEditor => SelectedSequence?.Kind == SequenceRowKind.Setup;
+    public bool HasSetupEditor => SelectedSequence?.Kind == SequenceRowKind.Setup && !HasWaitEditor;
 
     public bool HasPromptSetup => SelectedSetup is OperatorPromptSetup;
 

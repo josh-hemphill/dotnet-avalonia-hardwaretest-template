@@ -16,6 +16,7 @@ internal static class AuthoringIssuePresentation
         "MISSING_IDENTITY" => "Add the required DUT identity check",
         "INCOMPLETE_NUMERIC_INPUT" => "Complete a numeric value",
         AuthoringCompileCodes.WaitDuration => "Choose a valid wait time",
+        AuthoringCompileCodes.WaitTotal => "Shorten the waits in this program",
         "REFERENCE_CRITERION" => "Complete the golden-reference criterion",
         "DUPLICATE_CHANNEL" => "Give each output a unique channel",
         "MISSING_CHANNEL" => "Connect this input to an earlier output",
@@ -59,6 +60,7 @@ internal static class AuthoringIssuePresentation
         "Threshold" => "Edit pass criterion",
         "LimitLow" or "LimitHigh" => "Edit limits",
         "ChannelKey" => "Edit channel",
+        nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) => "Edit wait time",
         "ReferenceMeasurementUnit" => "Edit measurement unit",
         "ReferenceKey" or "ReferenceComparison" or "ReferenceTolerance" or "ReferenceTarget" or "ReferenceRuleIdentity" => "Edit golden-reference criterion",
         _ => null

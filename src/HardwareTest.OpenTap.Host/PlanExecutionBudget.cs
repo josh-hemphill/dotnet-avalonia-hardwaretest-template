@@ -10,7 +10,7 @@ internal sealed record ExecutionResourceLimits
     public const long DefaultMaximumSafetyCleanupOperations = 1_024;
     public const long DefaultMaximumRetainedRows = 100_000;
     public const long DefaultMaximumRetainedBytes = 64L * 1024 * 1024;
-    public const long DefaultMaximumPlannedDwellMilliseconds = 30L * 60 * 1_000;
+    public const long DefaultMaximumPlannedDwellMilliseconds = BasicExecutionLimits.MaximumPlannedDwellMilliseconds;
     public static ExecutionResourceLimits Default { get; } = new();
 
     public long MaximumHardwareOperations { get; init; } = DefaultMaximumHardwareOperations;

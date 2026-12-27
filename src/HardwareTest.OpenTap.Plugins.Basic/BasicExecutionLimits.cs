@@ -11,6 +11,9 @@ public static class BasicExecutionLimits
 
     public const double MaximumWaitSeconds = 30 * 60;
 
+    /// All waits and timed acquisitions of one run together, repeats included.
+    public const long MaximumPlannedDwellMilliseconds = 30L * 60 * 1_000;
+
     public static bool IsValidWait(double seconds)
         => seconds is > 0 and <= MaximumWaitSeconds;
 

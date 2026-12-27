@@ -1,6 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using Xunit;
@@ -116,6 +117,11 @@ public sealed class SelectedStepFormTests
         fixture.Type(fixture.Control<TextBox>("Wait message"), "The chamber is settling.");
         fixture.Type(fixture.Control<TextBox>("Wait time in seconds"), "0");
         Assert.Contains("greater than 0", vm.WaitDurationError);
+        // The finding names the field in plain words and opens it.
+        Assert.StartsWith("Wait time: ", vm.SelectedStepErrors, StringComparison.Ordinal);
+        var finding = Assert.Single(vm.EditingIssues, issue => issue.Code == AuthoringCompileCodes.WaitDuration);
+        Assert.True(fixture.Window!.GetVisualDescendants().OfType<SelectedStepInspectorView>().Single().FocusFinding(vm.NavigateEditingIssue(finding)!));
+        Assert.True(fixture.Control<TextBox>("Wait time in seconds").IsFocused);
         fixture.Type(fixture.Control<TextBox>("Wait time in seconds"), "90");
         Assert.Empty(vm.SelectedStepErrors);
         fixture.Control<ComboBox>("Operator can skip the wait").SelectedItem = "While waiting";

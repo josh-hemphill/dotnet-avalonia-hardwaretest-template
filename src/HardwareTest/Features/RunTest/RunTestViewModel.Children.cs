@@ -42,7 +42,7 @@ public partial class RunTestViewModel
         StepDetail = new StepDetailViewModel(
             () => OpenSelectedDetail(revealDetail: true),
             () => Workspace?.OpenSteps());
-        Interaction = new InteractionHostViewModel(() => ProgramSelection?.SelectedProgram?.Path, () => _runControl.IsPaused);
+        Interaction = new InteractionHostViewModel(() => ProgramSelection?.SelectedProgram?.Path, () => _runControl.IsPaused, PostToUi);
         Live = new LivePresentationViewModel();
         ProgramSelection = new ProgramSelectionViewModel(
             status => Status = status,
@@ -123,7 +123,7 @@ public partial class RunTestViewModel
             }
             else if (args.PropertyName is nameof(IRunControl.IsPaused))
             {
-                PostToUi(Interaction.RefreshWaitPause);
+                PostToUi(RefreshPauseState);
             }
         };
         runSession.PropertyChanged += (_, args) =>
