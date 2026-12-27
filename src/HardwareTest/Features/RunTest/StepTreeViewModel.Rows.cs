@@ -413,8 +413,19 @@ public partial class StepTreeViewModel
     /// Clears execution state in the existing tree while preserving selection and plan settings.
     public void ClearRunState(bool keepProgramOutcome = false)
     {
-        ReplaceReferenceAcceptanceResults([]);
         if (!keepProgramOutcome) _programOutcome = null;
+        StepStatusFilter = global::HardwareTest.Features.RunTest.StepStatusFilter.All;
+        ResetSteps();
+        ResolveSelectedStep();
+        _refreshHero();
+    }
+
+    /// Forgets what the steps showed, before a run of all of them. Otherwise a step that this run
+    /// has not reached would go on showing the result of an earlier one. The program keeps its
+    /// own result until this run has one.
+    public void ResetSteps()
+    {
+        ReplaceReferenceAcceptanceResults([]);
         _programUnmeasured = false;
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
@@ -425,10 +436,7 @@ public partial class StepTreeViewModel
             step.Node.KeyValue = null;
         }
 
-        StepStatusFilter = global::HardwareTest.Features.RunTest.StepStatusFilter.All;
         SyncFromNodes();
-        ResolveSelectedStep();
-        _refreshHero();
     }
 
     public void ClearAttemptTexts()

@@ -407,18 +407,20 @@ public sealed class SkippedObservationUiTests
     }
 
     // Each run is a list of its step results, "+" for one that took a reading. The group comes
-    // last, and a run without it was stopped before the group began. Nothing clears the steps
-    // between two runs of a loaded program.
+    // last, and a run without it was stopped before the group began. A run of the whole program
+    // starts afresh, and a selection keeps what it leaves out.
     [Theory]
     [InlineData("Skipped", "part: meter=Skipped check=Fail group=Fail", "part: check=Pass group=Pass")]
     [InlineData("Skipped", "whole: meter=Pass+ check=Pass group=Pass", "part: meter=Skipped check=Fail group=Fail", "part: check=Pass group=Pass")]
-    [InlineData("Pass", "whole: meter=Pass+ check=Skipped group=Pass", "whole: other=Fail")]
-    [InlineData("Pass", "whole: meter=Pass+ check=Skipped group=Pass", "whole: other=Pass", "part: spare=Pass group=Pass")]
+    [InlineData("Pending", "whole: meter=Pass+ check=Skipped group=Pass", "whole: other=Fail")]
+    [InlineData("Pass", "whole: meter=Pass+ check=Skipped group=Pass", "part: other=Fail", "part: spare=Pass group=Pass")]
     [InlineData("Pass", "whole: meter=Pass+ check=Skipped group=Pass", "part: check=Skipped group=Skipped", "part: spare=Pass group=Pass")]
-    [InlineData("Skipped", "whole: meter=Skipped check=Pass group=Skipped", "whole: other=Fail")]
-    [InlineData("Error", "whole: meter=Pass+ check=Error group=Error", "whole: other=Pass")]
+    [InlineData("Pending", "whole: meter=Skipped check=Pass group=Skipped", "whole: other=Fail")]
+    [InlineData("Skipped", "whole: meter=Skipped check=Pass group=Skipped", "part: other=Fail")]
+    [InlineData("Pending", "whole: meter=Pass+ check=Error group=Error", "whole: other=Pass")]
+    [InlineData("Error", "whole: meter=Pass+ check=Error group=Error", "part: other=Pass")]
     // An analysis judges readings from another group. Only the engine knows that it counts.
-    [InlineData("Pass", "whole: other=Pass+ check=Pass meter=Skipped group=Pass", "whole: other=Fail")]
+    [InlineData("Pass", "whole: other=Pass+ check=Pass meter=Skipped group=Pass", "part: other=Fail")]
     [InlineData("Pass", "whole: other=Pass+ check=Pass meter=Skipped group=Pass", "part: spare=Pass group=Pass")]
     [InlineData("Skipped", "whole: other=Pass+ check=Pass meter=Skipped group=Pass", "part: check=Skipped meter=Skipped group=Skipped", "part: spare=Pass group=Pass")]
     public void A_group_shows_whether_its_steps_measured_anything_across_runs(string expected, params string[] runs)
@@ -437,6 +439,8 @@ public sealed class SkippedObservationUiTests
         foreach (var run in runs)
         {
             var results = run.Split(' ')[1..].Select(item => item.Split('=')).Select(item => (Name: item[0], Verdict: item[1].TrimEnd('+'), Reading: item[1].EndsWith('+'))).ToArray();
+            var part = run.StartsWith("part", StringComparison.Ordinal);
+            if (!part) tree.ResetSteps();
             foreach (var (name, _, _) in results) _ = tree.ApplyLiveStep(ids[name].ToString(), Path(name), "Running", null, null);
             tree.ApplyStepResults([.. results.Select(step => new StepResultRecord
             {
@@ -444,7 +448,7 @@ public sealed class SkippedObservationUiTests
                 StepPath = Path(step.Name),
                 Passed = step.Verdict == "Pass",
                 Message = step.Verdict,
-            })], selectionOnly: run.StartsWith("part", StringComparison.Ordinal),
+            })], selectionOnly: part,
                 samples: [.. results.Where(step => step.Reading).Select(step => new StoredSample { ProducerStepId = ids[step.Name], MetricKey = step.Name, Value = 5 })]);
         }
         Assert.Equal(expected, Assert.Single(tree.FullHierarchy, step => step.Name == "group").ChipText);

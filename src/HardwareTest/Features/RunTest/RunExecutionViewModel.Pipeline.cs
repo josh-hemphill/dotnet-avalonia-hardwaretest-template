@@ -176,6 +176,9 @@ public sealed partial class RunExecutionViewModel
         await _host.RunOnUiAsync(() =>
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
+            if (selectionOnly || diagnostic) return;
+            _stepTree.ResetSteps();
+            _host.SyncHierarchyLive();
         }).ConfigureAwait(false);
         OpenTapRunSummary summary;
         try

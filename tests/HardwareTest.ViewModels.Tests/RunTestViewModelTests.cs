@@ -184,6 +184,61 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData("Error", RunResult.Error, "Cancelled", RunResult.Cancelled)]
+    [InlineData("Fail", RunResult.Failed, "Error", RunResult.Error)]
+    [InlineData("Pass", RunResult.Passed, "Fail", RunResult.Failed)]
+    public async Task A_run_that_stops_early_shows_nothing_of_the_run_before_it(string before, RunResult first, string stopped, RunResult second)
+    {
+        const string suite = "Sample Hardware Suite";
+        static OpenTapStepNode Group(string name)
+        {
+            return new() { Id = name, Name = name, Path = $"{suite}/{name}", IsStage = true, Children = [new() { Id = name + "-step", Name = "Step", Path = $"{suite}/{name}/Step" }] };
+        }
+        static StepResultRecord[] Results(string name, string verdict)
+        {
+            return [new() { StepId = name + "-step", StepPath = $"{suite}/{name}/Step", Passed = verdict == "Pass", Message = verdict },
+                new() { StepId = name, StepPath = $"{suite}/{name}", Passed = verdict == "Pass", Message = verdict }];
+        }
+        RunTestViewModel? board = null;
+        // The program and its two groups.
+        string[] Shown()
+        {
+            var program = Assert.Single(board!.StepTree.Stages, stage => stage.Step is null);
+            return [program.ChipText, .. board.StepTree.FullHierarchy[0].Children.Select(group => group.ChipText)];
+        }
+        var runs = 0;
+        string[] running = [];
+        var tap = new FakeOpenTapSession(preloadSample: false)
+        {
+            SampleTreeFactory = () => new() { Id = "root", Name = suite, Path = suite, IsStage = true, Children = [Group("First"), Group("Second")] },
+            RunResponse = id =>
+            {
+                _ = board!.StepTree.ApplyLiveStep("First-step", null, "Running", null, null);
+                board.StepTree.RollupParentStatuses();
+                running = Shown();
+                return new OpenTapRunSummary
+                {
+                    RunId = id,
+                    PlanName = "Suite",
+                    Result = ++runs == 1 ? first : second,
+                    Steps = runs == 1 ? [.. Results("First", "Pass"), .. Results("Second", before)] : [.. Results("First", stopped)],
+                };
+            },
+        };
+        using var store = new FakeRunStore();
+        board = CreateVm(tap, settings: new AppSettings { UseMockVisa = true }, store: store);
+        board.UiScheduler = action => action();
+        await board.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(board);
+        await board.Run.RunCommand.ExecuteAsync();
+        Assert.Equal([before, "Pass", before], Shown());
+        await ConfirmReadyAsync(board);
+        await board.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(["Running", "Running", "Pending"], running);
+        Assert.Equal((2, stopped, stopped, "Pending"), (runs, Shown()[0], Shown()[1], Shown()[2]));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Diagnostic_list_keeps_skip_reasons_across_metadata_edit_report_and_reopen(bool scripted)
