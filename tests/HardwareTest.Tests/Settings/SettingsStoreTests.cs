@@ -237,6 +237,11 @@ public sealed class SettingsStoreTests
     [InlineData("""{"schemaVersion":SCHEMA,"useMockVisa":false,"NativeGpibSimulation":{"path":"a.json","sha256":"x"}}""", null)]
     [InlineData("""{"schemaVersion":SCHEMA,"useMockVisa":false,"NativeGpibSimulation":{"path":"a.json","sha256":"x"}}""", false)]
     [InlineData("""{"schemaVersion":SCHEMA,"useMockVisa":false,"nativeGpibSimulation":{"path":"a.json"},"nativeGpibSimulation":null}""", false)]
+    [InlineData("""{"schemaVersion":SCHEMA,"useMockVisa":false,"nativeGpibSimulations":[{"programId":"a","scenario":"b","source":"a.json"}]}""", null)]
+    [InlineData("""{"schemaVersion":SCHEMA,"useMockVisa":false,"nativeGpibSimulations":[{"programId":"a","scenario":"b","source":"a.json"}]}""", false)]
+    [InlineData("""{"schemaVersion":SCHEMA,"useMockVisa":false,"nativeGpibSimulaton":{"path":"a.json"}}""", false)]
+    [InlineData("""{}{"nativeGpibSimulation":{"path":"a.json"}}""", null)]
+    [InlineData("""{}{"nativeGpibSimulation":{"path":"a.json"}}""", false)]
     [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json",""", null)]
     [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json",""", false)]
     [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json",""", true)]
@@ -255,7 +260,7 @@ public sealed class SettingsStoreTests
         damaged = damaged.Replace("SCHEMA", SchemaVersions.AppSettings.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         await File.WriteAllTextAsync(store.SettingsPath, damaged);
         store = new SettingsStore(temp.Path);
-        if (damaged.Contains("nativeGpibSimulation", StringComparison.OrdinalIgnoreCase) && scriptedBackup != true)
+        if (damaged.Contains("nativeGpibSimul", StringComparison.OrdinalIgnoreCase) && scriptedBackup != true)
         {
             var error = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync());
             Assert.Contains("scripted station", error.Message, StringComparison.Ordinal);
@@ -332,6 +337,22 @@ public sealed class SettingsStoreTests
             Assert.Contains("scripted station", error.Message, StringComparison.Ordinal);
         }
         Assert.Equal(before, await File.ReadAllBytesAsync(store.SettingsPath));
+    }
+
+    [Fact]
+    public async Task An_ordinary_backup_that_cannot_be_written_back_does_not_stop_the_application()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        await store.SaveAppSettingsAsync();
+        File.Move(store.SettingsPath, store.SettingsPath + ".bak");
+        // Restoring the backup fails, as it would on a full or read-only disk.
+        _ = Directory.CreateDirectory(store.SettingsPath);
+        store = new SettingsStore(temp.Path);
+        await store.LoadAsync();
+        Assert.False(store.IsSettingsWritable);
+        Assert.NotNull(store.SettingsSchemaWarning);
+        Assert.Null(store.AppSettings.NativeGpibSimulation);
     }
 
     [Theory]

@@ -394,6 +394,33 @@ test("requests that share their wording and code each need their own response", 
     assert.deepEqual(said((notes) => (notes.splice(at, 1), (notes.at(-1).ask = "Who?"))), [["Who?"]]);
     assert.deepEqual(said((notes) => (notes[at].citations[0].comment = "Here")), [one, two]);
 });
+test("a response never moves to another note that asked the same thing", () => {
+    for (const late of [false, true]) {
+        const d = packet();
+        const { notes } = d.tests[1];
+        const at = notes.findIndex((n) => n.ask);
+        const other = structuredClone(notes[at]);
+        other.citations[0].comment = "Another place";
+        const both = structuredClone(d);
+        both.tests[1].notes.push(other);
+        const p = M.project("Same request twice");
+        // The second note can also arrive after the response.
+        M.apply(p, { type: "import", data: late ? d : both });
+        M.apply(p, { type: "evidence", kind: "Response", id: 2, note: at, actor: "Mel", text: "First only" });
+        if (late) M.apply(p, { type: "import", data: both });
+        const said = () => p.tests[1].notes.filter((n) => n.ask).map((n) => M.responses(p.tests[1], n).length);
+        assert.deepEqual(said(), [1, 0]);
+        const second = structuredClone(both);
+        second.tests[1].notes.splice(at, 1);
+        M.apply(p, { type: "import", data: second });
+        assert.deepEqual(said(), [0]);
+        assert.equal(M.unanswered(p.tests[1]).length, 1);
+        assert.equal(p.tests[1].evidence[0].text, "First only");
+        assert.deepEqual(M.replay(M.record(p)), p);
+        M.apply(p, { type: "import", data: both });
+        assert.deepEqual(said(), [1, 0]);
+    }
+});
 test("notes that are the same in every field share one response, also after a refresh", () => {
     const d = packet();
     const note = d.tests[1].notes.find((n) => n.ask);

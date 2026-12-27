@@ -587,6 +587,14 @@ async function run(browser, part) {
         await timed("save one entry", 5000, () =>
             p.evaluate(() => commit({ type: "evidence", kind: "Finding", id: view.id, actor: "Mel", text: "Large" })),
         );
+        // Loading a draft reads the whole collection again, to check the ID and the size.
+        await timed("load a newer draft inside a suite", 5000, () =>
+            p.evaluate(() => {
+                const data = structuredClone(project.events.find((e) => e.cmd.type === "import").cmd.data);
+                data.tests[0].configuration = "Changed load";
+                return commit({ type: "import", data });
+            }),
+        );
         const whole = await timed("export the collection", 20000, async () => {
             await p.evaluate(() => openCollection(audit.data.id));
             await click("Export");
@@ -718,6 +726,29 @@ async function run(browser, part) {
         await second.waitForSelector("h1:has-text('Late')");
         assert.equal(await second.evaluate(() => audit?.data.id), "two");
         assert.match(await importFor(second, "first-id", true), /already uses the project ID first-id/);
+        // An overview that still lists a project another tab moved opens it where it is now.
+        await second.evaluate(async () => {
+            const own = M.project("Moved");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            const data = C.create("From", "", "", "from");
+            data.suites.push({ id: "m", name: "Moved", key: null, project: "moved" });
+            await store.put("moved", 0, M.record(own));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("from");
+        });
+        await p.evaluate(async (data) => {
+            const from = await store.read(recordId("from"));
+            await store.save([{ id: from.id, expected: from.version, data: { ...from.data, suites: [] }, kind: "collection" }]);
+            await saveCollection(C.create("To", "", "", "to"), [], { version: 0 });
+            await openCollection("to");
+            await load(audit, { inputs: [{ file: "x.json", kind: "draft", data }], problems: [] }, null);
+            const x = await store.read("moved");
+            const next = C.attach(audit.data, audit.projects, "moved", M.replay(x.data));
+            await saveCollection(next, [{ id: "moved", expected: x.version, data: x.data }]);
+        }, { ...structuredClone(example), project: "moved-id" });
+        await second.evaluate(() => loadProject("moved"));
+        assert.equal(await second.evaluate(() => audit?.data.id), "to");
+        assert.match(await importFor(second, "moved-id", true), /already uses the project ID moved-id/);
         // Two tabs each load code that fits on its own. Together it would not.
         const sizes = await second.evaluate(async () => {
             await loadProject("second");
@@ -749,6 +780,14 @@ async function run(browser, part) {
         });
         assert.equal(await code(p, "late"), "saved");
         assert.match(await code(second, "second"), /Nothing was changed/);
+        // An earlier rewrite is code too.
+        await p.evaluate(async () => {
+            const row = project.tests.at(-1);
+            const text = "y = 2\n".repeat(1500);
+            window.older = await commit({ type: "older", id: row.id, file: "older.py", revision: "r0", from: 1, text, actor: "Mel" })
+                .then(() => "saved", (err) => err.message);
+        });
+        assert.match(await p.evaluate(() => window.older), /Nothing was changed/);
         for (const page of [p, second]) await page.evaluate(() => (C.fits = window.fits));
         // Another tab deletes the collection and restores it from its file. The copy that is
         // still open here lists projects that are gone, so it must not be saved again.
@@ -819,6 +858,54 @@ async function run(browser, part) {
         await click("Import draft", second);
         await second.locator("dialog[open] .dialogError", { hasText: "Storage full" }).waitFor();
         await second.evaluate(() => (store.save = window.saving));
+        await click("Close dialog", second);
+        // An overview that another tab deleted, with its reviews, can still be exported.
+        await second.evaluate(async (data) => {
+            await saveCollection(C.create("Deleted rack", "", "", "gone"), [], { version: 0 });
+            await openCollection("gone");
+            await load(audit, { inputs: [{ file: "x.json", kind: "draft", data }], problems: [] }, null);
+        }, { ...structuredClone(example), project: "gone-id" });
+        await click("Close dialog", second);
+        await p.evaluate(async () => {
+            const { data, version } = await store.read(recordId("gone"));
+            const review = await store.read(data.suites[0].project);
+            await store.save([{ id: recordId("gone"), expected: version, data: null }, { id: review.id, expected: review.version, data: null }]);
+        });
+        for (const [kind, name] of [["Download collection file · JSON", "Deleted_rack.collection.json"], ["Download Excel workbook", "Deleted_rack.review.xlsx"]]) {
+            await click("Export", second);
+            const [copy] = await Promise.all([second.waitForEvent("download"), click(kind, second)]);
+            assert.equal(copy.suggestedFilename(), name);
+            if (name.endsWith(".json")) assert.ok(JSON.parse(fs.readFileSync(await copy.path(), "utf8")).suites[0].project.events.length);
+        }
+        await second.locator("#notice", { hasText: "Another tab deleted this collection" }).waitFor();
+        // The example is deleted from the collection menu while a collection lists it.
+        const offered = (listed) =>
+            second.evaluate(async (listed) => {
+                leaveCollection();
+                const id = listed ? "sample-in" : "sample-alone";
+                const own = M.project(exampleName);
+                M.apply(own, { type: "import", data: example });
+                await store.put(id, 0, M.record(own));
+                if (listed) {
+                    const data = C.create("Sample rack", "", "", "sample");
+                    data.suites.push({ id: "e", name: exampleName, key: null, project: id });
+                    await saveCollection(data, [], { version: 0 });
+                }
+                await loadProject(id);
+                return [...document.querySelectorAll("button")].filter((b) => b.textContent.includes("Delete example")).length;
+            }, listed);
+        assert.deepEqual([await offered(false), await offered(true)], [1, 0]);
+        // A longer name must not push a project over the size that can be opened again.
+        await second.evaluate(async () => {
+            window.limit = M.maxBytes;
+            M.maxBytes = M.size((await store.read("moved")).data) + 5;
+            await renameDialog("moved");
+        });
+        await second.fill("[name=name]", "Moved, with a much longer name");
+        await second.locator("dialog button", { hasText: "Rename" }).click();
+        await second.locator(".dialogError", { hasText: "shorter name" }).waitFor();
+        assert.equal(await second.evaluate(async () => (await store.read("moved")).data.name), "Moved");
+        await second.evaluate(() => (M.maxBytes = window.limit));
         await click("Close dialog", second);
         // A project that another tab deleted can still be exported. This may be its last copy.
         await second.evaluate(async () => {

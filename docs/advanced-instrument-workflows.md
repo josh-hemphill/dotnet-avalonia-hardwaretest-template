@@ -29,7 +29,7 @@ For example, add this `frequencyBinding` to an envelope that uses a required int
 | 50 Hz | 98–100 Hz | 1 Hz |
 | 300 Hz | 588–600 Hz | 6 Hz |
 
-A gap exactly at the resolved maximum is allowed. A larger gap gives a coverage error. Publish the original physical coordinates in Hz, including on log-frequency plots. The resolved band and maximum gap appear in the report. The run stores the authored revision and the resolved physical geometry. For a measured input, add `producerStepId` and set `key` to the scalar metric. Its value is converted from the declared Hz, kHz, MHz or GHz before scaling.
+A gap exactly at the resolved maximum is allowed, compared by the decimal numbers as published. A larger gap gives a coverage error. Publish the original physical coordinates in Hz, including on log-frequency plots. The resolved band and maximum gap appear in the report. The run stores the authored revision and the resolved physical geometry. For a measured input, add `producerStepId` and set `key` to the scalar metric. Its value is converted from the declared Hz, kHz, MHz or GHz before scaling.
 
 **Upgrade and rollback.** Keep existing offsets unchanged by omitting `mode`. Publish a new envelope revision when changing mode. Explicit modes require a matched Authoring, Deployment, Operator and Worker release with `spectrum-frequency-v2` support, Worker protocol 13 and run schema 10. Prepare and replace the entire program folder, including its receipt. Older readers reject the new sidecar member. Preserve the upgraded station data separately when rolling back to a prior matched installation and its programs. Use a compatible reader for the new evidence.
 

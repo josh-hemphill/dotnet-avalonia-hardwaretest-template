@@ -396,8 +396,7 @@ async function deleteDialog(id) {
                 await store.save([{ id, expected: saved.version, data: null }]);
                 store.forget(id);
             }
-            if (id === projectId && audit) await openCollection(audit.data.id);
-            else if (id === projectId) await welcome();
+            if (id === projectId) await welcome();
             else await projectMenu();
             toast("Project deleted");
         },
@@ -454,7 +453,9 @@ async function renameDialog(id) {
         input("name", "Project name", saved.data.name),
         "Rename",
         async ({ name }) => {
-            await store.put(id, saved.version, { ...saved.data, name: M.project(name).name });
+            const data = { ...saved.data, name: M.project(name).name };
+            if (M.size(data) > M.maxBytes) throw Error("Project limit reached. Choose a shorter name.");
+            await store.put(id, saved.version, data);
             // Load the stored copy, so an edit from another tab is never overwritten.
             if (id === projectId) await loadProject(id);
             await projectMenu();

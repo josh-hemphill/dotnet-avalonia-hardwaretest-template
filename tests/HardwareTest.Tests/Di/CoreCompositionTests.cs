@@ -106,10 +106,38 @@ public sealed class CoreCompositionTests
         Assert.Empty(provider.GetRequiredService<IStationIdnStore>().List());
     }
 
+    [Fact]
+    public async Task A_short_lock_on_the_identity_file_keeps_its_identities()
+    {
+        using var temp = new TempDataDirectory();
+        var identities = new FileStationIdnStore(temp.Path);
+        identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
+        var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
+        var held = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var release = Task.Run(async () => { await Task.Delay(30); await held.DisposeAsync(); });
+        Assert.Null(identities.ForgetChangedRoutes([]));
+        await release;
+        Assert.Equal("Meter", Assert.Single(identities.List()).SlotName);
+    }
+
+    [Fact]
+    public async Task Outdated_identities_stay_hidden_when_the_marker_cannot_be_written()
+    {
+        using var temp = new TempDataDirectory();
+        var identities = new FileStationIdnStore(temp.Path);
+        identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
+        var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
+        _ = Directory.CreateDirectory(path + ".outdated");
+        await using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.NotNull(identities.ForgetChangedRoutes([]));
+        Assert.Empty(identities.List());
+    }
+
     [Theory]
     [InlineData("""{"records":[null]}""")]
     [InlineData("""{"records":null}""")]
     [InlineData("null")]
+    [InlineData("{}")]
     [InlineData("{")]
     public async Task A_damaged_identity_file_is_kept_and_does_not_stop_the_application_from_starting(string damaged)
     {

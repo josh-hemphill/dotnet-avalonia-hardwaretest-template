@@ -325,6 +325,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         var maximumCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "Maximum") : null;
         if (valueCol is null)
         {
+            RequireNoRows(stepRunId, result);
             return;
         }
 
@@ -494,6 +495,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         var rowCount = Math.Max(valueCol?.Data.Length ?? 0, verdictCol?.Data.Length ?? 0);
         // An ordinary table without readings still has rows, and they can say that something failed.
         if (!evaluated) rowCount = Math.Max(rowCount, rowVerdictCol?.Data.Length ?? 0);
+        if (rowCount == 0) RequireNoRows(stepRunId, result);
         if (evaluated && ((valueCol is null && verdictCol is null) || (nameCol?.Data.Length ?? 0) > rowCount))
             Observe(stepRunId, Observations.Error);
 
@@ -581,7 +583,8 @@ internal sealed partial class ProgressResultListener : ResultListener
                 stored.LimitLow = stored.LimitHigh = null;
                 stored.SkipReason = ReadText(reasonCol, i)?.Trim();
             }
-            if (stored.RowVerdict is null)
+            // A calibration or marker row can already show the other column.
+            if (!evaluated && !hasSkips)
             {
                 RememberRowVerdict(stepRunId, stored, ReadText(verdictCol, i));
                 RememberRowVerdict(stepRunId, stored, ReadText(rowVerdictCol, i));

@@ -434,7 +434,8 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             Validate(2, "Unverified", "--deployment-validate-native", plan, "--visa-preflight");
             // Operator refuses a misspelled or repeated script, so no provider may be asked either.
             var script = """ "nativeGpibSimulation":{"path":"script","sha256":"unused"}""";
-            foreach (var damaged in new[] { script.Replace("nativeGpib", "NativeGpib", StringComparison.Ordinal), script + ""","nativeGpibSimulation":null""" })
+            foreach (var damaged in new[] { script.Replace("nativeGpib", "NativeGpib", StringComparison.Ordinal), script + ""","nativeGpibSimulation":null""",
+                script.Replace("Simulation", "Simulations", StringComparison.Ordinal) })
             {
                 saved.NativeGpibSimulation = null;
                 Write(data, saved);

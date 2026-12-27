@@ -172,13 +172,12 @@ async function loadProject(id) {
     if (!saved) throw Error("Project unavailable. Choose another project or restore a backup.");
     // Replaying is the slow part. Reuse it while the stored version is unchanged.
     const known = audit?.versions.get(id) === saved.version && audit.projects.get(id);
-    // Another tab may have put it into a collection since this one listed it.
-    if (!audit?.data.suites.some((s) => s.project === id)) {
-        const home = (await store.collections()).find((x) => x.data.suites.some((s) => s.project === id));
-        if (home) {
-            audit = await readCollection(home.data.id);
-            store.remember("collection", home.data.id);
-        }
+    // Another tab may have moved it to another collection, or out of one, since this one listed it.
+    const home = (await store.collections()).find((x) => x.data.suites.some((s) => s.project === id));
+    if (!home) leaveCollection();
+    else if (home.data.id !== audit?.data.id) {
+        audit = await readCollection(home.data.id);
+        store.remember("collection", home.data.id);
     }
     install(id, saved.version, known || M.replay(saved.data), store.recall(id));
 }
@@ -235,8 +234,7 @@ async function commit(cmd, after = "stay") {
     if (data.events.length > 20000 || C.projectSize(next) > M.maxBytes)
         throw Error("Project limit reached. Export this work and continue in a new project.");
     const also = await claim(cmd);
-    // Code is what fills a collection. Decisions are small and are never refused.
-    if (audit && ["import", "edit"].includes(cmd.type))
+    if (audit && C.fills(cmd))
         C.fits(audit.data, new Map(audit.projects).set(projectId, next), "Nothing was changed.");
     if (!offline) {
         await store.save([{ id: projectId, expected: version, data }, ...also]);

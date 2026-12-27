@@ -121,6 +121,8 @@ function createCollections(M, { plain, similar }) {
             last,
         };
     }
+    // Code is what fills a collection. Decisions are small and are never refused.
+    const fills = (cmd) => ["import", "edit", "older"].includes(cmd.type);
     const states = ["No draft yet", "Not started", "In progress", "Complete"];
     const state = (x) =>
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
@@ -160,16 +162,21 @@ function createCollections(M, { plain, similar }) {
             last = here.at(-1) ?? { at: "" };
         // Follow the other history through this one in order. A draft that comes back
         // after a later one is a change too, so having seen it before is not enough.
-        let known = 0;
-        for (let from = 0; known < there.length; known++) {
+        let known = 0,
+            from = 0;
+        for (; known < there.length; known++) {
             const found = here.findIndex((e, i) => i >= from && e.text === there[known].text);
             if (found < 0) break;
             from = found + 1;
         }
-        const fresh = there.slice(known);
-        // Without a clear order, let a person decide which draft is current.
-        if (fresh.length ? fresh.some((e) => e.at < last.at) : there.at(-1)?.at > last.at && there.at(-1).text !== last.text)
-            throw Error(what);
+        const fresh = there.slice(known),
+            end = there.at(-1);
+        // Without a clear order, let a person decide which draft is current. The same time
+        // says nothing, unless one history simply goes on where the other one stops.
+        const unclear = fresh.length
+            ? fresh.some((e) => e.at < last.at || (e.at === last.at && from < here.length))
+            : end && end.text !== last.text && (end.at > last.at || (end.at === last.at && here[from - 1].at !== end.at));
+        if (unclear) throw Error(what);
         const result = structuredClone(base);
         const added = fresh.filter((e) => M.apply(result, { type: "import", data: e.data }));
         return { both: added.length ? result : undefined, drafts: fresh.map((e) => e.data) };
@@ -184,6 +191,13 @@ function createCollections(M, { plain, similar }) {
         for (const d of drafts) newest.set(d.project, d);
         const present = new Set([...newest].flatMap(([id, d]) => d.tests.map((t) => id + "/" + t.id)));
         return p.tests.filter((t) => t.key && !present.has(t.key)).length;
+    }
+
+    // Whether a later draft with the same project ID already took the place of this one.
+    function replaced(p, draft) {
+        const text = M.canonical(draft);
+        const loaded = p.events.filter((e) => e.cmd.type === "import" && e.cmd.data.project === draft.project);
+        return loaded.slice(0, -1).some((e) => M.canonical(e.cmd.data) === text) && M.canonical(loaded.at(-1).cmd.data) !== text;
     }
 
     // Reviews that `after` reopened.
@@ -227,7 +241,8 @@ function createCollections(M, { plain, similar }) {
                     );
                 const restored = kind === "backup" ? M.replay(data) : null;
                 const key = restored ? keyOf(restored) : data.project;
-                const names = [name, restored?.name, key, file.replace(/(\.[a-z]+)+$/i, "")].filter(Boolean);
+                const own = [name, restored?.name, key].filter(Boolean);
+                const label = file.replace(/(\.[a-z]+)+$/i, "");
                 let s =
                     next.suites.find((x) => id && x.id === id) ??
                     next.suites.find((x) => key && x.key === key) ??
@@ -249,10 +264,21 @@ function createCollections(M, { plain, similar }) {
                 }
                 // An expected suite without a project takes the first file with its name.
                 // Names that differ only in punctuation can still belong to different drafts.
-                s ??= called(
-                    next.suites.filter((x) => !current(x) && !(key && touched.has(x))),
-                    names,
-                );
+                if (!s) {
+                    const free = next.suites.filter((x) => !current(x) && !(key && touched.has(x)));
+                    const meant = similar(free, own),
+                        filed = similar(free, [label]);
+                    const both = meant.filter((x) => filed.includes(x));
+                    if (meant.length && filed.length && !both.length)
+                        throw Error(
+                            "The file name fits “" +
+                                filed[0].name +
+                                "” but its contents fit “" +
+                                meant[0].name +
+                                "”. Load the file from the suite it belongs to.",
+                        );
+                    s = called(both.length ? both : free, [...own, label]);
+                }
                 if (!s && restored && !key)
                     s = called(
                         next.suites.filter((x) => !x.key),
@@ -329,6 +355,12 @@ function createCollections(M, { plain, similar }) {
                         change.reopened ||= lost(before, result);
                     change.reviewed = result.tests.filter((t) => t.review).length;
                     change.reviewers = stats(restored).reviewers;
+                } else if (id && before && replaced(before, data)) {
+                    // Everybody can open an older collection file again. That is no reason to
+                    // go back. A draft chosen on its own is.
+                    result = before;
+                    change.action = "unchanged";
+                    change.earlier = true;
                 } else {
                     drafts = [data];
                     result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
@@ -771,6 +803,7 @@ function createCollections(M, { plain, similar }) {
         record,
         size,
         projectSize,
+        fills,
         fits,
         maxBytes,
         fill,

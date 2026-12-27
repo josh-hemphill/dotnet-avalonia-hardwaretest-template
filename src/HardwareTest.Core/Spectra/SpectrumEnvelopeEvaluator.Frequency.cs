@@ -252,14 +252,25 @@ public static partial class SpectrumEnvelopeEvaluator
         // A last digit of 1 keeps a longer fraction from looking like an exact half.
         var exponent = leftExponent + rightExponent - bottomExponent - precision - 1;
         return double.Parse(string.Create(CultureInfo.InvariantCulture, $"{digits}{(rest.IsZero ? 0 : 1)}E{exponent}"), CultureInfo.InvariantCulture);
+    }
 
-        static (BigInteger Digits, int Exponent) Written(double number)
-        {
-            var parts = number.ToString("R", CultureInfo.InvariantCulture).Split('E');
-            var point = parts[0].IndexOf('.', StringComparison.Ordinal);
-            var decimals = point < 0 ? 0 : parts[0].Length - point - 1;
-            return (BigInteger.Parse(parts[0].Replace(".", string.Empty, StringComparison.Ordinal), CultureInfo.InvariantCulture),
-                (parts.Length > 1 ? int.Parse(parts[1], CultureInfo.InvariantCulture) : 0) - decimals);
-        }
+    // The scaled gap is often a fraction, and subtracting two positions in binary lands just
+    // beside it. Close to the limit, compare the numbers as written.
+    private static bool GapExceeds(double start, double end, double maximum)
+    {
+        if (Math.Abs(end - start - maximum) > (Math.Abs(start) + Math.Abs(end)) * 1e-15) return end - start > maximum;
+        var parts = new[] { Written(end), Written(start), Written(maximum) };
+        var smallest = parts.Min(part => part.Exponent);
+        var whole = Array.ConvertAll(parts, part => part.Digits * BigInteger.Pow(10, part.Exponent - smallest));
+        return whole[0] - whole[1] > whole[2];
+    }
+
+    private static (BigInteger Digits, int Exponent) Written(double number)
+    {
+        var parts = number.ToString("R", CultureInfo.InvariantCulture).Split('E');
+        var point = parts[0].IndexOf('.', StringComparison.Ordinal);
+        var decimals = point < 0 ? 0 : parts[0].Length - point - 1;
+        return (BigInteger.Parse(parts[0].Replace(".", string.Empty, StringComparison.Ordinal), CultureInfo.InvariantCulture),
+            (parts.Length > 1 ? int.Parse(parts[1], CultureInfo.InvariantCulture) : 0) - decimals);
     }
 }

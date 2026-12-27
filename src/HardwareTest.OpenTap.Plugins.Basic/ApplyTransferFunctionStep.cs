@@ -83,6 +83,11 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
             throw new InvalidOperationException("TF_GRID: value and elapsedMs length mismatch.");
         }
 
+        if (!values.All(double.IsFinite))
+        {
+            throw new InvalidOperationException("TF_INPUT: every input value must be a finite reading.");
+        }
+
         TransferFunctionGrid.RequireUniform(elapsedMs, TsSeconds);
         var y = Dispatch(Method, Numerator, Denominator, values);
         var result = new (double Value, double ElapsedMs)[y.Length];

@@ -41,6 +41,27 @@ public sealed class ProportionalFrequencyTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_fractional_gap_exactly_at_the_maximum_is_allowed_and_the_next_larger_one_is_not(bool peaks)
+    {
+        // 100.98 - 99.96 is a little more than 1.02 in binary.
+        var profile = Profile with { ScoringBasis = peaks ? SpectrumEnvelope.PublishedPeakBins : null };
+        var samples = Capture(102, 1.02, peaks ? "PeakBins" : "PointSamples");
+        samples[0].CaptureCoordinate = 99.96;
+        samples[1].CaptureCoordinate = 100.98;
+        var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(51) };
+        var result = SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields);
+        Assert.Equal(1.02, Assert.Single(result.ResolvedFrequency!.Bands).MaximumGapHz);
+        Assert.Equal("Pass", result.Verdict);
+        foreach (var beside in new[] { Math.BitIncrement(100.98), Math.BitDecrement(100.98) })
+        {
+            samples[1].CaptureCoordinate = beside;
+            Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields).Verdict);
+        }
+    }
+
+    [Theory]
     [InlineData(50, 100, 1, false)]
     [InlineData(300, 600, 6, false)]
     [InlineData(50, 100, 1, true)]

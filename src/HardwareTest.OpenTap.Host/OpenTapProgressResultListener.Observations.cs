@@ -29,6 +29,12 @@ internal sealed partial class ProgressResultListener
     // An ordinary table that could not be read in full may have lost a negative row.
     private readonly HashSet<Guid> _incompleteRows = [];
 
+    // Rows without the column that holds their result, for example under another name.
+    private void RequireNoRows(Guid id, global::OpenTap.ResultTable table)
+    {
+        if (table.Columns.Any(column => column.Data.Length > 0)) _ = _incompleteRows.Add(id);
+    }
+
     private void Observe(Guid id, Observations outcome)
         => _observations[id] = _observations.GetValueOrDefault(id) | outcome;
 

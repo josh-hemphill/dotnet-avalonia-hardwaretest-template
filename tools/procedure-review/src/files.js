@@ -29,9 +29,11 @@ const reviewFiles = (() => {
     // Match names however they are spaced or punctuated. A hyphen before a number is a
     // hyphen right after a word, number or closing bracket, and a sign anywhere else. Signs,
     // symbols and the separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V"
-    // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12".
+    // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12". The
+    // case of a prefix counts where both are common, so "10 mΩ" is not "10 MΩ".
     const plain = (s) =>
         s
+            .replace(/(?<=\d\s*)m(?=(?:[ΩΩ]|ohms?|[vaw])(?!\p{L}))/giu, (m) => (m === "M" ? "mega" : m))
             .toLowerCase()
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\.?\d)/gu, "\u2212")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")

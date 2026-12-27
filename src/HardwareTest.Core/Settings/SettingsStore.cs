@@ -140,8 +140,8 @@ public sealed class SettingsStore : ISettingsStore
                                    or UnsupportedDocumentSchemaException or SchemaReadOnlyException)
         {
             if (scripted) throw new InvalidDataException(UnreadableScript + ex.Message, ex);
-            // Another program can lock the file after the check above.
-            if (ex is IOException or UnauthorizedAccessException) throw new InvalidDataException(UnknownStation + ex.Message, ex);
+            // The check above could read the file, so this is an ordinary station. A backup that
+            // cannot be written back, for example, must not stop Operator.
             _settingsWriteBlocked = true;
             IsSettingsWritable = false;
             SettingsSchemaWarning = ex.Message;

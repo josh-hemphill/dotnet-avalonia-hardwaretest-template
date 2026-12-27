@@ -182,6 +182,40 @@ public sealed class ScenarioStationTests
     }
 
     [Theory]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"MOCK::SERIAL"}] """, null, true)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"COM3"}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[] """, "MOCK::SERIAL", true)]
+    [InlineData(""" "serialEndpoints":[] """, "COM3", false)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"COM3"}] """, "MOCK::SERIAL", true)]
+    [InlineData(""" "nativeGpibEndpoints":[{"address":"GPIB0::7::INSTR","enableInterfaceClearOnSafetyStop":true}] """, null, false)]
+    [InlineData(""" "useMockVisa":false """, null, false)]
+    [InlineData(""" "nativeGpibSimulaton":{"path":"a.json"} """, null, false)]
+    public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted)
+    {
+        using var temp = new TempDataDirectory();
+        var mode = extra.Contains("useMockVisa", StringComparison.Ordinal) ? "" : "\"useMockVisa\":true,";
+        File.WriteAllText(Path.Combine(temp.Path, "seed.json"), $$"""
+            {"schemaVersion":1,{{mode}}"nativeGpibSimulation":{"path":"native-gpib-simulation.json","sha256":"{{new string('a', 64)}}"},{{extra}}}
+            """);
+        var recipe = Path.Combine(temp.Path, "station-deployment.json");
+        var mapping = serial is null ? "" : $$""","serialEndpoints":[{"slot":"DUT","address":"{{serial}}"}]""";
+        File.WriteAllText(recipe, $$"""{"schemaVersion":1,"releaseLock":"pin.json","programId":"bench","programDirectory":"bench","stationSettings":"seed.json"{{mapping}}}""");
+        var program = Assert.Single(StationDeployment.ReadPrograms(recipe).Programs);
+        var stage = Path.Combine(temp.Path, "stage");
+        if (!accepted)
+        {
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StageSettingsAsync(program, temp.Path, stage, default));
+            Assert.False(File.Exists(Path.Combine(stage, "seed", "settings.json")));
+            return;
+        }
+        await StationDeployment.StageSettingsAsync(program, temp.Path, stage, default);
+        var store = new SettingsStore(Path.Combine(stage, "seed"));
+        await store.LoadAsync();
+        Assert.NotNull(store.AppSettings.NativeGpibSimulation);
+        Assert.Equal("MOCK::SERIAL", Assert.Single(store.AppSettings.SerialEndpoints).Address);
+    }
+
+    [Theory]
     [InlineData("tamper")]
     [InlineData("physical")]
     [InlineData("serial")]

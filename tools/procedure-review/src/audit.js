@@ -55,8 +55,9 @@ function syncSuite() {
 // A draft gives its suite a project ID, and code makes the collection larger. Another tab
 // may have used that ID or the space, so check what is stored now. Saving the collection
 // along with the suite makes the other tab's own change fail if it works from an older copy.
-async function claim({ type, data: draft }) {
-    if (!audit || !["import", "edit"].includes(type)) return [];
+async function claim(cmd) {
+    if (!audit || !C.fills(cmd)) return [];
+    const draft = cmd.type === "import" && cmd.data;
     await refreshListed(true);
     if (!audit) return [];
     if (draft) C.accepts(audit.data, audit.projects, projectId, project, draft.project);
@@ -280,6 +281,7 @@ function report({ changes, without }, problems, ignored, bare, carried) {
         [
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
+            c.earlier && "The file holds an earlier draft. The newer one here was kept",
             c.absent && plural(c.absent, "test") + " no longer in the draft, kept here",
             c.kind === "backup" && c.reviewed + " reviewed",
         ]
@@ -299,9 +301,9 @@ function report({ changes, without }, problems, ignored, bare, carried) {
      "Not loaded",
      problems.map((p) => [p.file, p.message]),
  )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
-     "Unchanged, with tests the draft no longer has",
+     "Unchanged, with something to know",
      of("unchanged")
-         .filter((c) => c.absent)
+         .filter((c) => c.absent || c.earlier)
          .map((c) => [c.name, describe(c)]),
  )}${section(
      "Still without a draft",
@@ -568,6 +570,9 @@ async function upToDate() {
         // The workbook also names the suite, the auditor and the conclusions.
         if (audit) await refreshListed();
     } else {
+        // After a deletion this can be the last copy, as above.
+        if (!(await store.read(recordId(audit.data.id))))
+            return notice("Another tab deleted this collection. The export holds the copy that is open here.", true);
         const seen = JSON.stringify([audit.version, ...audit.versions]);
         audit = await readCollection(audit.data.id);
         if (JSON.stringify([audit.version, ...audit.versions]) !== seen) auditPage();

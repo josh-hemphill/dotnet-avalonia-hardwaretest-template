@@ -75,8 +75,11 @@ internal sealed partial class ProgressResultListener
 
             if (string.Equals(result.Name, "Analyze", StringComparison.OrdinalIgnoreCase))
             {
-                _ = _analyses.Add(stepRunId);
                 var meanCol = result.Columns.FirstOrDefault(c => c.Name == "Mean");
+                if (meanCol is null || Enumerable.Range(0, meanCol.Data.Length).Any(i => meanCol.Data.GetValue(i) is null or DBNull))
+                    RequireNoRows(stepRunId, result);
+                else
+                    _ = _analyses.Add(stepRunId);
                 var key = meanCol is null || meanCol.Data.Length == 0
                     ? null
                     : $"mean={Convert.ToDouble(meanCol.Data.GetValue(0)):F4}";

@@ -161,7 +161,7 @@ function checklist() {
  ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
  <div class="page">${
      isExample()
-         ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${button("delete", "Delete example", "", projectId)}</div></div>`
+         ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${audit ? "" : button("delete", "Delete example", "", projectId)}</div></div>`
          : ""
  }<div class="between title"><div>${audit ? button("collection", icon("left") + esc(audit.data.name), "link", audit.data.id) : '<div class="caption">Migration checklist</div>'}<h1>${esc(suiteName())}</h1></div>
  <div class="actions">${button("import", icon("upload") + "Import agent draft")}${button("add", icon("add") + "Add tests", finished ? "" : "primary")}</div></div>

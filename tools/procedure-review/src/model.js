@@ -166,8 +166,15 @@ function createModel(validateReview, schema) {
         const exact = same.filter((n) => canonical(n) === e.said);
         if (exact.length) return exact;
         const asked = same.filter((n) => n.ask === e.ask);
-        if (asked.length === 1) return asked;
+        if (asked.length === 1 && !e.twins) return asked;
         return same.length === 1 && !e.shared ? same : [];
+    }
+    // Once two different notes fitted a response, the one that is left may be the other one.
+    function compare(t, e) {
+        const same = alike(t, e.note);
+        if (same.length > 1) e.shared = true;
+        if (new Set(same.filter((n) => n.ask === e.ask).map(canonical)).size > 1) e.twins = true;
+        return e;
     }
     const responses = (t, note) =>
         t.evidence.filter((e) => e.kind === "Response" && answers(t, e).includes(note));
@@ -309,6 +316,7 @@ function createModel(validateReview, schema) {
                         );
                     row.override = !!pinned;
                     row.primary = (pinned || row.refs.find((e) => e.role === "legacy")).id;
+                    for (const e of row.evidence) if (e.kind === "Response") compare(row, e);
                     // Reconcile one-to-one by full note content. Two separate findings
                     // can share a title or even have exactly the same wording.
                     const outstanding = new Set(row.questions.filter((q) => q.agent));
@@ -525,12 +533,12 @@ function createModel(validateReview, schema) {
                     );
                     const actor = single(cmd.actor);
                     const identity = identify(note);
-                    t.evidence.push({
+                    const e = {
                         ...{ kind: cmd.kind, text, actor, rev: t.rev, at },
                         ...{ note: identity, about: note.title, said: canonical(note) },
                         ...(note.ask ? { ask: note.ask } : {}),
-                        ...(alike(t, identity).length > 1 ? { shared: true } : {}),
-                    });
+                    };
+                    t.evidence.push(compare(t, e));
                     log(t, "Response by " + actor + " to “" + note.title + "” · " + text);
                     break;
                 }

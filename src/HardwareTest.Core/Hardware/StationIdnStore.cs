@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using HardwareTest.Core.Serialization;
 using Serilog;
 
@@ -24,6 +25,7 @@ public sealed class StationIdnRecord
 /// Sidecar document under the data directory (`station-idn.json`).
 public sealed class StationIdnDocument
 {
+    [JsonRequired]
     public List<StationIdnRecord> Records { get; set; } = [];
 }
 
@@ -64,6 +66,7 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
     private readonly string _outdatedPath = Path.Combine(dataDirectory, FileName + ".outdated");
     private readonly ILogger? _log = log;
     private readonly object _gate = new();
+    private bool _outdated;
 
     public IReadOnlyList<StationIdnRecord> List() => Load().Records.ToList();
 
@@ -98,7 +101,13 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
         {
             try
             {
-                var doc = LoadUnlocked();
+                StationIdnDocument doc;
+                // A backup or virus scanner holds the file only for a moment.
+                for (var attempt = 1; ; attempt++)
+                {
+                    try { doc = LoadUnlocked(); break; }
+                    catch (IOException) when (attempt < 4) { Thread.Sleep(50); }
+                }
                 if (doc.Records.RemoveAll(record => outdated(record)) > 0) Save(doc);
             }
             catch (JsonException error)
@@ -108,7 +117,8 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                // Remember this across a restart. The next successful access retires the file.
+                // Remember this, also across a restart. The next successful access retires the file.
+                _outdated = true;
                 File.WriteAllText(_outdatedPath, string.Empty);
                 throw;
             }
@@ -137,10 +147,11 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
 
     private StationIdnDocument LoadUnlocked()
     {
-        if (File.Exists(_outdatedPath))
+        if (_outdated || File.Exists(_outdatedPath))
         {
             if (File.Exists(_path)) File.Move(_path, _path + ".old", overwrite: true);
             File.Delete(_outdatedPath);
+            _outdated = false;
         }
         if (!File.Exists(_path)) return new StationIdnDocument();
         using var stream = File.OpenRead(_path);

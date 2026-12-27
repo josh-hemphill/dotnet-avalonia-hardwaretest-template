@@ -21,14 +21,14 @@ public static partial class SpectrumEnvelopeEvaluator
         return left + ((coordinate - start) / (end - start) * (right - left));
     }
 
-    private static SpectrumBandScore ScoreInterpolated(SpectrumBand band, SpectrumKnot[] knots, StoredSample[] points)
+    private static SpectrumBandScore ScoreInterpolated(SpectrumBand band, SpectrumKnot[] knots, StoredSample[] points, bool proportional)
     {
         var count = points.Count(row => row.CaptureCoordinate >= band.StartHz && row.CaptureCoordinate <= band.EndHz);
         if (points.Any(row => !CaptureCoordinateContract.IsPointSamples(row.CaptureCoordinateBasis)))
         {
             return Error("interpolated excursion needs PointSamples. Use published peak bin scoring for a PeakBins statistic.");
         }
-        if (!HasBandSpacing(band, points, count))
+        if (!HasBandSpacing(band, points, count, proportional))
         {
             return Error("the capture does not meet band coverage and spacing requirements.");
         }
@@ -91,7 +91,7 @@ public static partial class SpectrumEnvelopeEvaluator
         }
     }
 
-    private static bool HasBandSpacing(SpectrumBand band, StoredSample[] rows, int count)
+    private static bool HasBandSpacing(SpectrumBand band, StoredSample[] rows, int count, bool proportional)
     {
         if (count < band.MinimumPoints || rows[0].CaptureCoordinate > band.StartHz || rows[^1].CaptureCoordinate < band.EndHz)
             return false;
@@ -99,16 +99,20 @@ public static partial class SpectrumEnvelopeEvaluator
         {
             var start = rows[i - 1].CaptureCoordinate!.Value;
             var end = rows[i].CaptureCoordinate!.Value;
-            if (end > band.StartHz && start < band.EndHz && end - start > band.MaximumGapHz) return false;
+            if (end > band.StartHz && start < band.EndHz
+                && (proportional ? GapExceeds(start, end, band.MaximumGapHz) : end - start > band.MaximumGapHz))
+            {
+                return false;
+            }
         }
         return true;
     }
 
     private static SpectrumBandScore ScorePublishedPeakBins(SpectrumBand band,
-        List<(double Hz, double AbsoluteDeviation, double Excursion)> points, StoredSample[] capture)
+        List<(double Hz, double AbsoluteDeviation, double Excursion)> points, StoredSample[] capture, bool proportional)
     {
         var inside = points.Where(point => point.Hz >= band.StartHz && point.Hz <= band.EndHz).ToArray();
-        if (!HasBandSpacing(band, capture, inside.Length))
+        if (!HasBandSpacing(band, capture, inside.Length, proportional))
         {
             return new(band.Name, inside.Length, null, null, null, "Error",
                 $"{band.Name}: published peaks do not bracket the band at the required nominal spacing and count.");

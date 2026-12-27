@@ -108,7 +108,8 @@ internal sealed class SampleTableCapture : IResultSink
         {
             for (var i = 0; i < valueCol.Data.Length; i++)
             {
-                var value = Convert.ToDouble(valueCol.Data.GetValue(i));
+                // Converting an empty cell gives zero, which would look like a reading.
+                var value = valueCol.Data.GetValue(i) is { } cell and not DBNull ? Convert.ToDouble(cell) : double.NaN;
                 var channel = channelCol is null
                     ? string.Empty
                     : Convert.ToString(channelCol.Data.GetValue(i)) ?? string.Empty;

@@ -42,17 +42,19 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
     /// cannot be read. Such a file must never be replaced by defaults or an ordinary backup.
     internal static bool IsDeclared(ReadOnlySpan<byte> settings)
     {
-        const string key = "nativeGpibSimulation";
+        // The beginning is enough, because a station recipe spells the same entry with an s.
+        const string key = "nativeGpibSimul";
         try
         {
             var reader = new Utf8JsonReader(settings.StartsWith("\uFEFF"u8) ? settings[3..] : settings);
             using var document = JsonDocument.ParseValue(ref reader);
+            _ = reader.Read(); // Refuses anything that follows, which could be the script.
             return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.EnumerateObject()
-                .Any(item => string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind != JsonValueKind.Null);
+                .Any(item => item.Name.StartsWith(key, StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind != JsonValueKind.Null);
         }
         catch (JsonException)
         {
-            return Encoding.UTF8.GetString(settings).Contains('"' + key + '"', StringComparison.OrdinalIgnoreCase);
+            return Encoding.UTF8.GetString(settings).Contains('"' + key, StringComparison.OrdinalIgnoreCase);
         }
     }
 

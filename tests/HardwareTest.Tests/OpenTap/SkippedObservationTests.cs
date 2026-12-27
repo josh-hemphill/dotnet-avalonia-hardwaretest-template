@@ -5,6 +5,7 @@ using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Time;
 using MiPdf;
@@ -373,6 +374,59 @@ public sealed class SkippedObservationTests
         { Name = "Rail" };
         Assert.Equal(RunResult.Failed, (await Execute(temp, new(), Skip(), rail)).Result);
         Assert.Equal(RunResult.Passed, (await Execute(temp, new(), rail)).Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_calibration_row_cannot_hide_the_other_verdict_beside_a_skip(bool skipFirst)
+    {
+        using var temp = new TempDataDirectory();
+        var offset = new Publisher(results => results.PublishTable("Scalar", ["Name", "Value", "Verdict", "RowVerdict"],
+            new[] { "cal.dc.offset" }, new[] { 1.0 }, new[] { "Pass" }, new[] { "Fail" }))
+        { Name = "Offset" };
+        var summary = await Execute(temp, new(), skipFirst ? [Skip(), offset] : [offset, Skip()]);
+        Assert.Equal(RunResult.Failed, summary.Result);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        Assert.Equal("Fail", Assert.Single((await store.LoadAsync(summary.RunId))!.Samples, row => !row.IsSkipped).RowVerdict);
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), offset)).Result);
+    }
+
+    [Theory]
+    [InlineData("Scalar", "Name", true)]
+    [InlineData("Scalar", "Name", false)]
+    [InlineData("Sample", "Channel", true)]
+    [InlineData("Capture", "Channel", false)]
+    [InlineData("Analyze", "Average", true)]
+    public async Task A_table_without_its_result_column_blocks_a_pass_beside_a_skip(string table, string column, bool skipFirst)
+    {
+        using var temp = new TempDataDirectory();
+        var lost = new Publisher(results => results.PublishTable(table, [column, "Volts"], new[] { "12.6" }, new[] { 1.0 })) { Name = "Lost" };
+        TestStep[] others = [Skip(), Reading("Sample", Verdict.Pass)];
+        var summary = await Execute(temp, new(), skipFirst ? [.. others, lost] : [lost, .. others]);
+        Assert.Equal(RunResult.Error, summary.Result);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        Assert.Equal(RunResult.Error, (await store.LoadAsync(summary.RunId))!.Result);
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), lost, Reading("Sample", Verdict.Pass))).Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Analysis_steps_refuse_an_empty_reading(bool average)
+    {
+        using var temp = new TempDataDirectory();
+        var source = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value", "ElapsedMs"],
+            new[] { "VDC", "VDC" }, new object?[] { 12.0, null }, new[] { 0.0, 5.0 }), Verdict.NotSet)
+        { Name = "Source" };
+        TestStep check = average
+            ? new ChannelAverageStep { InputChannel = "VDC", ProducerStepId = source.Id, Channel = "Mean", Threshold = 0 }
+            : new ApplyTransferFunctionStep { InputChannel = "VDC", Channel = "Filtered", Numerator = [1], Denominator = [1], TsSeconds = 0.005 };
+        var summary = await Execute(temp, new(), Skip(), source, check);
+        Assert.Equal(RunResult.Failed, summary.Result);
+        Assert.DoesNotContain(summary.Samples, row => row.MetricKey is "Mean" or "Filtered");
     }
 
     [Theory]

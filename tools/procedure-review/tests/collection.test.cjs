@@ -168,6 +168,28 @@ test("a newer draft inside an unreviewed backup reopens the review it changes", 
     assert.equal(lead.project("psu").tests[0].review, null);
     assert.deepEqual(actions(lead.load([send("2099-01-01T00:00:00.000Z")])), ["psu unchanged"]);
 });
+test("two drafts loaded at the same moment have no order, unless one history goes on from the other", () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const copy = (...loads) => {
+        const p = M.project("psu");
+        for (const [load, time] of loads) M.apply(p, { type: "import", data: draft("psu", (d) => (d.tests[0].configuration = load)) }, time);
+        return p;
+    };
+    const open = (here, there) => {
+        const w = world();
+        w.load([file(M.record(here), "here.json", "backup")]);
+        review(w.project("psu"));
+        const r = w.load([file(M.record(there), "there.json", "backup")]);
+        return [r.problems.length, w.project("psu").tests[0].config, !!w.project("psu").tests[0].review];
+    };
+    const early = "2020-01-01T00:00:00.000Z";
+    assert.deepEqual(open(copy(["A", at]), copy(["B", at])), [1, "A", true]);
+    assert.deepEqual(open(copy(["B", at]), copy(["A", at])), [1, "B", true]);
+    assert.deepEqual(open(copy(["A", early], ["B", at]), copy(["A", at])), [1, "B", true]);
+    // One copy goes on from the other, so its later draft is the current one.
+    assert.deepEqual(open(copy(["A", at]), copy(["A", at], ["B", at])), [0, "B", false]);
+    assert.deepEqual(open(copy(["A", at], ["B", at]), copy(["A", at])), [0, "B", true]);
+});
 test("a backup says how many tests its newest draft left out", () => {
     const lead = world();
     lead.load([file(draft("psu"))]);
@@ -647,11 +669,13 @@ test("a draft loaded inside an open suite follows the same rules as the overview
 });
 test("two numbers in a suite name never become one", () => {
     const pairs = [["CH 1 & 2", "CH 12"], ["CH 1–4", "CH 14"], ["Rev 1 (2)", "Rev 12"], ["PSU[-15V]", "PSU 15V"],
-        ["PSU 1, 5", "PSU 1,5"], ["PSU 1 .5", "PSU 1.5"], ["Load 10% 5", "Load 10 5"], ["PSU=-5V", "PSU=5V"]];
+        ["PSU 1, 5", "PSU 1,5"], ["PSU 1 .5", "PSU 1.5"], ["Load 10% 5", "Load 10 5"], ["PSU=-5V", "PSU=5V"],
+        ["Load 10 mΩ", "Load 10 MΩ"], ["Load 10mV", "Load 10MV"], ["5 mohm", "5 Mohm"]];
     for (const pair of pairs)
         for (const names of [pair, pair.toReversed()])
             assert.deepEqual(C.expect(C.create("Audit"), names).suites.map((s) => s.name), names);
     assert.equal(C.expect(C.create("Audit"), ["CH 1-4", "CH 1–4", "ch_1 — 4"]).suites.length, 1);
+    assert.equal(C.expect(C.create("Audit"), ["10 MHz", "10mhz", "CH 1 Main", "ch 1 main"]).suites.length, 2);
     const w = world(C.expect(C.create("Audit"), ["CH 1 & 2"]));
     w.load([file(draft("ch-12"), "ch-12.json")]);
     assert.deepEqual(w.col.suites.map((s) => [s.name, !!s.project]), [["CH 1 & 2", false], ["ch-12", true]]);
@@ -663,6 +687,36 @@ test("two numbers in a suite name never become one", () => {
         const read = files.open(Buffer.from(JSON.stringify(loose))).data;
         assert.deepEqual(read.suites.filter((s) => s.draft).map((s) => s.name), ["PSU -15V"]);
     }
+});
+test("a file whose name and contents fit different suites is reported, not guessed", () => {
+    const expected = () => world(C.expect(C.create("Audit"), ["Power Supply", "signals"]));
+    let w = expected();
+    const r = w.load([file(draft("power-supply"), "signals.json"), file(draft("other"), "Other.json")]);
+    assert.match(r.problems[0].message, /file name fits “signals” but its contents fit “Power Supply”/);
+    assert.deepEqual(w.col.suites.filter((s) => s.project).map((s) => s.name), ["other"]);
+    w = expected();
+    w.load([file(draft("power-supply"), "rack.json"), file(draft("dmm-2"), "Signals.json")]);
+    assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", "dmm-2"]);
+});
+test("an older collection file of plain drafts changes nothing", () => {
+    const build = (load) => {
+        const w = world();
+        const data = { ...w.file(), suites: [{ id: "s0", name: "psu", draft: draft("psu", (d) => (d.tests[0].configuration = load)) }] };
+        return file(data, "rack.json", "collection");
+    };
+    const w = world();
+    w.load([build("v1")]);
+    w.load([build("v2")]);
+    review(w.project("psu"));
+    const before = structuredClone(w.project("psu"));
+    const [change] = w.load([build("v1")]).changes;
+    assert.deepEqual([change.action, change.earlier, change.reopened], ["unchanged", true, 0]);
+    assert.deepEqual(w.project("psu"), before);
+    assert.equal(w.load([build("v3")]).changes[0].action, "updated");
+    // A draft chosen on its own can still go back on purpose.
+    const [back] = w.load([file(draft("psu", (d) => (d.tests[0].configuration = "v1")))]).changes;
+    assert.equal(back.action, "updated");
+    assert.equal(w.project("psu").tests[0].config, "v1");
 });
 test("a suite only counts as filled when its data is a draft or a backup", () => {
     const suites = [{ id: "s0", name: "X", meta: { format: "toString" } }];
