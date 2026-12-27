@@ -323,6 +323,18 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
     function manualHolder(suites, projects, backup, label) {
         const name = backup.name;
         if (typeof name !== "string" || name.length > 180) return;
+        // A renamed suite can still receive a continuation of its original
+        // project. Empty histories cannot identify a project.
+        if (Array.isArray(backup.events) && backup.events.length) {
+            const continued = suites.filter((s) => {
+                const p = projects.get(s.project);
+                return !s.key && p?.name === name && p.events.length &&
+                    (startsWith(p.events, backup.events) || startsWith(backup.events, p.events));
+            });
+            if (continued.length > 1)
+                throw Error("More than one suite holds this review history. Load the backup from the intended suite.");
+            if (continued.length && (continued[0].name !== name || (label && label !== name))) return continued[0];
+        }
         // Loose files also match on the unshortened name. Packed entries
         // carry their own label, which might be an explicit rename.
         const matches = new Set((label === undefined ? [suiteLabel(name), name] : [label]).map(plain));
@@ -652,6 +664,23 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
         }, M.size(record(col, new Map())));
     }
     function fits(col, projects, outcome, limit = maxBytes) {
+        // The same project may belong to several collections. Check every
+        // imported ID against the member histories in the write transaction,
+        // since another tab can change them without changing this list.
+        const owners = new Map();
+        for (const suite of col.suites) {
+            const project = projects.get(suite.project);
+            if (!project) continue;
+            for (const event of project.events) {
+                if (event?.cmd?.type !== "import") continue;
+                const key = event.cmd.data.project;
+                const owner = owners.get(key);
+                if (owner && owner !== suite)
+                    throw Error("In “" + col.name + "”, “" + owner.name + "” already uses the project ID " +
+                        key + " also used by “" + suite.name + "”. " + outcome);
+                owners.set(key, suite);
+            }
+        }
         opens(size(col, projects), outcome, limit);
     }
     // Refuse a file of this size, which the app could not open again.
@@ -751,7 +780,7 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                 );
                 if (near.length > 1) {
                     // Never guess which one the file means. The others still load.
-                    if (packed || s.unread) queued.push({ file: s.name, near });
+                    queued.push({ file: s.name, near });
                     continue;
                 }
                 known = near[0];

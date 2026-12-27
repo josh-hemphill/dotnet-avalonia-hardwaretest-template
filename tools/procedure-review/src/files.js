@@ -52,6 +52,9 @@ const reviewFiles = (() => {
     }
     const plain = (s) =>
         s
+            // Preserve siemens without reading the S in P.S.U as a unit.
+            .replace(/(?<!\p{L})([pnµμk])S(?!\p{L})/gu, "$1siemens")
+            .replace(/(?:(?<!\S)S(?!\S)|(?<=\d[\s._\p{Pd}]*)S(?!\p{L}))/gu, "siemens")
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix)
             .toLowerCase()
@@ -129,10 +132,13 @@ const reviewFiles = (() => {
             return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
         });
         const loose = Object.entries(data)
-            .filter(([k, v]) => !known.includes(k) && v && typeof v === "object")
-            .flatMap(([, v]) => (content(v) ? [["", v]] : Object.entries(v)))
-            .map(([label, v]) => ({ label, ...content(v) }))
-            .filter((x) => x.field);
+            .filter(([k]) => !known.includes(k))
+            .flatMap(([, v]) => {
+                const single = content(v);
+                if (single) return [{ label: "", ...single }];
+                if (!v || typeof v !== "object") return [];
+                return Object.entries(v).map(([label, item]) => ({ label, ...content(item) })).filter((x) => x.field);
+            });
         // IDs identify projects and explicit references. They are never
         // alternate spellings of a suite name (e.g. 5-V-rail for +5 V rail).
         const listed = suites.flatMap((s) => [s.id, s.name].filter((n) => typeof n === "string"));

@@ -144,8 +144,8 @@ function checkLinked(data, edits, members) {
     }
     C.fits(data, projects, "Nothing was changed.");
 }
-// Decisions in another tab make a suite larger and leave the collection's version as it was.
-// So check the size right away, and again in the save itself with the suites stored then.
+// A linked project can grow or gain draft IDs without changing this
+// collection's version. Recheck newer members during the save.
 function room(data, projects, versions, records, outcome) {
     C.fits(data, projects, outcome);
     const saving = new Set(records.map((x) => x.id));

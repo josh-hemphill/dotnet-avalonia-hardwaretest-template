@@ -1443,6 +1443,65 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "linked") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async (example) => {
+            const shared = M.project("Shared"), owner = M.project("Meter"), third = M.project("Third");
+            M.apply(owner, { type: "import", data: { ...example, project: "meter" } });
+            const questions = owner.tests[0].questions;
+            while (questions.some((q) => !q.answer))
+                M.apply(owner, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer), actor: "Mel", answer: "CR-1" });
+            M.apply(owner, { type: "review", id: 1, actor: "Mel" });
+            const members = [["shared", shared], ["owner", owner], ["third", third]];
+            for (const [id, project] of members) await store.put(id, 0, M.record(project));
+            for (const [id, items] of [["A", members.slice(0, 1)], ["B", members], ["C", members.slice(2)]]) {
+                const data = C.attach(C.create(id, "", "", id), new Map(), items);
+                await saveCollection(data, [], { version: 0 });
+            }
+            await openCollection("A");
+            await loadProject("shared");
+        }, example);
+        const stored = () => p.evaluate(async () => JSON.stringify(await store.read()));
+        const attempt = (project, direct) => p.evaluate(async ({ data, direct }) => {
+            try {
+                if (direct) await commit({ type: "import", data });
+                else await load(audit, { inputs: [{ kind: "draft", data, file: "picked.json" }], problems: [] }, 0);
+                return "saved";
+            } catch (err) {
+                return err.message;
+            }
+        }, { data: { ...example, project }, direct });
+        const before = await stored();
+        for (const direct of [true, false]) {
+            if (!direct) await p.evaluate(() => openCollection("A"));
+            assert.match(await attempt("meter", direct), /already uses the project ID meter/);
+            assert.equal(await stored(), before);
+        }
+        // B stays open while the other tab changes one of its members
+        // through C. B's collection version does not change.
+        await p.evaluate(() => openCollection("B"));
+        const second = await ctx.newPage();
+        await second.goto(url);
+        await second.waitForSelector(".suites");
+        await second.evaluate(async (example) => {
+            await openCollection("C");
+            await loadProject("third");
+            await commit({ type: "import", data: { ...example, project: "race" } });
+        }, example);
+        const after = await stored();
+        assert.match(await attempt("race", false), /already uses the project ID race/);
+        assert.equal(await stored(), after);
+        const replay = await p.evaluate(async () => {
+            const saved = await readCollection("B");
+            const data = C.record(saved.data, saved.projects);
+            const r = C.plan(C.read(data), new Map(), [{ kind: "collection", file: "B.json", data }]);
+            return [r.problems, r.changes.map((c) => c.project.tests[0]?.review?.actor ?? null)];
+        });
+        assert.deepEqual(replay, [[], [null, "Mel", null]]);
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "manual") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -2192,6 +2251,7 @@ async function run(browser, part) {
     try {
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
+        await run(browser, "linked");
         await run(browser, "manual");
         await run(browser, "reports");
         await run(browser, "storage");

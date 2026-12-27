@@ -324,6 +324,25 @@ test("a collection file never guesses between two suites with similar names", ()
     );
     assert.equal(two.projects.size, 0);
 });
+test("an ambiguous expected name in a collection is reported even without a draft", () => {
+    const expected = { id: "s1", name: "bench_a" };
+    const spare = { id: "s2", name: "Spare", draft: draft("spare") };
+    for (const suites of [[expected], [expected, spare], [spare, expected]]) {
+        const w = world(C.expect(C.create("Audit"), ["Bench A", "Bench B"]));
+        w.load([file(draft("first"))], 0);
+        w.load([file(draft("second"))], 1);
+        w.col.suites[1].name = "bench-a";
+        for (const p of w.projects.values()) review(p);
+        const before = w.file().suites;
+        const input = file({ ...world().file(), suites }, "rack.json", "collection");
+        const r = w.load([input]);
+        assert.deepEqual(r.problems.map((p) => p.file), ["bench_a"]);
+        assert.match(r.problems[0].message, /More than one suite.*“Bench A”, “bench-a”/);
+        assert.deepEqual(actions(r), suites.includes(spare) ? ["Spare new"] : []);
+        assert.deepEqual(w.file().suites.slice(0, 2), before);
+        assert.deepEqual(approvedSuites(w), ["Bench A", "bench-a"]);
+    }
+});
 test("loose drafts in a collection file keep signs and decimals apart", () => {
     const open = (names, ...ids) => {
         const data = { ...world().file(), suites: names.map((name, i) => ({ id: "s" + i, name })), drafts: ids.map((id) => draft(id)) };
@@ -660,6 +679,7 @@ test("drafts are found wherever a collection file keeps them", () => {
         [(i) => ({ draft: backups[i] })],
         [(i) => ({ draft: JSON.stringify(drafts[i]) })],
         [() => ({}), { drafts }],
+        [() => ({}), { psu: JSON.stringify(drafts[0]), bus: JSON.stringify(drafts[1]) }],
         [() => ({}), { drafts: { "signals.json": drafts[1], "power-supply.json": drafts[0] } }],
         [() => ({}), { projects: backups }],
         [(i) => ({ project: ["signals", "power-supply"][i] }), { drafts }],
@@ -880,6 +900,8 @@ test("compound units preserve prefix case through sign-off and export", () => {
         ["m" + unit + " range", "M" + unit + " range"],
     ]);
     pairs.push(["10 mRad dose", "10 MRad dose"], ["mPa", "MPA"], ["mBar", "MBar"], ["mVolt", "MVolt"], ["mTorr", "MTorr"]);
+    for (const scale of ["", "n", "µ", "μ", "k", "p"])
+        pairs.push(["100 " + scale + "S range", "100 " + scale + "s range"]);
     pairs.push(["10 mS", "10 ms"], ["10 MS", "10 Ms"], ["mS range", "ms range"], ["MS range", "Ms range"]);
     pairs.push(["DMM mΩ range", "DMM MΩ range"], ["DMM mΩ range", "DMM MΩ range"]);
     for (const prefix of ["m", "M"])
@@ -1285,6 +1307,42 @@ function signedManual(name) {
     review(p);
     return p;
 }
+test("a continuing manual history follows its renamed suite ahead of an empty name match", () => {
+    for (const name of ["Meter", "Meter " + "x".repeat(170)]) {
+        const signed = signedManual(name);
+        const before = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        for (const input of [manualBackup(signed), looseManual(signed)])
+            for (const listed of [false, true]) {
+                const w = world();
+                w.load([manualBackup(before)]);
+                w.col.suites[0].name = "Load meter";
+                if (listed) w.col = C.expect(w.col, [files.suiteLabel(name)]);
+                const result = w.load([structuredClone(input)]);
+                assert.deepEqual(result.problems, []);
+                assert.deepEqual(actions(result), ["Load meter updated"]);
+                assert.deepEqual(approvedSuites(w), ["Load meter"]);
+                assert.deepEqual(result.without, listed ? [files.suiteLabel(name)] : []);
+                assert.deepEqual(actions(w.load([manualBackup(before)])), ["Load meter unchanged"]);
+            }
+        const ambiguous = world();
+        const pair = [["a", before], ["b", structuredClone(before)]];
+        ambiguous.col = C.attach(ambiguous.col, ambiguous.projects, pair);
+        ambiguous.projects = new Map(pair);
+        ambiguous.col.suites.forEach((s, i) => (s.name = "Meter " + i));
+        const snapshot = ambiguous.file();
+        assert.equal(ambiguous.load([manualBackup(signed)]).problems.length, 1);
+        assert.deepEqual(ambiguous.file(), snapshot);
+    }
+});
+test("collection ownership checks every distinct imported ID in a project history", () => {
+    const w = world();
+    w.load([file(draft("first")), file(draft("second"))]);
+    const p = w.project("first");
+    M.apply(p, { type: "import", data: draft("first", (d) => d.tests[0].configuration = "new") });
+    assert.doesNotThrow(() => C.fits(w.col, w.projects, "Not saved."));
+    M.apply(p, { type: "import", data: draft("second") });
+    assert.throws(() => C.fits(w.col, w.projects, "Not saved."), /already uses the project ID second/);
+});
 test("similar shortened names cannot transfer a manual approval", () => {
     const prefix = "Power " + "x".repeat(154);
     const other = "power-" + "x".repeat(154);
