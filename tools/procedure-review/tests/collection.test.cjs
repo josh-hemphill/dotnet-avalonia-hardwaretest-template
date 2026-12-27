@@ -3182,6 +3182,131 @@ test("a shortened suite label protects long backups from misleading filenames", 
         }
     }
 });
+test("an inferred listing yields to the stored review even without a distinct filename", () => {
+    for (const manual of [true, false]) for (const reverse of [true, false])
+        for (const kind of ["download", "unrelated", "array", "direct"]) {
+            const w = world();
+            if (manual) w.load([manualBackup(signedManual("Meter"))]);
+            else {
+                w.load([file(draft("Meter"))]);
+                review(w.project("Meter"));
+            }
+            const [owner] = w.col.suites;
+            owner.name = "Load meter";
+            w.col = C.expect(w.col, ["Meter"]);
+            const suites = w.col.suites.map(({ id, name }) => ({ id, name }));
+            if (reverse) suites.reverse();
+            const p = structuredClone(w.project("Load meter"));
+            M.apply(p, { type: "reopen", id: 1 });
+            const value = manual || kind === "download" ? M.record(p) : draft("Meter", (d) => d.tests[0].configuration = "revised");
+            const key = kind === "download" ? "Meter.project.json" : "export.json";
+            const entries = kind === "array" ? [value] : kind === "direct" ? value : { [key]: value };
+            const data = { ...world().file(), suites, entries };
+            const input = { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+            const r = w.load([structuredClone(input)]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(actions(r), ["Load meter updated"]);
+            assert.deepEqual(r.without, ["Meter"]);
+            assert.equal(w.project("Load meter").tests[0].review, null);
+            assert.deepEqual(approvedSuites(w), []);
+            const restored = world();
+            assert.deepEqual(restored.load([file(w.file(), "again.json", "collection")]).problems, []);
+            assert.deepEqual(approvedSuites(restored), []);
+            assert.equal(restored.project("Meter"), undefined);
+        }
+});
+test("numeric dictionary keys identify suites while array indexes do not", () => {
+    const p = signedManual("DMM");
+    const other = signedManual("Scope");
+    other.events[0].at = "2020-01-01T00:00:00.000Z";
+    const sibling = packedManual("scope", other);
+    for (const id of ["0", "100"]) for (const embedded of [false, true]) {
+        const suites = [{ id, name: "Power Supply" }, { id: "meter", name: "DMM" }];
+        for (const array of [false, true]) {
+            const projects = array ? [M.record(p)] : { [id]: M.record(p) };
+            const data = { ...world().file(), suites: [...(embedded ? suites : []), sibling], projects };
+            const input = { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+            const w = world();
+            if (!embedded) w.load([manualCollection("names", ...suites)]);
+            const r = w.load([input]);
+            if (array) {
+                assert.deepEqual(r.problems, []);
+                assert.deepEqual(approvedSuites(w).sort(), ["DMM", "Scope"]);
+            } else {
+                assert.equal(r.problems.length, 1);
+                assert.equal(r.problems[0].file, id);
+                assert.match(r.problems[0].message, /file name fits “Power Supply” but its contents fit “DMM”/);
+                assert.deepEqual(approvedSuites(w), ["Scope"]);
+            }
+        }
+    }
+});
+test("manual histories take precedence over inferred rows in complete and partial manifests", () => {
+    const signed = signedManual("Meter");
+    const before = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    const reopened = structuredClone(signed);
+    M.apply(reopened, { type: "reopen", id: 1 });
+    const first = { id: "load", name: "Load meter" }, second = { id: "free", name: "Meter" };
+    for (const [start, end] of [[signed, signed], [before, signed], [signed, reopened]])
+        for (const kind of ["Meter.review.json", "Meter", "array", "direct", "neutral.json"])
+            for (const variant of ["both", "first", "second", "packed", "packed+stored"]) {
+                const stored = { ...first, project: M.record(start) };
+                const w = world();
+                if (variant !== "packed") w.load([manualCollection("there", stored, second)]);
+                const suites = variant === "first" ? [first] : variant === "second" ? [second] :
+                    [variant.startsWith("packed") ? stored : first, second];
+                const value = M.record(end);
+                const entries = kind === "array" ? [value] : kind === "direct" ? value : { [kind]: value };
+                const input = { ...files.open(Buffer.from(JSON.stringify({ ...world().file(), suites, entries }))), file: "in.json" };
+                const r = w.load([input]);
+                assert.equal(r.problems.length, variant.startsWith("packed") ? 1 : 0, kind + " " + variant);
+                if (variant.startsWith("packed")) assert.match(r.problems[0].message, /predates|already included/);
+                assert.deepEqual(r.without, ["Meter"]);
+                assert.deepEqual(w.col.suites.map((s) => s.id), ["load", "free"]);
+                assert.deepEqual(w.project("Load meter").events, end.events);
+                const approved = end === signed ? ["Load meter"] : [];
+                assert.deepEqual(approvedSuites(w), approved);
+                const restored = world();
+                assert.deepEqual(restored.load([file(w.file(), "again.json", "collection")]).problems, []);
+                assert.deepEqual(approvedSuites(restored), approved);
+                assert.equal(restored.project("Meter"), undefined);
+            }
+});
+test("listing the stored suite cannot hide a fork from an unnamed backup", () => {
+    const signed = signedManual("Meter");
+    const fork = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    M.apply(fork, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Conflict" });
+    for (const entries of [[M.record(signed)], M.record(signed), { "Meter.json": M.record(signed) }]) {
+        const w = world();
+        w.load([manualCollection("before", { ...packedManual("s1", fork), name: "Load meter" })]);
+        const data = { ...world().file(), suites: [{ id: "s1", name: "Load meter" }], entries };
+        const r = w.load([{ file: "again.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /different review work/);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ["s1"]);
+        assert.deepEqual(w.project("Load meter").events, fork.events);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("a newer collection cannot rename a stored suite with a synthetic label", () => {
+    for (const backup of [false, true]) for (const array of [false, true]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        const p = w.project("psu");
+        w.col.suites[0].name = "Power Supply";
+        review(p);
+        const change = draft("psu", (d) => d.tests[0].configuration = "Changed");
+        const later = structuredClone(p);
+        M.apply(later, { type: "import", data: change });
+        const entry = backup ? M.record(later) : change;
+        const data = { ...w.file(), suites: [], edited: new Date(Date.parse(w.col.edited) + 1000).toISOString(),
+            entries: array ? [entry] : { "psu.json": entry } };
+        const r = w.load([{ file: "new.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.name), ["Power Supply"]);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
 test("a loose draft whose file name and contents fit different suites goes to neither", () => {
     const build = (label, id, suites) => {
         const data = { ...world().file(), suites, drafts: { [label]: draft(id) } };

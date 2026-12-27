@@ -430,13 +430,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 (projects.has(x.project) && imports(projects.get(x.project)).includes(key)));
             if (held) return held;
             const backup = replayed(s.project);
-            if (backup) return backupHolder(col.suites, projects, backup, key);
+            if (backup) return backupHolder(col.suites, projects, backup, key, s.loose ? s.name : undefined);
         };
         const names = expected.flatMap((s) => [s.name, s.id]);
         return chosen.map((input) => {
             if (input.kind !== "collection" || !loads(input)) return input;
             const { unplaced = [], clashes: reported = [], ...data } = input.data;
-            if (!unplaced.length && !packed(input).some((s) => s.looseFile)) return input;
+            if (!unplaced.length && !packed(input).some((s) => s.looseFile !== undefined)) return input;
             // Recover a name conflict within a single manifest only for a
             // uniquely identified, still empty listing of the stored suite.
             const slots = new Map();
@@ -456,18 +456,23 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             const recovered = new Set(slots.values());
             const clashes = reported.filter((_, i) => !recovered.has(i));
+            const redirected = new Map();
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
-                if (!s.looseFile) return s;
+                if (s.looseFile === undefined) return s;
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
-                const { label, picks } = outer(s.looseFile, s.project ? inside : "", names);
+                const { label, picks } = s.looseFile
+                    ? outer(s.looseFile, s.project ? inside : "", names) : { label: [], picks: [] };
                 let stored;
                 try {
                     stored = destination(s);
                 } catch (error) {
-                    problems.push({ file: s.looseFile, message: error.message });
+                    // An unassigned record has no inferred destination to
+                    // protect. A listed history may settle it in manualCopies.
+                    if (s.loose && !s.looseFile) return s;
+                    problems.push({ file: s.looseFile || input.file, message: error.message });
                     return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 }
                 // Another file can hold the listed history for a manual
@@ -476,10 +481,35 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!stored && first && first.cmd.type !== "import") return s;
                 const meant = stored ? [stored] : contentMatches(expected, [inside.trim()]);
                 const clash = apart(similar(expected, label, picks[0]), meant);
-                if (!clash) return s;
-                clashes.push({ file: s.looseFile, ...clash });
-                return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
+                if (clash) {
+                    clashes.push({ file: s.looseFile, ...clash });
+                    return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
+                }
+                // A name may have attached this entry to an empty listing
+                // for the old label. Resolve that guess before unpack treats
+                // the listing ID as an explicit assignment.
+                if (!stored || stored.id === s.id) return s;
+                const target = data.suites.find((x) => x.id === stored.id);
+                // Compare a packed predecessor with its loose continuation
+                // in manualCopies before either one takes the slot.
+                if (target?.project && first && first.cmd.type !== "import") return s;
+                if (!target && (s.loose || !col.suites.some((x) => x.id === s.id))) return s;
+                if (!redirected.has(stored)) redirected.set(stored, []);
+                redirected.get(stored).push(s);
+                return s.loose ? [] : { id: s.id, name: s.name };
             });
+            for (const [stored, entries] of redirected) {
+                const index = suites.findIndex((s) => s.id === stored.id);
+                const slot = suites[index] ?? { id: stored.id, name: stored.name };
+                if (entries.length > 1 || slot.project || slot.draft || slot.unread) {
+                    for (const entry of entries) problems.push({ file: entry.looseFile || input.file,
+                        message: "Several entries fit “" + stored.name + "”. Compare them and import one at a time." });
+                    continue;
+                }
+                const [entry] = entries;
+                const value = entry.project ? { project: entry.project } : { draft: entry.draft };
+                suites[index < 0 ? suites.length : index] = { ...slot, ...value, looseFile: entry.looseFile };
+            }
             return { ...input, data: { ...data, suites, clashes } };
         });
     }
@@ -498,7 +528,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!p?.events.length || p.events[0].cmd.type === "import") continue;
                 const first = M.canonical(p.events[0]);
                 if (!groups.has(first)) groups.set(first, []);
-                groups.get(first).push({ input, entry, p, key: keyOf(p), explicit: entry !== input && !entry.loose });
+                const explicit = entry !== input && !entry.loose && entry.looseFile === undefined;
+                groups.get(first).push({ input, entry, p, key: keyOf(p), explicit });
             }
         }
         const destination = ({ entry, p, key }) => {
@@ -704,7 +735,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const omitted = (s) => rejected.has(s) || consumed.has(s);
         return chosen.filter((x) => !omitted(x)).map((x) => {
             if (!packed(x).some(omitted)) return x;
-            const suites = x.data.suites.flatMap((s) => replacements.get(s) ?? (omitted(s) ? [] : s));
+            const suites = x.data.suites.flatMap((s) => {
+                if (replacements.has(s)) return replacements.get(s);
+                if (!omitted(s)) return s;
+                // Consuming a loose entry never consumes its inferred listing.
+                return !s.loose && s.looseFile !== undefined ? { id: s.id, name: s.name, unread: [] } : [];
+            });
             return { ...x, data: { ...x.data, suites } };
         });
     }
@@ -1153,7 +1189,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!known && s.project) {
                 try {
                     const backup = replayed(s.project);
-                    if (backup) known = backupHolder(stored, projects, backup, key, s.name);
+                    // Unlisted backups can share history with a listed
+                    // suite. A competing history must still be reported.
+                    if (backup) known = backupHolder(s.loose ? next.suites : stored, projects, backup, key, s.name);
                 } catch (err) {
                     queued.push({ file: s.name, problem: err.message });
                     continue;
@@ -1196,7 +1234,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // accepted. Let that same edit retry its name with a valid draft.
             const retry = source.id === next.id && source.edited === next.edited &&
                 known?.pendingName?.edited === source.edited && known.pendingName.name === proposed;
-            const rename = known && (newer || (retry && packed)) && !s.unread ? proposed : undefined;
+            const rename = known && !s.loose && (newer || (retry && packed)) && !s.unread ? proposed : undefined;
             if (known && newer && s.unread && known.name !== proposed)
                 known.pendingName = { name: proposed, edited: source.edited };
             if (rename && !packed) {

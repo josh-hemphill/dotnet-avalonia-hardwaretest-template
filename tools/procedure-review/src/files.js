@@ -143,7 +143,11 @@ const reviewFiles = (() => {
                 const single = content(v);
                 if (single) return [{ label: "", ...single }];
                 if (!v || typeof v !== "object") return [];
-                return Object.entries(v).map(([label, item]) => ({ label, ...content(item) })).filter((x) => x.field);
+                // Numeric dictionary keys can be suite IDs. Only an array
+                // index has no meaning as a label.
+                return Object.entries(v).map(([key, item]) => ({
+                    label: Array.isArray(v) ? "" : key, ...content(item)
+                })).filter((x) => x.field);
             });
         // IDs identify projects and explicit references. They are never
         // alternate spellings of a suite name (e.g. 5-V-rail for +5 V rail).
@@ -157,7 +161,7 @@ const reviewFiles = (() => {
                       : undefined;
             const backup = x.field === "project" && typeof x.data.name === "string";
             const { label, picks } = backup ? outer(x.label, x.data.name, listed) : outer(x.label, "", listed);
-            x.file = /^\d+$/.test(x.label) ? "" : (label[0] ?? "");
+            x.file = label[0] ?? "";
             x.inside = [backup ? x.data.name : x.key].filter((n) => typeof n === "string" && n);
             x.reference = x.file && picks[0];
             x.names = x.reference ? [...x.inside, x.reference] : x.inside;
@@ -200,7 +204,8 @@ const reviewFiles = (() => {
                     s[x.field] = x.data;
                     // Only the actual project ID settles a filename conflict.
                     // The receiving collection can have more expected names.
-                    if (x.file && s.id !== x.key) s.looseFile = x.label;
+                    // Keep the inference even for generated and absent names.
+                    if (s.id !== x.key) s.looseFile = x.label;
                     delete s.unread;
                     x.placed = true;
                 }
@@ -209,7 +214,7 @@ const reviewFiles = (() => {
         // values in the payload for validation without breaking the manifest.
         const usable = (v, limit) =>
             typeof v === "string" && v.length <= limit && v.isWellFormed() && v.trim() && !/[\r\n\0]/.test(v);
-        for (const { placed, key, field, label, file, data: inner } of loose)
+        for (const { placed, key, field, label, data: inner } of loose)
             if (!placed) {
                 const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
                 const id = valid && !suites.some((s) => s?.id === key) ? key : crypto.randomUUID();
@@ -219,8 +224,7 @@ const reviewFiles = (() => {
                 const name = usable(title, 180)
                     ? suiteLabel(title)
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
-                suites.push({ id, name, [field]: inner, ...((file || field === "project") && { loose: true }),
-                    ...(file && { looseFile: label }) });
+                suites.push({ id, name, [field]: inner, loose: true, looseFile: label });
             }
         for (const s of suites) delete s.hints;
         return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes, unplaced } : {}) };
