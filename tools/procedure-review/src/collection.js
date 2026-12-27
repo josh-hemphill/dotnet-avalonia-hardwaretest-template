@@ -417,18 +417,36 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         return exact[0];
     }
     const earlierManual = (p, backup) => backup?.events.length && startsWith(p.events, backup.events);
+    // A filename in a collection can match an expected suite which the
+    // file itself omits. Check before the entry competes for any suite.
+    function checkLooseFiles(chosen, expected, loads) {
+        const names = expected.map((s) => s.name);
+        return chosen.map((input) => {
+            if (input.kind !== "collection" || !loads(input) || !packed(input).some((s) => s.looseFile)) return input;
+            const clashes = [...(input.data.clashes ?? [])];
+            const suites = packed(input).flatMap((s) => {
+                if (!s.looseFile) return s;
+                const inside = s.project?.name ?? s.draft?.project;
+                if (typeof inside !== "string") return s;
+                const { label } = outer(s.looseFile, s.project ? inside : "", names);
+                const clash = apart(similar(expected, label), similar(expected, [inside.trim()]));
+                if (!clash) return s;
+                clashes.push({ file: s.looseFile, ...clash });
+                return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
+            });
+            return { ...input, data: { ...input.data, suites, clashes } };
+        });
+    }
     // Private import metadata, never read from a file or persisted.
     const historySource = Symbol("historySource");
     // A manual suite can be renamed or receive its first draft between
     // downloads. Compare histories before either snapshot reserves a suite.
-    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives }) {
+    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected }) {
         const groups = new Map();
-        const expected = [...col.suites];
         for (const input of chosen) {
             if (input.kind !== "backup" && input.kind !== "collection") continue;
             if (!loads(input)) continue;
             const entries = input.kind === "backup" ? [input] : packed(input);
-            if (input.kind === "collection") expected.push(...entries.filter((s) => !s.loose));
             for (const entry of entries) {
                 const p = replayed(entry === input ? input.data : entry.project);
                 if (!p?.events.length || p.events[0].cmd.type === "import") continue;
@@ -451,13 +469,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A downloaded backup uses the current label. Collection files
         // retain both that label and the underlying project name.
         const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
-        const fromCopy = (x, original) => [original.p.name, label(original)].some((name) => {
-            const copy = copyName(name, 170);
-            return x.p.name === copy || label(x) === copy;
-        });
+        const fromCopy = (x, original) => {
+            if (x.explicit && original.explicit) {
+                if (x.entry.id === original.entry.id) return false;
+                if (x.stored && x.stored === original.stored) return false;
+            }
+            return [original.p.name, label(original)].some((name) => {
+                const copy = copyName(name, 170);
+                return x.p.name === copy || label(x) === copy;
+            });
+        };
         const copies = (x, y) => fromCopy(x, y) || fromCopy(y, x);
         for (const group of groups.values()) {
             if (group.length < 2) continue;
+            for (const x of group) x.stored = destination(x);
             // A loose download of a listed project adds no information.
             // Never let it erase a separate suite in the same collection.
             const listed = group.filter((x) => x.explicit);
@@ -485,15 +510,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             };
             const sameListing = (x, y) => {
                 if (!x.explicit || !y.explicit || x.entry.id === y.entry.id) return true;
-                const a = destination(x), b = destination(y);
-                if (a && b) return a === b;
+                if (x.stored && y.stored) return x.stored === y.stored;
                 if (x.input === y.input) return false;
                 const xs = together.get(x.input), ys = together.get(y.input);
                 return (xs.length === 1 || member(xs, y) === x) && (ys.length === 1 || member(ys, x) === y);
             };
             // Pick one explicit owner for identical snapshots before comparing
-            // continuations. Prefer the current collection, then its latest edit.
+            // continuations. Prefer a known suite over a more recent alias
+            // which may require an explicit destination.
+            const rank = (x) => col.suites.some((s) => s.id === x.entry.id) ? 2 : Number(!!x.stored);
             const preferred = listed.slice().sort((a, b) =>
+                rank(b) - rank(a) ||
                 Number(b.input.data.id === col.id) - Number(a.input.data.id === col.id) ||
                 Date.parse(b.input.data.edited) - Date.parse(a.input.data.edited) ||
                 a.entry.id.localeCompare(b.entry.id) || a.input.file.localeCompare(b.input.file));
@@ -528,8 +555,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // substituted into a listing. Validate it before doing that.
                 if (x.entry === x.input) {
                     const { label: filed } = labels(x.input, expected.map((s) => s.name));
-                    const holder = destination(x);
-                    const clash = apart(similar(expected, filed), holder ? [holder] : similar(expected, [x.p.name]));
+                    const clash = apart(similar(expected, filed), x.stored ? [x.stored] : similar(expected, [x.p.name]));
                     if (clash) {
                         refuse(x, misfiled(clash).message);
                         continue;
@@ -651,7 +677,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         const relatives = new Map();
-        chosen = manualCopies(chosen, { loads, problems, replayed, col, projects, relatives });
+        const expected = [...col.suites];
+        for (const input of chosen)
+            if (input.kind === "collection" && loads(input)) expected.push(...packed(input).filter((s) => !s.loose));
+        chosen = checkLooseFiles(chosen, expected, loads);
+        chosen = manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected });
         // All collection files compete against the same original list. Adding a suite
         // while unpacking one file cannot change who fits an earlier expectation.
         const collections = chosen.filter((x) => x.kind === "collection");
@@ -807,7 +837,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (s && touched.has(s))
                     throw Error(
                         touched.get(s).key === key
-                            ? "Same suite as " + touched.get(s).file + (key
+                            ? "Same suite as " + touched.get(s).file + (key && !(input.listingId && input.listingId === touched.get(s).listingId)
                                 ? ". Give each suite's draft its own project ID."
                                 : ". Import the newer backup on its own.")
                             : "“" + s.name + "” holds this draft and " + touched.get(s).file + ". Import this file again to load it too.",
@@ -897,7 +927,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 s.key = keyOf(result);
                 held.set(s, imports(result));
-                touched.set(s, { file, key, same: same(kind, data) });
+                touched.set(s, { file, key, same: same(kind, data), listingId: input.listingId });
                 if (input.rename && input.edited === next.edited) renames.set(s, input.rename);
                 change.name = renames.get(s) ?? s.name;
                 change.sourceName = restored ? restored.name : key;
@@ -1125,6 +1155,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     kind: s.project ? "backup" : "draft",
                     data: packed,
                     id: known.id,
+                    listingId: s.id,
                     name: s.name,
                     sourceFile: s[historySource],
                     ...(rename && { rename, edited: source.edited }),

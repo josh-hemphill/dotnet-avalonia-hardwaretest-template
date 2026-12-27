@@ -199,6 +199,9 @@ const reviewFiles = (() => {
             for (const { s, x } of pairs)
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
+                    // Only the actual project ID settles a filename conflict.
+                    // The receiving collection can have more expected names.
+                    if (x.file && s.id !== x.key) s.looseFile = x.label;
                     delete s.unread;
                     x.placed = true;
                 }
@@ -207,7 +210,7 @@ const reviewFiles = (() => {
         // values in the payload for validation without breaking the manifest.
         const usable = (v, limit) =>
             typeof v === "string" && v.length <= limit && v.isWellFormed() && v.trim() && !/[\r\n\0]/.test(v);
-        for (const { placed, key, field, label, data: inner } of loose)
+        for (const { placed, key, field, label, file, data: inner } of loose)
             if (!placed) {
                 const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
                 const id = valid && !suites.some((s) => s?.id === key) ? key : crypto.randomUUID();
@@ -217,7 +220,8 @@ const reviewFiles = (() => {
                 const name = usable(title, 180)
                     ? suiteLabel(title)
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
-                suites.push({ id, name, [field]: inner, ...(field === "project" && { loose: true }) });
+                suites.push({ id, name, [field]: inner, ...((file || field === "project") && { loose: true }),
+                    ...(file && { looseFile: label }) });
             }
         for (const s of suites) delete s.hints;
         return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes } : {}) };
