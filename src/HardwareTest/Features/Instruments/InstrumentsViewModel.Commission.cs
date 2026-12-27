@@ -150,9 +150,16 @@ public partial class InstrumentsViewModel
         };
     }
 
-    // The store waits when another program holds its file, so this must not run on the window thread.
-    private async Task ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+    private Task _forgetting = Task.CompletedTask;
+
+    // The store waits when another program holds its file, so this must not run on the window
+    // thread. A later refresh or save also waits for what an earlier one still has to forget.
+    private Task ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+        => _forgetting = ForgetIdentitiesAsync(outdated, _forgetting);
+
+    private async Task ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated, Task earlier)
     {
+        await earlier.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (_idnStore is null) return;
         var failure = await Task.Run(() =>
         {

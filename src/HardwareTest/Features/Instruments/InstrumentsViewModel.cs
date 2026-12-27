@@ -218,9 +218,13 @@ public partial class InstrumentsViewModel : ReactiveObject
     {
         var (identities, useMockVisa) = ReloadSlots();
         var rebound = FindRebound();
-        bool Outdated(StationIdnRecord record) => record.UseMockVisa == useMockVisa && rebound(record);
+        bool Outdated(StationIdnRecord record)
+        {
+            return record.UseMockVisa == useMockVisa && rebound(record);
+        }
+
         // The list is also empty when the file could not be read.
-        return identities.Count == 0 || identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : Task.CompletedTask;
+        return identities.Count == 0 || identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : _forgetting;
     }
 
     private (IReadOnlyList<StationIdnRecord> Identities, bool UseMockVisa) ReloadSlots()
@@ -409,25 +413,25 @@ public partial class InstrumentsViewModel : ReactiveObject
                     ?? "The station settings file is read-only.");
             }
             persisted = true;
-            Func<StationIdnRecord, bool> rebound = _ => false;
+            var forgetting = Task.CompletedTask;
             await RunOnUiAsync(() =>
             {
                 if (action != SaveAction.Edit)
                 {
                     _ = ReloadSlots();
-                    rebound = FindRebound();
                     Status = (action == SaveAction.RemoveInvalid ? "Removed the selected entry. " : "Saved the selected entry. ") + Status;
+                    forgetting = ForgetIdentitiesAsync(FindRebound());
                     return;
                 }
                 ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);
                 foreach (var slot in SlotOverrides)
                     slot.SavedOverride = slot.IsOverridden ? slot.OverrideResource.Trim() : null;
-                rebound = FindRebound();
                 Status = $"Saved {_settingsStore.AppSettings.PlanSlotOverrides.Count} slot override(s)."
                     + (HasDuplicateOverrides ? " Repeated entries remain unchanged." : string.Empty);
                 RefreshCommission();
+                forgetting = ForgetIdentitiesAsync(FindRebound());
             }).ConfigureAwait(false);
-            await ForgetIdentitiesAsync(rebound).ConfigureAwait(false);
+            await forgetting.ConfigureAwait(false);
         }
         catch (Exception ex)
         {
