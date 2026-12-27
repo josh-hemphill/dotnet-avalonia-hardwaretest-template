@@ -487,8 +487,15 @@ internal sealed partial class ProgressResultListener : ResultListener
         }
 
         var hasSkips = ContainsSkip(verdictCol) || ContainsSkip(rowVerdictCol);
-        if (hasSkips && verdictCol is not null && rowVerdictCol is not null)
+        // Two verdicts for one row must not differ. Beside a skip in the same table, one of
+        // them could belong to it.
+        if (verdictCol is not null && rowVerdictCol is not null && (hasSkips
+            || (evaluated && Enumerable.Range(0, Math.Max(verdictCol.Data.Length, rowVerdictCol.Data.Length)).Any(index =>
+                !string.Equals(ReadText(verdictCol, index)?.Trim(), ReadText(rowVerdictCol, index)?.Trim(), StringComparison.OrdinalIgnoreCase)))))
+        {
             Observe(stepRunId, Observations.Error);
+        }
+
         // An evaluated sibling may publish its own table before or after a
         // skipped step. Resolve both verdict spellings on each publication.
         if (evaluated || hasSkips) verdictCol ??= rowVerdictCol;

@@ -289,7 +289,6 @@ public partial class StepTreeViewModel
 
         RollupParentStatuses();
         _refreshHero();
-        RefreshSuiteSummary();
     }
 
     internal HierarchyStepViewModel? FindStepById(string id)

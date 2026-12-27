@@ -499,8 +499,10 @@ public sealed class MainWindowViewModelTests
         await run.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
-    [Fact]
-    public async Task Resume_is_offered_when_a_pause_crosses_a_live_reading_prompt()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resume_is_offered_when_a_pause_crosses_a_live_reading_prompt(bool guarded)
     {
         var store = new FakeSettingsStore();
         var openTap = new FakeOpenTapSession();
@@ -510,7 +512,7 @@ public sealed class MainWindowViewModelTests
         using var cts = new CancellationTokenSource();
         runControl.AttachRun(cts);
         openTap.BeginInteraction(OperatorInteractionRequest.ConfirmOnly("Adjust") with
-        { Readout = new("Meter", "V") { LimitLow = 0, LimitHigh = 2, RequireInRange = true } });
+        { Readout = new("Meter", "V") { LimitLow = 0, LimitHigh = 2, RequireInRange = guarded } });
         Assert.Equal("Continue", vm.PauseResumeLabel);
         runControl.Pause();
         openTap.Pause();
@@ -519,8 +521,11 @@ public sealed class MainWindowViewModelTests
         Assert.True(vm.ShowResumeIcon);
         Assert.False(vm.ShowContinueIcon);
         Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PlayFilled, vm.PauseResumeSymbol);
-        await vm.RunTest.ContinueOperatorAttentionAsync();
-        Assert.Contains("Select Resume", vm.RunTest.Status);
+        if (guarded)
+        {
+            await vm.RunTest.ContinueOperatorAttentionAsync();
+            Assert.Contains("Select Resume", vm.RunTest.Status);
+        }
 
         await vm.PauseResumeCommand.ExecuteAsync();
         Assert.False(runControl.IsPaused);

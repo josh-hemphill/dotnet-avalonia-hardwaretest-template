@@ -257,13 +257,17 @@ public static partial class SpectrumEnvelopeEvaluator
 
     // The scaled gap is often a fraction, and subtracting two positions in binary lands just
     // beside it. Close to the limit, compare the numbers as written.
-    private static bool GapExceeds(double start, double end, double maximum)
+    private static bool GapExceeds(double start, double end, double maximum, ref (BigInteger Digits, int Exponent)? limit)
     {
         if (Math.Abs(end - start - maximum) > (Math.Abs(start) + Math.Abs(end)) * 1e-15) return end - start > maximum;
-        var parts = new[] { Written(end), Written(start), Written(maximum) };
-        var smallest = parts.Min(part => part.Exponent);
-        var whole = Array.ConvertAll(parts, part => part.Digits * BigInteger.Pow(10, part.Exponent - smallest));
-        return whole[0] - whole[1] > whole[2];
+        var (to, from, most) = (Written(end), Written(start), limit ??= Written(maximum));
+        var smallest = Math.Min(to.Exponent, Math.Min(from.Exponent, most.Exponent));
+        return Whole(to) - Whole(from) > Whole(most);
+
+        BigInteger Whole((BigInteger Digits, int Exponent) number)
+        {
+            return number.Digits * BigInteger.Pow(10, number.Exponent - smallest);
+        }
     }
 
     private static (BigInteger Digits, int Exponent) Written(double number)

@@ -291,7 +291,11 @@ function focusControl(selector) {
     // test written by hand has no notes, so its heading comes last.
     const heading = main.querySelector("h1");
     heading.tabIndex = -1;
-    (main.querySelector(selector) ?? main.querySelector("#explain summary") ?? heading).focus({ preventScroll: true });
+    const control = main.querySelector(selector) ?? main.querySelector("#explain summary") ?? heading;
+    // Redrawing closes the section with the decisions. A control inside it cannot take the focus.
+    const section = control.closest("details");
+    if (section && !control.matches("summary")) section.open = true;
+    control.focus({ preventScroll: true });
 }
 // The first line showing in each pane, so the same code can stay put after a redraw.
 function places() {

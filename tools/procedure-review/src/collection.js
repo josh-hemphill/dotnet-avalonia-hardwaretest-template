@@ -429,11 +429,11 @@ function createCollections(M, { plain, similar }) {
         }, M.size(record(col, new Map())));
     }
     function fits(col, projects, outcome, limit = maxBytes) {
-        tooLarge(
-            size(col, projects),
-            limit,
-            outcome + " Split it into two collections. To back up one suite, open it and use Export.",
-        );
+        opens(size(col, projects), outcome, limit);
+    }
+    // Refuse a file of this size, which the app could not open again.
+    function opens(bytes, outcome, limit = maxBytes) {
+        tooLarge(bytes, limit, outcome + " Split it into two collections. To back up one suite, open it and use Export.");
     }
     function tooLarge(bytes, limit, outcome) {
         if (bytes > limit)
@@ -827,6 +827,7 @@ function createCollections(M, { plain, similar }) {
         projectSize,
         fills,
         fits,
+        opens,
         maxBytes,
         fill,
         trusted,

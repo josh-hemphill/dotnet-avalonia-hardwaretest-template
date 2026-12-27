@@ -1407,6 +1407,17 @@ async function run(browser, part) {
     await submit("Save correction");
     await p.getByText("Review decisions").click();
     assert.match(await p.innerText(".context"), /CR-27 · corrected by Lee/);
+    // Beside another note the button is only in a section that a redraw closes. The focus
+    // still returns to it.
+    await click("Next note");
+    assert.equal(await p.locator("[data-arg=\"answer:0\"]").count(), 1);
+    await p.getByText("Review decisions").click();
+    const answer = p.locator("details [data-arg=\"answer:0\"]");
+    await answer.click();
+    await fill("text", "Use 250 ms · CR-28");
+    await submit("Save correction");
+    await p.locator("dialog").waitFor({ state: "hidden" });
+    assert.ok(await answer.evaluate((el) => el.checkVisibility() && el === document.activeElement));
     await action("Record a finding");
     await fill("text", "Wrong tset");
     await submit("Save finding");
@@ -1427,7 +1438,7 @@ async function run(browser, part) {
     await fill("actor", "Lee");
     await submit("Reopen");
     await click("Resolve question");
-    assert.equal(await p.inputValue("[name=answer]"), "Use 250 ms · CR-27");
+    assert.equal(await p.inputValue("[name=answer]"), "Use 250 ms · CR-28");
     await shot("answer-again");
     await submit("Save decision");
     await click("Mark reviewed & next");

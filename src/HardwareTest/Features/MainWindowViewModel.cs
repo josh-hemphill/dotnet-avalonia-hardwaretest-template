@@ -171,9 +171,9 @@ public partial class MainWindowViewModel : ReactiveObject
     /// Footer Stop matches the Run header: abort a run or cancel an in-panel prompt.
     public bool CanSafetyStop => IsRunning || IsAwaitingOperator || Instruments.IsQueryingIdentity;
 
-    /// Pause can cross a prompt that needs a live reading. Its readings stop until Resume.
+    /// Pause can cross a prompt that shows a live reading. Its readings stop until Resume.
     private bool IsReadoutPaused => IsPaused && IsAwaitingOperator
-        && _openTap.PendingInteraction?.Readout is { RequireInRange: true };
+        && _openTap.PendingInteraction?.Readout is not null;
 
     /// Pause glyph when not soft-paused and not awaiting (including idle affordance).
     public bool ShowPauseIcon => !IsPaused && !IsAwaitingOperator;

@@ -80,7 +80,7 @@ internal sealed partial class ProgressResultListener
                     RequireNoRows(stepRunId, result);
                 else if (meanCol.Data.Length > 0)
                     _ = _analyses.Add(stepRunId);
-                var key = meanCol is null || meanCol.Data.Length == 0
+                var key = meanCol is null || meanCol.Data.Length == 0 || !IsFiniteNumber(meanCol.Data.GetValue(0))
                     ? null
                     : $"mean={Convert.ToDouble(meanCol.Data.GetValue(0)):F4}";
                 if (producer.Id is not null)

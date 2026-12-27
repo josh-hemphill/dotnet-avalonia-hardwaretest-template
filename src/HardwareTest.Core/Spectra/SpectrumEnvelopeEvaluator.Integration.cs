@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using HardwareTest.Core.Runs;
 
 namespace HardwareTest.Core.Spectra;
@@ -95,12 +96,13 @@ public static partial class SpectrumEnvelopeEvaluator
     {
         if (count < band.MinimumPoints || rows[0].CaptureCoordinate > band.StartHz || rows[^1].CaptureCoordinate < band.EndHz)
             return false;
+        (BigInteger, int)? limit = null;
         for (var i = 1; i < rows.Length; i++)
         {
             var start = rows[i - 1].CaptureCoordinate!.Value;
             var end = rows[i].CaptureCoordinate!.Value;
             if (end > band.StartHz && start < band.EndHz
-                && (proportional ? GapExceeds(start, end, band.MaximumGapHz) : end - start > band.MaximumGapHz))
+                && (proportional ? GapExceeds(start, end, band.MaximumGapHz, ref limit) : end - start > band.MaximumGapHz))
             {
                 return false;
             }

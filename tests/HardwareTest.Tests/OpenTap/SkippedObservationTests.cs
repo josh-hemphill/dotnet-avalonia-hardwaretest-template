@@ -413,6 +413,23 @@ public sealed class SkippedObservationTests
     }
 
     [Theory]
+    [InlineData("Pass", "Fail", true, RunResult.Error)]
+    [InlineData("Pass", "Fail", false, RunResult.Error)]
+    [InlineData("Pass", null, true, RunResult.Error)]
+    [InlineData("Pass", " pass", true, RunResult.Passed)]
+    public async Task An_evaluated_row_with_two_different_verdicts_never_passes_beside_a_skip(string verdict, string? row, bool skipFirst, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var both = new Publisher(results => results.PublishTable("Evaluated", ["Name", "Value", "Verdict", "RowVerdict"],
+            new[] { "12.5" }, new[] { 1.0 }, new[] { verdict }, new[] { row }))
+        { Name = "Both" };
+        var summary = await Execute(temp, new(), skipFirst ? [Skip(), both] : [both, Skip()]);
+        Assert.Equal(expected, summary.Result);
+        await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), both)).Result);
+    }
+
+    [Theory]
     [InlineData("1", RunResult.Passed)]
     [InlineData("null", RunResult.Error)]
     [InlineData("DBNull", RunResult.Error)]

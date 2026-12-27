@@ -659,14 +659,13 @@ async function auditAction(action, arg) {
             return suiteAction(action, Number(arg));
         case "workbook":
             return downloadWorkbook();
-        case "collectionfile":
+        case "collectionfile": {
             await upToDate();
-            C.fits(audit.data, audit.projects, "It was not exported.");
-            return saveFile(
-                audit.data.name + ".collection.json",
-                JSON.stringify(C.record(audit.data, audit.projects)),
-                "application/json",
-            );
+            // Write the file once, and check that one.
+            const file = new Blob([JSON.stringify(C.record(audit.data, audit.projects))]);
+            C.opens(file.size, "It was not exported.");
+            return saveFile(audit.data.name + ".collection.json", file, "application/json");
+        }
         default:
             return humanAction(action, arg);
     }
