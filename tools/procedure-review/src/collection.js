@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, outer, apart }) {
+function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, outer, apart, contentMatches }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     const maxBytes = 200 * 1024 * 1024;
@@ -242,8 +242,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
-    const misfiled = ({ filed, meant }) =>
-        Error("The file name fits “" + filed + "” but its contents fit “" + meant + "”. Load the file from the suite it belongs to.");
+    const misfiled = ({ filed, meant }, embedded = false) =>
+        Error("The file name fits “" + filed + "” but its contents fit “" + meant + "”. " +
+            (embedded ? "Correct the entry name in the collection and import it again." :
+                "Load the file from the suite it belongs to."));
     // The files and packed suites that fit each suite, whatever their order. One that the ID
     // settles only fits its own, unless that suite is `brought`: a file added it because the
     // listed ones did not fit. The file name counts when the contents fit no suite. One that
@@ -304,7 +306,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (sure && !brought.has(sure.id)) continue;
             const fits = similar(listed, c.own);
             // The import reports a conflicting file name. It must not reserve a place first.
-            if (c.filed && apart(similar(listed, c.filed), fits)) continue;
+            if (c.filed && apart(similar(listed, c.filed), contentMatches(listed, c.own))) continue;
             // An exact file name narrows a similar match inside the file.
             // It cannot also reserve a sibling that only looks like that name.
             const candidates = fits.length ? fits : similar(listed, c.label);
@@ -419,22 +421,66 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const earlierManual = (p, backup) => backup?.events.length && startsWith(p.events, backup.events);
     // A filename in a collection can match an expected suite which the
     // file itself omits. Check before the entry competes for any suite.
-    function checkLooseFiles(chosen, expected, loads) {
-        const names = expected.map((s) => s.name);
+    function checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems }) {
+        // An outer key can itself have supplied the suite ID. Only the
+        // contents can establish a stored destination independently.
+        const destination = (s) => {
+            const key = packedKey(s);
+            const held = key && col.suites.find((x) => x.key === key ||
+                (projects.has(x.project) && imports(projects.get(x.project)).includes(key)));
+            if (held) return held;
+            const backup = replayed(s.project);
+            if (backup) return backupHolder(col.suites, projects, backup, key);
+        };
+        const names = expected.flatMap((s) => [s.name, s.id]);
         return chosen.map((input) => {
-            if (input.kind !== "collection" || !loads(input) || !packed(input).some((s) => s.looseFile)) return input;
-            const clashes = [...(input.data.clashes ?? [])];
-            const suites = packed(input).flatMap((s) => {
+            if (input.kind !== "collection" || !loads(input)) return input;
+            const { unplaced = [], clashes: reported = [], ...data } = input.data;
+            if (!unplaced.length && !packed(input).some((s) => s.looseFile)) return input;
+            // Recover a name conflict within a single manifest only for a
+            // uniquely identified, still empty listing of the stored suite.
+            const slots = new Map();
+            for (const [i, entry] of unplaced.entries()) {
+                let stored;
+                try {
+                    stored = destination(entry);
+                } catch {
+                    continue; // Leave the reported conflict in place.
+                }
+                if (!stored) continue;
+                const { label, picks } = outer(entry.looseFile, entry.project?.name ?? "", names);
+                const filed = similar(data.suites, label, picks[0]);
+                const [slot] = filed;
+                if (filed.length === 1 && slot.id === stored.id && !slot.draft && !slot.project && !slot.several)
+                    slots.set(slot, slots.has(slot) ? null : i);
+            }
+            const recovered = new Set(slots.values());
+            const clashes = reported.filter((_, i) => !recovered.has(i));
+            const suites = data.suites.flatMap((s) => {
+                const i = slots.get(s);
+                if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
                 if (!s.looseFile) return s;
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
-                const { label } = outer(s.looseFile, s.project ? inside : "", names);
-                const clash = apart(similar(expected, label), similar(expected, [inside.trim()]));
+                const { label, picks } = outer(s.looseFile, s.project ? inside : "", names);
+                let stored;
+                try {
+                    stored = destination(s);
+                } catch (error) {
+                    problems.push({ file: s.looseFile, message: error.message });
+                    return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
+                }
+                // Another file can hold the listed history for a manual
+                // review. Let manualCopies compare those before names.
+                const first = replayed(s.project)?.events[0];
+                if (!stored && first && first.cmd.type !== "import") return s;
+                const meant = stored ? [stored] : contentMatches(expected, [inside.trim()]);
+                const clash = apart(similar(expected, label, picks[0]), meant);
                 if (!clash) return s;
                 clashes.push({ file: s.looseFile, ...clash });
                 return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
             });
-            return { ...input, data: { ...input.data, suites, clashes } };
+            return { ...input, data: { ...data, suites, clashes } };
         });
     }
     // Private import metadata, never read from a file or persisted.
@@ -470,6 +516,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // retain both that label and the underlying project name.
         const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
         const fromCopy = (x, original) => {
+            if (x.p.name === original.p.name) return false;
             if (x.explicit && original.explicit) {
                 if (x.entry.id === original.entry.id) return false;
                 if (x.stored && x.stored === original.stored) return false;
@@ -481,6 +528,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         const copies = (x, y) => fromCopy(x, y) || fromCopy(y, x);
         const expectedNames = expected.map((s) => s.name);
+        const references = expected.flatMap((s) => [s.name, s.id]);
         for (const candidates of groups.values()) {
             // A lone download goes through normal planning, which also
             // honors a reviewer's explicit choice of destination.
@@ -492,14 +540,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             for (const x of candidates) {
                 const file = x.entry === x.input ? x.input.file : x.entry.looseFile;
                 if (!file) continue;
-                const { label: filed } = outer(file.split("/").at(-1), x.p.name, expectedNames);
+                const { label: filed, picks } = x.entry === x.input
+                    ? labels(x.input, expectedNames)
+                    : outer(file, x.p.name, references);
                 if (!filed.length) continue;
                 const stored = x.entry.looseFile ? destination({ ...x, entry: {} }) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
                     !copies(x, y) && (startsWith(y.p.events, x.p.events) || startsWith(x.p.events, y.p.events)));
-                const meant = stored ? [stored] : related.length ? related.map((y) => y.entry) : similar(expected, [x.p.name]);
-                const clash = apart(similar(expected, filed), meant);
-                if (clash) rejected.set(x.entry, { file, message: misfiled(clash).message });
+                const meant = stored ? [stored] : related.length ? related.map((y) => y.entry) : contentMatches(expected, [x.p.name]);
+                const clash = apart(similar(expected, filed, x.entry.looseFile && picks[0]), meant);
+                if (clash) rejected.set(x.entry, { file, message: misfiled(clash, !!x.entry.looseFile).message });
             }
             const group = candidates.filter((x) => !rejected.has(x.entry));
             if (group.length < 2) continue;
@@ -645,7 +695,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // already belongs to, even if both incoming histories failed.
                 const p = replayed(s.project);
                 const stored = destination({ entry: s, p, key: keyOf(p) });
-                if (stored && stored.id !== s.id) continue;
+                if (!s.looseFile && stored && stored.id !== s.id) continue;
                 // Keep a missing listing visible and allow a newer name to
                 // be retried. The refusal was already reported above.
                 replacements.set(s, { id: s.id, name: s.name, unread: [] });
@@ -691,7 +741,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const expected = [...col.suites];
         for (const input of chosen)
             if (input.kind === "collection" && loads(input)) expected.push(...packed(input).filter((s) => !s.loose));
-        chosen = checkLooseFiles(chosen, expected, loads);
+        chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems });
         chosen = manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected });
         // All collection files compete against the same original list. Adding a suite
         // while unpacking one file cannot change who fits an earlier expectation.
@@ -739,7 +789,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
                 if (input.problem) throw Error(input.problem);
-                if (clash) throw misfiled(clash);
+                if (clash) throw misfiled(clash, true);
                 if (near) called(near, near.map((s) => s.name));
                 if (several)
                     throw Error(
@@ -806,7 +856,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         filed = similar(free, label);
                     const both = meant.filter((x) => filed.includes(x));
                     // The suite that the contents or the file name fit can also have its draft already.
-                    const wrong = apart(filed, meant) ?? apart(similar(listed, label), similar(listed, own));
+                    const wrong = apart(filed, contentMatches(free, own)) ??
+                        apart(similar(listed, label), contentMatches(listed, own));
                     if (wrong) throw misfiled(wrong);
                     const wanted = [...own, ...(picks ?? label)];
                     s = called(both.length ? both : free, wanted);
@@ -1208,7 +1259,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // True when a file carries approvals that somebody else recorded.
     // Nobody has checked these files yet, so `suites` can be anything.
     const packed = ({ kind, data }) => (kind === "collection" && Array.isArray(data.suites) ? data.suites : []);
-    const trusted = (x) => x.kind === "backup" || packed(x).some((s) => s?.project);
+    const trusted = (x) => x.kind === "backup" || packed(x).some((s) => s?.project) ||
+        (x.kind === "collection" && Array.isArray(x.data?.unplaced) && x.data.unplaced.some((s) => s?.project));
     // True when a collection file only names its suites.
     const bare = (x) => packed(x).length > 0 && !x.data.clashes?.length && packed(x).every((s) => s?.id && !s.project && !s.draft && !s.unread);
     // Combine opened drafts and backups into one collection file. Nobody has edited

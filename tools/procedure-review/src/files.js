@@ -99,10 +99,10 @@ const reviewFiles = (() => {
         return { label, picks: same ? [] : label };
     }
     // The suites a list of names could mean. Exact spelling wins over a similar one.
-    function similar(suites, names) {
-        const exact = suites.filter((s) => names.includes(s.name));
+    function similar(suites, names, reference) {
+        const exact = suites.filter((s) => names.includes(s.name) || (reference && reference === s.id));
         const wanted = names.map(plain);
-        return exact.length ? exact : suites.filter((s) => wanted.includes(plain(s.name)));
+        return exact.length ? exact : suites.filter((s) => typeof s.name === "string" && wanted.includes(plain(s.name)));
     }
     // The same among a part of the suites. When another one has the exact name, a similar name
     // is not a match, or a review would land beside the suite it was made for.
@@ -111,9 +111,13 @@ const reviewFiles = (() => {
         const exact = (s) => names.includes(s.name);
         return found.some(exact) || !suites.some(exact) ? found : [];
     }
+    // A long project name can warn of a mix-up with its shorter suite
+    // label. A shared prefix alone must never select a destination.
+    const contentMatches = (suites, names) => similar(suites, names.flatMap((name) =>
+        name.length > 160 ? [name, suiteLabel(name)] : [name]));
     // The two suites that a file name and the contents fit, when they are not the same one.
     const apart = (filed, meant) =>
-        filed.length && meant.length && !filed.some((s) => meant.includes(s))
+        filed.length && meant.length && !filed.some((s) => meant.some((m) => m === s || (s.id && m.id === s.id)))
             ? { filed: filed[0].name, meant: meant[0].name }
             : undefined;
     // Collection files written by hand or by an agent may keep the drafts somewhere
@@ -172,25 +176,20 @@ const reviewFiles = (() => {
                 !suites.some((o) => exact(o, x)) &&
                 typeof s.name === "string" && x.names.map(plain).includes(plain(s.name)),
         ];
-        const clashes = [];
-        const alike = (among, names) => {
-            const near = names.map(plain);
-            return among.filter((s) => typeof s.name === "string" && near.includes(plain(s.name)));
-        };
+        const clashes = [], unplaced = [];
         for (const matches of same) {
             const free = suites.filter((s) => !s.draft && !s.project && !s.several);
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
-            const fits = (names, among, reference) => {
-                const exact = among.filter((s) => names.includes(s.name) || (reference && reference === s.id));
-                return exact.length ? exact : alike(among, names);
-            };
             for (const x of matches === same[0] ? [] : loose.filter((x) => !x.placed && x.file)) {
-                const conflict = (among) => apart(fits([x.file], among, x.reference), fits(x.inside, among));
+                const conflict = (among) => apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
                 // A suite that already has its draft can be the one the contents fit.
                 const clash = conflict(free) ?? conflict(suites);
                 if (!clash) continue;
                 clashes.push({ file: x.label, ...clash });
+                // A stored project ID or review history can still settle
+                // this when the receiving collection is known.
+                unplaced.push({ looseFile: x.label, [x.field]: x.data });
                 x.placed = true;
             }
             const pairs = loose
@@ -224,7 +223,7 @@ const reviewFiles = (() => {
                     ...(file && { looseFile: label }) });
             }
         for (const s of suites) delete s.hints;
-        return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes } : {}) };
+        return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes, unplaced } : {}) };
     }
     function open(bytes, readable) {
         const text = decode(bytes).trim();
@@ -270,6 +269,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, suiteLabel, copyName, similar, closest, stem, saved, outer, apart };
+    return { decode, open, plain, suiteLabel, copyName, similar, closest, stem, saved, outer, apart, contentMatches };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;
