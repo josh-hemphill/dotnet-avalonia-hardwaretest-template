@@ -314,14 +314,20 @@ async function load(base, { inputs, problems, ignored = 0, carried = [], kept = 
     auditFilter = "";
     await openCollection(result.next.id);
     const bare = inputs.some((x) => C.bare(x));
-    report(result, [...problems, ...result.problems], ignored, bare, carried, kept);
+    report(result, [...problems, ...result.problems], ignored, bare, carried, kept, versions);
 }
 // Drafts from the last import that were not loaded because their suite held them before,
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
 let offered = [],
     unloaded = [];
-function report({ changes, without }, problems, ignored, bare, carried, kept) {
-    offered = [...kept, ...changes.filter((c) => c.offered).map((c) => ({ file: c.name, kind: "draft", data: c.offered }))];
+function report({ changes, without }, problems, ignored, bare, carried, kept, versions) {
+    offered = [...kept];
+    for (const c of changes)
+        if (c.offered)
+            offered.push({
+                file: c.name, name: c.name, kind: "draft", data: c.offered,
+                owner: c.id, version: versions.get(c.id),
+            });
     unloaded = problems;
     const older = "This suite held the file’s draft before and has a different one now. The one here was kept";
     const use = (index) => button("usedrafts", "Use the file’s draft", "link", index);
@@ -686,7 +692,13 @@ async function auditAction(action, arg) {
             // Chosen on its own, a draft can take a suite back.
             const inputs = arg ? [offered[Number(arg)]] : offered;
             const kept = offered.filter((x) => !inputs.includes(x));
-            return load(await readCollection(audit.data.id), { inputs, problems: unloaded, kept });
+            // Apply the offer only to the project seen in the report. Saving
+            // against this snapshot also rejects a concurrent change in storage.
+            for (const x of inputs)
+                if (audit.versions.get(x.owner) !== x.version ||
+                    !audit.data.suites.some((s) => s.project === x.owner && s.name === x.name))
+                    throw Error("Another tab changed this suite. Reopen it from Projects and try again.");
+            return load(audit, { inputs, problems: unloaded, kept });
         }
         case "expect":
             return addSuites();

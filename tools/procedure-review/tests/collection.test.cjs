@@ -1261,6 +1261,15 @@ test("prefix case is significant even at the start of a suite name", () => {
     w.load([file(draft("mw-link"))]);
     assert.deepEqual(w.col.suites.map((s) => s.key), [null, null, null, "mw-link"]);
 });
+test("a malformed loose backup leaves the other entries available", () => {
+    const bad = { ...M.record(M.project("Bad")), events: { find: 3 } };
+    const data = { ...world().file(), entries: { bad, good: draft("good") } };
+    const w = world();
+    const r = w.load([{ ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" }]);
+    assert.deepEqual(actions(r), ["good new"]);
+    assert.deepEqual(r.problems.map((p) => p.file), ["Bad"]);
+    assert.match(r.problems[0].message, /Invalid or oversized project backup/);
+});
 test("a non-text suite name is reported without interrupting a folder import", () => {
     const open = (file, data) => ({ file, ...files.open(Buffer.from(JSON.stringify(data))) });
     const good = open("good.json", draft("good"));

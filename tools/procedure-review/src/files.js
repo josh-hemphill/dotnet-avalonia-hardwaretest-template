@@ -122,7 +122,9 @@ const reviewFiles = (() => {
             x.key =
                 x.field === "draft"
                     ? x.data.project
-                    : x.data.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project;
+                    : Array.isArray(x.data.events)
+                      ? x.data.events.find((e) => e?.cmd?.type === "import")?.cmd.data?.project
+                      : undefined;
             const backup = x.field === "project" && typeof x.data.name === "string";
             const { label, picks } = backup ? outer(x.label, x.data.name, listed) : outer(x.label, "", listed);
             x.file = /^\d+$/.test(x.label) ? "" : (label[0] ?? "");

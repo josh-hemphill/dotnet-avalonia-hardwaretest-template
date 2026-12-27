@@ -737,6 +737,29 @@ async function run(browser, part) {
         await p.evaluate(() => (reviewer = "Lee"));
         await p.evaluate(() => openCollection("Rack-5"));
         assert.equal(await named("two"), "Lee");
+        // Another tab can remove the original suite while the import report
+        // offers its older draft. The report cannot reassign it by name.
+        await p.evaluate(async () => {
+            await openCollection("Rack-5");
+            const next = C.expect(audit.data, ["12V"]);
+            next.suites[0].name = "5V / 12V";
+            await saveCollection(next);
+            await openCollection(next.id);
+        });
+        await open(rack("v1"));
+        const remove = await ctx.newPage();
+        await remove.goto(url);
+        await remove.waitForSelector(".suites");
+        await remove.evaluate(async () => {
+            const next = structuredClone(audit.data);
+            next.suites.shift();
+            await saveCollection(next);
+        });
+        const afterRemoval = await stored();
+        await p.bringToFront();
+        await p.locator("dialog .card", { hasText: "5V / 12V" }).locator("[data-action=usedrafts]").click();
+        await p.locator(".dialogError", { hasText: "Another tab" }).waitFor();
+        assert.equal(await stored(), afterRemoval);
         assert.deepEqual(errors, []);
         return ctx.close();
     }
