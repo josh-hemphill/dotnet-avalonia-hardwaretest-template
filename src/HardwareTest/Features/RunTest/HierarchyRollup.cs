@@ -105,11 +105,12 @@ public static class HierarchyRollup
         var completed = chips.Count(IsTerminalChip);
         var failed = chips.Count(c => c == "Fail");
 
-        // A container can fail independently of its children. Only a completed
+        // A container can fail or pass independently of its children. Only a completed
         // engine result can supply this override, never a previous derived chip.
         // A mixed leaf can legitimately say Pass even when it contains a
         // skipped row. The leaf chip alone cannot identify those groups.
-        chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupOutcome).OfType<string>().Where(StatusChip.NeedsAttention));
+        chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupOutcome).OfType<string>()
+            .Where(own => own == "Pass" || StatusChip.NeedsAttention(own)));
 
         if (chips.Contains("Error")) return ("Error", completed, total, failed);
 
@@ -130,11 +131,13 @@ public static class HierarchyRollup
             return ("Running", completed, total, failed);
         }
 
+        // The run can also have ended before every step had its turn.
+        if (outcome is not null && StatusChip.NeedsAttention(outcome)) return (outcome, completed, total, failed);
+
         if (completed == total)
         {
-            if (outcome is not null && StatusChip.NeedsAttention(outcome)) return (outcome, completed, total, failed);
             // A prompt or cleanup step can pass beside a skip without qualifying anything.
-            var skipped = outcome == ObservationVerdict.Skipped || !chips.Contains("Pass");
+            var skipped = outcome == ObservationVerdict.Skipped || (outcome != "Pass" && !chips.Contains("Pass"));
             return (skipped ? "Skipped" : "Pass", completed, total, failed);
         }
 

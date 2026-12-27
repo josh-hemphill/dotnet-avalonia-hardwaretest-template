@@ -83,18 +83,8 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
             throw new InvalidOperationException("TF_GRID: value and elapsedMs length mismatch.");
         }
 
-        if (!values.All(double.IsFinite))
-        {
-            throw new InvalidOperationException("TF_INPUT: every input value must be a finite reading.");
-        }
-
         TransferFunctionGrid.RequireUniform(elapsedMs, TsSeconds);
-        var y = Dispatch(Method, Numerator, Denominator, values);
-        if (!y.All(double.IsFinite))
-        {
-            throw new InvalidOperationException("TF_OUTPUT: the filter grew beyond any finite value. Check that its coefficients describe a stable filter.");
-        }
-
+        var y = TransferFunctionFilter.Apply(Method, Numerator, Denominator, values);
         var result = new (double Value, double ElapsedMs)[y.Length];
         for (var i = 0; i < y.Length; i++)
         {
@@ -102,25 +92,5 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
         }
 
         return result;
-    }
-
-    private static double[] Dispatch(
-        string method,
-        IReadOnlyList<double> numerator,
-        IReadOnlyList<double> denominator,
-        IReadOnlyList<double> values)
-    {
-        if (string.Equals(method, "filtfilt", StringComparison.Ordinal))
-        {
-            return TransferFunctionFilter.FiltFilt(numerator, denominator, values);
-        }
-
-        if (string.Equals(method, "filter", StringComparison.Ordinal))
-        {
-            return TransferFunctionFilter.Filter(numerator, denominator, values);
-        }
-
-        throw new InvalidOperationException(
-            "TF_METHOD: method must be lowercase filter or filtfilt.");
     }
 }

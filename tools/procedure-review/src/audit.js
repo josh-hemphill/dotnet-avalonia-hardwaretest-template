@@ -126,11 +126,24 @@ function suiteDone() {
     }
     return `<div class="between finished" role="status"><span>${head} ${text}</span><div class="actions">${action}${waiting ? button("resume", "Resume review", "primary") : ""}</div></div>`;
 }
-async function saveCollection(data, records = [], base = audit) {
-    await store.save([
-        ...records,
-        { id: recordId(data.id), expected: base.version, data, kind: "collection" },
-    ]);
+async function saveCollection(data, records = [], base = audit, also) {
+    await store.save(
+        [...records, { id: recordId(data.id), expected: base.version, data, kind: "collection" }],
+        also,
+    );
+}
+// Decisions in another tab make a suite larger and leave the collection's version as it was.
+// So check the size right away, and again in the save itself with the suites stored then.
+function room(data, projects, versions, records, outcome) {
+    C.fits(data, projects, outcome);
+    const saving = new Set(records.map((x) => x.id));
+    return {
+        ids: data.suites.map((s) => s.project).filter((id) => projects.has(id) && !saving.has(id)),
+        check(stored) {
+            const newer = stored.filter((x) => x.version !== versions.get(x.id));
+            if (newer.length) C.fits(data, new Map([...projects, ...newer.map((x) => [x.id, M.replay(x.data)])]), outcome);
+        },
+    };
 }
 function needStorage() {
     if (offline)
@@ -276,8 +289,12 @@ async function load(base, { inputs, problems, ignored = 0, carried = [], kept = 
     }
     // Names, notes and new suites in the file take space too.
     if (records.length || JSON.stringify(result.next) !== JSON.stringify(base.data) || !base.version) {
-        C.fits(result.next, projects, "Nothing was loaded.");
-        await saveCollection(result.next, records, base);
+        await saveCollection(
+            result.next,
+            records,
+            base,
+            room(result.next, projects, versions, records, "Nothing was loaded."),
+        );
     }
     // What was just built and saved does not need replaying when the overview opens.
     audit = { ...base, data: result.next, projects, versions };
@@ -410,8 +427,7 @@ async function addSuites() {
                 // it again, so that a tab which has it open on its own has to reopen it.
                 added.push({ id, expected: x.version, data: x.data });
             }
-            C.fits(data, projects, "Nothing was added.");
-            await saveCollection(data, added);
+            await saveCollection(data, added, audit, room(data, projects, audit.versions, added, "Nothing was added."));
             await openCollection(data.id);
             sayIfSkipped(skipped);
         },
@@ -445,16 +461,15 @@ function suiteMenu(index) {
     );
 }
 // A longer name takes space too. A shorter one is always fine.
-function roomFor(name, old, data, projects) {
-    if (M.size(name) > M.size(old)) C.fits(data, projects, "Nothing was renamed.");
-}
+const roomFor = (name, old, data, { projects, versions }) =>
+    M.size(name) > M.size(old) ? room(data, projects, versions, [], "Nothing was renamed.") : undefined;
 async function suiteAction(action, index) {
     const s = audit.data.suites[index];
-    const changed = async (change, records = []) => {
+    const changed = async (change, records, also) => {
         const { suites } = structuredClone(audit.data);
         change(suites);
         const data = edited({ suites });
-        await saveCollection(data, records);
+        await saveCollection(data, records, audit, also?.(data));
         await openCollection(data.id);
     };
     if (action === "suitefile")
@@ -470,10 +485,11 @@ async function suiteAction(action, index) {
             input("name", "Suite name", s.name, 'required maxlength="160"'),
             "Rename",
             ({ name }) =>
-                changed((suites) => {
-                    suites[index].name = C.suiteName(name);
-                    roomFor(suites[index].name, s.name, { ...audit.data, suites }, audit.projects);
-                }),
+                changed(
+                    (suites) => (suites[index].name = C.suiteName(name)),
+                    [],
+                    (data) => roomFor(data.suites[index].name, s.name, data, audit),
+                ),
         );
     const [review] = await ownReviews(audit.data.id, [s]);
     return modal(
@@ -502,8 +518,7 @@ function describeCollection() {
         "Save",
         async (d) => {
             const data = edited(C.details(d.name, d.auditor, d.summary));
-            C.fits(data, audit.projects, "Nothing was saved.");
-            await saveCollection(data);
+            await saveCollection(data, [], audit, room(data, audit.projects, audit.versions, [], "Nothing was saved."));
             await openCollection(data.id);
         },
     );
@@ -533,8 +548,7 @@ async function renameCollection(id) {
             // One that cannot be opened cannot be exported either, so its size does not matter.
             const longer = M.size(data.name) > M.size(saved.data.name);
             const opened = longer && (await readCollection(id).catch(() => null));
-            if (opened) roomFor(data.name, saved.data.name, data, opened.projects);
-            await saveCollection(data, [], saved);
+            await saveCollection(data, [], saved, opened ? roomFor(data.name, saved.data.name, data, opened) : undefined);
             if (audit?.data.id === id) {
                 if (!project) await openCollection(id);
                 else {

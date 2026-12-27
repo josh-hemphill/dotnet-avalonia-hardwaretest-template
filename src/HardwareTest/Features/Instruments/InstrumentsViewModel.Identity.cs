@@ -23,6 +23,19 @@ public partial class InstrumentsViewModel
             && record.SimulationDigest == _inventory?.SimulationDigest(program.Id));
     }
 
+    private string FindIdentity(SlotOverrideItemViewModel slot, IReadOnlyList<StationIdnRecord> identities)
+    {
+        if (slot.IsStationSerial || slot.Program is not { } program
+            || slot.ConfigurationIssue.Length > 0 || slot.ConfigurationWarning.Length > 0)
+        {
+            return string.Empty;
+        }
+        var identity = identities.FirstOrDefault(record => string.Equals(record.PlanId, slot.PlanId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(record.SlotName, slot.SlotName, StringComparison.OrdinalIgnoreCase));
+        return identity?.UseMockVisa == slot.UseMockVisa && MatchesIdentity(identity, program, slot.EffectiveResource)
+            ? identity.IdnSummary : string.Empty;
+    }
+
     // The slots keep their unsaved edits when settings are saved elsewhere, but not an identity
     // that was read through a route those settings no longer have.
     private void ForgetReroutedIdentities()
@@ -163,6 +176,11 @@ public partial class InstrumentsViewModel
 
     private async Task QuerySelectedIdnAsync()
     {
+        if (IsBusy) return;
+        // What an earlier refresh or save still has to forget knows only the addresses of that
+        // time, and would also remove an identity recorded now for an edited one.
+        while (!_forgetting.IsCompleted)
+            await _forgetting.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         if (IsBusy) return;
         var queriedVisa = SelectedVisa;
         var queriedOpenTap = SelectedOpenTap;

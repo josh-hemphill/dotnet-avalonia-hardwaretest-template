@@ -253,7 +253,8 @@ public partial class StepTreeViewModel
     }
 
     // The whole program has no step of its own to carry the result of the run, which can also
-    // fail where no step shows it, such as in a spectrum envelope. Only a run of the whole
+    // fail or pass where no step shows it, such as in a spectrum envelope. A result that a step
+    // shows is not kept here, so it changes when that step runs again. Only a run of the whole
     // program sets this. A selection says nothing about the other steps.
     private string? _programOutcome;
 
@@ -261,17 +262,8 @@ public partial class StepTreeViewModel
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown,
         bool selectionOnly = false)
     {
-        if (!selectionOnly)
-        {
-            _programOutcome = result switch
-            {
-                RunResult.Skipped => ObservationVerdict.Skipped,
-                RunResult.Failed => "Fail",
-                RunResult.Error => "Error",
-                RunResult.Cancelled => "Cancelled",
-                _ => null,
-            };
-        }
+        var hidden = false;
+        var passed = new HashSet<HierarchyStepViewModel>();
         var finished = steps.ToArray();
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
@@ -283,6 +275,7 @@ public partial class StepTreeViewModel
                 : StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType);
             if (vm is null)
             {
+                hidden |= StatusChip.NeedsAttention(StatusChip.FromStatus(ResolveStatusText(step)));
                 continue;
             }
 
@@ -293,11 +286,34 @@ public partial class StepTreeViewModel
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
             if (vm.Children.Count > 0)
+            {
                 vm.CompletedGroupOutcome = StatusChip.NeedsAttention(vm.ChipText) || vm.ChipText == "Skipped" ? vm.ChipText : null;
+                // The last result of a repeated group counts.
+                _ = step.Message == "Pass" ? passed.Add(vm) : passed.Remove(vm);
+            }
             if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
+        // A group can judge a reading of its own while everything in it was skipped.
+        foreach (var group in passed.Where(group => !HierarchyRollup.EnumerateLeaves([group]).Any(leaf => leaf.ChipText == "Pass")))
+            group.CompletedGroupOutcome = "Pass";
+
+        if (!selectionOnly)
+        {
+            // A repeated step shows only its last result.
+            var results = flat.Select(item => item.Children.Count == 0 ? item.ChipText : item.CompletedGroupOutcome).OfType<string>().ToArray();
+            var shown = results.Any(StatusChip.NeedsAttention);
+            _programOutcome = result switch
+            {
+                RunResult.Skipped => ObservationVerdict.Skipped,
+                RunResult.Passed when !results.Contains("Pass") => "Pass",
+                RunResult.Failed when hidden || !shown => "Fail",
+                RunResult.Error when hidden || !shown => "Error",
+                RunResult.Cancelled when hidden || !shown => "Cancelled",
+                _ => null,
+            };
+        }
         RollupParentStatuses();
         _refreshHero();
     }

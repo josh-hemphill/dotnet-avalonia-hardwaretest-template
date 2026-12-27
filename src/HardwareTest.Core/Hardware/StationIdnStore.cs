@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using HardwareTest.Core.IO;
 using HardwareTest.Core.Serialization;
 using Serilog;
 
@@ -102,7 +103,7 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
     }
 
     // A backup or virus scanner holds the file only for a moment. It can block the reading, or
-    // only the writing.
+    // only the writing, which Windows can report as denied access.
     private void WhenFree(Action change)
     {
         for (var attempt = 1; ; attempt++)
@@ -112,7 +113,7 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
                 change();
                 return;
             }
-            catch (IOException) when (attempt < 4) { Pause(); }
+            catch (Exception error) when (attempt < 4 && (error is IOException or UnauthorizedAccessException)) { Pause(); }
         }
     }
 
@@ -145,9 +146,8 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
 
     private void Save(StationIdnDocument doc)
     {
-        _ = Directory.CreateDirectory(dataDirectory);
-        using var stream = File.Create(_path);
-        JsonSerializer.Serialize(stream, doc, AppJsonContext.Default.StationIdnDocument);
+        // Replaces the file in one step, so a full disk or a power loss keeps the earlier records.
+        AtomicFile.WriteJsonAsync(_path, doc, AppJsonContext.Default.StationIdnDocument).GetAwaiter().GetResult();
     }
 
     private StationIdnDocument Load()
@@ -180,8 +180,7 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
         using var stream = File.OpenRead(_path);
         var doc = JsonSerializer.Deserialize(stream, AppJsonContext.Default.StationIdnDocument);
         return doc?.Records is { } records && records.TrueForAll(record => record is not null
-                && !string.IsNullOrWhiteSpace(record.PlanId) && !string.IsNullOrWhiteSpace(record.SlotName)
-                && record is { Resource: not null, IdnRaw: not null, IdnSummary: not null })
+                && !new[] { record.PlanId, record.SlotName, record.Resource, record.IdnRaw, record.IdnSummary }.Any(string.IsNullOrWhiteSpace))
             ? doc : throw new JsonException("The identity file has no records or an incomplete record.");
     }
 }

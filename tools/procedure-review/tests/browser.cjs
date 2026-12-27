@@ -841,24 +841,37 @@ async function run(browser, part) {
         await alone.close();
         // The tab that saved can go on working without opening the collection again.
         assert.ok(await second.evaluate(async () => (await upToDate(), audit.version === (await store.read(recordId("two"))).version)));
-        // A menu drawn before a project joined a collection opens it inside that collection.
-        await second.evaluate(async () => {
-            const own = M.project("Late");
-            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
-            await store.put("late", 0, M.record(own));
-            leaveCollection();
-            await projectMenu();
-        });
-        await p.evaluate(async () => {
-            await openCollection("two");
-            const x = await store.read("late");
-            const data = C.attach(audit.data, audit.projects, "late", M.replay(x.data));
-            await saveCollection(data, [{ id: "late", expected: x.version, data: x.data }]);
-        });
-        await second.locator("dialog button", { hasText: "Late ·" }).click();
-        await second.waitForSelector("h1:has-text('Late')");
-        assert.equal(await second.evaluate(() => audit?.data.id), "two");
-        assert.match(await importFor(second, "first-id", true), /already uses the project ID first-id/);
+        // A menu drawn before a project joined a collection opens it inside that collection,
+        // also when it is the one that is open here.
+        for (const here of [true, false]) {
+            await second.evaluate(async (here) => {
+                const own = M.project("Late");
+                M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+                await store.put("late", 0, M.record(own));
+                if (here) await openCollection("two");
+                else leaveCollection();
+                await projectMenu();
+            }, here);
+            await p.evaluate(async () => {
+                await openCollection("two");
+                const x = await store.read("late");
+                const data = C.attach(audit.data, audit.projects, "late", M.replay(x.data));
+                await saveCollection(data, [{ id: "late", expected: x.version, data: x.data }]);
+            });
+            await second.locator("dialog button", { hasText: "Late ·" }).click();
+            await second.locator("dialog").waitFor({ state: "hidden" });
+            await second.waitForSelector("h1:has-text('Late')");
+            assert.equal(await second.evaluate(() => audit?.data.id), "two");
+            assert.match(await importFor(second, "first-id", true), /already uses the project ID first-id/);
+            if (!here) continue;
+            await p.evaluate(async () => {
+                await openCollection("two");
+                const x = await store.read("late");
+                const data = structuredClone(audit.data);
+                data.suites = data.suites.filter((s) => s.project !== "late");
+                await saveCollection(data, [{ id: "late", expected: x.version, data: null }]);
+            });
+        }
         // An overview that still lists a project another tab moved opens it where it is now.
         await second.evaluate(async () => {
             const own = M.project("Moved");
@@ -929,6 +942,24 @@ async function run(browser, part) {
         assert.match(byHand, /Nothing was changed/);
         assert.equal(await p.evaluate(async () => (await store.read(projectId)).version), unlisted);
         for (const page of [p, second]) await page.evaluate(() => (C.fits = window.fits));
+        // A decision in another tab leaves the version of the collection as it was, and still
+        // takes space that this older overview does not know about.
+        await p.evaluate(async () => {
+            await openCollection("two");
+            let limit;
+            C.fits = (col, projects, outcome) =>
+                window.fits(col, projects, outcome, (limit ??= C.size(col, projects) + 1000));
+        });
+        const inList = () => p.evaluate(async () => JSON.stringify((await store.read(recordId("two"))).data.suites));
+        const unchanged = await inList();
+        await second.evaluate(async () => {
+            await loadProject("second");
+            await commit({ type: "evidence", kind: "Finding", id: project.tests[0].id, actor: "Mel", text: "z".repeat(2000) });
+        });
+        assert.match(await importFor(p, "space-id", false), /Nothing was loaded/);
+        assert.equal(await inList(), unchanged);
+        assert.ok(await p.evaluate(async () => JSON.stringify(await store.read("second")).includes("z".repeat(2000))));
+        await p.evaluate(() => (C.fits = window.fits));
         // Another tab deletes the collection and restores it from its file. The copy that is
         // still open here lists projects that are gone, so it must not be saved again.
         await second.evaluate(() => openCollection("two"));
@@ -1865,6 +1896,17 @@ async function run(browser, part) {
     await p.keyboard.press("Enter");
     await p.waitForSelector("dialog[open]");
     await p.keyboard.press("Escape");
+    // A lasting warning stays when it replaces one that goes away once something works.
+    await p.evaluate(async () => {
+        await welcome();
+        notice("Could not reopen the last project.", true);
+        store.put = async () => {
+            throw Error("Storage full");
+        };
+    });
+    await p.getByRole("button", { name: "Explore the example" }).click();
+    await p.waitForSelector(".row");
+    assert.match(await p.innerText("#notice"), /Local save failed.*Storage full/);
     assert.deepEqual(errors, []);
 }
 (async () => {

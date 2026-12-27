@@ -179,7 +179,7 @@ async function loadProject(id) {
     // Stay in the open collection while it still lists the project, in case another one does too.
     const home = homes.find((x) => x.data.id === audit?.data.id) ?? homes[0];
     if (!home) leaveCollection();
-    else if (home.data.id !== audit?.data.id) {
+    else if (home.data.id !== audit?.data.id || !audit.data.suites.some((s) => s.project === id)) {
         audit = await readCollection(home.data.id);
         store.remember("collection", home.data.id);
         saved.version = audit.versions.get(id) ?? saved.version;
@@ -241,10 +241,13 @@ async function commit(cmd, after = "stay") {
     if (data.events.length > 20000 || C.projectSize(next) > M.maxBytes)
         throw Error("Project limit reached. Export this work and continue in a new project.");
     const also = await claim(cmd);
-    if (audit && C.fills(cmd))
-        C.fits(audit.data, new Map(audit.projects).set(projectId, next), "Nothing was changed.");
+    const records = [{ id: projectId, expected: version, data }, ...also];
+    const left =
+        audit && C.fills(cmd)
+            ? room(audit.data, new Map(audit.projects).set(projectId, next), audit.versions, records, "Nothing was changed.")
+            : undefined;
     if (!offline) {
-        await store.save([{ id: projectId, expected: version, data }, ...also]);
+        await store.save(records, left);
         version++;
         if (also.length) audit.version++;
     }
@@ -462,10 +465,12 @@ function act(action, arg) {
 async function run(fn) {
     if (busy) return;
     busy = true;
-    const earlier = passingNotice();
+    const earlier = passingNotice()?.textContent;
     try {
         await fn();
-        if (earlier) earlier.hidden = true;
+        // What went wrong meanwhile has to stay.
+        const now = passingNotice();
+        if (now && now.textContent === earlier) now.hidden = true;
     } catch (err) {
         if (dialog.open) {
             const el = dialog.querySelector(".dialogError");

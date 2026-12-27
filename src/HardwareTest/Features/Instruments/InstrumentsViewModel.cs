@@ -223,8 +223,24 @@ public partial class InstrumentsViewModel : ReactiveObject
             return record.UseMockVisa == useMockVisa && rebound(record);
         }
 
-        // The list is also empty when the file could not be read.
-        return identities.Count == 0 || identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : _forgetting;
+        // The list is also empty when another program held the file through every attempt.
+        if (identities.Count == 0) return _forgetting = ShowIdentitiesAsync(ForgetIdentitiesAsync(Outdated), _inventory);
+        return identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : _forgetting;
+    }
+
+    private async Task ShowIdentitiesAsync(Task forgotten, StationSlotInventory? inventory)
+    {
+        await forgotten.ConfigureAwait(false);
+        if (_idnStore is null) return;
+        var identities = await Task.Run(_idnStore.List).ConfigureAwait(false);
+        if (identities.Count == 0) return;
+        await RunOnUiAsync(() =>
+        {
+            // A later refresh reads them itself.
+            if (_inventory != inventory) return;
+            foreach (var slot in SlotOverrides.Where(slot => !slot.HasLastIdn))
+                slot.LastIdnSummary = FindIdentity(slot, identities);
+        }).ConfigureAwait(false);
     }
 
     private (IReadOnlyList<StationIdnRecord> Identities, bool UseMockVisa) ReloadSlots()
@@ -240,6 +256,8 @@ public partial class InstrumentsViewModel : ReactiveObject
             var saved = _settingsStore.AppSettings.PlanSlotOverrides;
             ReviewSavedEntries(saved);
             var useMockVisa = _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa;
+            // The page needs these to open. When another program holds the file, the window waits
+            // here for at most 150 ms, or until an update of the file that is under way ends.
             var identities = _idnStore?.List() ?? [];
             var failures = 0;
             string? firstFailure = null;
@@ -296,21 +314,16 @@ public partial class InstrumentsViewModel : ReactiveObject
         foreach (var entry in slots.DistinctBy(item => (item.Effective.Name, item.Effective.TypeName, item.PlanDefaultResource, item.Effective.RoleHint)))
         {
             var slot = entry.Effective;
-            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? identities.FirstOrDefault(record =>
-                string.Equals(record.PlanId, program.Id, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(record.SlotName, slot.Name, StringComparison.OrdinalIgnoreCase)) : null;
             var item = new SlotOverrideItemViewModel(
                 program.Id,
                 program.DisplayName,
                 slot,
                 entry.OverrideResource,
                 useMockVisa,
-                identity?.UseMockVisa == useMockVisa && MatchesIdentity(identity, program, slot.ResourceName)
-                    && string.IsNullOrEmpty(slot.ConfigurationIssue) && string.IsNullOrEmpty(slot.ConfigurationWarning)
-                    ? identity.IdnSummary : null,
-                entry.PlanDefaultResource,
-                entry.Preview)
+                planDefaultResource: entry.PlanDefaultResource,
+                preview: entry.Preview)
             { Program = program };
+            item.LastIdnSummary = FindIdentity(item, identities);
             SlotOverrides.Add(item);
         }
     }

@@ -56,15 +56,18 @@ const store = (() => {
     }
     // Check every version first, then write or delete everything in one transaction.
     // Collections share the store so a batch can never be half saved. A null `data`
-    // deletes the record.
-    function save(records) {
+    // deletes the record. `also.check` gets the records in `also.ids` as they are stored
+    // at that moment, and nothing is saved when it throws.
+    function save(records, also = { ids: [] }) {
         return new Promise((resolve, reject) => {
             const tx = db.transaction("projects", "readwrite");
             const projects = tx.objectStore("projects");
             const updated = new Date().toISOString();
-            let conflict = false;
-            const stop = () => {
-                conflict = true;
+            let refused;
+            const stop = (
+                why = new Error("Another tab saved, moved or deleted this work. Reopen it from Projects and try again."),
+            ) => {
+                refused = why;
                 tx.abort();
             };
             // Another tab may have put a review into a collection since this one offered
@@ -75,13 +78,13 @@ const store = (() => {
                 request.onsuccess = () => {
                     const saving = new Map(records.map((x) => [x.id, x.data]));
                     const lists = request.result.map((x) => (saving.has(x.id) ? saving.get(x.id) : x.data));
-                    if (!conflict && lists.some((c) => c?.suites.some((s) => gone.has(s.project)))) stop();
+                    if (!refused && lists.some((c) => c?.suites.some((s) => gone.has(s.project)))) stop();
                 };
             }
             for (const { id, expected, data, kind } of records) {
                 const request = projects.get(id);
                 request.onsuccess = () => {
-                    if (conflict) return;
+                    if (refused) return;
                     const found = request.result?.version ?? 0;
                     if (found !== expected && (data || found)) stop();
                     else if (data) {
@@ -93,14 +96,19 @@ const store = (() => {
                     else projects.delete(id);
                 };
             }
-            tx.onabort = () =>
-                reject(
-                    conflict
-                        ? new Error(
-                              "Another tab saved, moved or deleted this work. Reopen it from Projects and try again.",
-                          )
-                        : tx.error || new Error("Unable to save the project."),
-                );
+            const stored = [];
+            for (const id of also.ids) {
+                const request = projects.get(id);
+                request.onsuccess = () => {
+                    if (stored.push(request.result) < also.ids.length || refused) return;
+                    try {
+                        also.check(stored.filter(Boolean));
+                    } catch (err) {
+                        stop(err);
+                    }
+                };
+            }
+            tx.onabort = () => reject(refused ?? tx.error ?? new Error("Unable to save the project."));
             tx.oncomplete = () => resolve();
         });
     }

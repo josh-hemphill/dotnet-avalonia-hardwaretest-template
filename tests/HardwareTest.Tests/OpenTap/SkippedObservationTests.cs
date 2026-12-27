@@ -265,7 +265,11 @@ public sealed class SkippedObservationTests
         })
         { Name = "Group" };
         group.ChildTestSteps.Add(Skip());
-        Assert.Equal(expected, (await Execute(temp, new(), group)).Result);
+        var summary = await Execute(temp, new(), group);
+        Assert.Equal(expected, summary.Result);
+        // The Run page shows the group by its own result, and the step in it as skipped.
+        Assert.Equal([evaluated ? "Pass" : "Skipped", "Skipped"], new[] { "Group", "12.4 Memory" }
+            .Select(name => Assert.Single(summary.Steps, step => step.StepPath?.EndsWith(name, StringComparison.Ordinal) == true).Message));
     }
 
     [Theory]

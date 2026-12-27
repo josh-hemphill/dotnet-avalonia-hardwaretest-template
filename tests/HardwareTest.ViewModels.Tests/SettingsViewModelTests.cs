@@ -265,11 +265,11 @@ public sealed class SettingsViewModelTests
             var meter = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
             var other = new NativeGpibEndpoint("GPIB0::7::INSTR", DriverId: "keysight.34461a");
             var identities = new FileStationIdnStore(folder.FullName);
-            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter });
-            identities.Upsert(new() { PlanId = "a", SlotName = "Other", Resource = other.Address, NativeRoute = other });
-            identities.Upsert(new() { PlanId = "a", SlotName = "Mock", Resource = "MOCK::DMM" });
-            identities.Upsert(new() { PlanId = "b", SlotName = "Mock", Resource = other.Address, UseMockVisa = true });
-            identities.Upsert(new() { PlanId = "b", SlotName = "Ordinary", Resource = other.Address, UseMockVisa = false });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Other", Resource = other.Address, NativeRoute = other, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Mock", Resource = "MOCK::DMM", IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "b", SlotName = "Mock", Resource = other.Address, UseMockVisa = true, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "b", SlotName = "Ordinary", Resource = other.Address, UseMockVisa = false, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
             var store = new FakeSettingsStore();
             store.AppSettings.NativeGpibEndpoints = [meter, other];
             var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
@@ -301,7 +301,7 @@ public sealed class SettingsViewModelTests
         {
             var meter = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
             var identities = new FileStationIdnStore(folder.FullName);
-            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
             var store = new FakeSettingsStore();
             store.AppSettings.NativeGpibEndpoints = [meter];
             var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
@@ -312,12 +312,14 @@ public sealed class SettingsViewModelTests
             }
             Assert.Equal("hp.3458a", store.AppSettings.NativeGpibEndpoints[0].DriverId);
             Assert.Contains("Saved at", vm.Status, StringComparison.Ordinal);
-            Assert.Contains("identities could not be updated", vm.Status, StringComparison.Ordinal);
+            // Only Windows refuses to replace a file that another program is reading.
+            if (share == FileShare.None || OperatingSystem.IsWindows())
+                Assert.Contains("identities could not be updated", vm.Status, StringComparison.Ordinal);
             // The first connection comes back, here and after a restart. Its identity must not.
             identities = new FileStationIdnStore(folder.FullName);
             Assert.Null(identities.ForgetChangedRoutes([meter]));
             Assert.Empty(identities.List());
-            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
             Assert.Equal("Meter", Assert.Single(new FileStationIdnStore(folder.FullName).List()).SlotName);
         }
         finally { folder.Delete(recursive: true); }

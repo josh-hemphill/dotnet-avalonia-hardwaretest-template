@@ -36,6 +36,7 @@ const reviewFiles = (() => {
         s
             .replace(/(?:(?<!\p{L})m(?=(?:[ΩΩ]|ohms?)(?!\p{L}))|(?<=\d\s*)m(?=[vaw](?!\p{L})))/giu, (m) => (m === "M" ? "mega" : m))
             .toLowerCase()
+            .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\.?\d)/gu, "\u2212")
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
@@ -58,6 +59,11 @@ const reviewFiles = (() => {
         const wanted = names.map(plain);
         return exact.length ? exact : suites.filter((s) => wanted.includes(plain(s.name)));
     }
+    // The two suites that a file name and the contents fit, when they are not the same one.
+    const apart = (filed, meant) =>
+        filed.length && meant.length && !filed.some((s) => meant.includes(s))
+            ? { filed: filed[0].name, meant: meant[0].name }
+            : undefined;
     // Collection files written by hand or by an agent may keep the drafts somewhere
     // else. Move each one to its suite, and mark any suite whose data is unreadable.
     function arrange(data) {
@@ -71,7 +77,9 @@ const reviewFiles = (() => {
             if (found.length > 1) return { ...kept, unread: found.map((x) => x.k), several: true };
             if (found.length) return { ...kept, [found[0].field]: found[0].data };
             const unread = Object.keys(s).filter((k) => !(k in kept) && s[k] !== null && s[k] !== "");
-            return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
+            if (!unread.length) return kept;
+            const hints = unread.map((k) => s[k]).filter((v) => typeof v === "string");
+            return { ...kept, unread, hints, ...(unread.some((k) => typeof s[k] === "object") ? { opaque: true } : {}) };
         });
         const loose = Object.entries(data)
             .filter(([k, v]) => !known.includes(k) && v && typeof v === "object")
@@ -96,21 +104,26 @@ const reviewFiles = (() => {
             (s, x) => called(s).some((n) => x.names.includes(n)),
             (s, x) => called(s).some((n) => x.names.map(plain).includes(plain(n))),
         ];
-        const clashes = [];
+        const clashes = [],
+            listing = suites.filter(Boolean);
+        const alike = (among, names) => {
+            const near = names.map(plain);
+            return among.filter((s) => called(s).some((n) => near.includes(plain(n))));
+        };
         for (const matches of same) {
             const free = suites.filter((s) => s && !s.draft && !s.project && !s.several);
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
             const fits = (names) => {
                 const exact = free.filter((s) => called(s).some((n) => names.includes(n)));
-                const near = names.map(plain);
-                return exact.length ? exact : free.filter((s) => called(s).some((n) => near.includes(plain(n))));
+                return exact.length ? exact : alike(free, names);
             };
             for (const x of matches === same[0] ? [] : loose.filter((x) => !x.placed && x.file)) {
-                const filed = fits([x.file]),
-                    meant = fits(x.names.filter((n) => n !== x.file));
-                if (!filed.length || !meant.length || filed.some((s) => meant.includes(s))) continue;
-                clashes.push({ file: x.label, filed: filed[0].name, meant: meant[0].name });
+                const inside = x.names.filter((n) => n !== x.file);
+                // A suite that already has its draft can be the one the contents fit.
+                const clash = apart(fits([x.file]), fits(inside)) ?? apart(alike(listing, [x.file]), alike(listing, inside));
+                if (!clash) continue;
+                clashes.push({ file: x.label, ...clash });
                 x.placed = true;
             }
             const pairs = loose
@@ -120,6 +133,7 @@ const reviewFiles = (() => {
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
                     delete s.unread;
+                    delete s.opaque;
                     x.placed = true;
                 }
         }
@@ -172,6 +186,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, similar, stem };
+    return { decode, open, plain, similar, stem, apart };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

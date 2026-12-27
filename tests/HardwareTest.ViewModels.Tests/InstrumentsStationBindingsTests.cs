@@ -29,6 +29,8 @@ public sealed class InstrumentsStationBindingsTests
         HostBusOwnership.RegisterAlias(UsbAlias, UsbTarget);
         HostBusOwnership.RegisterAlias(DemoAlias, DemoTarget);
         HostBusOwnership.RegisterAlias(PxiAlias, PxiTarget);
+        HostBusOwnership.RegisterAlias("bench-usb-237", "USB0::0x0957::0x0607::MY237::INSTR");
+        HostBusOwnership.RegisterAlias("bench-pxi-237", "PXI0::237::INSTR");
     }
 
     private static string WriteMeterPlan(string id, string driverId = "")
@@ -636,8 +638,6 @@ public sealed class InstrumentsStationBindingsTests
     [InlineData("unknown-meter", false)]
     public async Task A_discovered_alias_is_queried_when_its_device_answers_messages(string address, bool queried)
     {
-        HostBusOwnership.RegisterAlias("bench-usb-237", "USB0::0x0957::0x0607::MY237::INSTR");
-        HostBusOwnership.RegisterAlias("bench-pxi-237", "PXI0::237::INSTR");
         var store = new FakeSettingsStore();
         store.AppSettings.UseMockVisa = false;
         var sessions = new RefusingVisa();
@@ -682,7 +682,7 @@ public sealed class InstrumentsStationBindingsTests
 
             // Simulate settings from an older version without connection mode.
             File.WriteAllText(Path.Combine(folder.FullName, FileStationIdnStore.FileName),
-                $$"""{"records":[{"planId":"sample","slotName":"DMM","resource":"{{UsbTarget}}","idnSummary":"Legacy"}]}""");
+                $$"""{"records":[{"planId":"sample","slotName":"DMM","resource":"{{UsbTarget}}","idnRaw":"Old,Meter","idnSummary":"Legacy"}]}""");
             Assert.False(Open().SelectedSlot!.HasLastIdn);
             var legacy = Assert.Single(history.List());
             Assert.Null(legacy.UseMockVisa);
@@ -962,6 +962,7 @@ public sealed class InstrumentsStationBindingsTests
     [InlineData("""{"records":[{"planId":null,"slotName":"DMM","useMockVisa":true}]}""")]
     [InlineData("""{"records":[{"planId":"sample","slotName":null,"useMockVisa":true}]}""")]
     [InlineData("""{"records":[{"planId":"sample","slotName":"DMM","resource":null,"useMockVisa":true}]}""")]
+    [InlineData("""{"records":[{"planId":"sample","slotName":"DMM","resource":"MOCK::DMM","useMockVisa":true,"idnSummary":"A B"}]}""")]
     public async Task An_incomplete_identity_record_does_not_stop_the_page_from_opening(string damaged)
     {
         var folder = Directory.CreateTempSubdirectory();
@@ -983,6 +984,76 @@ public sealed class InstrumentsStationBindingsTests
             Assert.Equal(damaged, await File.ReadAllTextAsync(path + ".damaged"));
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Identities_that_a_lock_hid_are_shown_when_the_file_is_free()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, FileStationIdnStore.FileName);
+            var settings = new FakeSettingsStore();
+            settings.AppSettings.UseMockVisa = true;
+            settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM" }];
+            FileStream? held = null;
+            var pauses = 0;
+            // The page opens with three pauses. The fourth is in the update that follows.
+            var history = new FileStationIdnStore(folder.FullName) { Pause = () => { if (++pauses == 4) held!.Dispose(); } };
+            var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(),
+                new MockVisaSessionFactory(new VisaSessionGate()), idnStore: history)
+            { UiScheduler = action => action() };
+            vm.FocusProgram("sample", "DMM");
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            var shown = vm.SelectedSlot!.LastIdnSummary;
+            Assert.NotEmpty(shown);
+
+            pauses = 0;
+            held = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            Assert.Equal(4, pauses);
+            Assert.Equal(shown, vm.SelectedSlot!.LastIdnSummary);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task A_cleanup_of_an_earlier_refresh_does_not_remove_an_identity_recorded_after_it()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var settings = new FakeSettingsStore();
+            settings.AppSettings.UseMockVisa = true;
+            settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM" }];
+            var history = new SlowCleanup(new FileStationIdnStore(folder.FullName));
+            var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(),
+                new MockVisaSessionFactory(new VisaSessionGate()), idnStore: history)
+            { UiScheduler = action => action() };
+            vm.FocusProgram("sample", "DMM");
+            vm.SelectedSlot!.OverrideResource = "MOCK::DMM2";
+            var query = vm.QuerySelectedIdnCommand.ExecuteAsync();
+            _ = await Task.WhenAny(query, Task.Delay(500));
+            history.Free.Set();
+            await query;
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal("MOCK::DMM2", Assert.Single(history.List()).Resource);
+            Assert.True(vm.SelectedSlot.HasLastIdn, vm.Status);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    private sealed class SlowCleanup(IStationIdnStore store) : IStationIdnStore
+    {
+        public ManualResetEventSlim Free { get; } = new();
+        public IReadOnlyList<StationIdnRecord> List() => store.List();
+        public StationIdnRecord? Find(string planId, string slotName) => store.Find(planId, slotName);
+        public void Upsert(StationIdnRecord record) => store.Upsert(record);
+        public void Forget(Func<StationIdnRecord, bool> outdated)
+        {
+            Free.Wait();
+            store.Forget(outdated);
+        }
     }
 
     [Fact]
@@ -1135,6 +1206,7 @@ public sealed class InstrumentsStationBindingsTests
                 SlotName = "Meter",
                 Resource = Canonical,
                 UseMockVisa = false,
+                IdnRaw = "Keysight,34461A,1,1",
                 IdnSummary = "Keysight 34461A",
                 NativeRoute = store.AppSettings.NativeGpibEndpoints[0],
                 NativePlanSha256 = program.PlanSha256,

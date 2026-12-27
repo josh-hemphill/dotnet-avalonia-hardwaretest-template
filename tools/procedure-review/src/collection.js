@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, similar, stem }) {
+function createCollections(M, { plain, similar, stem, apart }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     const maxBytes = 200 * 1024 * 1024;
@@ -84,10 +84,11 @@ function createCollections(M, { plain, similar, stem }) {
     }
     const taken = ({ name, key }) => Error("The suite “" + name + "” already uses the project ID " + key + ".");
     // The same for one suite in a file that nobody has checked yet.
-    const packedKey = (s) =>
+    const packedKeys = (s) =>
         s.project
-            ? s.project.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project
-            : s.draft?.project;
+            ? [s.project.events ?? []].flat().filter((e) => e?.cmd?.type === "import").map((e) => e.cmd.data?.project)
+            : [s.draft?.project];
+    const packedKey = (s) => packedKeys(s)[0];
     // Loading a draft inside an open suite has to follow the same rule as loading it
     // from the overview. One project ID belongs to one suite.
     function accepts(col, projects, id, p, key) {
@@ -225,7 +226,7 @@ function createCollections(M, { plain, similar, stem }) {
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
-    const misfiled = (filed, meant) =>
+    const misfiled = ({ filed, meant }) =>
         Error("The file name fits “" + filed + "” but its contents fit “" + meant + "”. Load the file from the suite it belongs to.");
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
@@ -252,7 +253,7 @@ function createCollections(M, { plain, similar, stem }) {
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         for (const { file, kind, data, id, name, unread, several, near, clash } of inputs) {
             try {
-                if (clash) throw misfiled(clash.filed, clash.meant);
+                if (clash) throw misfiled(clash);
                 if (near) called(near, near.map((s) => s.name));
                 if (several)
                     throw Error(
@@ -296,7 +297,10 @@ function createCollections(M, { plain, similar, stem }) {
                     const meant = similar(free, own),
                         filed = similar(free, [label]);
                     const both = meant.filter((x) => filed.includes(x));
-                    if (meant.length && filed.length && !both.length) throw misfiled(filed[0].name, meant[0].name);
+                    // The suite that the contents or the file name fit can also have its draft already.
+                    const alike = (names) => next.suites.filter((x) => names.some((n) => plain(n) === plain(x.name)));
+                    const wrong = apart(filed, meant) ?? apart(alike([label]), alike(own));
+                    if (wrong) throw misfiled(wrong);
                     s = called(both.length ? both : free, [...own, label]);
                 }
                 if (!s && restored && !key)
@@ -559,12 +563,14 @@ function createCollections(M, { plain, similar, stem }) {
         // another with the same name, and neither is one whose draft the file holds.
         const listed = new Set(data.suites.map((s) => s.id)),
             stored = new Set(col.suites.map((s) => s.id));
-        const keys = data.suites.map(packedKey);
-        const held = col.suites.filter((s) => projects.has(s.project) && !(s.key && keys.includes(s.key)));
+        const keys = data.suites.flatMap(packedKeys);
+        const held = col.suites.filter((s) => projects.has(s.project) && !imports(projects.get(s.project)).some((k) => keys.includes(k)));
         const spare = held.filter((s) => !listed.has(s.id));
         const carried = [];
         const suites = data.suites.map((s) => {
-            if (s.project || s.draft) return s;
+            // Data that nobody could read may be this suite's draft. Report it instead of hiding
+            // it. A line of text, such as where the draft was, says that the draft is missing.
+            if (s.project || s.draft || s.several || s.opaque) return s;
             let from = held.find((x) => x.id === s.id);
             if (!from && !stored.has(s.id)) {
                 const near = similar(spare, [s.name]);
@@ -590,9 +596,13 @@ function createCollections(M, { plain, similar, stem }) {
                 .replace(/[^A-Za-z0-9]+/g, "-")
                 .slice(0, 80)
                 .replace(/^-|-$/g, "") || "collection";
-        const suites = inputs.map(({ kind, data }) => {
+        const holders = new Map();
+        const suites = inputs.map(({ file, kind, data }) => {
             const key = kind === "backup" ? keyOf(M.replay(data)) : data.project;
             if (!key) throw Error("“" + data.name + "” was created by hand. Add it in the app instead.");
+            if (holders.has(key))
+                throw Error("Two files hold the suite " + key + ": " + holders.get(key) + " and " + file + ". Keep one of them.");
+            holders.set(key, file);
             return kind === "backup"
                 ? { id: key, name: data.name.slice(0, 160), project: data }
                 : { id: key, name: key, draft: data };
@@ -605,14 +615,20 @@ function createCollections(M, { plain, similar, stem }) {
     }
     const date = (at) => (at ? new Date(at) : "");
     const where = (e) => (e ? e.file + " L" + e.from + "–" + e.to : "");
-    // Two suites can share a name. Tell them apart the same way on every sheet.
+    // Two suites can share a name. Tell them apart the same way on every sheet. The longer
+    // name must not be the name of another suite either.
     function labelled(suites) {
         const key = (s) => s.project && keyOf(s.project);
+        const used = new Set(suites.map((s) => s.name));
         return suites.map((s) => {
             const same = suites.filter((x) => x !== s && x.name === s.name);
             if (!same.length) return s;
             const mark = key(s) && !same.some((x) => key(x) === key(s)) ? key(s) : s.id;
-            return { ...s, name: s.name + " [" + mark + "]" };
+            const base = s.name + " [" + mark + "]";
+            let name = base;
+            for (let n = 2; used.has(name); n++) name = base + " (" + n + ")";
+            used.add(name);
+            return { ...s, name };
         });
     }
     // `suites` is [{ id, name, project }]. A suite without a project has no draft yet.

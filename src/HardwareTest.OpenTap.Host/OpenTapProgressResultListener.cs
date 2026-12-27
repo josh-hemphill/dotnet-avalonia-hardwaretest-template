@@ -482,6 +482,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         var reasonCol = result.Columns.FirstOrDefault(c => c.Name == "SkipReason")
             ?? result.Columns.FirstOrDefault(c => c.Name == "Reason");
         var displayNameCol = result.Columns.FirstOrDefault(c => c.Name == "DisplayName");
+        var sourceCol = result.Columns.FirstOrDefault(c => string.Equals(c.Name, "ResultSource", StringComparison.OrdinalIgnoreCase));
         static bool ContainsSkip(ResultColumn? column)
         {
             return column is not null && Enumerable.Range(0, column.Data.Length)
@@ -551,7 +552,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 Timestamp = ReadTimestamp(timestampCol, i),
                 Value = value,
                 StepPath = stepPath,
-                ResultSource = TryReadResultSource(result, i),
+                ResultSource = TryReadResultSource(sourceCol, i),
                 IsTrainingMeasurement = step is Plugins.Basic.ReportStationHealthStep,
                 CalibrationScalar = !evaluated && Core.StationHealth.StationHealthRecorder.IsCalibrationName(name) ? name : null,
             };
@@ -710,10 +711,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
-    private static string? TryReadResultSource(ResultTable result, int index)
+    private static string? TryReadResultSource(ResultColumn? column, int index)
     {
-        var column = result.Columns.FirstOrDefault(c =>
-            string.Equals(c.Name, "ResultSource", StringComparison.OrdinalIgnoreCase));
         if (column is null) return null;
         if (index >= column.Data.Length) return SampleResultSources.Unverified;
 

@@ -67,10 +67,11 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
         catch (Exception error) when (error is JsonException or InvalidOperationException) { /* A name can also be unreadable. */ }
 
         // Not a settings object. Windows PowerShell saves UTF-16, which has a zero byte beside each
-        // of these letters, and JSON can also spell a letter by its number.
+        // of these letters, and JSON can also spell a letter by its number. The damage can be in
+        // the name itself or in its quotes, so the middle of it, or the staged file, is enough.
         var text = Encoding.UTF8.GetString(settings).Replace("\0", "", StringComparison.Ordinal);
-        return AsciiEscape().Replace(text, match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString())
-            .Contains('"' + ScriptKey, StringComparison.OrdinalIgnoreCase);
+        return ScriptTrace().IsMatch(
+            AsciiEscape().Replace(text, match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString()));
     }
 
     // The beginning is enough, because a station recipe spells the same entry with an s.
@@ -78,6 +79,9 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
 
     [GeneratedRegex(@"\\u00([0-7][0-9A-Fa-f])", RegexOptions.CultureInvariant)]
     private static partial Regex AsciiEscape();
+
+    [GeneratedRegex("gpib-?simul", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex ScriptTrace();
 
     // At any depth, because an export can wrap the settings in another object.
     private static IEnumerable<JsonElement> Scripts(JsonElement value) => value.ValueKind switch

@@ -74,8 +74,8 @@ public sealed class CoreCompositionTests
         var route = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
         var kept = route with { Address = "GPIB0::7::INSTR" };
         var before = new FileStationIdnStore(temp.Path);
-        before.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = route.Address, NativeRoute = route });
-        before.Upsert(new() { PlanId = "a", SlotName = "Other", Resource = kept.Address, NativeRoute = kept });
+        before.Upsert(Identity("Meter", route));
+        before.Upsert(Identity("Other", kept));
         var store = new SettingsStore(temp.Path);
         store.AppSettings.NativeGpibEndpoints = [route with { DriverId = "hp.3458a" }, kept];
         await store.SaveAppSettingsAsync();
@@ -95,7 +95,7 @@ public sealed class CoreCompositionTests
     {
         using var temp = new TempDataDirectory();
         var route = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
-        new FileStationIdnStore(temp.Path).Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = route.Address, NativeRoute = route });
+        new FileStationIdnStore(temp.Path).Upsert(Identity("Meter", route));
         var store = new SettingsStore(temp.Path);
         await store.LoadAsync();
         var services = new ServiceCollection();
@@ -104,6 +104,34 @@ public sealed class CoreCompositionTests
         // Another program reads the file, so it cannot be replaced now.
         using var held = File.Open(Path.Combine(temp.Path, FileStationIdnStore.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
         Assert.Empty(provider.GetRequiredService<IStationIdnStore>().List());
+    }
+
+    private static StationIdnRecord Identity(string slot, NativeGpibEndpoint? route = null) => new()
+    {
+        PlanId = "a",
+        SlotName = slot,
+        Resource = route?.Address ?? "MOCK::" + slot,
+        NativeRoute = route,
+        IdnRaw = "A,B,C,D",
+        IdnSummary = "A B",
+    };
+
+    [Fact]
+    public void A_recorded_identity_replaces_the_file_instead_of_emptying_it_first()
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
+        var identities = new FileStationIdnStore(temp.Path);
+        identities.Upsert(Identity("Meter"));
+        var before = File.ReadAllText(path);
+        // Whoever has the earlier file open still sees all of it.
+        using (var open = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)))
+        {
+            identities.Upsert(Identity("Load"));
+            Assert.Equal(before, open.ReadToEnd());
+        }
+        Assert.Equal(["Meter", "Load"], identities.List().Select(record => record.SlotName));
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(temp.Path)));
     }
 
     // The second program lets others read. Only Windows then refuses the write.
@@ -118,15 +146,15 @@ public sealed class CoreCompositionTests
         var pauses = 0;
         // The last of the four attempts finds the file free.
         var identities = new FileStationIdnStore(temp.Path) { Pause = () => { if (++pauses == 3) held!.Dispose(); } };
-        identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
-        identities.Upsert(new() { PlanId = "a", SlotName = "Source", NativeRoute = new("GPIB0::9::INSTR") });
+        identities.Upsert(Identity("Meter"));
+        identities.Upsert(Identity("Source", new("GPIB0::9::INSTR")));
 
         Hold();
         Assert.Null(identities.ForgetChangedRoutes([]));
         Assert.Equal("Meter", Assert.Single(identities.List()).SlotName);
 
         Hold();
-        identities.Upsert(new() { PlanId = "a", SlotName = "Load" });
+        identities.Upsert(Identity("Load"));
         Assert.Equal(["Meter", "Load"], identities.List().Select(record => record.SlotName));
 
         Hold();
@@ -135,6 +163,7 @@ public sealed class CoreCompositionTests
 
         void Hold()
         {
+            held?.Dispose();
             pauses = 0;
             held = File.Open(path, FileMode.Open, access, share);
         }
@@ -145,7 +174,7 @@ public sealed class CoreCompositionTests
     {
         using var temp = new TempDataDirectory();
         var identities = new FileStationIdnStore(temp.Path);
-        identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
+        identities.Upsert(Identity("Meter"));
         var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
         _ = Directory.CreateDirectory(path + ".outdated");
         await using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -158,7 +187,11 @@ public sealed class CoreCompositionTests
     [InlineData("""{"records":null}""")]
     [InlineData("""{"records":[{"planId":null,"slotName":"Meter"}]}""")]
     [InlineData("""{"records":[{"planId":"a","slotName":null}]}""")]
-    [InlineData("""{"records":[{"planId":"a","slotName":"Meter","resource":null}]}""")]
+    [InlineData("""{"records":[{"planId":"a","slotName":"Meter","resource":null,"idnRaw":"A,B","idnSummary":"A B"}]}""")]
+    [InlineData("""{"records":[{"planId":"a","slotName":"Meter","idnRaw":"A,B","idnSummary":"A B"}]}""")]
+    [InlineData("""{"records":[{"planId":"a","slotName":"Meter","resource":"MOCK::DMM","idnSummary":"A B"}]}""")]
+    [InlineData("""{"records":[{"planId":"a","slotName":"Meter","resource":"MOCK::DMM","idnRaw":" ","idnSummary":"A B"}]}""")]
+    [InlineData("""{"records":[{"planId":"a","slotName":"Meter","resource":"MOCK::DMM","idnRaw":"A,B","idnSummary":""}]}""")]
     [InlineData("null")]
     [InlineData("{}")]
     [InlineData("{")]
@@ -176,7 +209,7 @@ public sealed class CoreCompositionTests
         Assert.Empty(identities.List());
         Assert.Null(identities.Find("a", "Meter"));
         Assert.Equal(damaged, await File.ReadAllTextAsync(path));
-        identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
+        identities.Upsert(Identity("Meter"));
         Assert.Equal("Meter", Assert.Single(identities.List()).SlotName);
         Assert.Equal(damaged, await File.ReadAllTextAsync(path + ".damaged"));
     }

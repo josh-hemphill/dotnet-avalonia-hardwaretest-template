@@ -104,6 +104,10 @@ public sealed class TransferFunctionTests
         double[] values = [.. Enumerable.Repeat(1.0, 400)], elapsed = [.. Enumerable.Range(0, 400).Select(index => index * 5.0)];
         var ex = Assert.Throws<InvalidOperationException>(() => step.ApplyToSeries(values, elapsed));
         Assert.Contains("TF_OUTPUT", ex.Message, StringComparison.Ordinal);
+        // Preview and --eval-formulas refuse it before it reaches a station.
+        var preview = Assert.Throws<AuthoringWorkspaceException>(() => TransferFunctionEval.ApplyWithSynthesizedClock(
+            new("VDC", [1], [1, -10], 0.005, method), values, "VDC.filt"));
+        Assert.Equal(ex.Message, preview.Message);
     }
 
     [Fact]
