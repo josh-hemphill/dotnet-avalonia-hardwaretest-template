@@ -1472,6 +1472,130 @@ test("restored copies identify their original history after the first draft", ()
         }
     }
 });
+test("renamed downloads spanning the first draft cannot revive a former approval", () => {
+    const before = signedManual("DMM");
+    const after = { ...structuredClone(before), name: "Load meter" };
+    M.apply(after, { type: "import", data: draft("meter") });
+    M.apply(after, { type: "reopen", id: 1 });
+    for (const pair of [[before, after], [after, before]]) {
+        for (const inputs of [pair.map(manualBackup), [looseManual(...pair)], [manualBackup(pair[0]), looseManual(pair[1])]]) {
+            const w = world();
+            const r = w.load(inputs);
+            assert.deepEqual(actions(r), ["Load meter new"]);
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /DMM.*Load meter/);
+            const restored = world();
+            restored.load([file(w.file(), "roundtrip.json", "collection")]);
+            assert.deepEqual(approvedSuites(restored), []);
+            assert.deepEqual(restored.col.suites.map((s) => s.name), ["Load meter"]);
+            const sheets = C.sheets(restored.col, [{ name: "Load meter", project: restored.project("Load meter") }]);
+            assert.equal(sheets[0].rows.find((row) => row[0] === "Load meter")[3], 0);
+            const tests = sheets.find((sheet) => sheet.name === "Tests").rows.slice(1);
+            assert.ok(tests.length && tests.every((row) => row[0] === "Load meter" && !row[7]));
+        }
+        for (const input of [manualBackup(pair[1]), looseManual(pair[1])]) {
+            const w = world();
+            w.load([manualBackup(pair[0])]);
+            const saved = w.file();
+            const r = w.load([input]);
+            assert.match(r.problems[0]?.message ?? "", /shares review history.*intended suite/);
+            assert.deepEqual(w.file(), saved);
+        }
+    }
+});
+test("a renamed collection entry and a loose download share one history", () => {
+    const before = signedManual("Load meter");
+    const after = { ...structuredClone(before), name: "DMM" };
+    M.apply(after, { type: "import", data: draft("meter") });
+    M.apply(after, { type: "reopen", id: 1 });
+    const packed = file({ ...world().file(), suites: [{ id: "s1", name: "Load meter", project: M.record(after) }] },
+        "rack.json", "collection");
+    for (const inputs of [[packed, manualBackup(before)], [manualBackup(before), packed]]) {
+        const w = world();
+        const r = w.load(structuredClone(inputs));
+        assert.deepEqual(actions(r), ["Load meter new"]);
+        assert.equal(r.problems.length, 1);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("manual snapshots keep the continuation without suggesting a draft ID", () => {
+    const before = signedManual("DMM");
+    for (const name of ["DMM", "Load meter"]) {
+        const after = { ...structuredClone(before), name };
+        M.apply(after, { type: "reopen", id: 1 });
+        for (const pair of [[before, after], [after, before]]) {
+            for (const inputs of [pair.map(manualBackup), [looseManual(...pair)]]) {
+                const w = world();
+                const r = w.load(inputs);
+                assert.deepEqual(actions(r), [name + " new"]);
+                assert.equal(r.problems.length, 1);
+                assert.match(r.problems[0].message, /newer backup/);
+                assert.doesNotMatch(r.problems[0].message, /project ID/);
+                assert.deepEqual(approvedSuites(w), []);
+            }
+            if (name === before.name) continue;
+            const w = world();
+            w.load([manualBackup(pair[0])]);
+            const saved = w.file();
+            const r = w.load([manualBackup(pair[1])]);
+            assert.match(r.problems[0]?.message ?? "", /shares review history.*intended suite/);
+            assert.deepEqual(w.file(), saved);
+        }
+    }
+    const r = world().load([manualBackup(before), manualBackup(before)]);
+    assert.match(r.problems[0].message, /Same suite.*newer backup/);
+    assert.doesNotMatch(r.problems[0].message, /project ID/);
+});
+test("a redundant download cannot remove explicit suites from a restored collection", () => {
+    const before = signedManual("DMM");
+    const after = structuredClone(before);
+    M.apply(after, { type: "import", data: draft("meter") });
+    M.apply(after, { type: "reopen", id: 1 });
+    const pair = [["first", before], ["second", after]];
+    const separate = world();
+    separate.col = C.attach(separate.col, separate.projects, pair);
+    separate.projects = new Map(pair);
+    const packed = file(separate.file(), "two.json", "collection");
+    const newer = structuredClone(after);
+    M.apply(newer, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Later" });
+    for (const p of [after, before, newer])
+        for (const extra of [manualBackup(p), looseManual(p)])
+            for (const inputs of [[extra, packed], [packed, extra]]) {
+                const w = world();
+                const r = w.load(structuredClone(inputs));
+                assert.equal(w.col.suites.length, 2);
+                assert.equal(r.problems.length, 1);
+                assert.equal(r.problems[0].file, extra.file);
+                assert.deepEqual(w.file().suites.map((s) => [s.id, s.project]), packed.data.suites.map((s) => [s.id, s.project]));
+                const rows = w.col.suites.map((s) => ({ name: s.name, project: w.projects.get(s.project) }));
+                const tests = C.sheets(w.col, rows).find((sheet) => sheet.name === "Tests").rows.slice(1);
+                assert.deepEqual(tests.filter((row) => row[7]).map((row) => row[7]), [before.tests[0].review.actor]);
+            }
+});
+test("manual copies arriving with the original identify their shared history", () => {
+    for (const name of ["Meter", "x".repeat(170)]) {
+        const p = signedManual(name);
+        const copy = { ...structuredClone(p), name: files.copyName(name, 170) };
+        M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Copy" });
+        M.apply(p, { type: "import", data: draft("meter") });
+        M.apply(p, { type: "reopen", id: 1 });
+        for (const pair of [[p, copy], [copy, p]])
+            for (const inputs of [pair.map(manualBackup), [looseManual(...pair)]]) {
+                const w = world();
+                const r = w.load(inputs);
+                if (name.length > 160) {
+                    assert.equal(r.problems.length, 1);
+                    assert.match(r.problems[0].message, /shares review history.*shortened name/);
+                    assert.deepEqual(approvedSuites(w), []);
+                    assert.equal(w.col.suites.length, 1);
+                } else {
+                    assert.deepEqual(r.problems, []);
+                    assert.deepEqual(r.changes.find((c) => c.name === copy.name).related, [name]);
+                    assert.equal(w.col.suites.length, 2);
+                }
+            }
+    }
+});
 test("a folder spanning the first draft cannot resurrect a superseded manual sign-off", () => {
     const before = signedManual("DMM");
     const after = structuredClone(before);

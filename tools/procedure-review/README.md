@@ -56,7 +56,7 @@ Submitted changes are stored in IndexedDB in the current browser. Navigation pre
 
 **Export → Download project backup** writes a versioned JSON history including source excerpts and decisions. **Projects → Open a file** replays a trusted backup as a new copy after you confirm it. Reviewer names are self-reported and backups are unsigned. Use your team's controls for attribution, release approval and file integrity. **Download full checklist handoff** includes every test, current references, unanswered questions and history even under a filter. It omits the code fields. Notes may contain proprietary text.
 
-If a folder holds a manual backup and its continuation after the first draft, the import report names the older backup and keeps the continuation. If the histories branch, compare them separately and load one at a time. If a backup uses a previous suite name, load it from the intended suite’s menu.
+If a folder holds several backups of a manual suite, the import report names the older backups and keeps the continuation, even across a rename or the first draft. A collection can explicitly list two separate suites with shared history. Import that collection first, then load any additional work from the intended suite’s menu. Use the same menu if the app reports a previous suite name. If the histories branch, compare them separately and load one at a time.
 
 **Restore as copy** creates an independent project. When a manual copy returns with additional work, the import report identifies earlier suites whose history it continues. If shortening a long name hides the copy suffix and the names collide, the report explains why the copy was refused. To update one of those suites, load the project backup from that suite’s menu.
 
