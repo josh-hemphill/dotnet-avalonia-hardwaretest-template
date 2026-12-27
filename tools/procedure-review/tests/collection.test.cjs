@@ -1859,6 +1859,108 @@ test("a loose continuation following two independent collection exports keeps on
             assert.deepEqual(approvedSuites(w), []);
         }
 });
+test("identical independent exports count a reviewer once and a later reopen clears that review", () => {
+    const before = signedManual("DMM");
+    const after = structuredClone(before);
+    M.apply(after, { type: "reopen", id: 1 });
+    const a = manualCollection("first", packedManual("s1", before));
+    const b = manualCollection("second", packedManual("s2", before));
+    a.data.edited = "2026-01-01T00:00:00Z";
+    b.data.edited = "2026-01-02T00:00:00Z";
+    for (const label of ["Load meter", "DMM"]) {
+        b.data.suites[0].name = label;
+        for (const pair of [[a, b], [b, a]])
+            for (const source of [a, b]) {
+                const w = world();
+                const r = w.load(structuredClone(pair));
+                assert.equal(r.problems.length, 1);
+                assert.match(r.problems[0].message, /identical/i);
+                assert.equal(w.col.suites.length, 1);
+                assert.deepEqual(approvedSuites(w), [label]);
+                const update = structuredClone(source);
+                update.data.suites[0].project = M.record(after);
+                assert.deepEqual(actions(w.load([update])), [label + " updated"]);
+                assert.equal(w.col.suites.length, 1);
+                const restored = world();
+                assert.deepEqual(restored.load([file(w.file(), "replay.json", "collection")]).problems, []);
+                assert.equal(restored.col.suites.length, 1);
+                assert.deepEqual(restored.project(label).events, after.events);
+                assert.deepEqual(approvedSuites(restored), []);
+                assert.deepEqual(approvedSuites(w), []);
+            }
+    }
+    const both = manualCollection("together", ...[a, b].map((x) => x.data.suites[0]));
+    const w = world();
+    assert.deepEqual(w.load([both]).problems, []);
+    assert.equal(w.col.suites.length, 2);
+});
+test("a refused snapshot cannot reserve a new ID ahead of the accepted review", () => {
+    const before = signedManual("DMM");
+    for (const drafted of [false, true]) {
+        const after = structuredClone(before);
+        if (drafted) M.apply(after, { type: "import", data: draft("meter") });
+        M.apply(after, { type: "reopen", id: 1 });
+        const a = manualCollection("early", packedManual("s1", before));
+        const b = manualCollection("late", packedManual("s1", after));
+        b.data.id = a.data.id;
+        for (const inputs of [[a, b], [b, a]]) {
+            const w = world();
+            w.load([manualBackup(before)]);
+            const [s] = w.col.suites;
+            s.name = "Load meter";
+            const r = w.load(structuredClone(inputs));
+            assert.equal(r.problems.length, 1);
+            assert.deepEqual(w.col.suites.map((x) => [x.id, x.name]), [[s.id, s.name]]);
+            assert.deepEqual(approvedSuites(w), []);
+            assert.deepEqual(w.project(s.name).events, after.events);
+        }
+        const fork = structuredClone(before);
+        M.apply(fork, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Fork" });
+        const w = world();
+        w.load([manualBackup(before)]);
+        w.col.suites[0].name = "Load meter";
+        const saved = w.file();
+        assert.equal(w.load([b, manualBackup(fork)]).problems.length, 2);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("a fresh import uses the newest label of the same exported suite", () => {
+    const before = signedManual("DMM"), after = structuredClone(before);
+    M.apply(after, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Keep" });
+    const a = manualCollection("early", packedManual("s1", before));
+    const b = manualCollection("late", packedManual("s1", after));
+    b.data.id = a.data.id;
+    for (const [older, newer] of [[a, b], [b, a]]) {
+        older.data.edited = "2026-01-01T00:00:00Z";
+        newer.data.edited = "2026-01-02T00:00:00Z";
+        older.data.suites[0].name = "DMM";
+        newer.data.suites[0].name = "Load meter";
+        for (const inputs of [[a, b], [b, a]]) {
+            const w = world();
+            const r = w.load(structuredClone(inputs));
+            assert.equal(r.problems.length, 1);
+            assert.deepEqual(approvedSuites(w), ["Load meter"]);
+            assert.deepEqual(w.project("Load meter").events, after.events);
+        }
+    }
+});
+test("another listed suite does not hide a continuation in an independent export", () => {
+    const first = signedManual("Supply A");
+    const second = { ...structuredClone(first), name: "Supply B" };
+    M.apply(second, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "B only" });
+    const after = structuredClone(first);
+    M.apply(after, { type: "reopen", id: 1 });
+    const a = manualCollection("both", packedManual("s1", first), packedManual("s3", second));
+    const b = manualCollection("continued", packedManual("s2", after));
+    for (const inputs of [[a, b], [b, a]]) {
+        const w = world();
+        const r = w.load(structuredClone(inputs));
+        assert.equal(r.problems.length, 1);
+        assert.deepEqual(approvedSuites(w), ["Supply B"]);
+        assert.deepEqual(w.project("Supply A").events, after.events);
+        assert.deepEqual(w.project("Supply B").events, second.events);
+    }
+});
 test("a folder spanning the first draft cannot resurrect a superseded manual sign-off", () => {
     const before = signedManual("DMM");
     const after = structuredClone(before);

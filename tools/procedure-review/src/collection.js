@@ -461,6 +461,48 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const repeated = [...together.values()].filter((entries) => entries.length > 1);
             const multipleListings = (x) => repeated.some((entries) =>
                 entries.filter((y) => !copyPair(y.p.name, x.p.name)).length > 1);
+            // A separate export can continue one member of a group. Compare
+            // against that member only, using the file's own IDs and names.
+            const member = (entries, x) => {
+                const exact = entries.find((y) => y.entry.id === x.entry.id);
+                if (exact) return exact;
+                const candidates = entries.filter((y) => !copyPair(x.p.name, y.p.name));
+                const named = candidates.filter((y) => y.p.name === x.p.name || y.entry.name === x.entry.name);
+                if (named.length === 1) return named[0];
+                const linked = (named.length ? named : candidates).filter((y) =>
+                    startsWith(x.p.events, y.p.events) || startsWith(y.p.events, x.p.events));
+                if (linked.length === 1) return linked[0];
+            };
+            const sameListing = (x, y) => {
+                if (!x.explicit || !y.explicit || x.entry.id === y.entry.id) return true;
+                const a = destination(x), b = destination(y);
+                if (a && b) return a === b;
+                if (x.input === y.input) return false;
+                const xs = together.get(x.input), ys = together.get(y.input);
+                return (xs.length === 1 || member(xs, y) === x) && (ys.length === 1 || member(ys, x) === y);
+            };
+            // Pick one explicit owner for identical snapshots before comparing
+            // continuations. Prefer the current collection, then its latest edit.
+            const preferred = listed.slice().sort((a, b) =>
+                Number(b.input.data.id === col.id) - Number(a.input.data.id === col.id) ||
+                Date.parse(b.input.data.edited) - Date.parse(a.input.data.edited) ||
+                a.entry.id.localeCompare(b.entry.id) || a.input.file.localeCompare(b.input.file));
+            const owners = [];
+            for (const x of preferred) {
+                if (together.get(x.input).length === 1 && repeated.some((entries) =>
+                    entries.some((y) => !copyPair(y.p.name, x.p.name)) && !member(entries, x))) {
+                    refuse(x, "Several listed suites share this history. Load the backup from the intended suite.");
+                    consumed.add(x.entry);
+                    continue;
+                }
+                const duplicate = owners.find((y) => !copyPair(y.p.name, x.p.name) &&
+                    y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events) && sameListing(x, y));
+                if (!duplicate) owners.push(x);
+                else {
+                    consumed.add(x.entry);
+                    refuse(x, "An identical review is already listed in " + duplicate.input.file + ".");
+                }
+            }
             const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
             for (const x of group) {
                 if (x.p.name.endsWith(" (copy)")) {
@@ -473,7 +515,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                 }
                 if (x.explicit) continue;
-                const duplicate = listed.find((y) => !copyPair(y.p.name, x.p.name) &&
+                const duplicate = owners.find((y) => !copyPair(y.p.name, x.p.name) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events));
                 if (duplicate) refuse(x, duplicate.p.name === x.p.name
                     ? "This backup is already included in " + duplicate.input.file + "."
@@ -490,10 +532,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (!y.key && y.p.events.length < p.events.length && startsWith(p.events, y.p.events)) return false;
                     if (!y.key && y.p.events.length === p.events.length && startsWith(p.events, y.p.events) &&
                         suiteLabel(y.p.name) === suiteLabel(p.name)) return false;
-                    if (!x.explicit || !y.explicit || y.entry.id === entry.id) return true;
-                    const a = destination(x), b = destination(y);
-                    if (a && b) return a === b;
-                    return x.input !== y.input && !multipleListings(x) && !multipleListings(y);
+                    return sameListing(x, y);
                 });
                 if (!matches.length) continue;
                 const later = matches.sort((a, b) => b.p.events.length - a.p.events.length)[0];
@@ -530,18 +569,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             .sort((a, b) => Date.parse(b.data.edited) - Date.parse(a.data.edited));
         for (const input of manifests) {
             for (const s of packed(input)) {
-                if (!rejected.has(s) || s.loose || (disputed.has(s) && !col.suites.some((x) => x.id === s.id))) continue;
+                if (!rejected.has(s) || consumed.has(s) || s.loose || (disputed.has(s) && !col.suites.some((x) => x.id === s.id))) continue;
                 const later = continued.get(s);
                 if (later) {
                     const listing = later.explicit ? later.entry : ancestors.get(later.entry);
                     if (listing && s.id !== listing.id) continue;
-                    if (!later.explicit && listing && !consumed.has(later.entry)) {
+                    if (later.explicit && (input.data.id !== later.input.data.id ||
+                        Date.parse(input.data.edited) <= Date.parse(later.input.data.edited))) continue;
+                    if (listing && !rejected.has(later.entry) && !consumed.has(later.entry)) {
                         const project = later.entry === later.input ? later.input.data : later.entry.project;
                         replacements.set(s, { ...s, project, [historySource]: later.input.file });
                         consumed.add(later.entry);
                         continue;
                     }
+                    if (!rejected.has(later.entry)) continue;
                 }
+                // Never create a placeholder beside the renamed review it
+                // already belongs to, even if both incoming histories failed.
+                const p = replayed(s.project);
+                const stored = destination({ entry: s, p, key: keyOf(p) });
+                if (stored && stored.id !== s.id) continue;
                 // Keep a missing listing visible and allow a newer name to
                 // be retried. The refusal was already reported above.
                 replacements.set(s, { id: s.id, name: s.name, unread: [] });
