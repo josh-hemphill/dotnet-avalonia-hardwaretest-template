@@ -277,8 +277,9 @@ public sealed class TimedWaitTests
     [Fact]
     public async Task Wait_request_cannot_carry_a_Safety_instruction()
     {
-        var run = await RunPlanAsync(Plan(new SafetyWaitStep { Name = "Unsafe" }), (_, value) => Assert.Null(value.InteractionRequest));
-        Assert.Equal(RunResult.Error, run.Result);
+        var prompts = 0;
+        var run = await RunPlanAsync(Plan(new SafetyWaitStep { Name = "Unsafe" }), (_, value) => { if (value.InteractionRequest is not null) prompts++; });
+        Assert.Equal((0, RunResult.Error), (prompts, run.Result));
     }
 
     [Fact]
