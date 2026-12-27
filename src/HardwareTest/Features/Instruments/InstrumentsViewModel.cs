@@ -212,7 +212,18 @@ public partial class InstrumentsViewModel : ReactiveObject
 
     public event EventHandler? NavigateToRunRequested;
 
+    // The environment, the command line or an edited file can change an address as well. Another
+    // VISA mode can resolve the same binding differently, so only the current one counts here.
     private Task RefreshSlotsAsync()
+    {
+        var (identities, useMockVisa) = ReloadSlots();
+        var rebound = FindRebound();
+        bool Outdated(StationIdnRecord record) => record.UseMockVisa == useMockVisa && rebound(record);
+        // The list is also empty when the file could not be read.
+        return identities.Count == 0 || identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : Task.CompletedTask;
+    }
+
+    private (IReadOnlyList<StationIdnRecord> Identities, bool UseMockVisa) ReloadSlots()
     {
         lock (_slotsGate)
         {
@@ -266,9 +277,8 @@ public partial class InstrumentsViewModel : ReactiveObject
                 string.Equals(slot.PlanId, selectedPlan, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(slot.SlotName, selectedSlot, StringComparison.OrdinalIgnoreCase))
                 ?? VisibleSlots.FirstOrDefault();
+            return (identities, useMockVisa);
         }
-
-        return Task.CompletedTask;
     }
 
     private void AddSlotsFromPlan(
@@ -399,23 +409,25 @@ public partial class InstrumentsViewModel : ReactiveObject
                     ?? "The station settings file is read-only.");
             }
             persisted = true;
+            Func<StationIdnRecord, bool> rebound = _ => false;
             await RunOnUiAsync(() =>
             {
                 if (action != SaveAction.Edit)
                 {
-                    _ = RefreshSlotsAsync();
-                    ForgetChangedIdentities();
+                    _ = ReloadSlots();
+                    rebound = FindRebound();
                     Status = (action == SaveAction.RemoveInvalid ? "Removed the selected entry. " : "Saved the selected entry. ") + Status;
                     return;
                 }
                 ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);
                 foreach (var slot in SlotOverrides)
                     slot.SavedOverride = slot.IsOverridden ? slot.OverrideResource.Trim() : null;
-                ForgetChangedIdentities();
+                rebound = FindRebound();
                 Status = $"Saved {_settingsStore.AppSettings.PlanSlotOverrides.Count} slot override(s)."
                     + (HasDuplicateOverrides ? " Repeated entries remain unchanged." : string.Empty);
                 RefreshCommission();
             }).ConfigureAwait(false);
+            await ForgetIdentitiesAsync(rebound).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

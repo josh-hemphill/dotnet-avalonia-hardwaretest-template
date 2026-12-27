@@ -436,6 +436,10 @@ public sealed class SkippedObservationTests
     [InlineData("NaN", RunResult.Error)]
     [InlineData("1,Infinity", RunResult.Error)]
     [InlineData("1,bad", RunResult.Error)]
+    [InlineData("true", RunResult.Error)]
+    [InlineData("false", RunResult.Error)]
+    [InlineData("1,true", RunResult.Error)]
+    [InlineData("state", RunResult.Error)]
     [InlineData("", RunResult.Skipped)]
     public async Task An_analysis_without_a_finite_mean_never_passes_beside_a_skip(string means, RunResult expected)
     {
@@ -446,6 +450,9 @@ public sealed class SkippedObservationTests
             "DBNull" => DBNull.Value,
             "NaN" => double.NaN,
             "Infinity" => double.PositiveInfinity,
+            "true" => true,
+            "false" => false,
+            "state" => Verdict.Pass,
             _ => cell,
         })];
         var analysis = new Publisher(results => results.PublishTable("Analyze", ["Mean"], cells)) { Name = "Analysis" };
@@ -516,6 +523,24 @@ public sealed class SkippedObservationTests
         var summary = await Execute(temp, new(), Skip(), Reading("Sample", Verdict.NotSet), analysis);
         Assert.Equal(RunResult.Passed, summary.Result);
         await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+    }
+
+    [Fact]
+    public async Task A_mean_that_cannot_be_read_replaces_the_mean_of_the_previous_repeat()
+    {
+        using var temp = new TempDataDirectory();
+        var frames = new Frames();
+        var step = new Publisher(results =>
+        {
+            foreach (var means in new object?[][] { [1.0], [double.NaN], [2.0], [], ["bad"] })
+                results.PublishTable("Analyze", ["Mean"], means);
+            results.Publish("Analyze", ["Peak"], 3.0);
+        })
+        { Name = "Analysis" };
+        _ = await Execute(temp, frames, step);
+        // The step and its row keep their text when a frame has none.
+        Assert.Equal(["mean=1.0000", "mean=unavailable", "mean=2.0000", "mean=unavailable", "mean=unavailable", null],
+            frames.Items.Where(frame => frame.StatusText == "Analyze").Select(frame => frame.KeyValue));
     }
 
     [Fact]
@@ -699,13 +724,15 @@ public sealed class SkippedObservationTests
         Assert.False(Assert.Single(summary.Samples).IsSkipped);
     }
 
-    [Fact]
-    public async Task Conflicting_verdict_columns_cannot_turn_a_skip_into_a_pass()
+    [Theory]
+    [InlineData("Pass")]
+    [InlineData("Skipped")]
+    public async Task Two_verdict_columns_beside_a_skip_never_pass(string verdict)
     {
         using var temp = new TempDataDirectory();
         var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable("Evaluated",
             ["Name", "Value", "Verdict", "RowVerdict", "SkipReason"], new[] { "12.4" }, new[] { 1.0 },
-            new[] { "Pass" }, new[] { "Skipped" }, new[] { "No fixture" })));
+            new[] { verdict }, new[] { "Skipped" }, new[] { "No fixture" })));
         Assert.Equal(RunResult.Error, summary.Result);
         Assert.True(Assert.Single(summary.Samples).IsSkipped);
     }

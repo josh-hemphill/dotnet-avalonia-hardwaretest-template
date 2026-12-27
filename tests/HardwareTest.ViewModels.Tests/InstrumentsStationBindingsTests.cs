@@ -691,8 +691,11 @@ public sealed class InstrumentsStationBindingsTests
             Assert.False(Open().SelectedSlot!.HasLastIdn);
             original.Resource = UsbAlias;
             history.Upsert(original);
-            Assert.False(Open().SelectedSlot!.HasLastIdn);
-            Assert.Equal(UsbAlias, Assert.Single(history.List()).Resource);
+            var other = Open();
+            Assert.False(other.SelectedSlot!.HasLastIdn);
+            // It names another address than the slot has, so it goes.
+            await other.RefreshSlotsCommand.ExecuteAsync();
+            Assert.Empty(history.List());
         }
         finally { folder.Delete(recursive: true); }
     }
@@ -871,10 +874,60 @@ public sealed class InstrumentsStationBindingsTests
         }
     }
 
+    [Fact]
+    public async Task An_address_that_changed_outside_the_application_forgets_the_identity_for_good()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var records = new FileStationIdnStore(folder.FullName);
+            // Each view model stands for one start of Operator.
+            async Task<InstrumentsViewModel> Start(string address, bool mock = true, bool refresh = true)
+            {
+                var settings = new FakeSettingsStore();
+                settings.AppSettings.UseMockVisa = mock;
+                settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = address }];
+                var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(),
+                    new MockVisaSessionFactory(new VisaSessionGate()), idnStore: records)
+                { UiScheduler = action => action() };
+                // Opening the page forgets the identity in the background. This waits for it.
+                if (refresh) await vm.RefreshSlotsCommand.ExecuteAsync();
+                vm.FocusProgram("sample", "DMM");
+                return vm;
+            }
+
+            var first = await Start("MOCK::DMM");
+            await first.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.True(first.SelectedSlot!.HasLastIdn, first.Status);
+            Assert.True((await Start("MOCK::DMM")).SelectedSlot!.HasLastIdn);
+            // The other mode can resolve the same binding differently.
+            _ = await Start("TCPIP0::10.0.0.9::INSTR", mock: false);
+            _ = Assert.Single(records.List());
+
+            await using (File.Open(Path.Combine(folder.FullName, FileStationIdnStore.FileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var held = await Start("MOCK::DMM2", refresh: false);
+                for (var wait = 0; wait < 100 && !held.Status.Contains("identities could not be updated", StringComparison.Ordinal); wait++)
+                    await Task.Delay(50);
+                Assert.Contains("identities could not be updated", held.Status, StringComparison.Ordinal);
+            }
+            Assert.False((await Start("MOCK::DMM")).SelectedSlot!.HasLastIdn);
+
+            var again = await Start("MOCK::DMM");
+            await again.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.True(again.SelectedSlot!.HasLastIdn, again.Status);
+            Assert.False((await Start("MOCK::DMM2")).SelectedSlot!.HasLastIdn);
+            Assert.False((await Start("MOCK::DMM")).SelectedSlot!.HasLastIdn);
+            Assert.Empty(records.List());
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_saved_rebind_forgets_the_identity_but_a_failed_save_keeps_it(bool writable)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task A_saved_rebind_forgets_the_identity_but_a_failed_save_keeps_it(bool writable, bool locked)
     {
         var folder = Directory.CreateTempSubdirectory();
         try
@@ -896,7 +949,10 @@ public sealed class InstrumentsStationBindingsTests
 
             settings.IsSettingsWritable = writable;
             vm.SelectedSlot.OverrideResource = "MOCK::DMM";
-            await vm.SaveCommand.ExecuteAsync();
+            await using (locked ? File.Open(Path.Combine(folder.FullName, FileStationIdnStore.FileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None) : Stream.Null)
+                await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal(locked, vm.Status.Contains("identities could not be updated", StringComparison.Ordinal));
+            Assert.Equal(writable, vm.Status.StartsWith("Saved 1 slot override(s).", StringComparison.Ordinal));
             Assert.Equal(writable ? 0 : 1, history.List().Count);
         }
         finally { folder.Delete(recursive: true); }

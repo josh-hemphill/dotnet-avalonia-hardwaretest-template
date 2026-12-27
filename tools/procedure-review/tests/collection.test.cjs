@@ -1035,6 +1035,7 @@ test("a loose draft whose file name and contents fit different suites goes to ne
         const r = w.load([build(label, "power-supply", listed)]);
         assert.match(r.problems[0].message, /file name fits “signals” but its contents fit “Power Supply”/);
         assert.equal(r.problems[0].file, label);
+        assert.ok(!C.bare(build(label, "power-supply", listed)));
         assert.deepEqual(filled(r), []);
         assert.deepEqual(r.next.suites.map((s) => s.name), ["Power Supply", "signals"]);
     }

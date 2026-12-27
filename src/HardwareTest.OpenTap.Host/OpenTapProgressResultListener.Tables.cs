@@ -80,9 +80,10 @@ internal sealed partial class ProgressResultListener
                     RequireNoRows(stepRunId, result);
                 else if (meanCol.Data.Length > 0)
                     _ = _analyses.Add(stepRunId);
-                var key = meanCol is null || meanCol.Data.Length == 0 || !IsFiniteNumber(meanCol.Data.GetValue(0))
-                    ? null
-                    : $"mean={Convert.ToDouble(meanCol.Data.GetValue(0)):F4}";
+                // Without a text, the step would go on showing the mean of its previous repeat.
+                var key = meanCol is null ? null
+                    : meanCol.Data.Length > 0 && IsFiniteNumber(meanCol.Data.GetValue(0))
+                        ? $"mean={Convert.ToDouble(meanCol.Data.GetValue(0)):F4}" : "mean=unavailable";
                 if (producer.Id is not null)
                 {
                     _updateNode(producer.Id, producer.Name, producer.Status, producer.Verdict, key);
@@ -136,9 +137,10 @@ internal sealed partial class ProgressResultListener
         }
     }
 
+    // Convert would also turn a Boolean or a named state into a number.
     private static bool IsFiniteNumber(object? cell)
     {
-        try { return cell is not (null or DBNull) && double.IsFinite(Convert.ToDouble(cell)); }
+        try { return cell is not (null or DBNull or bool or Enum) && double.IsFinite(Convert.ToDouble(cell)); }
         catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException) { return false; }
     }
 }

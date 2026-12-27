@@ -44,6 +44,8 @@ function leaveCollection() {
     audit = undefined;
     auditTab = "suites";
     auditFilter = "";
+    offered = [];
+    unloaded = [];
     if (!offline) store.remember("collection", null);
 }
 // The overview was read when it opened. Keep its copy of the open suite current.
@@ -68,6 +70,7 @@ async function claim(cmd) {
     if (draft) s.key = C.keyOf(project) ?? draft.project;
     return [{ id: recordId(data.id), expected: audit.version, data, kind: "collection" }];
 }
+const outdated = "Another tab saved this work after it was opened here. Reopen it from Projects, then export.";
 // Bring this tab's copy of the collection up to date while one of its suites is open.
 // Its version stays the same when only the work inside another suite changed.
 async function refreshListed(suites = false) {
@@ -80,6 +83,10 @@ async function refreshListed(suites = false) {
         leaveCollection();
         draw();
     } else if (!same) {
+        // The other tab can save this suite and the collection together. Never show its
+        // new conclusions beside the older review that is open here. When this suite is
+        // about to be saved, that save refuses the older review itself.
+        if (!suites && (next.versions.get(projectId) ?? version) !== version) throw Error(outdated);
         audit = next;
         syncSuite();
     }
@@ -250,7 +257,7 @@ async function confirmLoad(base, chosen, target = null) {
         () => load(base, chosen, target),
     );
 }
-async function load(base, { inputs, problems, ignored = 0, carried = [] }, target) {
+async function load(base, { inputs, problems, ignored = 0, carried = [], kept = [] }, target) {
     const result = C.plan(base.data, base.projects, inputs, target);
     const records = [],
         projects = new Map(base.projects),
@@ -278,18 +285,23 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
     auditFilter = "";
     await openCollection(result.next.id);
     const bare = inputs.some((x) => C.bare(x));
-    report(result, [...problems, ...result.problems], ignored, bare, carried);
+    report(result, [...problems, ...result.problems], ignored, bare, carried, kept);
 }
-// Drafts from the last import that were not loaded because their suite held them before.
-let offered = [];
-function report({ changes, without }, problems, ignored, bare, carried) {
-    offered = changes.filter((c) => c.offered).map((c) => ({ file: c.name, kind: "draft", data: c.offered }));
+// Drafts from the last import that were not loaded because their suite held them before,
+// and what could not be loaded. Using one draft leaves the rest of the report as it was.
+let offered = [],
+    unloaded = [];
+function report({ changes, without }, problems, ignored, bare, carried, kept) {
+    offered = [...kept, ...changes.filter((c) => c.offered).map((c) => ({ file: c.name, kind: "draft", data: c.offered }))];
+    unloaded = problems;
+    const older = "This suite held the file’s draft before and has a different one now. The one here was kept";
+    const use = (index) => button("usedrafts", "Use the file’s draft", "link", index);
     const of = (action) => changes.filter((c) => c.action === action);
     const describe = (c) =>
         [
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
-            c.offered && "This suite held the file’s draft before and has a different one now. The one here was kept",
+            c.offered && older,
             c.absent && plural(c.absent, "test") + " no longer in the draft, kept here",
             c.kind === "backup" && c.reviewed + " reviewed",
         ]
@@ -310,13 +322,12 @@ function report({ changes, without }, problems, ignored, bare, carried) {
      problems.map((p) => [p.file, p.message]),
  )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
      "Unchanged, with something to know",
-     of("unchanged")
-         .filter((c) => c.absent || c.offered)
-         .map((c) => [
-             c.name,
-             describe(c),
-             c.offered && button("usedrafts", "Use the file’s draft", "link", offered.findIndex((x) => x.data === c.offered)),
-         ]),
+     [
+         ...kept.map((x, index) => [x.file, older, use(index)]),
+         ...of("unchanged")
+             .filter((c) => c.absent || c.offered)
+             .map((c) => [c.name, describe(c), c.offered && use(offered.findIndex((x) => x.data === c.offered))]),
+     ],
  )}${offered.length > 1 ? `<div class="actions">${button("usedrafts", "Use all " + offered.length + " drafts from the file")}</div>` : ""}${section(
      "Still without a draft",
      without.map((name) => [name, ""]),
@@ -433,6 +444,10 @@ function suiteMenu(index) {
             item("suiteremove", "Remove from collection", index),
     );
 }
+// A longer name takes space too. A shorter one is always fine.
+function roomFor(name, old, data, projects) {
+    if (M.size(name) > M.size(old)) C.fits(data, projects, "Nothing was renamed.");
+}
 async function suiteAction(action, index) {
     const s = audit.data.suites[index];
     const changed = async (change, records = []) => {
@@ -453,7 +468,11 @@ async function suiteAction(action, index) {
             "Rename suite",
             input("name", "Suite name", s.name, 'required maxlength="160"'),
             "Rename",
-            ({ name }) => changed((suites) => (suites[index].name = C.suiteName(name))),
+            ({ name }) =>
+                changed((suites) => {
+                    suites[index].name = C.suiteName(name);
+                    roomFor(suites[index].name, s.name, { ...audit.data, suites }, audit.projects);
+                }),
         );
     const [review] = await ownReviews(audit.data.id, [s]);
     return modal(
@@ -510,6 +529,9 @@ async function renameCollection(id) {
         "Rename",
         async ({ name }) => {
             const data = { ...saved.data, name: C.details(name).name, edited: new Date().toISOString() };
+            // One that cannot be opened cannot be exported either, so its size does not matter.
+            const opened = await readCollection(id).catch(() => null);
+            if (opened) roomFor(data.name, saved.data.name, data, opened.projects);
             await saveCollection(data, [], saved);
             if (audit?.data.id === id) {
                 if (!project) await openCollection(id);
@@ -578,8 +600,7 @@ async function upToDate() {
         const saved = await store.read(projectId);
         // After a deletion this can be the last copy, and there is nothing newer to miss.
         if (!saved) notice("Another tab deleted this project. The export holds the copy that is open here.", true);
-        else if (saved.version !== version)
-            throw Error("Another tab saved this work after it was opened here. Reopen it from Projects, then export.");
+        else if (saved.version !== version) throw Error(outdated);
         // The workbook also names the suite, the auditor and the conclusions.
         if (audit) await refreshListed();
     } else {
@@ -626,7 +647,8 @@ async function auditAction(action, arg) {
         case "usedrafts": {
             // Chosen on its own, a draft can take a suite back.
             const inputs = arg ? [offered[Number(arg)]] : offered;
-            return load(await readCollection(audit.data.id), { inputs, problems: [] });
+            const kept = offered.filter((x) => !inputs.includes(x));
+            return load(await readCollection(audit.data.id), { inputs, problems: unloaded, kept });
         }
         case "expect":
             return addSuites();

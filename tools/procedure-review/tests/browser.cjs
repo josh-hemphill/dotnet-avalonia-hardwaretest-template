@@ -645,6 +645,19 @@ async function run(browser, part) {
         await p.locator("dialog", { hasText: "1 updated · 0 unchanged" }).waitFor();
         assert.ok(await p.evaluate(() => dialog.contains(document.activeElement)));
         assert.deepEqual(await configs(), ["v1", "v2"]);
+        // The other suite's draft is still on offer.
+        assert.equal(await p.locator("dialog [data-action=usedrafts]").count(), 1);
+        await p.locator("dialog .card", { hasText: "one" }).locator("[data-action=usedrafts]").click();
+        await p.waitForFunction(() => !dialog.querySelector("[data-action=usedrafts]"));
+        assert.deepEqual(await configs(), ["v2", "v2"]);
+        await close();
+        await open(rack("v1"));
+        await inDialog("Use all 2 drafts from the file");
+        await p.locator("dialog", { hasText: "2 updated · 0 unchanged" }).waitFor();
+        await close();
+        await open(rack("v2"));
+        await p.locator("dialog .card", { hasText: "two" }).locator("[data-action=usedrafts]").click();
+        await p.locator("dialog", { hasText: "1 updated · 0 unchanged" }).waitFor();
         await close();
         await open(rack("v1"));
         await p.locator("dialog [data-action=usedrafts]").click();
@@ -685,6 +698,13 @@ async function run(browser, part) {
         await inDialog("Save");
         await p.locator(".dialogError", { hasText: "Nothing was saved." }).waitFor();
         await close();
+        for (const rename of ["suiteAction('suiterename', 0)", "renameCollection('Rack-5')"]) {
+            await p.evaluate(rename);
+            await fill("name", "n".repeat(150));
+            await inDialog("Rename");
+            await p.locator(".dialogError", { hasText: "Nothing was renamed." }).waitFor();
+            await close();
+        }
         assert.equal(await stored(), small);
         await p.evaluate(() => C.fits(audit.data, audit.projects, ""));
         await p.evaluate(() => (C.fits = window.fits));
@@ -927,6 +947,28 @@ async function run(browser, part) {
                 await openCollection("rack");
                 await loadProject("out");
             });
+        await reopen();
+        // Another tab saves this suite and new conclusions together, just after the export
+        // read the suite. The workbook must not hold those conclusions beside the older review.
+        await second.evaluate(() => {
+            const { read } = store;
+            store.read = async (id) => {
+                const found = await read(id);
+                if (id !== "out") return found;
+                store.read = read;
+                const { data, version } = await read(recordId("rack"));
+                await store.save([
+                    { id, expected: found.version, data: found.data },
+                    { id: recordId("rack"), expected: version, data: { ...data, summary: "Newer conclusions" }, kind: "collection" },
+                ]);
+                return found;
+            };
+        });
+        await click("Export", second);
+        await click("Download Excel workbook", second);
+        await second.locator(".dialogError", { hasText: "Another tab saved this work" }).waitFor();
+        assert.equal(await second.evaluate(() => audit.data.summary), "Rack 4 only");
+        await click("Close dialog", second);
         await reopen();
         await remove();
         await click("Export", second);

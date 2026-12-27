@@ -594,6 +594,40 @@ test("opening a file identifies drafts and backups and explains the usual mistak
     ]);
     assert.equal(verified.status, 0, verified.stderr.toString());
 });
+test("answers saved by an earlier app stay with the question the reviewer saw", () => {
+    // Each history was saved by commit 1f237b2c after a refresh moved its questions. The
+    // reviewer answered with the title and comment of the question on the screen.
+    const histories = require("./earlier.questions.json");
+    assert.deepEqual(histories.map((h) => h.events.filter((e) => e.cmd.type === "resolve").length), [2, 3]);
+    for (const saved of histories) {
+        const p = M.replay(saved);
+        const [t] = p.tests;
+        assert.equal(t.review.actor, "Mel");
+        for (const q of t.questions) {
+            const note = t.notes[q.index];
+            assert.equal(q.said.answer, note.title + " / " + note.citations[0].comment);
+            assert.equal(q.answer, "Mel · " + q.said.answer);
+            assert.equal(q.note, M.canonical(note));
+        }
+        assert.deepEqual(M.replay(M.record(p)), p);
+    }
+});
+test("a question that leaves the draft keeps what it asked and who answered it", () => {
+    const d = packet();
+    const { notes } = d.tests[0];
+    const base = notes.find((n) => ["question", "conflict"].includes(n.kind));
+    const ask = (comment) => ({ ...base, citations: [{ ...base.citations[0], comment }] });
+    const load = (...list) => ({ type: "import", data: { ...d, tests: [{ ...d.tests[0], notes: list }] } });
+    const p = M.project("Dropped question");
+    M.apply(p, load(ask("Lower"), ask("Upper")));
+    const [t] = p.tests;
+    for (const [index, answer] of ["0.1 V", "0.9 V"].entries()) M.apply(p, { type: "resolve", id: t.id, index, actor: "Mel", answer });
+    M.apply(p, load(ask("Upper")));
+    const seen = () => t.questions.map((q) => [q.index, JSON.parse(q.note).citations[0].comment, q.said?.answer]);
+    assert.deepEqual(seen(), [[0, "Upper", "0.9 V"], [null, "Lower", "0.1 V"]]);
+    M.apply(p, load(ask("Upper"), ask("Lower")));
+    assert.deepEqual(seen(), [[0, "Upper", "0.9 V"], [1, "Lower", "0.1 V"]]);
+});
 test("two questions that differ only in a comment keep their own earlier answers when they move", () => {
     const d = packet();
     const { notes } = d.tests[0];

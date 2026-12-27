@@ -122,6 +122,12 @@ public sealed class CoreCompositionTests
         Assert.Null(identities.ForgetChangedRoutes([]));
         await release;
         Assert.Equal("Meter", Assert.Single(identities.List()).SlotName);
+
+        held = File.Open(path, FileMode.Open, access, share);
+        release = Task.Run(async () => { await Task.Delay(30); await held.DisposeAsync(); });
+        identities.Upsert(new() { PlanId = "a", SlotName = "Load" });
+        await release;
+        Assert.Equal(["Meter", "Load"], identities.List().Select(record => record.SlotName));
     }
 
     [Fact]

@@ -1,12 +1,13 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace HardwareTest.Core.Settings;
 
 /// Station-approved data-only native GPIB simulation transcript. The v2 map
 /// occupies the same settings key so legacy readers refuse its absent digest.
-public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256 = "")
+public sealed partial record NativeGpibSimulationProfile(string Path = "", string Sha256 = "")
 {
     public const string StagedFileName = NativeGpibSimulationContract.StagedFileName;
     public const int MaximumTranscriptBytes = NativeGpibSimulationContract.MaximumTranscriptBytes;
@@ -31,6 +32,7 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
     }
 
     internal const string Repeated = "Its nativeGpibSimulation entry, or a part of it, is there more than once.";
+    internal const string Unusable = "Its nativeGpibSimulation entry is misspelled, misplaced, repeated or empty.";
 
     /// Refuses settings whose script was lost while they were read, for example to a misspelled
     /// or repeated entry. They would otherwise look like an ordinary station, or use only the
@@ -40,7 +42,7 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
         var declared = IsDeclared(saved, out var repeated);
         if (repeated) throw new JsonException(Repeated);
         if (declared && settings?.NativeGpibSimulation is null)
-            throw new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
+            throw new JsonException(Unusable);
     }
 
     /// Whether a settings file means to describe a scripted station, even when the rest of it
@@ -48,27 +50,43 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
     internal static bool IsDeclared(ReadOnlySpan<byte> settings, out bool repeated)
     {
         repeated = false;
-        // The beginning is enough, because a station recipe spells the same entry with an s.
-        const string key = "nativeGpibSimul";
         try
         {
             var reader = new Utf8JsonReader(settings.StartsWith("\uFEFF"u8) ? settings[3..] : settings);
             using var document = JsonDocument.ParseValue(ref reader);
             _ = reader.Read(); // Refuses anything that follows, which could be the script.
-            if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
-            var entries = document.RootElement.EnumerateObject()
-                .Where(item => item.Name.StartsWith(key, StringComparison.OrdinalIgnoreCase)).Select(item => item.Value).ToArray();
-            if (entries.All(item => item.ValueKind == JsonValueKind.Null)) return false;
-            // Reading them as settings would keep only the last one.
-            repeated = entries.Length > 1 || HasRepeatedName(entries[0]);
-            return true;
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                var entries = Scripts(document.RootElement).ToArray();
+                if (entries.All(item => item.ValueKind == JsonValueKind.Null)) return false;
+                // Reading them as settings would keep only the last one.
+                repeated = entries.Length > 1 || HasRepeatedName(entries[0]);
+                return true;
+            }
         }
-        catch (JsonException)
-        {
-            // Windows PowerShell saves UTF-16, which has a zero byte beside each of these letters.
-            return Encoding.UTF8.GetString(settings).Replace("\0", "", StringComparison.Ordinal).Contains('"' + key, StringComparison.OrdinalIgnoreCase);
-        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { /* A name can also be unreadable. */ }
+
+        // Not a settings object. Windows PowerShell saves UTF-16, which has a zero byte beside each
+        // of these letters, and JSON can also spell a letter by its number.
+        var text = Encoding.UTF8.GetString(settings).Replace("\0", "", StringComparison.Ordinal);
+        return AsciiEscape().Replace(text, match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString())
+            .Contains('"' + ScriptKey, StringComparison.OrdinalIgnoreCase);
     }
+
+    // The beginning is enough, because a station recipe spells the same entry with an s.
+    private const string ScriptKey = "nativeGpibSimul";
+
+    [GeneratedRegex(@"\\u00([0-7][0-9A-Fa-f])", RegexOptions.CultureInvariant)]
+    private static partial Regex AsciiEscape();
+
+    // At any depth, because an export can wrap the settings in another object.
+    private static IEnumerable<JsonElement> Scripts(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Object => value.EnumerateObject().SelectMany(item =>
+            item.Name.StartsWith(ScriptKey, StringComparison.OrdinalIgnoreCase) ? [item.Value] : Scripts(item.Value)),
+        JsonValueKind.Array => value.EnumerateArray().SelectMany(Scripts),
+        _ => [],
+    };
 
     private static bool HasRepeatedName(JsonElement value) => value.ValueKind switch
     {

@@ -114,7 +114,7 @@ public sealed class SettingsStore : ISettingsStore
             var (loaded, status) = await CurrentDocumentFile.ReadAsync(SettingsPath, AppJsonContext.Default.AppSettings,
                 SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, cancellationToken).ConfigureAwait(false);
             if (scripted && loaded?.NativeGpibSimulation is null)
-                throw new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
+                throw new JsonException(NativeGpibSimulationProfile.Unusable);
             if (loaded is not null)
             {
                 if (!HasReadableReferenceSelections(loaded))
@@ -217,7 +217,7 @@ public sealed class SettingsStore : ISettingsStore
                 // Reading it in full also shows whether recovery will turn to the backup.
                 if (JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)?.NativeGpibSimulation is not null) return true;
                 if (!declared && unopened is null) return false;
-                unreadable ??= new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
+                unreadable ??= new JsonException(NativeGpibSimulationProfile.Unusable);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
                                           or UnsupportedDocumentSchemaException)

@@ -52,8 +52,11 @@ public sealed partial class StationDeployment
                 throw new InvalidDataException($"Recipe settings overrides require station settings schema {StationSettingsSchemaVersion}.");
             }
         }
-        if (settings.Any(item => item.Key != "nativeGpibSimulation" && item.Value is not null
-            && item.Key.StartsWith("nativeGpibSimul", StringComparison.OrdinalIgnoreCase)) || (settings["nativeGpibSimulation"] is JsonObject profile
+        // Beside a script even an empty entry in other letters is a repeat, which Operator refuses.
+        if (settings.Any(item => item.Key != "nativeGpibSimulation"
+            && ((item.Key.StartsWith("nativeGpibSimul", StringComparison.OrdinalIgnoreCase)
+                    && (item.Value is not null || settings["nativeGpibSimulation"] is not null))
+                || item.Value?.ToJsonString().Contains("\"nativeGpibSimul", StringComparison.OrdinalIgnoreCase) == true)) || (settings["nativeGpibSimulation"] is JsonObject profile
             && (profile.ContainsKey("scenarios") || profile.ContainsKey("version"))))
         {
             throw new InvalidDataException("Supply native GPIB scenarios in the version 2 station recipe.");

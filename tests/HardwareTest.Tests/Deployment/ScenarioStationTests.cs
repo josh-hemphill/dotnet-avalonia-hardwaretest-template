@@ -194,6 +194,8 @@ public sealed class ScenarioStationTests
     [InlineData(""" "useMockVisa":null """, null, false)]
     [InlineData(""" "nativeGpibSimulation":{"path":"b.json"} """, null, false)]
     [InlineData(""" "nativeGpibSimulaton":{"path":"a.json"} """, null, false)]
+    [InlineData(""" "NativeGpibSimulation":null """, null, false)]
+    [InlineData(""" "station":{"nativeGpibSimulation":{"path":"a.json"}} """, null, false)]
     public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted, bool omitMode = false)
     {
         using var temp = new TempDataDirectory();

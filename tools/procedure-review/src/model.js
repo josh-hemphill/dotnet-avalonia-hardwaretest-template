@@ -176,6 +176,32 @@ function createModel(validateReview, schema) {
         if (new Set(same.filter((n) => n.ask === e.ask).map(canonical)).size > 1) e.twins = true;
         return e;
     }
+    // After a refresh, `held` is what each question asked and who answered it before. Notes
+    // that differ only in a comment or a request share their questions, and are told apart
+    // by those first, wherever they moved. This only moves what a new answer starts from.
+    function remember(t, held) {
+        const put = (q, { note, provenance, said }) => {
+            Object.assign(q, { note, provenance });
+            if (said) q.said = said;
+            else delete q.said;
+        };
+        const agent = t.questions.filter((q) => q.agent);
+        for (const identity of new Set(held.map((h) => h.identity))) {
+            const same = agent.filter((q) => q.identity === identity);
+            const rest = held.filter((h) => h.identity === identity);
+            const open = [];
+            for (const q of same.filter((q) => q.index !== null)) {
+                const exact = rest.findIndex((h) => h.note === q.note);
+                if (exact < 0) open.push(q);
+                else put(q, { ...q, said: rest.splice(exact, 1)[0].said });
+            }
+            // Nobody can tell whose earlier answer this is, so offer none.
+            if (open.length && (rest.length > 1 || open.length > 1)) for (const h of rest) delete h.said;
+            for (const q of open) put(q, { ...q, said: rest.shift()?.said });
+            // The rest left the draft. Each keeps what it asked.
+            for (const q of same.filter((q) => q.index === null)) put(q, rest.shift());
+        }
+    }
     const responses = (t, note) =>
         t.evidence.filter((e) => e.kind === "Response" && answers(t, e).includes(note));
     // A response stays with a note whose request was reworded, but nobody has said yet
@@ -324,16 +350,9 @@ function createModel(validateReview, schema) {
                     // can share a title or even have exactly the same wording.
                     const outstanding = new Set(row.questions.filter((q) => q.agent));
                     const asked = [...row.notes.entries()].filter(([, note]) => ["question", "conflict"].includes(note.kind));
-                    // Notes that differ only in a comment or a request are told apart by those
-                    // first, wherever they moved.
-                    const matched = new Map();
-                    for (const [index, note] of asked) {
-                        const said = canonical(note);
-                        const q = [...outstanding].find((q) => q.note === said);
-                        if (!q) continue;
-                        outstanding.delete(q);
-                        matched.set(index, q);
-                    }
+                    const held = [...outstanding].map(({ identity, note, provenance, said }) => ({ identity, note, provenance, said }));
+                    // Recorded answers name a question by its place in this list. This order must
+                    // never change, or a saved review would move its answers to other questions.
                     for (const [index, note] of asked) {
                         const identity = identify(note);
                         // Capture the last supporting snapshot while the note is present.
@@ -354,11 +373,7 @@ function createModel(validateReview, schema) {
                                 );
                             })
                             .join("\n");
-                        const rest = matched.has(index) ? [] : [...outstanding].filter((q) => q.identity === identity);
-                        // Nobody can tell whose earlier answer this is, so offer none.
-                        const unsure = asked.filter(([i, n]) => !matched.has(i) && identify(n) === identity).length > 1;
-                        if (rest.length > 1 || (rest.length && unsure)) for (const q of rest) delete q.said;
-                        const priorQuestion = matched.get(index) ?? rest[0];
+                        const priorQuestion = [...outstanding].find((q) => q.identity === identity);
                         if (priorQuestion) {
                             outstanding.delete(priorQuestion);
                             priorQuestion.note = canonical(note);
@@ -384,6 +399,7 @@ function createModel(validateReview, schema) {
                     }
                     // Keep unresolved concerns even when a refresh drops the original note.
                     for (const q of outstanding) q.index = null;
+                    remember(row, held);
                     rows.push(row);
                 }
                 if (!rows.length) return false;

@@ -565,7 +565,7 @@ function createCollections(M, { plain, similar }) {
     const packed = ({ kind, data }) => (kind === "collection" && Array.isArray(data.suites) ? data.suites : []);
     const trusted = (x) => x.kind === "backup" || packed(x).some((s) => s?.project);
     // True when a collection file only names its suites.
-    const bare = (x) => packed(x).length > 0 && packed(x).every((s) => s?.id && !s.project && !s.draft && !s.unread);
+    const bare = (x) => packed(x).length > 0 && !x.data.clashes?.length && packed(x).every((s) => s?.id && !s.project && !s.draft && !s.unread);
     // Combine opened drafts and backups into one collection file. Nobody has edited
     // its names or notes, so its age never lets it replace an auditor's own.
     function pack(name, inputs, at = new Date(0).toISOString(), limit = maxBytes) {

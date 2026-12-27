@@ -83,31 +83,29 @@ internal static class PlanContractSidecar
             return null;
         }
 
-        using (document)
+        using var opened = document;
+        if (document.RootElement.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
-            if (document.RootElement.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            {
-                findings.Add(Error(
-                    PlanContractValidator.Codes.SidecarEmpty,
-                    $"Empty sidecar {planId}.program.json"));
-                return null;
-            }
-
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                findings.Add(Error(
-                    PlanContractValidator.Codes.SidecarInvalid,
-                    $"Sidecar {planId}.program.json must be a JSON object."));
-                return null;
-            }
-
-            AnalyzeMembers(document.RootElement, planId, findings);
+            findings.Add(Error(
+                PlanContractValidator.Codes.SidecarEmpty,
+                $"Empty sidecar {planId}.program.json"));
+            return null;
         }
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            findings.Add(Error(
+                PlanContractValidator.Codes.SidecarInvalid,
+                $"Sidecar {planId}.program.json must be a JSON object."));
+            return null;
+        }
+
+        AnalyzeMembers(document.RootElement, planId, findings);
 
         ProgramSidecar? parsed;
         try
         {
-            _ = ProgramSidecar.RequireSupportedJson(raw);
+            _ = ProgramSidecar.RequireSupportedJson(document.RootElement);
             parsed = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
         }
         catch (Exception ex)

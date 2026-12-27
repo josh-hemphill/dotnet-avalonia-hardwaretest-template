@@ -134,17 +134,34 @@ public partial class InstrumentsViewModel
         return true;
     }
 
-    /// Call after a successful save. A slot that was saved at another address must be queried
-    /// again, even when a later save restores the first address: the instrument there may differ.
-    private void ForgetChangedIdentities()
+    /// Tells which identities belong to another address than their slot has now. Such a slot must
+    /// be queried again, even when a later change restores the first address: the instrument there
+    /// may differ. Call this on the window thread, after a save or a refresh.
+    private Func<StationIdnRecord, bool> FindRebound()
     {
-        _idnStore?.Forget(record =>
+        var bindings = SlotOverrides.ToLookup(slot => (slot.PlanId.ToUpperInvariant(), slot.SlotName.ToUpperInvariant()), slot => slot.EffectiveResource);
+        var now = DateTimeOffset.UtcNow;
+        return record =>
         {
-            var bound = SlotOverrides.Where(slot => string.Equals(slot.PlanId, record.PlanId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(slot.SlotName, record.SlotName, StringComparison.OrdinalIgnoreCase)).ToArray();
-            // A program that failed to load says nothing about its bindings.
-            return bound.Length > 0 && !bound.Any(slot => string.Equals(slot.EffectiveResource, record.Resource, StringComparison.Ordinal));
-        });
+            var bound = bindings[(record.PlanId.ToUpperInvariant(), record.SlotName.ToUpperInvariant())];
+            // A program that failed to load says nothing about its bindings. A reply that arrived
+            // since then belongs to its own address.
+            return record.QueriedAt <= now && bound.Any() && !bound.Contains(record.Resource, StringComparer.Ordinal);
+        };
+    }
+
+    // The store waits when another program holds its file, so this must not run on the window thread.
+    private async Task ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+    {
+        if (_idnStore is null) return;
+        var failure = await Task.Run(() =>
+        {
+            try { _idnStore.Forget(outdated); return null; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
+        }).ConfigureAwait(false);
+        if (failure is null) return;
+        await RunOnUiAsync(() => Status += $" Recorded instrument identities could not be updated ({failure}). Query the instruments again.")
+            .ConfigureAwait(false);
     }
 
     private SlotOverrideItemViewModel[] SlotsSharing(SlotOverrideItemViewModel slot, string address)

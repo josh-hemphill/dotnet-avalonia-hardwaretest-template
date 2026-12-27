@@ -79,19 +79,37 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
     {
         lock (_gate)
         {
-            StationIdnDocument doc;
-            try { doc = LoadUnlocked(); }
-            catch (JsonException error)
+            WhenFree(() =>
             {
-                _log?.Warning(error, "Set aside a damaged station IDN sidecar {Path}", _path);
-                File.Move(_path, _path + ".damaged", overwrite: true);
-                doc = new();
+                StationIdnDocument doc;
+                try { doc = LoadUnlocked(); }
+                catch (JsonException error)
+                {
+                    _log?.Warning(error, "Set aside a damaged station IDN sidecar {Path}", _path);
+                    File.Move(_path, _path + ".damaged", overwrite: true);
+                    doc = new();
+                }
+                _ = doc.Records.RemoveAll(r =>
+                    string.Equals(r.PlanId, record.PlanId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(r.SlotName, record.SlotName, StringComparison.OrdinalIgnoreCase));
+                doc.Records.Add(record);
+                Save(doc);
+            });
+        }
+    }
+
+    // A backup or virus scanner holds the file only for a moment. It can block the reading, or
+    // only the writing.
+    private static void WhenFree(Action change)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                change();
+                return;
             }
-            _ = doc.Records.RemoveAll(r =>
-                string.Equals(r.PlanId, record.PlanId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(r.SlotName, record.SlotName, StringComparison.OrdinalIgnoreCase));
-            doc.Records.Add(record);
-            Save(doc);
+            catch (IOException) when (attempt < 4) { Thread.Sleep(50); }
         }
     }
 
@@ -101,18 +119,11 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
         {
             try
             {
-                // A backup or virus scanner holds the file only for a moment. It can block the
-                // reading, or only the writing.
-                for (var attempt = 1; ; attempt++)
+                WhenFree(() =>
                 {
-                    try
-                    {
-                        var doc = LoadUnlocked();
-                        if (doc.Records.RemoveAll(record => outdated(record)) > 0) Save(doc);
-                        break;
-                    }
-                    catch (IOException) when (attempt < 4) { Thread.Sleep(50); }
-                }
+                    var doc = LoadUnlocked();
+                    if (doc.Records.RemoveAll(record => outdated(record)) > 0) Save(doc);
+                });
             }
             catch (JsonException error)
             {

@@ -103,9 +103,14 @@ public sealed class ProgramSidecar
     public static string RequireSupportedJson(string json)
     {
         using var document = JsonDocument.Parse(json);
-        ProgramReferenceDeclarations.RequireSupportedJson(document.RootElement);
-        ProgramSpectrumDeclarations.RequireSupportedJson(document.RootElement);
-        return ProgramReportContract.RequiredCapability(document.RootElement);
+        return RequireSupportedJson(document.RootElement);
+    }
+
+    internal static string RequireSupportedJson(JsonElement root)
+    {
+        ProgramReferenceDeclarations.RequireSupportedJson(root);
+        ProgramSpectrumDeclarations.RequireSupportedJson(root);
+        return ProgramReportContract.RequiredCapability(root);
     }
 
     public string? SessionDeclarationError()
