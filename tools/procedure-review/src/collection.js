@@ -254,7 +254,8 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
         // An empty suite waits for the file that has exactly its name inside, wherever that
         // file is in the list.
         const inside = (x) => [x.name, x.kind === "backup" ? x.data?.name : x.data?.project];
-        const waits = (s, input) => !inside(input).includes(s.name) && inputs.some((x) => inside(x).includes(s.name));
+        const named = new Set(inputs.flatMap(inside));
+        const waits = (s, input) => named.has(s.name) && !inside(input).includes(s.name);
         for (const input of inputs) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
@@ -294,37 +295,36 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                         );
                     s = wanted;
                 }
-                const guessed = !s;
                 // An expected suite without a project takes the first file with its name.
                 // Names that differ only in punctuation can still belong to different drafts.
                 if (!s) {
                     const names = next.suites.map((x) => x.name);
                     const { label, picks } = restored ? outer(file, restored.name, names) : { label: [stem(file, names)] };
-                    const free = next.suites.filter((x) => !current(x) && !(key && touched.has(x)) && !waits(x, input));
+                    // The backup of a suite made by hand has no project ID, so its name finds that suite.
+                    const loaded = restored && !key
+                        ? similar(next.suites.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
+                    const free = next.suites.filter((x) =>
+                        (current(x) ? loaded.includes(x) : !(key && touched.has(x))) && !waits(x, input));
                     const meant = similar(free, own),
                         filed = similar(free, label);
                     const both = meant.filter((x) => filed.includes(x));
                     // The suite that the contents or the file name fit can also have its draft already.
                     const wrong = apart(filed, meant) ?? apart(similar(next.suites, label), similar(next.suites, own));
                     if (wrong) throw misfiled(wrong);
-                    s = called(both.length ? both : free, [...own, ...(picks ?? label)]);
+                    const wanted = [...own, ...(picks ?? label)];
+                    s = called(both.length ? both : free, wanted);
+                    // A suite with a similar name is not the one, when the exact one is taken.
+                    const exact = s && !wanted.includes(s.name)
+                        ? next.suites.find((x) => wanted.includes(x.name) && (current(x) || touched.has(x))) : undefined;
+                    if (exact)
+                        throw Error(
+                            "“" +
+                                exact.name +
+                                "” already holds something else, and “" +
+                                s.name +
+                                "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
+                        );
                 }
-                if (!s && restored && !key)
-                    s = called(
-                        next.suites.filter((x) => !x.key && !waits(x, input)),
-                        [name ?? restored.name],
-                    );
-                // A suite with a similar name is not the one, when the exact one is taken.
-                const exact = guessed && s && !own.includes(s.name)
-                    ? next.suites.find((x) => own.includes(x.name) && (current(x) || touched.has(x))) : undefined;
-                if (exact)
-                    throw Error(
-                        "“" +
-                            exact.name +
-                            "” already holds something else, and “" +
-                            s.name +
-                            "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
-                    );
                 // The same suite in two copies can have been given different drafts.
                 if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)))
                     throw Error(
@@ -516,11 +516,13 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             Object.assign(next, { name, auditor, summary, edited });
         }
         const queued = (data.clashes ?? []).map((clash) => ({ file: clash.file, clash })),
-            used = new Set();
+            used = new Set(),
+            ids = new Set(data.suites.map((s) => s.id)),
+            names = new Set(data.suites.map((s) => s.name));
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.
             const free = next.suites.filter(
-                (x) => !used.has(x) && (x.id === s.id || !data.suites.some((o) => o.id === x.id)),
+                (x) => !used.has(x) && (x.id === s.id || !ids.has(x.id)),
             );
             const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
@@ -546,7 +548,7 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 // A similar name that the file lists as a suite of its own is not this one.
                 const near = closest(
                     next.suites,
-                    free.filter((x) => open(x) && (x.name === s.name || !data.suites.some((o) => o.name === x.name))),
+                    free.filter((x) => open(x) && (x.name === s.name || !names.has(x.name))),
                     [s.name],
                 );
                 if (near.length > 1) {

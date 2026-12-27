@@ -900,6 +900,10 @@ test("a review never lands in a similarly named suite when its own is taken", ()
         assert.equal(w.col.suites.find((s) => s.name === "Rail-A").key, "psu");
         w = start();
         assert.deepEqual(actions(w.load([file({ ...backup, name: "Rail-A" }, "Rail-A.project.json", "backup")])), ["Rail-A new"]);
+        // The name of a file is worth no more than the name inside it.
+        w = start();
+        assert.match(w.load([file(draft("other"), "Rail A.json")]).problems[0].message, /only has a similar name/);
+        assert.deepEqual(held(w), before);
         // In a collection file the review stays a suite of its own.
         w = start();
         const suites = [{ id: "p", name: "Rail A", project: backup }];
@@ -916,6 +920,29 @@ test("a review never lands in a similarly named suite when its own is taken", ()
         stored.col.suites[0].name = "Rail-A";
         stored.col.suites[1].name = "Rail A";
         assert.deepEqual(C.fill(data, stored.col, stored.projects).carried, []);
+    }
+});
+test("the backup of a suite made by hand updates that suite and no other", () => {
+    const start = (...others) => {
+        const w = world(C.expect(C.create("Audit"), ["Manual Suite", "Second"]));
+        const manual = M.project("Manual Suite");
+        M.apply(manual, { type: "add", names: ["By hand"], group: "Own" }, "2026-01-01T00:00:00.000Z");
+        w.projects.set("m", manual);
+        w.col.suites[0].project = "m";
+        w.col.suites.push(...w.col.suites.splice(1).map((s, i) => ({ ...s, name: others[i] })).filter((s) => s.name));
+        return w;
+    };
+    const newer = M.replay(M.record(start().project("Manual Suite")));
+    M.apply(newer, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Checked" });
+    const input = file(M.record(newer), files.saved("Manual Suite") + ".project.json", "backup");
+    for (const turn of [(w) => w, (w) => (w.col.suites.reverse(), w)]) {
+        const w = turn(start("Manual-Suite"));
+        assert.deepEqual(actions(w.load([input])), ["Manual Suite updated"]);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, !!s.project]).sort(), [["Manual Suite", true], ["Manual-Suite", false]]);
+        // With two suites of that name nobody can tell which one it is.
+        const twins = turn(start("Manual Suite"));
+        assert.match(twins.load([input]).problems[0].message, /More than one suite here has a name like this/);
+        assert.equal(twins.col.suites.filter((s) => s.project).length, 1);
     }
 });
 test("a separate copy reports what the file holds twice or unreadably instead of filling it in", () => {
