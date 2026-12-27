@@ -780,6 +780,7 @@ async function auditAction(action, arg) {
                     "Download each project below before leaving this page. Restore the backups separately with Open a file.</p>" +
                     backups.join(""));
             }
+            return;
         }
         default:
             return humanAction(action, arg);
