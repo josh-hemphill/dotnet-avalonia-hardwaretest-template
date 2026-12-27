@@ -318,6 +318,19 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             });
         };
     }
+    // Manual projects have no draft ID. Different full names may have
+    // identical shortened labels, so only an exact project can settle those.
+    function manualHolder(suites, projects, name) {
+        if (typeof name !== "string" || name.length > 180) return;
+        const label = suiteLabel(name);
+        const holders = suites.filter((s) => !s.key && s.name === label && projects.has(s.project));
+        const full = (s) => projects.get(s.project).name;
+        if (!holders.length || (label === name && !holders.some((s) => full(s).length > 160))) return;
+        const exact = holders.filter((s) => full(s) === name);
+        if (exact.length !== 1)
+            throw Error("Another suite has the same shortened name. Open the intended suite and load its backup there.");
+        return exact[0];
+    }
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
         const inputs = [],
@@ -366,8 +379,10 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
                     const queued = unpack(candidate, input.data, projects, reserved);
-                    for (const x of queued)
+                    for (const x of queued) {
+                        x.sourceFile = input.file;
                         if (x.id && x.data && loads(x) && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
+                    }
                     inputs.push(...queued);
                     next = candidate;
                 } catch (err) {
@@ -383,6 +398,7 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
         for (const input of inputs) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
+                if (input.problem) throw Error(input.problem);
                 if (clash) throw misfiled(clash);
                 if (near) called(near, near.map((s) => s.name));
                 if (several)
@@ -423,6 +439,14 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                                 ". Keep the same ID so earlier reviews carry over.",
                         );
                     s = wanted;
+                }
+                if (!s && restored && !key) {
+                    s = manualHolder(listed, projects, restored.name);
+                    if (s) {
+                        const { label } = labels(input, listed.map((x) => x.name));
+                        const wrong = apart(similar(listed, label), [s]);
+                        if (wrong) throw misfiled(wrong);
+                    }
                 }
                 // An expected suite without a project takes the first file with its name.
                 // Names that differ only in punctuation can still belong to different drafts.
@@ -559,6 +583,8 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                 touched.set(s, { file, key, same: same(kind, data) });
                 if (input.rename && input.edited === next.edited) renames.set(s, input.rename);
                 change.name = renames.get(s) ?? s.name;
+                change.sourceName = restored ? restored.name : key;
+                change.sourceFile = input.sourceFile ?? file;
                 change.suite = next.suites.indexOf(s);
                 if (change.action !== "unchanged") change.project = result;
                 changes.push(change);
@@ -673,6 +699,14 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             const packed = s.project ?? s.draft;
             const key = packedKey(s);
             let known = free.find((x) => x.id === s.id) ?? free.find((x) => key && x.key === key);
+            if (!known && s.project && !key && typeof s.project.name === "string" && s.name === suiteLabel(s.project.name)) {
+                try {
+                    known = manualHolder(free, projects, s.project.name);
+                } catch (err) {
+                    queued.push({ file: s.name, problem: err.message });
+                    continue;
+                }
+            }
             // A suite can hold several drafts, and this can be a later one of them.
             const holder =
                 !known && key && next.suites.find((x) => projects.has(x.project) && imports(projects.get(x.project)).includes(key));

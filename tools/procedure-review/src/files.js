@@ -35,14 +35,17 @@ const reviewFiles = (() => {
     // Only recognize complete symbols. Guessing from word length, capitals or
     // a preceding number would turn "MAP Sensor", "MOSFETs" and "5 MP Camera"
     // into measurements. The same symbols count with and without a quantity.
-    const unitSymbol = /^(?:[JHFTNSsmglL]|bar|Pa|rad|sr|mol|cd|Wb|lm|lx|Bq|Gy|Sv|kat|Nm|eV|[VAW]p)$/;
+    const unitSymbol = /^(?:[JHFTNsmglL]|[VAW]p)$/;
+    const unitName = /^(?:bar|Pa|rad|sr|mol|cd|Wb|lm|lx|Bq|Gy|Sv|kat|Nm|eV|torr|volts?)$/i;
     const electrical = /^(?:Ω|ohms?|(?:[VAW]|VA|VAr)(?:h|hrs?|min|ac|dc|rms|pp|pk|peak)?)$/i;
     function prefix(word, scale, unit) {
+        // S is siemens, s is seconds. Both can have either prefix.
+        if (unit === "S") return scale === "m" ? "millisiemens" : "megasiemens";
         // mhz is shorthand for MHz in IDs. MC and MK are also ordinary
         // model names, so mark the explicit milli form in those pairs.
         if (word === "mHz") return "millihertz";
         if (word === "mC" || word === "mK") return "milli" + unit;
-        return scale === "M" && (unitSymbol.test(unit) || electrical.test(unit)) ? "mega" + unit : word;
+        return scale === "M" && (unitSymbol.test(unit) || unitName.test(unit) || electrical.test(unit)) ? "mega" + unit : word;
     }
     const plain = (s) =>
         s

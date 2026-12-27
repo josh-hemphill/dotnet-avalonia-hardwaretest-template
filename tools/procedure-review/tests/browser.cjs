@@ -1442,6 +1442,53 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "reports") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        for (const reverse of [false, true]) {
+            await p.evaluate(async ({ reverse, example }) => {
+                const records = [
+                    ["missing.json", { format: "procedure-review/1" }],
+                    ["future.json", { format: "hardwaretest-review/1", level: 3 }],
+                    ["broken.json", "{"],
+                    ["valid.json", { ...example, project: "power-supply" }],
+                    ["exact.json", { ...example, project: "signals" }],
+                ];
+                const form = new FormData();
+                for (const [name, data] of reverse ? records.reverse() : records)
+                    form.append("folder", new File([typeof data === "string" ? data : JSON.stringify(data)], name));
+                const data = C.expect(C.create("Reports"), ["Power Supply", "signals"]);
+                await load({ data, version: 0, projects: new Map(), versions: new Map() }, await openAll(form));
+            }, { reverse, example });
+            const text = await p.innerText("dialog");
+            assert.match(text, /2 new · 0 updated · 0 unchanged · 3 not loaded/);
+            assert.match(text, /future.json\s+This needs version 3/);
+            assert.match(text, /broken.json\s+This file contains incomplete or invalid JSON/);
+            assert.ok(text.includes("missing.json"));
+            assert.ok(text.includes("From “power-supply” · valid.json"));
+            assert.ok(!text.includes("exact.json"));
+            await close();
+        }
+        await p.evaluate(async (example) => {
+            // Explicitly placing a backup in a differently named suite should
+            // still disclose both names. Automatic matching keeps these apart.
+            const data = C.expect(C.create("Dose"), ["10 MRad dose"]);
+            const saved = M.project("10 mRad dose");
+            M.apply(saved, { type: "import", data: { ...example, project: "meter" } });
+            const questions = saved.tests[0].questions;
+            while (questions.some((q) => !q.answer))
+                M.apply(saved, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer), actor: "Mel", answer: "CR-1" });
+            M.apply(saved, { type: "review", id: 1, actor: "Mel" });
+            const inputs = [{ kind: "backup", data: M.record(saved), file: "10_mRad_dose.project.json" }];
+            await load({ data, version: 0, projects: new Map(), versions: new Map() }, { inputs, problems: [] }, 0);
+        }, example);
+        const report = await p.innerText("dialog");
+        assert.ok(report.includes("10 MRad dose"));
+        assert.ok(report.includes("From “10 mRad dose” · 10_mRad_dose.project.json"));
+        assert.ok(report.includes("1 reviewed"));
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "collections") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -2080,6 +2127,7 @@ async function run(browser, part) {
     try {
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
+        await run(browser, "reports");
         await run(browser, "storage");
         await run(browser, "drafts");
         // On its own, so its times mean something.

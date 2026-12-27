@@ -853,6 +853,8 @@ test("compound units preserve prefix case through sign-off and export", () => {
         ["10 m" + unit, "10 M" + unit],
         ["m" + unit + " range", "M" + unit + " range"],
     ]);
+    pairs.push(["10 mRad dose", "10 MRad dose"], ["mPa", "MPA"], ["mBar", "MBar"], ["mVolt", "MVolt"], ["mTorr", "MTorr"]);
+    pairs.push(["10 mS", "10 ms"], ["10 MS", "10 Ms"], ["mS range", "ms range"], ["MS range", "Ms range"]);
     pairs.push(["DMM mΩ range", "DMM MΩ range"], ["DMM mΩ range", "DMM MΩ range"]);
     for (const prefix of ["m", "M"])
         assert.equal(files.plain(prefix + "Ω range"), files.plain(prefix + "Ω range"));
@@ -1174,6 +1176,43 @@ test("the backup of a suite made by hand updates that suite and no other", () =>
         assert.match(twins.load([input]).problems[0].message, /More than one suite here has a name like this/);
         assert.equal(twins.col.suites.filter((s) => s.project).length, 1);
     }
+});
+test("a hand-made backup updates by full project name even when the suite label is shorter", () => {
+    const manual = (name) => {
+        const p = M.project(name);
+        M.apply(p, { type: "add", names: ["By hand"], group: "Own" });
+        return p;
+    };
+    const backup = (p) => file(M.record(p), files.saved(p.name) + ".project.json", "backup");
+    const prefix = "x".repeat(160);
+    for (const name of [prefix, prefix + "A", prefix + "B".repeat(20), prefix.slice(1) + "🔋"]) {
+        const w = world();
+        const p = manual(name);
+        assert.equal(w.load([backup(p)]).changes[0].action, "new");
+        assert.equal(w.load([backup(p)]).changes[0].action, "unchanged");
+        M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Checked" });
+        assert.equal(w.load([backup(p)]).changes[0].action, "updated");
+        assert.deepEqual(w.file().suites.map((s) => s.project), [M.record(p)]);
+    }
+    const a = manual(prefix + "A"), b = manual(prefix + "B");
+    const w = world();
+    w.load([backup(a)]);
+    const before = w.file();
+    assert.match(w.load([backup(b)]).problems[0].message, /shortened name/);
+    assert.deepEqual(w.file(), before);
+    const loose = (p) => {
+        const data = { ...world().file(), projects: [M.record(p)] };
+        return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
+    };
+    assert.match(w.load([loose(b)]).problems[0].message, /shortened name/);
+    assert.deepEqual(w.file(), before);
+    const both = world();
+    both.col = C.attach(both.col, both.projects, [["a", structuredClone(a)], ["b", b]]);
+    both.projects = new Map([["a", structuredClone(a)], ["b", b]]);
+    M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "A only" });
+    assert.deepEqual(actions(both.load([backup(a)])), [prefix + " updated"]);
+    assert.deepEqual(actions(both.load([loose(a)])), [prefix + " unchanged"]);
+    assert.deepEqual(both.file().suites.map((s) => s.project), [M.record(a), M.record(b)]);
 });
 test("a separate copy reports what the file holds twice or unreadably instead of filling it in", () => {
     const w = world();

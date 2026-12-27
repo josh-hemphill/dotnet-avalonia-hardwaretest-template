@@ -265,11 +265,7 @@ async function openAll(form) {
         } catch (err) {
             failed.push({ file: file.webkitRelativePath || file.name, message: err.message, err, listed: folder.includes(file) });
         }
-    // A folder often holds plans beside their drafts, and unrelated JSON. Only
-    // report what the reviewer picked or what leaves a suite without its code.
-    const drafts = new Set(inputs.filter((x) => x.kind === "draft").map((x) => x.data.project));
-    const problems = failed.filter((x) => !x.listed || !(x.err.unrelated || drafts.has(x.err.plan)));
-    return { inputs, problems, ignored: failed.length - problems.length };
+    return { inputs, problems: failed };
 }
 // Backups carry approvals, so confirm the source before any of them is loaded.
 async function confirmLoad(base, chosen, target = null) {
@@ -282,7 +278,7 @@ async function confirmLoad(base, chosen, target = null) {
         () => load(base, chosen, target),
     );
 }
-async function load(base, { inputs, problems, ignored = 0, carried = [], kept = [] }, target) {
+async function load(base, { inputs, problems, carried = [], kept = [] }, target) {
     const result = C.plan(base.data, base.projects, inputs, target);
     const records = [],
         projects = new Map(base.projects),
@@ -314,7 +310,13 @@ async function load(base, { inputs, problems, ignored = 0, carried = [], kept = 
     auditFilter = "";
     await openCollection(result.next.id);
     const bare = inputs.some((x) => C.bare(x));
-    report(result, [...problems, ...result.problems], ignored, bare, carried, kept, versions);
+    // Ignore a folder's plan only when its draft passed validation and
+    // loaded. Missing IDs must never suppress errors from unrelated files.
+    const drafts = new Set(result.changes.filter((c) => c.kind === "draft").map((c) => c.sourceName));
+    const shown = problems.filter(({ listed, err }) =>
+        !listed || !(err.unrelated || (typeof err.plan === "string" && drafts.has(err.plan))),
+    );
+    report(result, [...shown, ...result.problems], problems.length - shown.length, bare, carried, kept, versions);
 }
 // Drafts from the last import that were not loaded because their suite held them before,
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
@@ -334,6 +336,7 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
     const of = (action) => changes.filter((c) => c.action === action);
     const describe = (c) =>
         [
+            c.sourceName !== c.name && "From “" + c.sourceName + "” · " + c.sourceFile,
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
             c.offered && older,
