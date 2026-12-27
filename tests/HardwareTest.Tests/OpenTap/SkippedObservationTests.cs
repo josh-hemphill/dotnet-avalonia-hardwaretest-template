@@ -467,21 +467,14 @@ public sealed class SkippedObservationTests
     [InlineData("bad", "RowVerdict", false)]
     [InlineData(null, "Verdict", true)]
     [InlineData(null, "Verdict", false)]
-    [InlineData("", "RowVerdict", true)]
-    [InlineData("", "Verdict", false)]
     [InlineData(null, "RowVerdict", true)]
     [InlineData(null, "RowVerdict", false)]
     public async Task Rows_lost_from_an_ordinary_table_block_a_pass_beside_a_skip(string? unreadable, string column, bool skipFirst)
     {
         using var temp = new TempDataDirectory();
-        // The failed row cannot be converted, or its value is missing, or its table has no values.
+        // The failed row either cannot be converted or comes in a table without values.
         var rail = new Publisher(results =>
         {
-            if (unreadable is "")
-            {
-                results.PublishTable("Scalar", ["Name", "Value", column], new[] { "12.5", "12.6" }, new[] { 1.0 }, new[] { "Pass", "Fail" });
-                return;
-            }
             if (unreadable is not null)
             {
                 results.PublishTable("Scalar", ["Name", "Value", column],

@@ -479,7 +479,8 @@ public sealed class InstrumentsStationBindingsTests
         };
         await vm.QuerySelectedIdnCommand.ExecuteAsync();
         Assert.Equal(0, sessions.Opens);
-        Assert.Contains("unavailable", vm.Status, StringComparison.Ordinal);
+        // The alias belongs to a configured native route, which needs a program slot to query.
+        Assert.Contains(address == Alias ? "Select one registered program slot" : "unavailable", vm.Status, StringComparison.Ordinal);
     }
 
     [Fact]
