@@ -129,6 +129,61 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData(RunResult.Failed, RunResult.Passed, false)]
+    [InlineData(RunResult.Passed, RunResult.Failed, false)]
+    [InlineData(RunResult.Failed, RunResult.Skipped, false)]
+    [InlineData(RunResult.Failed, RunResult.Unknown, true)]
+    [InlineData(RunResult.Failed, RunResult.Passed, true)]
+    public async Task Only_a_run_of_every_step_replaces_the_result_of_the_program(RunResult first, RunResult second, bool every)
+    {
+        OpenTapStepNode Tree()
+        {
+            return new()
+            {
+                Id = "root",
+                Name = "Sample Hardware Suite",
+                Path = "Sample Hardware Suite",
+                IsStage = true,
+                Children = [new() { Id = "rail", Name = "Rail", Path = "Sample Hardware Suite/Rail" }, new() { Id = "sweep", Name = "Sweep", Path = "Sample Hardware Suite/Sweep" }],
+            };
+        }
+        var result = first;
+        var tap = new FakeOpenTapSession(preloadSample: false)
+        {
+            SampleTreeFactory = Tree,
+            RunResponse = id => new OpenTapRunSummary
+            {
+                RunId = id,
+                PlanName = "Suite",
+                Result = result,
+                // No step shows why the run failed, as with a spectrum envelope.
+                Steps = result == RunResult.Skipped ? [] : [new() { StepId = "rail", StepPath = "Sample Hardware Suite/Rail", Passed = true, Message = "Pass" },
+                    new() { StepId = "sweep", StepPath = "Sample Hardware Suite/Sweep", Passed = true, Message = "Pass" }],
+            },
+        };
+        using var store = new FakeRunStore();
+        var vm = CreateVm(tap, settings: new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true }, store: store);
+        vm.IsEngineerDebugMode = true;
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        (string, bool) Program()
+        {
+            var program = Assert.Single(vm.StepTree.Stages, stage => stage.Step is null);
+            return (program.ChipText, program.ProgressText.EndsWith("last full run", StringComparison.Ordinal));
+        }
+        await vm.Run.RunCommand.ExecuteAsync();
+        var kept = first == RunResult.Failed ? ("Fail", true) : ("Pass", false);
+        Assert.Equal(kept, Program());
+
+        result = second;
+        if (!every) Assert.True(tap.TrySetStepEnabled("Sample Hardware Suite/Sweep", false));
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(every ? RunExecutionScopes.FullSuite : RunExecutionScopes.DiagnosticSelection, (await store.LoadAsync(vm.LastRunId!))!.ExecutionScope);
+        Assert.Equal(every && second == RunResult.Passed ? ("Pass", false) : kept, Program());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Diagnostic_list_keeps_skip_reasons_across_metadata_edit_report_and_reopen(bool scripted)

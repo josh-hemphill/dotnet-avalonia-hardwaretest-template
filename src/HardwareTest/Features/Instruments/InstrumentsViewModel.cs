@@ -223,10 +223,13 @@ public partial class InstrumentsViewModel : ReactiveObject
             return record.UseMockVisa == useMockVisa && rebound(record);
         }
 
-        // The list is also empty when another program held the file through every attempt.
-        if (identities.Count == 0) return _forgetting = ShowIdentitiesAsync(ForgetIdentitiesAsync(Outdated), _inventory);
+        if (identities.Count == 0) return ForgetHiddenIdentitiesAsync(Outdated);
         return identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : _forgetting;
     }
+
+    // The page also has no identities when another program held the file through every attempt.
+    private Task ForgetHiddenIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+        => _forgetting = ShowIdentitiesAsync(ForgetIdentitiesAsync(outdated), _inventory);
 
     private async Task ShowIdentitiesAsync(Task<bool> forgotten, StationSlotInventory? inventory)
     {
@@ -433,9 +436,9 @@ public partial class InstrumentsViewModel : ReactiveObject
             {
                 if (action != SaveAction.Edit)
                 {
-                    _ = ReloadSlots();
+                    var hidden = ReloadSlots().Identities.Count == 0;
                     Status = (action == SaveAction.RemoveInvalid ? "Removed the selected entry. " : "Saved the selected entry. ") + Status;
-                    forgetting = ForgetIdentitiesAsync(FindRebound());
+                    forgetting = hidden ? ForgetHiddenIdentitiesAsync(FindRebound()) : ForgetIdentitiesAsync(FindRebound());
                     return;
                 }
                 ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);

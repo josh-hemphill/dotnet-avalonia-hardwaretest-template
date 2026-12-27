@@ -74,6 +74,13 @@ const reviewFiles = (() => {
         const wanted = names.map(plain);
         return exact.length ? exact : suites.filter((s) => wanted.includes(plain(s.name)));
     }
+    // The same among a part of the suites. When another one has the exact name, a similar name
+    // is not a match, or a review would land beside the suite it was made for.
+    function closest(suites, among, names) {
+        const found = similar(among, names);
+        const exact = (s) => names.includes(s.name);
+        return found.some(exact) || !suites.some(exact) ? found : [];
+    }
     // The two suites that a file name and the contents fit, when they are not the same one.
     const apart = (filed, meant) =>
         filed.length && meant.length && !filed.some((s) => meant.includes(s))
@@ -117,7 +124,10 @@ const reviewFiles = (() => {
         const same = [
             (s, x) => s.id === x.key,
             (s, x) => called(s).some((n) => x.names.includes(n)),
-            (s, x) => called(s).some((n) => x.names.map(plain).includes(plain(n))),
+            // Not when the exact name is taken, as in `closest`.
+            (s, x) =>
+                !listing.some((o) => called(o).some((n) => x.names.includes(n))) &&
+                called(s).some((n) => x.names.map(plain).includes(plain(n))),
         ];
         const clashes = [],
             listing = suites.filter(Boolean);
@@ -200,6 +210,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, similar, stem, saved, outer, apart };
+    return { decode, open, plain, similar, closest, stem, saved, outer, apart };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

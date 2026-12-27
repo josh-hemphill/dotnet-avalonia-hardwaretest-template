@@ -233,6 +233,9 @@ public sealed class SettingsStoreTests
     [InlineData("MAP1,\"NativeGpibSimulation\":null", false)]
     [InlineData("\"nativeGpibSimulation\":{\"version\":2,\"scenarios\":[],\"scenarios\":[ONE]}", false)]
     [InlineData("\"nativeGpibSimulation\":{\"version\":2,\"scenarios\":[{\"programId\":\"b\",\"programId\":\"a\",\"scenario\":\"s\",\"sha256\":\"SHA1\"}]}", false)]
+    [InlineData("\"nativeGpibSimulation\":{\"path\":\"/srv/a.json\",\"sha256\":\"SHA1\",\"nativeGpibSimulations\":[ONE]}", false)]
+    [InlineData("\"nativeGpibSimulation\":{\"path\":\"/srv/a.json\",\"sha256\":\"SHA1\",\"nativeGpibSimulations\":[ONE]}", true)]
+    [InlineData("\"nativeGpibSimulation\":{\"version\":2,\"scenarios\":[ONE],\"station\":{\"NativeGpibSimulation\":null}}", false)]
     [InlineData("MAP1,MAP2", true)]
     public async Task A_script_that_is_declared_twice_is_never_reduced_to_the_last_one(string scripts, bool onlyBackup)
     {
@@ -290,6 +293,7 @@ public sealed class SettingsStoreTests
     [InlineData("{", null)]
     [InlineData("{", false)]
     [InlineData("{", true)]
+    [InlineData("""{"useMockVisa":false,"planSlotOverrides":[{"planId":"scenario-a","slotName":"scenario","resource":"sha256-meter""", false)]
     [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":"script.json"}""", null)]
     [InlineData("""{"useMockVisa":true,"nativeGpibSimulation":"script.json"}""", false)]
     [InlineData("""{"useMockVisa":"yes","nativeGpibSimulation":{"path":"a.json"}}""", false)]
@@ -336,8 +340,8 @@ public sealed class SettingsStoreTests
         }
         damaged = damaged.Replace("SCHEMA", SchemaVersions.AppSettings.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         await File.WriteAllTextAsync(store.SettingsPath, damaged);
-        // Every case but the first three has a script entry.
-        if (damaged != "{" && scriptedBackup != true)
+        // Every other case has a script entry.
+        if (damaged != "{" && !damaged.Contains("scenario-a", StringComparison.Ordinal) && scriptedBackup != true)
         {
             for (var start = 0; start < 2; start++)
             {

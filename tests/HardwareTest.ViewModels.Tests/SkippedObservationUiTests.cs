@@ -347,6 +347,59 @@ public sealed class SkippedObservationUiTests
         Assert.Equal(expected, Assert.Single(tree.Stages, stage => stage.Step == group).ChipText);
     }
 
+    [Theory]
+    [InlineData("Skipped", "Error")]
+    [InlineData("Skipped", "Fail")]
+    [InlineData("Skipped", "Cancelled")]
+    // The whole run can fail beside the skip too, before anything was measured.
+    [InlineData("Error", null)]
+    public void A_failed_attempt_does_not_hide_that_nothing_in_the_group_was_measured(string whole, string? attempt)
+    {
+        string meter = Guid.NewGuid().ToString(), group = Guid.NewGuid().ToString();
+        var tree = new StepTreeViewModel(() => [new()
+        {
+            Name = "Group",
+            Id = group,
+            Path = "Group",
+            IsStage = true,
+            Children = [new() { Name = "Prompt", Id = "prompt", Path = "Group/Prompt" }, new() { Name = "Meter", Id = meter, Path = "Group/Meter" }, new() { Name = "Spare", Id = "spare", Path = "Group/Spare" }],
+        }]);
+        tree.RebuildFromHost();
+        void Run(bool part, string outcome, StoredSample[] samples, params (string Id, string Name, string Message)[] steps)
+        {
+            if (part) _ = tree.ApplyLiveStep(group, "Group", "Running", null, null);
+            tree.ApplyStepResults([.. steps.Append((group, "", outcome)).Select(step => new StepResultRecord
+            {
+                StepId = step.Item1,
+                StepPath = step.Item2.Length == 0 ? "Group" : "Group/" + step.Item2,
+                Passed = step.Item3 == "Pass",
+                Message = step.Item3,
+            })], selectionOnly: part, samples: samples);
+        }
+        void Shows(string expected)
+        {
+            Assert.Equal(expected, Assert.Single(tree.FullHierarchy).ChipText);
+            Assert.Equal(expected, Assert.Single(tree.Stages, stage => stage.Step is not null).ChipText);
+        }
+        Run(false, whole, [], ("prompt", "Prompt", whole == "Skipped" ? "Pass" : whole), (meter, "Meter", "Skipped"), ("spare", "Spare", "Skipped"));
+        Shows(whole);
+        if (attempt is not null)
+        {
+            Run(true, attempt, [], ("prompt", "Prompt", attempt));
+            Shows(attempt);
+            // Also when a skipped step ran again beside the failure.
+            Run(true, attempt, [], ("prompt", "Prompt", attempt), (meter, "Meter", "Skipped"), ("spare", "Spare", "Skipped"));
+            Shows(attempt);
+        }
+        Run(true, "Pass", [], ("prompt", "Prompt", "Pass"));
+        Shows("Skipped");
+        // A reading in the group lets it pass beside the step that stays skipped.
+        Run(true, "Pass", [new() { ProducerStepId = Guid.Parse(meter), MetricKey = "rail", Value = 5 }], (meter, "Meter", "Pass"));
+        Shows("Pass");
+        Run(true, "Pass", [], ("prompt", "Prompt", "Pass"));
+        Shows("Pass");
+    }
+
     [Fact]
     public void A_skipped_program_says_nothing_about_the_next_program()
     {

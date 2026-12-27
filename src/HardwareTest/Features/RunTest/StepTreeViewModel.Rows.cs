@@ -260,7 +260,7 @@ public partial class StepTreeViewModel
 
     /// Projects the finished run's per-step verdicts onto the tree.
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown,
-        bool selectionOnly = false)
+        bool selectionOnly = false, IReadOnlyCollection<StoredSample>? samples = null)
     {
         if (!selectionOnly)
         {
@@ -271,7 +271,8 @@ public partial class StepTreeViewModel
                 RunResult.Failed => "Fail",
                 RunResult.Error => "Error",
                 RunResult.Cancelled => "Cancelled",
-                _ => null,
+                // A run that never got a result says nothing about an earlier failure.
+                _ => _programOutcome is { } earlier && StatusChip.NeedsAttention(earlier) ? earlier : null,
             };
         }
         var ran = new HashSet<HierarchyStepViewModel>();
@@ -281,6 +282,9 @@ public partial class StepTreeViewModel
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
+        var producers = (samples ?? []).Where(ObservationVerdict.IsReading).Select(row => row.ProducerStepId).Distinct()
+            .Select(id => id?.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var measured = new HashSet<HierarchyStepViewModel>();
         foreach (var step in finished)
         {
             // A spectrum result has no row, and a step of the program can have the same name.
@@ -297,6 +301,7 @@ public partial class StepTreeViewModel
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
             _ = ran.Add(vm);
+            if (producers.Contains(step.StepId)) _ = measured.Add(vm);
             if (vm.Children.Count > 0) groups[vm] = step.Message;
             if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
@@ -305,10 +310,14 @@ public partial class StepTreeViewModel
         foreach (var (group, message) in groups)
         {
             var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
-            // A selection that leaves a skipped step out cannot tell that the group passes now.
-            var stillSkipped = selectionOnly && group.WasSkipped && leaves.Any(leaf => leaf.ChipText == "Skipped" && !ran.Contains(leaf));
-            group.CompletedGroupOutcome = StatusChip.NeedsAttention(group.ChipText) ? group.ChipText
-                : group.ChipText == "Skipped" || stillSkipped ? "Skipped"
+            var negative = StatusChip.NeedsAttention(group.ChipText);
+            // The engine does not see a skipped step that a selection leaves out, and a failure
+            // hides the skip. As in the engine, only a reading lets the group pass beside it.
+            group.WasSkipped = group.ChipText == "Skipped" || ((selectionOnly ? group.WasSkipped : negative)
+                && leaves.Any(leaf => leaf.ChipText == "Skipped" && (negative || !ran.Contains(leaf)))
+                && !StepHierarchy.Flatten([group]).Any(step => step.ChipText == "Pass" && measured.Contains(step)));
+            group.CompletedGroupOutcome = negative ? group.ChipText
+                : group.WasSkipped ? "Skipped"
                 // It can judge a reading of its own while everything in it was skipped.
                 : message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
         }
@@ -349,7 +358,7 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
-            if (statusText == "Running") vm.StartGroup();
+            if (statusText == "Running") vm.CompletedGroupOutcome = null;
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }
@@ -380,13 +389,14 @@ public partial class StepTreeViewModel
     }
 
     /// Clears execution state in the existing tree while preserving selection and plan settings.
-    public void ClearRunState()
+    public void ClearRunState(bool keepProgramOutcome = false)
     {
         ReplaceReferenceAcceptanceResults([]);
-        _programOutcome = null;
+        if (!keepProgramOutcome) _programOutcome = null;
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
             step.CompletedGroupOutcome = null;
+            step.WasSkipped = false;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;

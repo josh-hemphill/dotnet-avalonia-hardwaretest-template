@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, similar, stem, outer, apart }) {
+function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     const maxBytes = 200 * 1024 * 1024;
@@ -294,6 +294,7 @@ function createCollections(M, { plain, similar, stem, outer, apart }) {
                         );
                     s = wanted;
                 }
+                const guessed = !s;
                 // An expected suite without a project takes the first file with its name.
                 // Names that differ only in punctuation can still belong to different drafts.
                 if (!s) {
@@ -312,6 +313,17 @@ function createCollections(M, { plain, similar, stem, outer, apart }) {
                     s = called(
                         next.suites.filter((x) => !x.key && !waits(x, input)),
                         [name ?? restored.name],
+                    );
+                // A suite with a similar name is not the one, when the exact one is taken.
+                const exact = guessed && s && !own.includes(s.name)
+                    ? next.suites.find((x) => own.includes(x.name) && (current(x) || touched.has(x))) : undefined;
+                if (exact)
+                    throw Error(
+                        "“" +
+                            exact.name +
+                            "” already holds something else, and “" +
+                            s.name +
+                            "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
                     );
                 // The same suite in two copies can have been given different drafts.
                 if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)))
@@ -532,7 +544,8 @@ function createCollections(M, { plain, similar, stem, outer, apart }) {
             }
             if (!known) {
                 // A similar name that the file lists as a suite of its own is not this one.
-                const near = similar(
+                const near = closest(
+                    next.suites,
                     free.filter((x) => open(x) && (x.name === s.name || !data.suites.some((o) => o.name === x.name))),
                     [s.name],
                 );
@@ -581,8 +594,8 @@ function createCollections(M, { plain, similar, stem, outer, apart }) {
             if (s.project || s.draft || s.unread) return s;
             let from = held.find((x) => x.id === s.id);
             if (!from && added.includes(s)) {
-                const near = only(similar(spare, [s.name]));
-                if (near && only(similar(added, [near.name])) === s) from = near;
+                const near = only(closest(col.suites, spare, [s.name]));
+                if (near && only(closest(data.suites, added, [near.name])) === s) from = near;
             }
             if (!from) return s;
             carried.push(s.name);

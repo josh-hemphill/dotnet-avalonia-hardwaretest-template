@@ -612,6 +612,16 @@ function exportCollection() {
 // what is stored now, so read the collection again and refuse an outdated project.
 async function upToDate() {
     if (offline) return;
+    try {
+        await compareStored();
+    } catch (err) {
+        // The browser can lose its storage while a page is open, for example when site data
+        // is cleared. Then this can be the last copy.
+        if (!(err instanceof DOMException)) throw err;
+        notice("Browser storage cannot be read. The export holds the copy that is open here. " + err.message, true);
+    }
+}
+async function compareStored() {
     if (project) {
         const saved = await store.read(projectId);
         // After a deletion this can be the last copy, and there is nothing newer to miss.

@@ -197,16 +197,19 @@ public sealed class ScenarioStationTests
     [InlineData(""" "useMockVisa":null """, null, false)]
     [InlineData(""" "nativeGpibSimulation":{"path":"b.json"} """, null, false)]
     [InlineData(""" "nativeGpibSimulaton":{"path":"a.json"} """, null, false)]
+    [InlineData(""" "nativeGpibSimulations":[{"programId":"a"}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[] """, null, false, false, ""","nativeGpibSimulations":[{"programId":"a"}]""")]
+    [InlineData(""" "serialEndpoints":[] """, null, false, false, ""","old":{"nativeGpibSimulation":null}""")]
     [InlineData(""" "NativeGpibSimulation":null """, null, false)]
     [InlineData(""" "station":{"nativeGpibSimulation":{"path":"a.json"}} """, null, false)]
     [InlineData(""" "station":[{"nativeGpibSimulation":null}] """, null, false)]
     [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"MOCK::SERIAL"}],"planSlotOverrides":[{"planId":"nativeGpibSimulationDemo","slotName":"DMM","resource":"MOCK::DMM"}] """, null, true)]
-    public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted, bool omitMode = false)
+    public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted, bool omitMode = false, string inside = "")
     {
         using var temp = new TempDataDirectory();
         var mode = omitMode || extra.Contains("useMockVisa", StringComparison.Ordinal) ? "" : "\"useMockVisa\":true,";
         File.WriteAllText(Path.Combine(temp.Path, "seed.json"), $$"""
-            {"schemaVersion":1,{{mode}}"nativeGpibSimulation":{"path":"native-gpib-simulation.json","sha256":"{{new string('a', 64)}}"},{{extra}}}
+            {"schemaVersion":1,{{mode}}"nativeGpibSimulation":{"path":"native-gpib-simulation.json","sha256":"{{new string('a', 64)}}"{{inside}}},{{extra}}}
             """);
         var recipe = Path.Combine(temp.Path, "station-deployment.json");
         var mapping = serial is null ? "" : $$""","serialEndpoints":[{"slot":"DUT","address":"{{serial}}"}]""";
@@ -234,6 +237,7 @@ public sealed class ScenarioStationTests
     [InlineData("legacy")]
     [InlineData("map")]
     [InlineData("empty")]
+    [InlineData("misspelled")]
     public async Task Scenario_staging_rejects_changed_bytes_and_conflicting_seeds(string change)
     {
         using var temp = new TempDataDirectory();
@@ -250,6 +254,10 @@ public sealed class ScenarioStationTests
             case "legacy": settings["nativeGpibSimulation"] = new JsonObject(); break;
             case "map": settings["nativeGpibSimulations"] = new JsonArray(); break;
             case "empty": settings["NativeGpibSimulation"] = null; break;
+            case "misspelled":
+                settings["nativeGpibSimulations"] = new JsonObject { ["path"] = "a.json" };
+                settings["nativeGpibSimulation"] = null;
+                break;
         }
         File.WriteAllText(Path.Combine(temp.Path, "seed.json"), settings.ToJsonString());
         var output = Path.Combine(temp.Path, "output");

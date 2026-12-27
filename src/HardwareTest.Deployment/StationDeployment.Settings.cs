@@ -31,14 +31,14 @@ public sealed partial class StationDeployment
         return true;
     }
 
-    // Finds them by name at any depth, as Operator does.
-    private static IEnumerable<JsonNode?> ScriptEntries(string? name, JsonNode? value)
-        => name?.StartsWith("nativeGpibSimul", StringComparison.OrdinalIgnoreCase) == true ? [value] : value switch
-        {
-            JsonObject entry => entry.SelectMany(item => ScriptEntries(item.Key, item.Value)),
-            JsonArray list => list.SelectMany(item => ScriptEntries(null, item)),
-            _ => [],
-        };
+    // Finds them by name at any depth, also inside another one, as Operator does.
+    private static IEnumerable<JsonNode?> ScriptEntries(JsonNode? value, string? known = null) => value switch
+    {
+        JsonObject entry => entry.SelectMany(item => item.Key != known && item.Key.StartsWith("nativeGpibSimul", StringComparison.OrdinalIgnoreCase)
+            ? ScriptEntries(item.Value).Prepend(item.Value) : ScriptEntries(item.Value)),
+        JsonArray list => list.SelectMany(item => ScriptEntries(item)),
+        _ => [],
+    };
 
     internal static async Task StageSettingsAsync(StationRecipe recipe, string input, string stage, CancellationToken cancellationToken)
     {
@@ -65,8 +65,7 @@ public sealed partial class StationDeployment
         // which Operator refuses.
         var script = settings["nativeGpibSimulation"];
         var scripted = script is not null || recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null;
-        if (settings.Where(item => item.Key != "nativeGpibSimulation").SelectMany(item => ScriptEntries(item.Key, item.Value))
-                .Any(entry => entry is not null || scripted)
+        if (ScriptEntries(settings, known: "nativeGpibSimulation").Any(entry => entry is not null || scripted)
             || (script is JsonObject profile && (profile.ContainsKey("scenarios") || profile.ContainsKey("version"))))
         {
             throw new InvalidDataException("Supply native GPIB scenarios in the version 2 station recipe.");

@@ -81,14 +81,17 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
     [GeneratedRegex(@"\\u00([0-7][0-9A-Fa-f])", RegexOptions.CultureInvariant)]
     private static partial Regex AsciiEscape();
 
-    [GeneratedRegex("gpib-?simul|\"(scenario|sha256)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    // An ordinary station can have a program called "scenario-a", so those names need their colon
+    // or the end of a file that was cut short there. A quote around them can be lost.
+    [GeneratedRegex("gpib-?simul|(?<![\\w-])(scenarios?|sha256)\"?\\s*(:|$)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ScriptTrace();
 
-    // At any depth, because an export can wrap the settings in another object.
+    // At any depth, because an export can wrap the settings in another object. Also inside an
+    // entry, where reading it as settings would drop a second one without a word.
     private static IEnumerable<JsonElement> Scripts(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Object => value.EnumerateObject().SelectMany(item =>
-            item.Name.StartsWith(ScriptKey, StringComparison.OrdinalIgnoreCase) ? [item.Value] : Scripts(item.Value)),
+            item.Name.StartsWith(ScriptKey, StringComparison.OrdinalIgnoreCase) ? Scripts(item.Value).Prepend(item.Value) : Scripts(item.Value)),
         JsonValueKind.Array => value.EnumerateArray().SelectMany(Scripts),
         _ => [],
     };

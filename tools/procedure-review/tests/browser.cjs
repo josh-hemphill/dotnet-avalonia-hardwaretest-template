@@ -1289,6 +1289,43 @@ async function run(browser, part) {
             commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Still saved" }),
         );
         assert.equal(await kept("manual"), before + 1);
+        const exported = async (page, kind) => {
+            // The browser slows down a page that is not in front.
+            await page.bringToFront();
+            await click("Export", page);
+            const [file] = await Promise.all([page.waitForEvent("download"), click(kind, page)]);
+            return [file.suggestedFilename(), fs.readFileSync(await file.path(), "utf8")];
+        };
+        // A backup that only just fits keeps the shorter name of its project inside.
+        await p.evaluate(() => {
+            window.limit = M.maxBytes;
+            M.maxBytes = C.projectSize(project) + 1;
+        });
+        const [savedAs, held] = await exported(p, "Download project backup · JSON");
+        assert.equal(savedAs, "Renamed_elsewhere.project.json");
+        await p.locator("#notice,#toast", { hasText: "It holds the name “Manual”" }).first().waitFor();
+        assert.equal(await p.evaluate((held) => M.replay(JSON.parse(held)).name, held), "Manual");
+        await p.evaluate(() => (M.maxBytes = window.limit));
+        assert.equal(JSON.parse((await exported(p, "Download project backup · JSON"))[1]).name, "Renamed elsewhere");
+        // Clearing the site data takes the storage away from pages that are open. Each can
+        // still export what it shows.
+        const overview = await ctx.newPage();
+        await overview.goto(url);
+        await overview.evaluate(() => openCollection("tabs"));
+        const browserData = await ctx.newCDPSession(p);
+        await browserData.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "indexeddb" });
+        for (const [page, files] of [
+            [p, [["Download project backup · JSON", ".project.json"], ["Download full checklist handoff · Text", ".handoff.txt"], ["Download Excel workbook", ".review.xlsx"]]],
+            [overview, [["Download collection file · JSON", ".collection.json"], ["Download Excel workbook", ".review.xlsx"]]],
+        ]) {
+            await assert.rejects(page.evaluate(() => store.read("manual")), /transaction/);
+            for (const [kind, ending] of files) {
+                const [name, text] = await exported(page, kind);
+                assert.ok(name.endsWith(ending), name);
+                if (!ending.endsWith("xlsx")) assert.match(text, /Still saved/);
+                await page.locator("#notice,#toast", { hasText: "Browser storage cannot be read" }).first().waitFor();
+            }
+        }
         assert.deepEqual(errors, []);
         return ctx.close();
     }

@@ -243,7 +243,7 @@ public sealed partial class RunExecutionViewModel
         var unknownOrInterrupted = summary.Result == RunResult.Unknown || interrupted;
         await _host.RunOnUiAsync(() =>
         {
-            PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
+            PublishRunOutcome(selectionOnly, diagnostic, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
             if (references?.IsAcquisition == true && !unknownOrInterrupted)

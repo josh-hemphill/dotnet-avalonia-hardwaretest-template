@@ -872,6 +872,52 @@ test("a file for a suite that has its draft already does not land in another one
     const twins = { ...loose, suites: [{ id: "s0", name: "Rail A", draft: draft("rails") }, { id: "s1", name: "Rail-A" }], drafts: { "Rail-A": { ...project, name: "Rail A" } } };
     assert.deepEqual(files.open(Buffer.from(JSON.stringify(twins))).data.clashes, [{ file: "Rail-A", filed: "Rail-A", meant: "Rail A" }]);
 });
+test("a review never lands in a similarly named suite when its own is taken", () => {
+    const made = world();
+    made.load([file(draft("psu"))]);
+    review(made.project("psu"));
+    const backup = { ...M.record(made.project("psu")), name: "Rail A" };
+    const held = (w) => w.col.suites.map((s) => [s.name, s.key]);
+    for (const names of [["Rail A", "Rail-A"], ["Rail-A", "Rail A"]]) {
+        const start = () => {
+            const w = world();
+            w.load([file(draft("rails"), "rails.json")]);
+            w.col = C.expect(w.col, ["Rail-A"]);
+            w.col.suites[0].name = "Rail A";
+            w.col.suites.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name));
+            return w;
+        };
+        const before = held(start());
+        // The file name is the one this app gives the backup, so it says nothing more.
+        let w = start();
+        const [problem] = w.load([file(backup, "Rail_A.project.json", "backup")]).problems;
+        assert.match(problem.message, /“Rail A” already holds something else, and “Rail-A” only has a similar name/);
+        assert.deepEqual(held(w), before);
+        assert.equal(C.sheets(w.col, w.col.suites.map((s) => ({ name: s.name, project: w.projects.get(s.project) }))).some((sheet) => JSON.stringify(sheet).includes("CR-1")), false);
+        // The reviewer can still choose that suite, and an exact name still counts.
+        w = start();
+        assert.deepEqual(w.load([file(backup, "Rail_A.project.json", "backup")], names.indexOf("Rail-A")).problems, []);
+        assert.equal(w.col.suites.find((s) => s.name === "Rail-A").key, "psu");
+        w = start();
+        assert.deepEqual(actions(w.load([file({ ...backup, name: "Rail-A" }, "Rail-A.project.json", "backup")])), ["Rail-A new"]);
+        // In a collection file the review stays a suite of its own.
+        w = start();
+        const suites = [{ id: "p", name: "Rail A", project: backup }];
+        assert.deepEqual(w.load([file({ ...world().file(), id: "other", suites }, "rack.json", "collection")]).problems, []);
+        assert.deepEqual(held(w), [...before, ["Rail A", "psu"]]);
+        // So does a loose one beside suites with those names.
+        const loose = { ...world().file(), suites: names.map((name) => ({ id: name + "!", name, ...(name === "Rail A" ? { draft: draft("rails") } : {}) })), backups: { Rail_A: backup } };
+        const read = files.open(Buffer.from(JSON.stringify(loose))).data;
+        assert.deepEqual(read.suites.map((s) => [s.name, !!s.project, !!s.draft]), [...names.map((name) => [name, false, name === "Rail A"]), ["Rail A", true, false]]);
+        // A separate copy does not borrow the review of a similar name either.
+        const data = { ...world().file(), suites: [{ id: "n", name: "Rail-A" }, { id: "m", name: "Other", draft: draft("other") }] };
+        const stored = world();
+        stored.load([file(draft("other"), "other.json"), file(draft("psu"), "psu.json")]);
+        stored.col.suites[0].name = "Rail-A";
+        stored.col.suites[1].name = "Rail A";
+        assert.deepEqual(C.fill(data, stored.col, stored.projects).carried, []);
+    }
+});
 test("a separate copy reports what the file holds twice or unreadably instead of filling it in", () => {
     const w = world();
     w.load([file(draft("psu"))]);

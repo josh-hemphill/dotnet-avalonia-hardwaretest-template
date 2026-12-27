@@ -41,7 +41,7 @@ const store = (() => {
                     member.onsuccess = () => member.result && members.set(project, member.result);
                 }
             };
-            tx.onabort = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error ?? new DOMException("Browser storage stopped.", "AbortError"));
             tx.oncomplete = () => resolve({ saved: request.result, members });
         });
     }

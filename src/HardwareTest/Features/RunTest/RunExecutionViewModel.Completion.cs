@@ -50,15 +50,18 @@ public sealed partial class RunExecutionViewModel
     private static bool SkippedWithoutSteps(OpenTapRunSummary summary)
         => summary.Result == RunResult.Skipped && summary.Steps.Count == 0;
 
+    // A diagnostic run can also cover the whole plan with some of its steps switched off.
     private void PublishRunOutcome(
         bool selectionOnly,
+        bool diagnostic,
         string? selectionPath,
         string? selectionName,
         OpenTapRunSummary summary)
     {
-        if (SkippedWithoutSteps(summary)) _stepTree.ClearRunState();
+        var part = selectionOnly || diagnostic;
+        if (SkippedWithoutSteps(summary)) _stepTree.ClearRunState(keepProgramOutcome: part);
         else _host.SyncHierarchyLive();
-        _stepTree.ApplyStepResults(summary.Steps, summary.Result, selectionOnly);
+        _stepTree.ApplyStepResults(summary.Steps, summary.Result, selectionOnly: part, samples: summary.Samples);
         _stepTree.ApplyAttemptTexts();
         if (summary.Result == RunResult.Passed && !_stepTree.HasFailedLeaves && _stepTree.IsFilteredToFail)
             _stepTree.StepStatusFilter = StepFilter.All;

@@ -1017,9 +1017,25 @@ public sealed class InstrumentsStationBindingsTests
             // A file that stays held is not read once more, because a query waits for all of this.
             pauses = -100;
             using (held = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
                 await vm.RefreshSlotsCommand.ExecuteAsync();
+                Assert.True(File.Exists(path + ".outdated"));
+            }
             Assert.Equal(-100 + 3 + 3, pauses);
             Assert.False(vm.SelectedSlot!.HasLastIdn);
+
+            // Repairing the saved entries loads the page the same way.
+            settings.AppSettings.PlanSlotOverrides = [.. settings.AppSettings.PlanSlotOverrides,
+                new() { PlanId = "other", SlotName = "DMM", Resource = "MOCK::1" }, new() { PlanId = "other", SlotName = "DMM", Resource = "MOCK::2" }];
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            vm.FocusProgram("sample", "DMM");
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            vm.SelectedDuplicate = vm.DuplicateOverrides[0];
+            pauses = 0;
+            held = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            await vm.ResolveDuplicateCommand.ExecuteAsync();
+            Assert.Equal(4, pauses);
+            Assert.True(vm.SlotOverrides.Single(slot => slot.PlanId == "sample" && slot.SlotName == "DMM").HasLastIdn, vm.Status);
         }
         finally { folder.Delete(recursive: true); }
     }
@@ -1071,7 +1087,7 @@ public sealed class InstrumentsStationBindingsTests
             vm.FocusProgram("sample", "DMM");
             vm.SelectedVisa = new() { Resource = "MOCK::DMM", Description = "First", SupportsMessageQuery = true };
             var query = vm.QuerySelectedIdnCommand.ExecuteAsync();
-            Assert.True(vm.IsBusy);
+            var busy = vm.IsBusy;
             if (change == "resource") vm.SelectedVisa = new() { Resource = "MOCK::DMM2", Description = "Second", SupportsMessageQuery = true };
             if (change == "slot") vm.SelectedSlot = null;
             if (change == "address") vm.SelectedSlot!.OverrideResource = "MOCK::DMM2";
@@ -1079,8 +1095,8 @@ public sealed class InstrumentsStationBindingsTests
             history.Free.Set();
             await query;
             await refresh;
-            Assert.False(vm.IsBusy);
             Assert.Equal(change == "nothing" ? 1 : 0, sessions.Opens);
+            Assert.Equal((true, false), (busy, vm.IsBusy));
             Assert.Equal(change != "nothing", vm.Status.StartsWith("The selection changed", StringComparison.Ordinal));
             Assert.Empty(history.List());
         }

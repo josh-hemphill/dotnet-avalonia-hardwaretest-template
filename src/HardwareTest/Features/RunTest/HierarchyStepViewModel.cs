@@ -25,25 +25,12 @@ public partial class HierarchyStepViewModel : ReactiveObject
 
     public OpenTapStepNode Node { get; }
     /// What the engine decided for a finished group, when its steps alone could suggest otherwise.
-    internal string? CompletedGroupOutcome
-    {
-        get;
-        set
-        {
-            field = value;
-            WasSkipped = value == "Skipped";
-        }
-    }
+    internal string? CompletedGroupOutcome { get; set; }
 
-    // Still known while the group runs again, because a selection may run only a part of it.
-    internal bool WasSkipped { get; private set; }
+    // Nothing in the group was measured beside a skip. A selection may run only a part of the
+    // group, so this stays known while it runs again and after it fails.
+    internal bool WasSkipped { get; set; }
 
-    internal void StartGroup()
-    {
-        var skipped = WasSkipped;
-        CompletedGroupOutcome = null;
-        WasSkipped = skipped;
-    }
     public string Id { get; }
     public string Name { get; }
     public string Path { get; }
