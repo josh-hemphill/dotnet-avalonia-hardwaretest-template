@@ -26,6 +26,8 @@ public partial class InteractionHostView : UserControl
             }, RoutingStrategies.Tunnel);
         }
 
+        // Its command is briefly unavailable while it runs, which takes focus from the button.
+        PauseWaitButton.Click += (_, _) => RestoreLostFocus();
         AddHandler(KeyDownEvent, OnChoiceKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
         AttachedToVisualTree += (_, _) => OnDataContextChanged(this, EventArgs.Empty);
@@ -72,7 +74,19 @@ public partial class InteractionHostView : UserControl
     {
         if (e.PropertyName is nameof(InteractionHostViewModel.Diagram) or nameof(InteractionHostViewModel.IsAwaitingOperator))
             CloseDiagram();
+        if (e.PropertyName is nameof(InteractionHostViewModel.IsAwaitingOperator) && _subscribed?.Interaction.IsAwaitingOperator == false)
+            RestoreLostFocus();
     }
+
+    /// Keyboard and screen reader users keep their place. A closed card hands focus to the step
+    /// name in the header, which has no action that a stray key could start.
+    private void RestoreLostFocus() => Dispatcher.UIThread.Post(() =>
+    {
+        if (TopLevel.GetTopLevel(this) is not { } top || (top.FocusManager?.GetFocusedElement() is { } focused && focused != top)) return;
+        var target = PauseWaitButton is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } ? PauseWaitButton
+            : this.FindAncestorOfType<RunTestView>()?.GetVisualDescendants().OfType<RunHeaderView>().FirstOrDefault()?.FindControl<Control>("HeroStepNameText");
+        if (target is { IsEffectivelyVisible: true }) _ = target.Focus(NavigationMethod.Tab);
+    }, DispatcherPriority.Loaded);
 
     private void OnChoiceKeyDown(object? sender, KeyEventArgs e)
     {

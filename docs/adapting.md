@@ -203,7 +203,7 @@ Add a **Timed Wait** step (`TimedWaitStep`) when the procedure must wait and not
 
   The outcome is `Completed`, `Skipped`, or `Stopped` when the run was stopped during the wait. Waited seconds count what the countdown counted. Time with a frozen countdown is not included, and neither is the time an offered wait stood unanswered, so skipping before the start records 0. If the Worker process is lost, the run keeps its loss record instead.
 - An offer to start or skip holds the procedure until the operator chooses. Use **While waiting** if the station can be unattended.
-- A pause requested in the last instant of a countdown takes effect before the next step. A skip in that instant is too late: the wait is recorded as completed.
+- A pause or skip counts only if it reaches the Worker before the countdown ends. A later skip changes nothing, and the wait is recorded as completed. A later pause works like any other pause: the program stops before the next step that has not started yet, so one step can still run first.
 - The card's buttons respond one second after a card appears or changes, so a double-click cannot also answer the next card.
 - Enter, scanner suffixes and the transport bar cannot start or skip a wait. **Stop Run** ends it at any time, including during a pause.
 - To leave a wait out at one station, an engineer can turn off its `Enabled` override. A disabled step does not run and has no record. The message, duration, skip and pause settings belong to the author and cannot be overridden at a station. To let a station adjust one, forward it as an OpenTAP plan parameter. The duration is still checked.

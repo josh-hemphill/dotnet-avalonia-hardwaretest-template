@@ -433,8 +433,10 @@ public sealed class TimedWaitTests
     public sealed class SafetyWaitStep : RuntimeAwareTestStep
     {
         public override void Run()
-            => RequestInteraction(OperatorInteractionRequest.ForWait("Remove the shorting bar", Name, 1, canSkip: true, running: true)
-                with { Severity = OperatorPromptSeverity.Safety });
+        {
+            var wait = OperatorInteractionRequest.ForWait("Remove the shorting bar", Name, 1, canSkip: true, running: true);
+            _ = RequestInteraction(wait with { Severity = OperatorPromptSeverity.Safety });
+        }
     }
 
     private sealed class Observer(Action<OpenTapProgress> report) : IProgress<OpenTapProgress>

@@ -126,7 +126,7 @@ public sealed class AuthoringTimedWaitTests
         var exact = draft with { Setup = [], Measure = [first, new WaitNode(new("Rest", "Resting", 800))] };
         Assert.Null(AuthoringWaits.TotalIssue(exact));
         var acquisition = draft with { Setup = [], Measure = [.. exact.Measure, draft.Measure[0]] };
-        Assert.NotNull(AuthoringWaits.TotalIssue(acquisition));
+        _ = Assert.NotNull(AuthoringWaits.TotalIssue(acquisition));
         Assert.Null(AuthoringWaits.TotalIssue(draft with { Measure = [.. Enumerable.Repeat(draft.Measure[0], 5)] }));
     }
 
@@ -162,7 +162,7 @@ public sealed class AuthoringTimedWaitTests
             _ = Assert.IsType<TimedWaitSetup>(Insert(first).Setup[^1]);
             var measured = Insert(Row(draft, draft.Measure[0].NodeId));
             Assert.DoesNotContain(measured.Setup, action => action is TimedWaitSetup);
-            Assert.Single(AuthoringWaits.In(measured));
+            _ = Assert.Single(AuthoringWaits.In(measured));
         }
     }
 

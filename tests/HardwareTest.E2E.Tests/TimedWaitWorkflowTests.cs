@@ -79,6 +79,7 @@ public sealed class TimedWaitWorkflowTests
             Assert.Equal("Pause", shown.Main.PauseResumeLabel);
             await PressWhenReadyAsync(window, "Pause after wait");
             await E2EHarness.PumpUiAsync();
+            Assert.Equal("Don't pause", FocusedName(window));
             // The wait card and the transport bar offer the same way back.
             Assert.Equal(2, window.GetVisualDescendants().OfType<Button>().Count(button => button.IsEffectivelyVisible
                 && AutomationProperties.GetName(button) == "Don't pause"));
@@ -92,6 +93,8 @@ public sealed class TimedWaitWorkflowTests
             Assert.Equal("Paused", run.HeroChipText);
             Assert.Equal(("Resume", "Paused"), (shown.Main.PauseResumeLabel, shown.Main.ControlStatus));
             Assert.Equal("Pending", run.StepTree.FullHierarchy[^1].ChipText);
+            // Focus moves to the step name, which says "Paused" and has no action to trigger.
+            Assert.Equal("Cool down", FocusedName(window));
             Capture(window, "wait-paused-after");
             await shown.Main.PauseResumeCommand.ExecuteAsync();
 
@@ -101,11 +104,25 @@ public sealed class TimedWaitWorkflowTests
             Assert.Equal(["Skipped", "Pass", "Pass", "Pass"], run.StepTree.FullHierarchy.Select(node => node.ChipText));
             Assert.Equal(0, run.StepTree.SuitePendingCount);
 
-            var saved = await E2EHarness.RequireApp().Services.GetRequiredService<HardwareTest.Core.Runs.IRunStore>().LoadAsync(run.LastRunId!);
-            var waits = saved!.Steps.OrderBy(step => step.StartedAt).Select(step => step.TimedWait).OfType<HardwareTest.Core.Runs.TimedWaitResult>().ToArray();
+            var saved = await E2EHarness.RequireApp().Services.GetRequiredService<Core.Runs.IRunStore>().LoadAsync(run.LastRunId!);
+            var waits = saved!.Steps.OrderBy(step => step.StartedAt).Select(step => step.TimedWait).OfType<Core.Runs.TimedWaitResult>().ToArray();
             Assert.Equal([("Skipped", 95d), ("Completed", 3d), ("Completed", 5d)], waits.Select(wait => (wait.Outcome, wait.PlannedSeconds)));
             Assert.InRange(waits[0].WaitedSeconds, 0.9, 94);
             Assert.All(waits[1..], wait => Assert.InRange(wait.WaitedSeconds, wait.PlannedSeconds, wait.PlannedSeconds + 2));
+
+            // Stop during a countdown keeps its time so far, and the status line reports the result.
+            var finished = run.LastRunId;
+            await PressWhenReadyAsync(window, "Run");
+            await PressWhenReadyAsync(window, "Start wait");
+            await E2EHarness.WaitUntilAsync(() => run.Interaction is { IsWaitRunning: true, WaitPercent: > 0 }, failureMessage: "The countdown did not start again.");
+            Press(window, window.GetVisualDescendants().OfType<Button>().First(button => button.IsEffectivelyVisible && AutomationProperties.GetName(button) == "Stop Run"));
+            await E2EHarness.WaitUntilAsync(() => !run.IsRunning && run.LastRunId != finished);
+            await E2EHarness.PumpUiAsync();
+            Assert.StartsWith("Suite finished: Cancelled.", run.Status, StringComparison.Ordinal);
+            saved = await E2EHarness.RequireApp().Services.GetRequiredService<Core.Runs.IRunStore>().LoadAsync(run.LastRunId!);
+            var stopped = saved!.Steps.Single(step => step.StepType == "Warm up");
+            Assert.Equal(("Cancelled", "Stopped", 95d), (stopped.Message, stopped.TimedWait!.Outcome, stopped.TimedWait.PlannedSeconds));
+            Assert.InRange(stopped.TimedWait.WaitedSeconds, 0.9, 94);
         }
         finally
         {
@@ -192,6 +209,9 @@ public sealed class TimedWaitWorkflowTests
         await E2EHarness.WaitUntilAsync(() => Find(window, name).IsEffectivelyEnabled, failureMessage: $"{name} stayed off.");
         Press(window, Find(window, name));
     }
+
+    private static string? FocusedName(Window window)
+        => window.FocusManager?.GetFocusedElement() is Control focused ? AutomationProperties.GetName(focused) : null;
 
     private static Button Find(Window window, string name)
         => window.GetVisualDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible && AutomationProperties.GetName(button) == name);

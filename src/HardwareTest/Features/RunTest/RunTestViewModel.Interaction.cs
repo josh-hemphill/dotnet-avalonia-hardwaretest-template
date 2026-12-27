@@ -73,13 +73,14 @@ public partial class RunTestViewModel
     private void RefreshPauseState()
     {
         Interaction.RefreshWaitPause();
-        // A stopped run also releases its pause, after its result is already in the status line.
-        if (Interaction is { IsAwaitingOperator: true, IsWaitRunning: true }) Status = WaitStatus(Interaction.ProducerStepName);
+        if (OpenWaitStatus() is { } waiting) Status = waiting;
         RefreshHero();
     }
 
-    private string WaitStatus(string? step)
-        => $"{(Interaction.IsWaitFrozen ? "Paused" : "Waiting")} — {step ?? "Timed wait"}";
+    /// Null when no wait is open. The session decides, because the card can outlive a stopped run.
+    private string? OpenWaitStatus()
+        => _runSession.PendingInteraction is { Wait: { } wait } open
+            ? $"{(!wait.Running ? "Awaiting" : Interaction.IsWaitFrozen ? "Paused" : "Waiting")} — {open.ProducerStepName ?? "Timed wait"}" : null;
 
     private void TogglePauseWait()
     {
@@ -101,8 +102,7 @@ public partial class RunTestViewModel
     private string FrameStatus(PendingFrame frame)
     {
         // The step's own "Running …" line can arrive with or after its open wait.
-        if (_runSession.PendingInteraction is { Wait: { } wait } open)
-            return wait.Running ? WaitStatus(open.ProducerStepName) : $"Awaiting — {open.ProducerStepName ?? "Timed wait"}";
+        if (OpenWaitStatus() is { } waiting) return waiting;
         return _runControl.IsPaused ? $"Paused — {frame.Status}"
             : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status!;
     }

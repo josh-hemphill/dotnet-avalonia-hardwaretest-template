@@ -69,8 +69,10 @@ public static class AuthoringIssueService
         foreach (var (nodeId, wait) in AuthoringWaits.In(draft).Where(item => !BasicExecutionLimits.IsValidWait(item.Wait.DurationSeconds)))
             issues.Add(WaitDurationIssue(nodeId, wait, string.Empty));
         if (AuthoringWaits.TotalIssue(draft) is { } total)
+        {
             issues.Add(new(AuthoringCompileCodes.WaitTotal, total.Message, draft.PlanId, total.NodeId)
             { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) });
+        }
 
         AuthoringEditingIssue WaitDurationIssue(Guid nodeId, TimedWaitDraft wait, string suffix)
         {

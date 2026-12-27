@@ -1829,16 +1829,15 @@ public sealed class RunTestViewModelTests
         session.Tree.Clear();
         session.Tree.Add(new() { Id = id.ToString(), Name = "Warm up", Path = "Warm up" });
         vm.StepTree.RebuildFromHost();
-        session.BeginInteraction(OperatorInteractionRequest.ForWait("Oven", "Warm up", 90, canSkip: true, running, WaitPausePolicy.AfterWait)
-            with { ProducerStepId = id, ProducerStepName = "Warm up" });
+        var wait = OperatorInteractionRequest.ForWait("Oven", "Warm up", 90, canSkip: true, running, WaitPausePolicy.AfterWait);
+        session.BeginInteraction(wait with { ProducerStepId = id, ProducerStepName = "Warm up" });
         vm.RevealWaitingOperatorRequest();
         vm.IngestProgress(new OpenTapProgress { Message = "Running Warm up", StepId = id.ToString(), StepName = "Warm up", StatusText = "Running", Verdict = "NotSet" });
         await WaitUntilAsync(() => vm.StepTree.FullHierarchy[0].ChipText == chip && vm.Status == status);
 
-        // Stopping the run also releases its pause. The run's own last word stays.
+        // Stopping the run releases its pause before the card closes. The run's own last word stays.
         session.Abort();
-        vm.Interaction.IsAwaitingOperator = false;
-        vm.IsRunning = false;
+        Assert.True(vm.Interaction.IsAwaitingOperator);
         vm.Status = "Suite finished: Cancelled.";
         control.Pause();
         control.Resume();

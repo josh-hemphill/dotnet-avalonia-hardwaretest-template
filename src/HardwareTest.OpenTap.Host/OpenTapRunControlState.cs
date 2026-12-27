@@ -33,18 +33,19 @@ public sealed class OpenTapRunControlState : IDisposable
     private sealed class WaitClock(TimeProvider time, TimeSpan duration, bool freezes)
     {
         private long? _started = time.GetTimestamp();
-        private TimeSpan _banked;
         private TaskCompletionSource? _frozen;
 
-        public TimeSpan Counted => _banked + (_started is { } at ? time.GetElapsedTime(at) : TimeSpan.Zero);
-        public TimeSpan Remaining => duration - Counted;
+        private TimeSpan _beforePause;
+
+        public TimeSpan Counted() => _beforePause + (_started is { } at ? time.GetElapsedTime(at) : TimeSpan.Zero);
+        public TimeSpan Remaining() => duration - Counted();
         /// Completes when a frozen countdown resumes. Null while the clock runs.
         public Task? Frozen => _frozen?.Task;
 
         public void Pause()
         {
             if (!freezes || _started is null) return;
-            _banked = Counted;
+            _beforePause = Counted();
             _started = null;
             _frozen = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -192,7 +193,7 @@ public sealed class OpenTapRunControlState : IDisposable
             if (response is { Skipped: true })
             {
                 if (PendingInteraction is not { Wait.CanSkip: true } skipped
-                    || (_waitClocks.TryGetValue(skipped.Id, out var clock) && clock.Remaining <= TimeSpan.Zero))
+                    || (_waitClocks.TryGetValue(skipped.Id, out var clock) && clock.Remaining() <= TimeSpan.Zero))
                 {
                     return false;
                 }
@@ -490,13 +491,13 @@ public sealed class OpenTapRunControlState : IDisposable
             Task? frozen;
             lock (_sync)
             {
-                remaining = clock.Remaining;
+                remaining = clock.Remaining();
                 frozen = clock.Frozen;
                 // Decide and complete under one lock, so a skip cannot land on an expired wait.
                 if (completion.IsCompleted || remaining <= TimeSpan.Zero)
                 {
                     CompleteElapsedWait_NoLock(requestId);
-                    counted = clock.Counted.TotalSeconds;
+                    counted = clock.Counted().TotalSeconds;
                     _ = _waitClocks.Remove(requestId);
                     break;
                 }

@@ -36,13 +36,13 @@ internal static class AuthoringFindingNavigation
         var supported = sourceField == nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)
             ? AuthoringWaits.In(draft).Any(item => item.NodeId == id)
             : metric is not null && (sourceField switch
-        {
-            "Threshold" => AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true,
-            "LimitLow" => AuthoringCriteria.Requirements(metric)?.RequiresBand == true,
-            "ChannelKey" => true,
-            "ReferenceKey" or "ReferenceComparison" or "ReferenceTolerance" or "ReferenceTarget" or "ReferenceMeasurementUnit" or "ReferenceRuleIdentity" => true,
-            _ => HasVisibleSetting(metric, sourceField),
-        });
+            {
+                "Threshold" => AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true,
+                "LimitLow" => AuthoringCriteria.Requirements(metric)?.RequiresBand == true,
+                "ChannelKey" => true,
+                "ReferenceKey" or "ReferenceComparison" or "ReferenceTolerance" or "ReferenceTarget" or "ReferenceMeasurementUnit" or "ReferenceRuleIdentity" => true,
+                _ => HasVisibleSetting(metric, sourceField),
+            });
         return supported
             ? new(target with
             {
