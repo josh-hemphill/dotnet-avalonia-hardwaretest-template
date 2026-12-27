@@ -38,11 +38,15 @@ const reviewFiles = (() => {
             // such as MWh and MVDC. Lowercase mhz is the usual shorthand for
             // MHz in a project ID. An explicit mHz always means millihertz.
             .replace(/(?<!\p{L})mHz/gu, "millihertz")
-            .replace(/(?<!\p{L})M(\p{L}+)/gu, (word, unit) => {
+            .replace(/(?<!\p{L})M(\p{L}+)/gu, (word, unit, at, name) => {
                 if (/^hz/i.test(unit)) return word;
-                const symbol = /^(?:[a-zΩΩ]|ohms?|bar|pa|rad|mol|cd|wb|lm|lx|bq|gy|sv|kat|var|va|wh|ah|vah)$/i;
-                const base = unit.replace(/(?:ac|dc|rms|pp|pk|peak|hrs?)$/i, "");
-                return symbol.test(unit) || symbol.test(base) ? "mega" + unit : word;
+                // MK2 and My Board are names. With a quantity, allow compound
+                // symbols such as Nm, Vp and VArh without listing every suffix.
+                const quantity = /\d[\s._\p{Pd}]*$/u.test(name.slice(0, at));
+                const electrical = /^(?:Ω|ohms?|[vaw](?:h|hr|ac|dc|rms|pp?|pk|peak|a|arh?)?)$/i.test(unit);
+                const compound = /^\p{Lu}.*\p{Ll}/u.test(unit);
+                const symbol = unit.length <= 2 || /^(?:[vw]|a(?:h|mp|rms|c)|ohm|bar|rad|mol|kat)/i.test(unit);
+                return electrical || compound || (quantity && symbol) ? "mega" + unit : word;
             })
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
@@ -178,10 +182,16 @@ const reviewFiles = (() => {
                     x.placed = true;
                 }
         }
-        for (const { placed, key, field, data: inner } of loose)
+        // A loose entry has no suite metadata of its own. Keep malformed
+        // values in the payload for validation without breaking the manifest.
+        const usable = (v) => typeof v === "string" && v.trim() && v.length <= 160 && !/[\r\n\0]/.test(v);
+        for (const { placed, key, field, label, data: inner } of loose)
             if (!placed) {
-                const id = suites.some((s) => s?.id === key) ? undefined : key;
-                suites.push({ id: id ?? crypto.randomUUID(), name: inner.name ?? key, [field]: inner });
+                const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
+                const id = valid && !suites.some((s) => s?.id === key) ? key : crypto.randomUUID();
+                const title = field === "draft" ? valid && key : inner.name;
+                const name = usable(title) ? title : usable(label) ? label : "Entry " + (suites.length + 1);
+                suites.push({ id, name, [field]: inner });
             }
         for (const s of suites) if (s) delete s.hints;
         return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes } : {}) };

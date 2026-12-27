@@ -420,6 +420,22 @@ test("a rejected draft or backup cannot rename an existing review", () => {
     assert.deepEqual(here.load([file(good, "update.json", "collection")]).problems, []);
     assert.deepEqual(approvedSuites(here), ["New name"]);
 });
+test("a newer name refused with a duplicate can be applied on retry", () => {
+    const start = C.expect(C.create("Audit", "", "", "rack", "2026-01-01T00:00:00Z"), ["Bench"]);
+    const src = world(structuredClone(start));
+    src.load([file(draft("rails"))], 0);
+    review(src.project("Bench"));
+    const old = src.file(), newer = src.file();
+    newer.edited = "2026-01-02T00:00:00Z";
+    newer.suites[0].name = "Rail A";
+    const a = file(old, "old.json", "collection"), b = file(newer, "new.json", "collection");
+    for (const pair of [[a, b], [b, a]]) {
+        const w = world(structuredClone(start));
+        assert.equal(w.load(pair).problems.length, 1);
+        assert.deepEqual(w.load([b]).problems, []);
+        assert.deepEqual(approvedSuites(w), ["Rail A"]);
+    }
+});
 test("copies that gave one suite different drafts never mix them", () => {
     const start = C.expect(C.create("Audit"), ["Bench"]);
     const [here, there] = ["psu-a", "psu-b"].map((id) => {
@@ -817,8 +833,19 @@ test("a suite ID is not an alternate name for matching a loose review", () => {
         }
     }
 });
+test("a leading M in a title or model number need not be a unit", () => {
+    for (const name of ["Fixture MK2", "My Board", "MC Power", "Main", "Motor Control"]) {
+        const key = name.toLowerCase().replaceAll(" ", "-");
+        const packed = { ...world().file(), suites: [{ id: "s1", name: key, draft: draft(key) }] };
+        for (const input of [file(draft(key)), file(packed, "pack.json", "collection")]) {
+            const w = world(C.expect(C.create("Audit"), [name]));
+            assert.deepEqual(w.load([input]).problems, []);
+            assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [[name, key]]);
+        }
+    }
+});
 test("compound units preserve prefix case through sign-off and export", () => {
-    for (const unit of ["Wh", "Ah", "VA", "VDC", "VAC", "Arms", "Wpeak", "Vpp", "Hz", "F", "H", "S", "Ω"]) {
+    for (const unit of ["Wh", "Ah", "VA", "VDC", "VAC", "Arms", "Wpeak", "Vpp", "Hz", "F", "H", "S", "Ω", "VArh", "Nm", "Vp", "Vpk", "Wmin"]) {
         const pair = ["10 m" + unit, "10 M" + unit];
         for (const [name, other] of [pair, pair.toReversed()]) {
             const p = M.project(name);
@@ -1269,6 +1296,21 @@ test("a malformed loose backup leaves the other entries available", () => {
     assert.deepEqual(actions(r), ["good new"]);
     assert.deepEqual(r.problems.map((p) => p.file), ["Bad"]);
     assert.match(r.problems[0].message, /Invalid or oversized project backup/);
+});
+test("invalid loose entry metadata cannot invalidate a healthy sibling", () => {
+    const bad = { format: "hardwaretest-review/1", events: { find: 3 } };
+    for (const broken of [bad, { ...bad, name: 123 }, { ...bad, name: "x".repeat(200) },
+        ...["bad id", null, {}, 123, "x".repeat(81)].map((project) => draft(project))]) {
+        const good = draft("good");
+        for (const entries of [{ broken, good }, { good, broken }]) {
+            const data = { ...world().file(), entries };
+            const w = world();
+            const r = w.load([{ ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" }]);
+            assert.deepEqual(actions(r), ["good new"]);
+            assert.deepEqual(r.problems.map((p) => p.file), ["broken"]);
+            assert.equal(w.project("good").tests.length, good.tests.length);
+        }
+    }
 });
 test("a non-text suite name is reported without interrupting a folder import", () => {
     const open = (file, data) => ({ file, ...files.open(Buffer.from(JSON.stringify(data))) });

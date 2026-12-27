@@ -563,11 +563,19 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
                 if (change.action !== "unchanged") change.project = result;
                 changes.push(change);
             } catch (err) {
+                if (input.rename && input.edited === next.edited) {
+                    const suite = next.suites.find((x) => x.id === id);
+                    if (suite && suite.name !== input.rename)
+                        suite.pendingName = { name: input.rename, edited: input.edited };
+                }
                 problems.push({ file, message: err.message });
             }
         }
         // Finish matching against the original names before applying accepted edits.
-        for (const [s, name] of renames) s.name = name;
+        for (const [s, name] of renames) {
+            s.name = name;
+            delete s.pendingName;
+        }
         const without = next.suites.filter((s) => !touched.has(s) && !current(s)).map((s) => s.name);
         return { next, changes, problems, without };
     }
@@ -697,8 +705,18 @@ function createCollections(M, { plain, similar, closest, stem, outer, apart }) {
             }
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
-            const rename = known && newer && !s.unread ? line(s.name, "a suite name") : undefined;
-            if (rename && !packed) known.name = rename;
+            const proposed = line(s.name, "a suite name");
+            // A duplicate file can be refused after its collection notes were
+            // accepted. Let that same edit retry its name with a valid draft.
+            const retry = source.id === next.id && source.edited === next.edited &&
+                known?.pendingName?.edited === source.edited && known.pendingName.name === proposed;
+            const rename = known && (newer || (retry && packed)) && !s.unread ? proposed : undefined;
+            if (known && newer && s.unread && known.name !== proposed)
+                known.pendingName = { name: proposed, edited: source.edited };
+            if (rename && !packed) {
+                known.name = rename;
+                delete known.pendingName;
+            }
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
             if (!known) {
