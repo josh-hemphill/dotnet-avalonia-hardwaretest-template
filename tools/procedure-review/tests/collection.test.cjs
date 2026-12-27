@@ -1425,6 +1425,43 @@ for (const duplicate of [true, false])
                 }
         }
     });
+test("packed labels can identify an empty listing even when the manual project has another name", () => {
+    const prefix = "Power " + "x".repeat(154);
+    const other = "power-" + "x".repeat(154);
+    for (const [original, label, expected, incoming] of [
+        [prefix + "A", prefix, other, other + "B"],
+        [prefix + "A", "Bench A", "Bench-A", "Old bench"],
+        ["Bench A", "Bench A", "Bench-A", "Bench-A " + "y".repeat(160)],
+    ]) {
+        const signed = signedManual(incoming);
+        const packed = file({ ...world().file(), suites: [{ id: "fresh", name: expected, project: M.record(signed) }] },
+            "rack.json", "collection");
+        const inputs = [packed];
+        if (files.suiteLabel(incoming) === expected) inputs.push(looseManual(signed));
+        for (const input of inputs)
+            for (const reverse of [false, true])
+                for (const duplicate of [false, true]) {
+                    const w = world();
+                    w.load([manualBackup(M.project(original))]);
+                    w.col = C.expect(w.col, ["Spare"]);
+                    w.col.suites[0].name = duplicate ? expected : label;
+                    w.col.suites[1].name = expected;
+                    if (reverse) w.col.suites.reverse();
+                    const snapshot = w.file();
+                    const result = w.load([structuredClone(input)]);
+                    if (duplicate) {
+                        assert.equal(result.problems.length, 1);
+                        assert.deepEqual(w.file(), snapshot);
+                    } else {
+                        assert.deepEqual(result.problems, []);
+                        assert.deepEqual(result.without, []);
+                        assert.deepEqual(approvedSuites(w), [expected]);
+                        assert.deepEqual(w.project(label).events, []);
+                        assert.deepEqual(w.col.suites.map((s) => s.id), snapshot.suites.map((s) => s.id));
+                    }
+                }
+    }
+});
 test("similar shortened names cannot transfer a manual approval", () => {
     const prefix = "Power " + "x".repeat(154);
     const other = "power-" + "x".repeat(154);

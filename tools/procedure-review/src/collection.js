@@ -348,7 +348,8 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
         }
         // Loose files also match on the unshortened name. Packed entries
         // carry their own label, which might be an explicit rename.
-        const matches = new Set((label === undefined ? [suiteLabel(name), name] : [label]).map(plain));
+        const explicit = label !== undefined;
+        const matches = new Set((explicit ? [label] : [suiteLabel(name), name]).map(plain));
         label ??= suiteLabel(name);
         const holders = suites.filter((s) => !s.key && projects.has(s.project) && matches.has(plain(s.name)));
         const full = (s) => projects.get(s.project).name;
@@ -357,10 +358,11 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
         // Older exports used the suite label, as do explicitly renamed
         // suites. Only a unique, literal label can identify such a backup.
         const exact = holders.filter((s) => name === label ? s.name === label : full(s) === name);
-        // An exact empty listing takes precedence over a similar label.
-        // If a stored project has that label too, neither is a safe guess.
-        if (name === label && suites.some((s) => !s.key && !s.project && s.name === label)) {
-            if (!exact.length) return;
+        // An explicit suite label can identify an empty listing even if
+        // the project was renamed. Never infer that from truncation alone.
+        const listed = (explicit || name === label) && suites.some((s) => !s.key && !s.project && s.name === label);
+        if (listed && !exact.length && !holders.some((s) => s.name === label)) return;
+        if (listed && name === label) {
             throw Error("More than one suite here has this name. Load the file from the suite it belongs to.");
         }
         const holder = exact.length === 1 && projects.get(exact[0].project);
