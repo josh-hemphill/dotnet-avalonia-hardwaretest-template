@@ -262,6 +262,9 @@ function createModel(validateReview, schema) {
         log(t, "Corrected by " + by + " · " + what + " · was: " + was + " · now: " + now);
         return true;
     }
+    const sign = (fields, data) => canonical({ fields, generator: data.generator });
+    // What a valid draft holds for each of its tests, as [key, signature].
+    const signatures = (data) => data.tests.map((t) => [data.project + "/" + t.id, sign(draft(t, data), data)]);
     function apply(p, cmd, at = new Date().toISOString()) {
         requireValue(
             typeof at === "string" && new Date(at).toISOString() === at,
@@ -301,7 +304,7 @@ function createModel(validateReview, schema) {
                     const key = data.project + "/" + dto.id;
                     let row = p.tests.find((x) => x.key === key);
                     const fields = draft(dto, data);
-                    const signature = canonical({ fields, generator: data.generator });
+                    const signature = sign(fields, data);
                     if (row && row.signature === signature) continue;
                     if (!row) {
                         row = add(p, dto.name, dto.group);
@@ -320,8 +323,18 @@ function createModel(validateReview, schema) {
                     // Reconcile one-to-one by full note content. Two separate findings
                     // can share a title or even have exactly the same wording.
                     const outstanding = new Set(row.questions.filter((q) => q.agent));
-                    for (const [index, note] of row.notes.entries()) {
-                        if (!["question", "conflict"].includes(note.kind)) continue;
+                    const asked = [...row.notes.entries()].filter(([, note]) => ["question", "conflict"].includes(note.kind));
+                    // Notes that differ only in a comment or a request are told apart by those
+                    // first, wherever they moved.
+                    const matched = new Map();
+                    for (const [index, note] of asked) {
+                        const said = canonical(note);
+                        const q = [...outstanding].find((q) => q.note === said);
+                        if (!q) continue;
+                        outstanding.delete(q);
+                        matched.set(index, q);
+                    }
+                    for (const [index, note] of asked) {
                         const identity = identify(note);
                         // Capture the last supporting snapshot while the note is present.
                         // A future packet may reuse this excerpt ID for a different file.
@@ -341,9 +354,14 @@ function createModel(validateReview, schema) {
                                 );
                             })
                             .join("\n");
-                        const priorQuestion = Array.from(outstanding).find((q) => q.identity === identity);
+                        const rest = matched.has(index) ? [] : [...outstanding].filter((q) => q.identity === identity);
+                        // Nobody can tell whose earlier answer this is, so offer none.
+                        const unsure = asked.filter(([i, n]) => !matched.has(i) && identify(n) === identity).length > 1;
+                        if (rest.length > 1 || (rest.length && unsure)) for (const q of rest) delete q.said;
+                        const priorQuestion = matched.get(index) ?? rest[0];
                         if (priorQuestion) {
                             outstanding.delete(priorQuestion);
+                            priorQuestion.note = canonical(note);
                             priorQuestion.index = index;
                             priorQuestion.provenance = provenance;
                             continue;
@@ -355,6 +373,7 @@ function createModel(validateReview, schema) {
                             answer: null,
                             index,
                             identity,
+                            note: canonical(note),
                             provenance,
                             explanation: note.explanation,
                             kind: note.kind,
@@ -669,6 +688,7 @@ function createModel(validateReview, schema) {
         concern,
         responses,
         earlier,
+        signatures,
         unanswered,
         title,
         size,

@@ -413,6 +413,39 @@ public sealed class SkippedObservationTests
     }
 
     [Theory]
+    [InlineData("1", RunResult.Passed)]
+    [InlineData("null", RunResult.Error)]
+    [InlineData("DBNull", RunResult.Error)]
+    [InlineData("NaN", RunResult.Error)]
+    [InlineData("1,Infinity", RunResult.Error)]
+    [InlineData("1,bad", RunResult.Error)]
+    [InlineData("", RunResult.Skipped)]
+    public async Task An_analysis_without_a_finite_mean_never_passes_beside_a_skip(string means, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        object?[] cells = [.. means.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(cell => cell switch
+        {
+            "null" => (object?)null,
+            "DBNull" => DBNull.Value,
+            "NaN" => double.NaN,
+            "Infinity" => double.PositiveInfinity,
+            _ => cell,
+        })];
+        var analysis = new Publisher(results => results.PublishTable("Analyze", ["Mean"], cells)) { Name = "Analysis" };
+        TestStep[] others = [Skip(), Reading("Sample", Verdict.NotSet)];
+        var store = new FileRunStore(temp.RunsDirectory);
+        foreach (var skipFirst in new[] { true, false })
+        {
+            var summary = await Execute(temp, new(), skipFirst ? [.. others, analysis] : [analysis, .. others]);
+            Assert.Equal(expected, summary.Result);
+            await store.SaveAsync(Record(summary));
+            Assert.Equal(expected, (await store.LoadAsync(summary.RunId))!.Result);
+        }
+        // Without a skip the step's own result decides, as before.
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), Reading("Sample", Verdict.NotSet), analysis)).Result);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Analysis_steps_refuse_an_empty_reading(bool average)

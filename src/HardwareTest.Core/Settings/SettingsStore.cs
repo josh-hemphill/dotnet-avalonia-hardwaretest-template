@@ -210,7 +210,9 @@ public sealed class SettingsStore : ISettingsStore
             try
             {
                 var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-                declared |= NativeGpibSimulationProfile.IsDeclared(bytes);
+                declared |= NativeGpibSimulationProfile.IsDeclared(bytes, out var repeated);
+                // Nobody can tell which one was approved. A scripted backup is no answer either.
+                if (repeated) throw new InvalidDataException(UnreadableScript + NativeGpibSimulationProfile.Repeated);
                 _ = DocumentSchemaGate.ReadHeader(bytes, SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, path);
                 // Reading it in full also shows whether recovery will turn to the backup.
                 if (JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)?.NativeGpibSimulation is not null) return true;

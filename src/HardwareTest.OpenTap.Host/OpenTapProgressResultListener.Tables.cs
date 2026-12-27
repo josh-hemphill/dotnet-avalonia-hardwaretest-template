@@ -76,9 +76,9 @@ internal sealed partial class ProgressResultListener
             if (string.Equals(result.Name, "Analyze", StringComparison.OrdinalIgnoreCase))
             {
                 var meanCol = result.Columns.FirstOrDefault(c => c.Name == "Mean");
-                if (meanCol is null || Enumerable.Range(0, meanCol.Data.Length).Any(i => meanCol.Data.GetValue(i) is null or DBNull))
+                if (meanCol is null || !meanCol.Data.Cast<object?>().All(IsFiniteNumber))
                     RequireNoRows(stepRunId, result);
-                else
+                else if (meanCol.Data.Length > 0)
                     _ = _analyses.Add(stepRunId);
                 var key = meanCol is null || meanCol.Data.Length == 0
                     ? null
@@ -134,5 +134,11 @@ internal sealed partial class ProgressResultListener
                 _ = _incompleteRows.Add(stepRunId);
             }
         }
+    }
+
+    private static bool IsFiniteNumber(object? cell)
+    {
+        try { return cell is not (null or DBNull) && double.IsFinite(Convert.ToDouble(cell)); }
+        catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException) { return false; }
     }
 }

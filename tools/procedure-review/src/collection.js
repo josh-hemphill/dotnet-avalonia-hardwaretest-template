@@ -173,8 +173,9 @@ function createCollections(M, { plain, similar }) {
             end = there.at(-1);
         // Without a clear order, let a person decide which draft is current. The same time
         // says nothing, unless one history simply goes on where the other one stops.
+        const continued = known > 0 && from === here.length && there[known - 1].at === last.at;
         const unclear = fresh.length
-            ? fresh.some((e) => e.at < last.at || (e.at === last.at && from < here.length))
+            ? fresh.some((e) => e.at < last.at || (e.at === last.at && !continued))
             : end && end.text !== last.text && (end.at > last.at || (end.at === last.at && here[from - 1].at !== end.at));
         if (unclear) throw Error(what);
         const result = structuredClone(base);
@@ -193,11 +194,18 @@ function createCollections(M, { plain, similar }) {
         return p.tests.filter((t) => t.key && !present.has(t.key)).length;
     }
 
-    // Whether a later draft with the same project ID already took the place of this one.
-    function replaced(p, draft) {
-        const text = M.canonical(draft);
-        const loaded = p.events.filter((e) => e.cmd.type === "import" && e.cmd.data.project === draft.project);
-        return loaded.slice(0, -1).some((e) => M.canonical(e.cmd.data) === text) && M.canonical(loaded.at(-1).cmd.data) !== text;
+    // Whether a draft only takes tests back to what the project held for them before.
+    // The order in which drafts were loaded does not say which one is newer.
+    function returns(p, draft) {
+        const now = new Map(p.tests.map((t) => [t.key, t.signature]));
+        const changed = M.signatures(draft).filter(([key, s]) => now.get(key) !== s);
+        if (!changed.length || changed.some(([key]) => !now.has(key))) return false;
+        const held = new Set(
+            p.events
+                .filter((e) => e.cmd.type === "import" && e.cmd.data.project === draft.project)
+                .flatMap((e) => M.signatures(e.cmd.data).map(String)),
+        );
+        return changed.every((x) => held.has(String(x)));
     }
 
     // Reviews that `after` reopened.
@@ -207,6 +215,8 @@ function createCollections(M, { plain, similar }) {
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
+    const misfiled = (filed, meant) =>
+        Error("The file name fits “" + filed + "” but its contents fit “" + meant + "”. Load the file from the suite it belongs to.");
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
         const inputs = [],
@@ -230,8 +240,9 @@ function createCollections(M, { plain, similar }) {
         }
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
-        for (const { file, kind, data, id, name, unread, near } of inputs) {
+        for (const { file, kind, data, id, name, unread, near, clash } of inputs) {
             try {
+                if (clash) throw misfiled(clash.filed, clash.meant);
                 if (near) called(near, near.map((s) => s.name));
                 if (unread)
                     throw Error(
@@ -269,14 +280,7 @@ function createCollections(M, { plain, similar }) {
                     const meant = similar(free, own),
                         filed = similar(free, [label]);
                     const both = meant.filter((x) => filed.includes(x));
-                    if (meant.length && filed.length && !both.length)
-                        throw Error(
-                            "The file name fits “" +
-                                filed[0].name +
-                                "” but its contents fit “" +
-                                meant[0].name +
-                                "”. Load the file from the suite it belongs to.",
-                        );
+                    if (meant.length && filed.length && !both.length) throw misfiled(filed[0].name, meant[0].name);
                     s = called(both.length ? both : free, [...own, label]);
                 }
                 if (!s && restored && !key)
@@ -355,17 +359,19 @@ function createCollections(M, { plain, similar }) {
                         change.reopened ||= lost(before, result);
                     change.reviewed = result.tests.filter((t) => t.review).length;
                     change.reviewers = stats(restored).reviewers;
-                } else if (id && before && replaced(before, data)) {
-                    // Everybody can open an older collection file again. That is no reason to
-                    // go back. A draft chosen on its own is.
-                    result = before;
-                    change.action = "unchanged";
-                    change.earlier = true;
                 } else {
                     drafts = [data];
                     result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
                     if (!M.apply(result, { type: "import", data })) change.action = "unchanged";
-                    else if (before) {
+                    else if (id && before && returns(before, data)) {
+                        // Anybody can open an older collection file again, and an agent can go
+                        // back on purpose. Keep the draft here and let the reviewer decide. A
+                        // draft chosen on its own is that decision.
+                        result = before;
+                        drafts = [];
+                        change.action = "unchanged";
+                        change.offered = data;
+                    } else if (before) {
                         change.action = "updated";
                         change.added = result.tests.length - before.tests.length;
                         change.reopened = lost(before, result);
@@ -472,7 +478,7 @@ function createCollections(M, { plain, similar }) {
             const { name, auditor, summary, edited } = source;
             Object.assign(next, { name, auditor, summary, edited });
         }
-        const queued = [],
+        const queued = (data.clashes ?? []).map((clash) => ({ file: clash.file, clash })),
             used = new Set();
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.

@@ -101,14 +101,18 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
         {
             try
             {
-                StationIdnDocument doc;
-                // A backup or virus scanner holds the file only for a moment.
+                // A backup or virus scanner holds the file only for a moment. It can block the
+                // reading, or only the writing.
                 for (var attempt = 1; ; attempt++)
                 {
-                    try { doc = LoadUnlocked(); break; }
+                    try
+                    {
+                        var doc = LoadUnlocked();
+                        if (doc.Records.RemoveAll(record => outdated(record)) > 0) Save(doc);
+                        break;
+                    }
                     catch (IOException) when (attempt < 4) { Thread.Sleep(50); }
                 }
-                if (doc.Records.RemoveAll(record => outdated(record)) > 0) Save(doc);
             }
             catch (JsonException error)
             {

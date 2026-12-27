@@ -106,14 +106,18 @@ public sealed class CoreCompositionTests
         Assert.Empty(provider.GetRequiredService<IStationIdnStore>().List());
     }
 
-    [Fact]
-    public async Task A_short_lock_on_the_identity_file_keeps_its_identities()
+    // The second program lets others read. Only Windows then refuses the write.
+    [Theory]
+    [InlineData(FileAccess.ReadWrite, FileShare.None)]
+    [InlineData(FileAccess.Read, FileShare.Read)]
+    public async Task A_short_lock_on_the_identity_file_keeps_its_identities(FileAccess access, FileShare share)
     {
         using var temp = new TempDataDirectory();
         var identities = new FileStationIdnStore(temp.Path);
         identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
+        identities.Upsert(new() { PlanId = "a", SlotName = "Source", NativeRoute = new("GPIB0::9::INSTR") });
         var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
-        var held = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var held = File.Open(path, FileMode.Open, access, share);
         var release = Task.Run(async () => { await Task.Delay(30); await held.DisposeAsync(); });
         Assert.Null(identities.ForgetChangedRoutes([]));
         await release;

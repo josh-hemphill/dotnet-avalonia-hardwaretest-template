@@ -594,3 +594,35 @@ test("opening a file identifies drafts and backups and explains the usual mistak
     ]);
     assert.equal(verified.status, 0, verified.stderr.toString());
 });
+test("two questions that differ only in a comment keep their own earlier answers when they move", () => {
+    const d = packet();
+    const { notes } = d.tests[0];
+    const first = structuredClone(notes.find((n) => ["question", "conflict"].includes(n.kind)));
+    first.citations[0].comment = "Lower limit";
+    const second = structuredClone(first);
+    second.citations[0].comment = "Upper limit";
+    const load = (...list) => ({ type: "import", data: { ...d, tests: [{ ...d.tests[0], notes: list }, ...d.tests.slice(1)] } });
+    const p = M.project("Moved questions");
+    const [t] = (M.apply(p, load(first, second)), p.tests);
+    const said = () => t.questions.filter((q) => q.index !== null).toSorted((a, b) => a.index - b.index).map((q) => q.said?.answer);
+    for (const [index, answer] of ["0.1 V", "0.9 V"].entries())
+        M.apply(p, { type: "resolve", id: t.id, index, actor: "Mel", answer });
+    M.apply(p, load(second, first));
+    assert.deepEqual(said(), ["0.9 V", "0.1 V"]);
+    assert.ok(t.questions.every((q) => q.answer === null));
+    M.apply(p, load(second));
+    assert.deepEqual(said(), ["0.9 V"]);
+    M.apply(p, load(first, second));
+    assert.deepEqual(said(), ["0.1 V", "0.9 V"]);
+    // One comment changed. The other question still says which one that is.
+    const reworded = structuredClone(first);
+    reworded.citations[0].comment = "Lower limit, cold";
+    M.apply(p, load(second, reworded));
+    assert.deepEqual(said(), ["0.9 V", "0.1 V"]);
+    // Both changed, so nobody can tell whose answer was whose.
+    const others = ["Left", "Right"].map((comment) => ({ ...first, citations: [{ ...first.citations[0], comment }, ...first.citations.slice(1)] }));
+    M.apply(p, load(...others));
+    assert.deepEqual(said(), [undefined, undefined]);
+    assert.equal(t.questions.filter((q) => !q.answer).length, 2);
+    assert.deepEqual(M.replay(M.record(p)), p);
+});

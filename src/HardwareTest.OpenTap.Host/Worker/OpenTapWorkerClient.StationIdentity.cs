@@ -23,13 +23,20 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownToken);
         var token = stop.Token;
         token.ThrowIfCancellationRequested();
-        var settings = WorkerStartupConfiguration.CloneSettings(_settings);
         void Cancel()
         {
             try { stop.Cancel(); }
             catch (ObjectDisposedException) { /* The query ended first. */ }
         }
         Volatile.Write(ref _stopIdentity, Cancel);
+        try { await QueryIdentityInOwnWorkerAsync(target, dut, publish, Cancel, token).ConfigureAwait(false); }
+        finally { Volatile.Write(ref _stopIdentity, null); }
+    }
+
+    private async Task QueryIdentityInOwnWorkerAsync(StationIdentityTarget target, DutIdentity dut,
+        Func<StationIdentityReply, CancellationToken, Task> publish, Action cancel, CancellationToken token)
+    {
+        var settings = WorkerStartupConfiguration.CloneSettings(_settings);
         // This loads the plan, so keep it off the caller's UI thread. Loading it in the Worker
         // below checks the transcript itself, which can be large.
         var startup = await Task.Run(() =>
@@ -61,7 +68,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
                     if (worker.IsExecuting) worker.Abort(safetyStop: true);
                 }
                 catch (ObjectDisposedException) { /* The query ended first. */ }
-                Cancel();
+                cancel();
             });
             try
             {
@@ -97,17 +104,13 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
             finally
             {
                 // The instrument is closed now. Stop can still refuse the result.
-                Volatile.Write(ref _stopIdentity, Cancel);
+                Volatile.Write(ref _stopIdentity, cancel);
                 IdentityWorkerRetiring?.Invoke();
             }
         }
 
         // Checking the files again takes time, so Stop has to work until the reply is recorded.
-        try
-        {
-            RequireCurrent(verifyFile: true);
-            await publish(reply, token).ConfigureAwait(false);
-        }
-        finally { Volatile.Write(ref _stopIdentity, null); }
+        RequireCurrent(verifyFile: true);
+        await publish(reply, token).ConfigureAwait(false);
     }
 }

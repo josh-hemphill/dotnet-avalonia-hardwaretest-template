@@ -44,7 +44,7 @@ public sealed partial class StationDeployment
         {
             DeploymentFiles.RequireRegular(source);
             using var stream = File.OpenRead(source);
-            settings = JsonNode.Parse(stream) as JsonObject
+            settings = JsonNode.Parse(stream, documentOptions: new() { AllowDuplicateProperties = false }) as JsonObject
                 ?? throw new InvalidDataException("Station settings must be a JSON object.");
             if (overrides && (settings["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version)
                 || version != StationSettingsSchemaVersion))
@@ -60,15 +60,17 @@ public sealed partial class StationDeployment
         }
         var serial = recipe.SerialEndpoints
             ?? settings["serialEndpoints"]?.Deserialize(StationDeploymentJson.Default.StationSerialEndpointMappingArray);
-        var allowMock = recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null || (settings["nativeGpibSimulation"] is not null
-            && settings["useMockVisa"] is JsonValue mockMode && mockMode.TryGetValue<bool>(out var mock) && mock);
+        // Operator uses mock VISA when the settings do not say.
+        var mockVisa = !settings.TryGetPropertyValue("useMockVisa", out var visa) || JsonNode.DeepEquals(visa, JsonValue.Create(true));
+        var allowMock = recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null
+            || (settings["nativeGpibSimulation"] is not null && mockVisa);
         var canonical = serial is null ? null : ValidateSerialMappings(serial, allowMock);
         if (recipe.NativeGpibEndpoints is { } endpoints)
             settings["nativeGpibEndpoints"] = JsonSerializer.SerializeToNode(endpoints, StationDeploymentJson.Default.StationNativeGpibEndpointArray);
         _ = ValidateNativeGpibRoutes(stage, settings);
         // Operator refuses this mix, so do not stage it. A recipe with its own script is checked below.
         if (settings["nativeGpibSimulation"] is not null
-            && ((settings["useMockVisa"] is { } visa && !JsonNode.DeepEquals(visa, JsonValue.Create(true)))
+            && (!mockVisa
                 || canonical?.Any(item => !SerialEndpointAddress.IsMock(item.Address)) == true
                 || (settings["nativeGpibEndpoints"] as JsonArray)?.Any(route => route is JsonObject endpoint
                     && JsonNode.DeepEquals(endpoint["enableInterfaceClearOnSafetyStop"], JsonValue.Create(true))) == true))

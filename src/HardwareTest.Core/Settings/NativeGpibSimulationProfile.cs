@@ -30,18 +30,24 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
         }
     }
 
+    internal const string Repeated = "Its nativeGpibSimulation entry, or a part of it, is there more than once.";
+
     /// Refuses settings whose script was lost while they were read, for example to a misspelled
-    /// or repeated entry. They would otherwise look like an ordinary station.
+    /// or repeated entry. They would otherwise look like an ordinary station, or use only the
+    /// last of two approved scripts.
     public static void RequireScript(ReadOnlySpan<byte> saved, AppSettings? settings)
     {
-        if (settings?.NativeGpibSimulation is null && IsDeclared(saved))
+        var declared = IsDeclared(saved, out var repeated);
+        if (repeated) throw new JsonException(Repeated);
+        if (declared && settings?.NativeGpibSimulation is null)
             throw new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
     }
 
     /// Whether a settings file means to describe a scripted station, even when the rest of it
     /// cannot be read. Such a file must never be replaced by defaults or an ordinary backup.
-    internal static bool IsDeclared(ReadOnlySpan<byte> settings)
+    internal static bool IsDeclared(ReadOnlySpan<byte> settings, out bool repeated)
     {
+        repeated = false;
         // The beginning is enough, because a station recipe spells the same entry with an s.
         const string key = "nativeGpibSimul";
         try
@@ -49,14 +55,28 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
             var reader = new Utf8JsonReader(settings.StartsWith("\uFEFF"u8) ? settings[3..] : settings);
             using var document = JsonDocument.ParseValue(ref reader);
             _ = reader.Read(); // Refuses anything that follows, which could be the script.
-            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.EnumerateObject()
-                .Any(item => item.Name.StartsWith(key, StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind != JsonValueKind.Null);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
+            var entries = document.RootElement.EnumerateObject()
+                .Where(item => item.Name.StartsWith(key, StringComparison.OrdinalIgnoreCase)).Select(item => item.Value).ToArray();
+            if (entries.All(item => item.ValueKind == JsonValueKind.Null)) return false;
+            // Reading them as settings would keep only the last one.
+            repeated = entries.Length > 1 || HasRepeatedName(entries[0]);
+            return true;
         }
         catch (JsonException)
         {
-            return Encoding.UTF8.GetString(settings).Contains('"' + key, StringComparison.OrdinalIgnoreCase);
+            // Windows PowerShell saves UTF-16, which has a zero byte beside each of these letters.
+            return Encoding.UTF8.GetString(settings).Replace("\0", "", StringComparison.Ordinal).Contains('"' + key, StringComparison.OrdinalIgnoreCase);
         }
     }
+
+    private static bool HasRepeatedName(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Object => value.EnumerateObject().GroupBy(item => item.Name, StringComparer.Ordinal).Any(group => group.Skip(1).Any())
+            || value.EnumerateObject().Any(item => HasRepeatedName(item.Value)),
+        JsonValueKind.Array => value.EnumerateArray().Any(HasRepeatedName),
+        _ => false,
+    };
 
     private void ValidateMap()
     {

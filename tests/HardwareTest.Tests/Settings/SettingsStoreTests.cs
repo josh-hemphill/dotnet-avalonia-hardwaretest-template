@@ -227,6 +227,66 @@ public sealed class SettingsStoreTests
     }
 
     [Theory]
+    [InlineData("MAP1,MAP2", false)]
+    [InlineData("MAP2,MAP1", false)]
+    [InlineData("MAP1,MAP1", false)]
+    [InlineData("MAP1,\"NativeGpibSimulation\":null", false)]
+    [InlineData("\"nativeGpibSimulation\":{\"version\":2,\"scenarios\":[],\"scenarios\":[ONE]}", false)]
+    [InlineData("\"nativeGpibSimulation\":{\"version\":2,\"scenarios\":[{\"programId\":\"b\",\"programId\":\"a\",\"scenario\":\"s\",\"sha256\":\"SHA1\"}]}", false)]
+    [InlineData("MAP1,MAP2", true)]
+    public async Task A_script_that_is_declared_twice_is_never_reduced_to_the_last_one(string scripts, bool onlyBackup)
+    {
+        const string one = "{\"programId\":\"a\",\"scenario\":\"s\",\"sha256\":\"SHA1\"}";
+        const string map = "\"nativeGpibSimulation\":{\"version\":2,\"scenarios\":[ONE]}";
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        store.AppSettings.NativeGpibSimulation = new("native-gpib-simulation.json", new string('a', 64));
+        await store.SaveAppSettingsAsync();
+        static string Settings(string entries)
+        {
+            return $$"""{"schemaVersion":{{SchemaVersions.AppSettings}},"useMockVisa":true,"nativeGpibEndpoints":[{"address":"GPIB0::7::INSTR"}],{{entries}}}"""
+                .Replace("MAP1", map, StringComparison.Ordinal).Replace("MAP2", map.Replace("ONE", one.Replace("SHA1", "SHA2", StringComparison.Ordinal), StringComparison.Ordinal), StringComparison.Ordinal)
+                .Replace("ONE", one, StringComparison.Ordinal)
+                .Replace("SHA1", new string('1', 64), StringComparison.Ordinal).Replace("SHA2", new string('2', 64), StringComparison.Ordinal);
+        }
+        await File.WriteAllTextAsync(store.SettingsPath, Settings("MAP1"));
+        await new SettingsStore(temp.Path).LoadAsync();
+
+        // A readable scripted backup does not decide which of the two was approved.
+        File.Copy(store.SettingsPath, store.SettingsPath + ".bak", overwrite: true);
+        await File.WriteAllTextAsync(store.SettingsPath + (onlyBackup ? ".bak" : ""), Settings(scripts));
+        if (onlyBackup) File.Delete(store.SettingsPath);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => new SettingsStore(temp.Path).LoadAsync());
+        Assert.Contains("more than once", error.Message, StringComparison.Ordinal);
+        Assert.Equal(!onlyBackup, File.Exists(store.SettingsPath));
+        var saved = System.Text.Encoding.UTF8.GetBytes(Settings(scripts));
+        _ = Assert.Throws<JsonException>(() => NativeGpibSimulationProfile.RequireScript(saved,
+            JsonSerializer.Deserialize(saved, AppJsonContext.Default.AppSettings)));
+    }
+
+    [Theory]
+    [InlineData("utf-16", false)]
+    [InlineData("utf-16", true)]
+    [InlineData("utf-16BE", false)]
+    [InlineData("utf-16BE", true)]
+    public async Task A_scripted_station_saved_in_another_encoding_is_refused_and_kept(string encoding, bool backup)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        if (backup)
+        {
+            await store.SaveAppSettingsAsync();
+            File.Copy(store.SettingsPath, store.SettingsPath + ".bak", overwrite: true);
+        }
+        await File.WriteAllTextAsync(store.SettingsPath, """{"useMockVisa":true,"nativeGpibSimulation":{"path":"a.json","sha256":"x"}}""",
+            System.Text.Encoding.GetEncoding(encoding));
+        var saved = await File.ReadAllBytesAsync(store.SettingsPath);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => new SettingsStore(temp.Path).LoadAsync());
+        Assert.Contains("scripted station", error.Message, StringComparison.Ordinal);
+        Assert.Equal(saved, await File.ReadAllBytesAsync(store.SettingsPath));
+    }
+
+    [Theory]
     [InlineData("{", null)]
     [InlineData("{", false)]
     [InlineData("{", true)]

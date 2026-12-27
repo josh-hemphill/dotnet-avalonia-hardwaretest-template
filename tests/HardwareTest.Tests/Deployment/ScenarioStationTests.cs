@@ -188,12 +188,16 @@ public sealed class ScenarioStationTests
     [InlineData(""" "serialEndpoints":[] """, "COM3", false)]
     [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"COM3"}] """, "MOCK::SERIAL", true)]
     [InlineData(""" "nativeGpibEndpoints":[{"address":"GPIB0::7::INSTR","enableInterfaceClearOnSafetyStop":true}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"MOCK::SERIAL"}] """, null, true, true)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"COM3"}] """, null, false, true)]
     [InlineData(""" "useMockVisa":false """, null, false)]
+    [InlineData(""" "useMockVisa":null """, null, false)]
+    [InlineData(""" "nativeGpibSimulation":{"path":"b.json"} """, null, false)]
     [InlineData(""" "nativeGpibSimulaton":{"path":"a.json"} """, null, false)]
-    public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted)
+    public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted, bool omitMode = false)
     {
         using var temp = new TempDataDirectory();
-        var mode = extra.Contains("useMockVisa", StringComparison.Ordinal) ? "" : "\"useMockVisa\":true,";
+        var mode = omitMode || extra.Contains("useMockVisa", StringComparison.Ordinal) ? "" : "\"useMockVisa\":true,";
         File.WriteAllText(Path.Combine(temp.Path, "seed.json"), $$"""
             {"schemaVersion":1,{{mode}}"nativeGpibSimulation":{"path":"native-gpib-simulation.json","sha256":"{{new string('a', 64)}}"},{{extra}}}
             """);
@@ -204,7 +208,8 @@ public sealed class ScenarioStationTests
         var stage = Path.Combine(temp.Path, "stage");
         if (!accepted)
         {
-            _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StageSettingsAsync(program, temp.Path, stage, default));
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => StationDeployment.StageSettingsAsync(program, temp.Path, stage, default));
+            Assert.True(error is InvalidDataException or System.Text.Json.JsonException, error.ToString());
             Assert.False(File.Exists(Path.Combine(stage, "seed", "settings.json")));
             return;
         }

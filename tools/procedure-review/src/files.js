@@ -30,10 +30,11 @@ const reviewFiles = (() => {
     // hyphen right after a word, number or closing bracket, and a sign anywhere else. Signs,
     // symbols and the separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V"
     // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12". The
-    // case of a prefix counts where both are common, so "10 mΩ" is not "10 MΩ".
+    // case of a prefix counts where both are common, so "10 mΩ" is not "10 MΩ" and "mΩ range"
+    // is not "MΩ range".
     const plain = (s) =>
         s
-            .replace(/(?<=\d\s*)m(?=(?:[ΩΩ]|ohms?|[vaw])(?!\p{L}))/giu, (m) => (m === "M" ? "mega" : m))
+            .replace(/(?:(?<!\p{L})m(?=(?:[ΩΩ]|ohms?)(?!\p{L}))|(?<=\d\s*)m(?=[vaw](?!\p{L})))/giu, (m) => (m === "M" ? "mega" : m))
             .toLowerCase()
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\.?\d)/gu, "\u2212")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
@@ -69,8 +70,8 @@ const reviewFiles = (() => {
                 x.field === "draft"
                     ? x.data.project
                     : x.data.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project;
-            const label = /^\d+$/.test(x.label) ? "" : x.label.replace(/(\.[a-z]+)+$/i, "");
-            x.names = [x.key, x.data.name, label].filter((n) => typeof n === "string" && n);
+            x.file = /^\d+$/.test(x.label) ? "" : x.label.replace(/(\.[a-z]+)+$/i, "");
+            x.names = [x.key, x.data.name, x.file].filter((n) => typeof n === "string" && n);
         }
         // Settle every exact match before a similar name can take its suite. When a
         // draft could belong to several suites, or several drafts to one, list the
@@ -81,8 +82,23 @@ const reviewFiles = (() => {
             (s, x) => called(s).some((n) => x.names.includes(n)),
             (s, x) => called(s).some((n) => x.names.map(plain).includes(plain(n))),
         ];
+        const clashes = [];
         for (const matches of same) {
             const free = suites.filter((s) => s && !s.draft && !s.project);
+            // A file name that fits one suite around contents that fit another says nothing.
+            // Only a suite whose own ID is the project ID settles it.
+            const fits = (names) => {
+                const exact = free.filter((s) => called(s).some((n) => names.includes(n)));
+                const near = names.map(plain);
+                return exact.length ? exact : free.filter((s) => called(s).some((n) => near.includes(plain(n))));
+            };
+            for (const x of matches === same[0] ? [] : loose.filter((x) => !x.placed && x.file)) {
+                const filed = fits([x.file]),
+                    meant = fits(x.names.filter((n) => n !== x.file));
+                if (!filed.length || !meant.length || filed.some((s) => meant.includes(s))) continue;
+                clashes.push({ file: x.label, filed: filed[0].name, meant: meant[0].name });
+                x.placed = true;
+            }
             const pairs = loose
                 .filter((x) => !x.placed)
                 .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
@@ -99,7 +115,7 @@ const reviewFiles = (() => {
                 suites.push({ id: id ?? crypto.randomUUID(), name: inner.name ?? key, [field]: inner });
             }
         for (const s of suites) if (s) delete s.hints;
-        return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites };
+        return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes } : {}) };
     }
     function open(bytes) {
         const text = decode(bytes).trim();

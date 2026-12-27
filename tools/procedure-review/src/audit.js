@@ -267,9 +267,11 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
         versions.set(id, expected + 1);
         result.next.suites[change.suite].project = id;
     }
-    if (records.length) C.fits(result.next, projects, "Nothing was loaded.");
-    if (records.length || JSON.stringify(result.next) !== JSON.stringify(base.data) || !base.version)
+    // Names, notes and new suites in the file take space too.
+    if (records.length || JSON.stringify(result.next) !== JSON.stringify(base.data) || !base.version) {
+        C.fits(result.next, projects, "Nothing was loaded.");
         await saveCollection(result.next, records, base);
+    }
     // What was just built and saved does not need replaying when the overview opens.
     audit = { ...base, data: result.next, projects, versions };
     auditTab = "suites";
@@ -278,13 +280,16 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
     const bare = inputs.some((x) => C.bare(x));
     report(result, [...problems, ...result.problems], ignored, bare, carried);
 }
+// Drafts from the last import that were not loaded because their suite held them before.
+let offered = [];
 function report({ changes, without }, problems, ignored, bare, carried) {
+    offered = changes.filter((c) => c.offered).map((c) => ({ file: c.name, kind: "draft", data: c.offered }));
     const of = (action) => changes.filter((c) => c.action === action);
     const describe = (c) =>
         [
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
-            c.earlier && "The file holds an earlier draft. The newer one here was kept",
+            c.offered && "This suite held the file’s draft before and has a different one now. The one here was kept",
             c.absent && plural(c.absent, "test") + " no longer in the draft, kept here",
             c.kind === "backup" && c.reviewed + " reviewed",
         ]
@@ -292,7 +297,7 @@ function report({ changes, without }, problems, ignored, bare, carried) {
             .join(" · ");
     const section = (title, rows) =>
         rows.length
-            ? `<h3>${title}</h3>${rows.map(([name, text]) => `<div class="card"><b>${esc(name)}</b>${text ? "<small>" + esc(text) + "</small>" : ""}</div>`).join("")}`
+            ? `<h3>${title}</h3>${rows.map(([name, text, extra = ""]) => `<div class="card"><b>${esc(name)}</b>${text ? "<small>" + esc(text) + "</small>" : ""}${extra}</div>`).join("")}`
             : "";
     const list = (action) => of(action).map((c) => [c.name, describe(c)]);
     modal(
@@ -306,9 +311,13 @@ function report({ changes, without }, problems, ignored, bare, carried) {
  )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
      "Unchanged, with something to know",
      of("unchanged")
-         .filter((c) => c.absent || c.earlier)
-         .map((c) => [c.name, describe(c)]),
- )}${section(
+         .filter((c) => c.absent || c.offered)
+         .map((c) => [
+             c.name,
+             describe(c),
+             c.offered && button("usedrafts", "Use the file’s draft", "link", offered.findIndex((x) => x.data === c.offered)),
+         ]),
+ )}${offered.length > 1 ? `<div class="actions">${button("usedrafts", "Use all " + offered.length + " drafts from the file")}</div>` : ""}${section(
      "Still without a draft",
      without.map((name) => [name, ""]),
  )}${without.length ? `<div class="actions">${button("loadsuites", icon("upload") + "Import drafts", "primary")}</div>` : ""}`,
@@ -323,7 +332,7 @@ async function openCollectionFile(file, data) {
     if (!existing) return confirmLoad(start(fresh), { inputs, problems: [] });
     modal(
         "Collection already here",
-        `<p><b>${esc(existing.data.name)}</b> is already stored in this browser.</p>
+        `<p>${existing.data.name === fresh.name ? `<b>${esc(fresh.name)}</b> is already stored in this browser.` : `The file holds <b>${esc(fresh.name)}</b>. This browser stores a collection with the same ID as <b>${esc(existing.data.name)}</b>. If they are different audits, open a separate copy.`}</p>
  <label>Open in<select name="into">${option("update", "Update it, keeping review work here", "update")}${option("copy", "Open as a separate copy", "update")}</select></label>`,
         "Continue",
         async ({ into }) => {
@@ -390,7 +399,7 @@ async function addSuites() {
                 // it again, so that a tab which has it open on its own has to reopen it.
                 added.push({ id, expected: x.version, data: x.data });
             }
-            if (added.length) C.fits(data, projects, "Nothing was added.");
+            C.fits(data, projects, "Nothing was added.");
             await saveCollection(data, added);
             await openCollection(data.id);
             sayIfSkipped(skipped);
@@ -473,6 +482,7 @@ function describeCollection() {
         "Save",
         async (d) => {
             const data = edited(C.details(d.name, d.auditor, d.summary));
+            C.fits(data, audit.projects, "Nothing was saved.");
             await saveCollection(data);
             await openCollection(data.id);
         },
@@ -613,6 +623,11 @@ async function auditAction(action, arg) {
                 "Import",
                 async (_, form) => confirmLoad(audit, await openAll(form)),
             );
+        case "usedrafts": {
+            // Chosen on its own, a draft can take a suite back.
+            const inputs = arg ? [offered[Number(arg)]] : offered;
+            return load(await readCollection(audit.data.id), { inputs, problems: [] });
+        }
         case "expect":
             return addSuites();
         case "describe":

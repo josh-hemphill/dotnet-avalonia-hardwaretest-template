@@ -607,6 +607,100 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "drafts") {
+        // A collection file that would take suites back to a draft they held before.
+        const names = ["one", "two"];
+        const rack = (load, name = "Rack +5") =>
+            pack({
+                ...{ format: "hardwaretest-review-collection/1", level: 1, id: "Rack-5", edited: new Date(0).toISOString() },
+                ...{ name, auditor: "", summary: "" },
+                suites: names.map((id) => {
+                    const data = structuredClone(example);
+                    data.project = id;
+                    data.tests[0].configuration = load;
+                    return { id, name: id, draft: data };
+                }),
+            });
+        const open = async (file, update = true) => {
+            if (update) await click("Projects");
+            await p.locator(update ? "dialog [data-action=openfile]" : "[data-action=openfile]").click();
+            await p.setInputFiles("[name=file]", file);
+            await inDialog("Open");
+            if (update) await inDialog("Continue");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        };
+        const configs = () => p.evaluate(() => audit.data.suites.map((s) => audit.projects.get(s.project).tests[0].config));
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await open(rack("v2"), false);
+        await close();
+        await open(rack("v1"));
+        assert.match(await p.innerText("dialog"), /2 updated/);
+        await close();
+        await open(rack("v2"));
+        assert.match(await p.innerText("dialog"), /0 updated · 2 unchanged[^]*held the file’s draft before and has a different one now/);
+        assert.deepEqual(await configs(), ["v1", "v1"]);
+        await shot("drafts-offered");
+        await p.locator("dialog .card", { hasText: "two" }).locator("[data-action=usedrafts]").click();
+        await p.locator("dialog", { hasText: "1 updated · 0 unchanged" }).waitFor();
+        assert.ok(await p.evaluate(() => dialog.contains(document.activeElement)));
+        assert.deepEqual(await configs(), ["v1", "v2"]);
+        await close();
+        await open(rack("v1"));
+        await p.locator("dialog [data-action=usedrafts]").click();
+        await p.locator("dialog", { hasText: "1 updated · 0 unchanged" }).waitFor();
+        await close();
+        await open(rack("v2"));
+        await inDialog("Use all 2 drafts from the file");
+        await p.locator("dialog", { hasText: "2 updated · 0 unchanged" }).waitFor();
+        assert.deepEqual(await configs(), ["v2", "v2"]);
+        await close();
+        // Two names can make the same ID. Say so before one audit joins the other.
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", rack("v2", "Rack -5"));
+        await inDialog("Open");
+        await p.locator("dialog", { hasText: "The file holds Rack -5" }).waitFor();
+        assert.match(await p.innerText("dialog"), /same ID as Rack \+5/);
+        await close();
+        // A newer description alone can also make the collection too large to open again.
+        const stored = () => p.evaluate(async () => JSON.stringify(await store.read("collection:Rack-5")));
+        const small = await stored();
+        await p.evaluate(() => {
+            window.fits = C.fits;
+            const limit = C.size(audit.data, audit.projects) + 100;
+            C.fits = (col, projects, outcome) => window.fits(col, projects, outcome, limit);
+        });
+        const longer = JSON.parse(rack("v2").buffer);
+        Object.assign(longer, { summary: "x".repeat(200), edited: "2099-01-01T00:00:00.000Z" });
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", pack(longer));
+        await inDialog("Open");
+        await inDialog("Continue");
+        await p.locator(".dialogError", { hasText: "Nothing was loaded." }).waitFor();
+        await close();
+        await click("Notes and details");
+        await fill("summary", "x".repeat(200));
+        await inDialog("Save");
+        await p.locator(".dialogError", { hasText: "Nothing was saved." }).waitFor();
+        await close();
+        assert.equal(await stored(), small);
+        await p.evaluate(() => C.fits(audit.data, audit.projects, ""));
+        await p.evaluate(() => (C.fits = window.fits));
+        // The name somebody signs with stays while they go from suite to suite.
+        const named = async (suite) => {
+            await p.locator("[data-action=opensuite]", { hasText: suite }).first().click();
+            await p.locator("h1", { hasText: suite }).waitFor();
+            return p.evaluate(() => reviewer);
+        };
+        assert.equal(await named("one"), "");
+        await p.evaluate(() => (reviewer = "Lee"));
+        await p.evaluate(() => openCollection("Rack-5"));
+        assert.equal(await named("two"), "Lee");
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "tabs") {
         // A draft imported while a manual suite is open belongs to that suite.
         const draft = (id, change = () => {}) => {
@@ -1680,6 +1774,7 @@ async function run(browser, part) {
     try {
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
+        await run(browser, "drafts");
         // On its own, so its times mean something.
         await run(browser, "large");
         console.log(

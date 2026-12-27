@@ -3,6 +3,7 @@ let project,
     projectId,
     version,
     reviewer = "",
+    reviewerFor,
     view,
     peek = "",
     folds = new Map(),
@@ -135,7 +136,10 @@ function focusHeading() {
 function install(id, v, p, cursor) {
     if (!audit?.data.suites.some((s) => s.project === id)) leaveCollection();
     dirty = false;
-    reviewer = audit?.data.auditor ?? "";
+    // Somebody else may be reviewing. Keep the name they gave while they stay in this collection.
+    const team = audit && audit.data.id + " " + audit.data.auditor;
+    if (!team || team !== reviewerFor) reviewer = audit?.data.auditor ?? "";
+    reviewerFor = team;
     project = p;
     projectId = id;
     version = v;
