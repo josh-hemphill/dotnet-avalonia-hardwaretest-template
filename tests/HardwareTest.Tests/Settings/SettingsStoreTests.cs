@@ -335,6 +335,31 @@ public sealed class SettingsStoreTests
     }
 
     [Theory]
+    [InlineData("", true)]
+    [InlineData("", false)]
+    [InlineData(".bak", true)]
+    public async Task A_locked_settings_file_without_another_copy_does_not_open_as_an_ordinary_station(string suffix, bool scripted)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        if (scripted) store.AppSettings.NativeGpibSimulation = new("native-gpib-simulation.json", new string('a', 64));
+        await store.SaveAppSettingsAsync();
+        var path = store.SettingsPath + suffix;
+        if (suffix.Length > 0) File.Move(store.SettingsPath, path);
+        var before = await File.ReadAllBytesAsync(path);
+        var physical = new Dictionary<string, string> { [nameof(AppSettings.UseMockVisa)] = "false" };
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => new SettingsStore(temp.Path).LoadAsync(physical, null));
+            Assert.Contains("unknown whether this station is scripted", error.Message, StringComparison.Ordinal);
+        }
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+        store = new SettingsStore(temp.Path);
+        await store.LoadAsync();
+        Assert.Equal(scripted, store.AppSettings.NativeGpibSimulation is not null);
+    }
+
+    [Theory]
     [InlineData(false, "MOCK::SERIAL", false)]
     [InlineData(true, "COM3", false)]
     [InlineData(true, "MOCK::SERIAL", true)]

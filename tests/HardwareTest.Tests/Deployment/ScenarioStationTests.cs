@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -146,6 +147,38 @@ public sealed class ScenarioStationTests
         _ = Assert.Throws<InvalidDataException>(() => StationDeployment.RequireScenarioSupport("1 plan, 0 errors", selection));
         _ = Assert.Throws<InvalidDataException>(() => StationDeployment.RequireScenarioSupport("native-gpib-v2 health " + new string('b', 64), selection));
         StationDeployment.RequireScenarioSupport("native-gpib-v2 health " + selection.Sha256 + "\r\n", selection);
+    }
+
+    [Theory]
+    [InlineData("MOCK::SERIAL", true)]
+    [InlineData("COM3", false)]
+    public async Task A_first_format_script_is_staged_only_with_equipment_that_Operator_accepts(string address, bool accepted)
+    {
+        using var temp = new TempDataDirectory();
+        var script = Path.Combine(temp.Path, "script.json");
+        File.WriteAllText(script, "{}");
+        var recipe = Path.Combine(temp.Path, "station-deployment.json");
+        File.WriteAllText(recipe, $$"""
+            {"schemaVersion":1,"releaseLock":"pin.json","programId":"bench","programDirectory":"bench",
+             "nativeGpibEndpoints":[{"address":"GPIB0::7::INSTR","driverId":"keysight.34461a"}],
+             "nativeGpibSimulation":{"source":"script.json","sha256":"{{await DeploymentFiles.HashAsync(script, default)}}"},
+             "serialEndpoints":[{"slot":"DUT","address":"{{address}}"}]}
+            """);
+        var program = Assert.Single(StationDeployment.ReadPrograms(recipe).Programs);
+        Task Stage()
+        {
+            return StationDeployment.StageSettingsAsync(program, temp.Path, Path.Combine(temp.Path, "stage"), default);
+        }
+        if (!accepted)
+        {
+            _ = await Assert.ThrowsAsync<InvalidDataException>(Stage);
+            Assert.False(File.Exists(Path.Combine(temp.Path, "stage", "seed", "settings.json")));
+            return;
+        }
+        await Stage();
+        var store = new SettingsStore(Path.Combine(temp.Path, "stage", "seed"));
+        await store.LoadAsync();
+        Assert.Equal(address, Assert.Single(store.AppSettings.SerialEndpoints).Address);
     }
 
     [Theory]

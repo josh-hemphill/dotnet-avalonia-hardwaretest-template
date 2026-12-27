@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
@@ -53,7 +55,7 @@ public static partial class SpectrumEnvelopeEvaluator
             }
 
             var (expected, _) = ResolveFrequency(envelope, run.SessionFields, run.Samples, result.CaptureId, result.StepRunId);
-            if (expected is null || resolved.InputValue != expected.InputValue || resolved.ReferenceHz != expected.ReferenceHz
+            if (expected is null || resolved.InputValue != expected.InputValue
                 || resolved.SourceStepRunId != expected.SourceStepRunId || resolved.SourceLoopRunId != expected.SourceLoopRunId
                 || resolved.SourceIterationIndex != expected.SourceIterationIndex || resolved.SourceTimestamp != expected.SourceTimestamp
                 || !SameGeometry(expected, resolved))
@@ -77,9 +79,9 @@ public static partial class SpectrumEnvelopeEvaluator
     {
         static bool Near(double left, double right)
         {
-            return left == right || Math.Abs(left - right) <= Math.Max(Math.Abs(left), Math.Abs(right)) * 1e-15;
+            return left == right || (double.IsFinite(right) && Math.Abs(left - right) <= Math.Max(Math.Abs(left), Math.Abs(right)) * 1e-15);
         }
-        return saved.Knots is not null && saved.Bands is not null
+        return saved.Knots is not null && saved.Bands is not null && Near(expected.ReferenceHz, saved.ReferenceHz)
             && expected.Knots.Length == saved.Knots.Length && expected.Bands.Length == saved.Bands.Length
             && expected.Knots.Zip(saved.Knots).All(pair => pair.Second is { } knot && Near(pair.First.Hz, knot.Hz)
                 && pair.First == knot with { Hz = pair.First.Hz })
@@ -198,8 +200,8 @@ public static partial class SpectrumEnvelopeEvaluator
         if (!double.IsFinite(value) || value < binding.Minimum || value > binding.Maximum)
             return (null, $"The '{binding.Key}' input is outside its declared range in {binding.Unit}.");
 
-        var referenceHz = value * UnitScale(binding.Unit);
         var proportional = binding.Mode == SpectrumFrequencyBinding.Proportional;
+        var referenceHz = proportional ? Scale(value, UnitScale(binding.Unit), 1) : value * UnitScale(binding.Unit);
         var ratio = proportional ? referenceHz / binding.AnchorHz : 1;
         if (proportional && (referenceHz <= 0 || !double.IsFinite(referenceHz) || !double.IsNormal(ratio)))
             return (null, $"The '{binding.Key}' input must give a positive finite reference in Hz and a representable ratio.");
@@ -211,11 +213,8 @@ public static partial class SpectrumEnvelopeEvaluator
         {
             if (positions is null)
                 return (referenceHz * (binding.ReferenceMultiplier ?? 1)) + ((hz - binding.AnchorHz) * binding.Scale);
-            // Divide by the anchor first. The anchor and its harmonics then land exactly on
-            // the reference and its harmonics, so rounding cannot move a limit past a reading.
-            var harmonic = hz / binding.AnchorHz;
-            var result = harmonic * referenceHz;
-            if ((hz != 0 && (!double.IsNormal(harmonic) || !double.IsNormal(result))) || (positions.TryGetValue(result, out var prior) && prior != hz))
+            var result = Scale(hz, referenceHz, binding.AnchorHz);
+            if ((hz != 0 && !double.IsNormal(result)) || (positions.TryGetValue(result, out var prior) && prior != hz))
                 return double.NaN;
             positions[result] = hz;
             return result;
@@ -236,7 +235,31 @@ public static partial class SpectrumEnvelopeEvaluator
 
     private static double ScaleGap(double gap, double anchorHz, double referenceHz)
     {
-        var scaled = gap / anchorHz * referenceHz;
+        var scaled = Scale(gap, referenceHz, anchorHz);
         return double.IsNormal(scaled) ? scaled : double.NaN;
+    }
+
+    // Binary steps such as 110 / 100 * 100 or 1.001 * 1000 end just beside the exact result,
+    // and a limit placed there skips a reading on it. Calculate with the numbers as written
+    // and round once. Results outside the range of a double become zero or infinity.
+    private static double Scale(double value, double multiplier, double divisor)
+    {
+        const int precision = 60;
+        var (left, leftExponent) = Written(value);
+        var (right, rightExponent) = Written(multiplier);
+        var (bottom, bottomExponent) = Written(divisor);
+        var digits = BigInteger.DivRem(left * right * BigInteger.Pow(10, precision), bottom, out var rest);
+        // A last digit of 1 keeps a longer fraction from looking like an exact half.
+        var exponent = leftExponent + rightExponent - bottomExponent - precision - 1;
+        return double.Parse(string.Create(CultureInfo.InvariantCulture, $"{digits}{(rest.IsZero ? 0 : 1)}E{exponent}"), CultureInfo.InvariantCulture);
+
+        static (BigInteger Digits, int Exponent) Written(double number)
+        {
+            var parts = number.ToString("R", CultureInfo.InvariantCulture).Split('E');
+            var point = parts[0].IndexOf('.', StringComparison.Ordinal);
+            var decimals = point < 0 ? 0 : parts[0].Length - point - 1;
+            return (BigInteger.Parse(parts[0].Replace(".", string.Empty, StringComparison.Ordinal), CultureInfo.InvariantCulture),
+                (parts.Length > 1 ? int.Parse(parts[1], CultureInfo.InvariantCulture) : 0) - decimals);
+        }
     }
 }

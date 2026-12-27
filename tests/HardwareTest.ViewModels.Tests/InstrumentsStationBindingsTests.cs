@@ -1053,6 +1053,9 @@ public sealed class InstrumentsStationBindingsTests
         vm.SelectedVisa = new() { Resource = "MOCK::DMM", Description = "Bench meter" };
         Assert.Null(vm.SelectedOpenTap);
         Assert.Equal("Query *IDN?", label);
+        // An alias found by discovery leads to the same native route.
+        vm.SelectedVisa = new() { Resource = Alias, Description = "Bench meter" };
+        Assert.Equal("Query identity", label);
     }
 
     private sealed class IdentityWorker : IOpenTapHostCatalog, IOpenTapStationIdentity

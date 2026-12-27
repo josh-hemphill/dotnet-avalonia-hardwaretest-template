@@ -432,7 +432,17 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             saved.NativeGpibSimulation = new("script", "unused");
             Write(data, saved);
             Validate(2, "Unverified", "--deployment-validate-native", plan, "--visa-preflight");
-            saved.NativeGpibSimulation = null;
+            // Operator refuses a misspelled or repeated script, so no provider may be asked either.
+            var script = """ "nativeGpibSimulation":{"path":"script","sha256":"unused"}""";
+            foreach (var damaged in new[] { script.Replace("nativeGpib", "NativeGpib", StringComparison.Ordinal), script + ""","nativeGpibSimulation":null""" })
+            {
+                saved.NativeGpibSimulation = null;
+                Write(data, saved);
+                var file = Path.Combine(data, "settings.json");
+                var text = File.ReadAllText(file);
+                File.WriteAllText(file, text[..text.LastIndexOf('}')] + "," + damaged + "}");
+                Validate(2, "Unverified", "--deployment-validate-native", plan, "--visa-preflight");
+            }
             Write(data, saved);
             saved.UseMockVisa = true;
             Write(seed, saved);

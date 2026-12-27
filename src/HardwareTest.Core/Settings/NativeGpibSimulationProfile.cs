@@ -30,6 +30,14 @@ public sealed record NativeGpibSimulationProfile(string Path = "", string Sha256
         }
     }
 
+    /// Refuses settings whose script was lost while they were read, for example to a misspelled
+    /// or repeated entry. They would otherwise look like an ordinary station.
+    public static void RequireScript(ReadOnlySpan<byte> saved, AppSettings? settings)
+    {
+        if (settings?.NativeGpibSimulation is null && IsDeclared(saved))
+            throw new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
+    }
+
     /// Whether a settings file means to describe a scripted station, even when the rest of it
     /// cannot be read. Such a file must never be replaced by defaults or an ordinary backup.
     internal static bool IsDeclared(ReadOnlySpan<byte> settings)

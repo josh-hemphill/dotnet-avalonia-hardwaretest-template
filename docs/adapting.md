@@ -439,7 +439,7 @@ Precedence (low → high): **built-in defaults → `settings.json` → environme
 
 See [Native GPIB, spectrum acceptance and operator handoffs](station-transport-and-acceptance.md) to commission a physical route, declare golden spectrum limits, or package a guided operator interaction.
 
-Env alone is enough for a sealed install. Missing or read-only `settings.json` is degraded, not fatal. Settings UI save writes the file only for keys **not** overridden by env/CLI. Diagnostics table + `--print-config` show provenance.
+Env alone is enough for a sealed install. Missing or read-only `settings.json` is degraded, not fatal. Operator does not start while another program locks the file, because it cannot tell whether the station is scripted. Settings UI save writes the file only for keys **not** overridden by env/CLI. Diagnostics table + `--print-config` show provenance.
 
 | Setting | Environment | CLI |
 | --- | --- | --- |

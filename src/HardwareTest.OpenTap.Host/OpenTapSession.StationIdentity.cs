@@ -11,7 +11,6 @@ public sealed partial class OpenTapSession
     private async Task<OpenTapRunSummary> QueryIdentityUnderGateAsync(StationIdentityTarget target,
         string runId, CancellationToken stop, Worker.WorkerRunPermit? permit, RunSelectionEvidence selection)
     {
-        stop.ThrowIfCancellationRequested();
         var plan = _plan ?? throw new InvalidOperationException(StationIdentityTarget.Changed);
         var admission = _executionAdmission ?? throw new InvalidOperationException(StationIdentityTarget.Changed);
         var transport = _catalog.NativeGpib ?? throw new InvalidOperationException("No native device connection is available.");
@@ -72,6 +71,8 @@ public sealed partial class OpenTapSession
             BrokerDeviceConnector.RunCancellation = stop;
             try
             {
+                // Check here, not earlier. A stop before the open must also end with a summary,
+                // or the application could not ask the station for its terminal feedback.
                 stop.ThrowIfCancellationRequested();
                 owner.Open();
                 opening = false;
@@ -95,8 +96,15 @@ public sealed partial class OpenTapSession
             RegisteredDevices.BindingResolver = previousResolver;
             RegisteredDevices.Connector = previousConnector;
         }
-        if (failure is null && !stop.IsCancellationRequested && Resolve() != (resource, configured))
-            failure = new InvalidOperationException(StationIdentityTarget.Changed);
+        if (failure is null && !stop.IsCancellationRequested)
+        {
+            // The connection is closed, so a program or station that changed only refuses the reply.
+            try
+            {
+                if (Resolve() != (resource, configured)) failure = new InvalidOperationException(StationIdentityTarget.Changed);
+            }
+            catch (Exception error) { failure = error; }
+        }
         var stopped = stop.IsCancellationRequested;
         var completed = !stopped && failure is null;
         return CompleteNativeSimulation(new OpenTapRunSummary

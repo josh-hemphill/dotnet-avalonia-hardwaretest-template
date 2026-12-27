@@ -4,6 +4,9 @@ namespace HardwareTest.OpenTap.Host;
 
 internal sealed partial class ProgressResultListener
 {
+    private static readonly HashSet<string> EvidenceTables = new(StringComparer.OrdinalIgnoreCase)
+        { "Scalar", "Evaluated", "MeasurementOutcome", "Sample", "Capture", "Analyze" };
+
     public override void OnResultPublished(Guid stepRunId, ResultTable result)
     {
         if (!ReserveResult(result))
@@ -123,9 +126,7 @@ internal sealed partial class ProgressResultListener
             }
             // Legacy unreserved malformed rows retain their established handling, unless the
             // run also holds a skip. The rows that were lost cannot count as passing then.
-            else if (result.Name is { } name && (name.Equals("Scalar", StringComparison.OrdinalIgnoreCase)
-                || name.Equals("Evaluated", StringComparison.OrdinalIgnoreCase)
-                || name.Equals("MeasurementOutcome", StringComparison.OrdinalIgnoreCase)))
+            else if (EvidenceTables.Contains(result.Name))
             {
                 _ = _incompleteRows.Add(stepRunId);
             }

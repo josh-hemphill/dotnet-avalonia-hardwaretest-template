@@ -32,7 +32,9 @@ public interface IStationIdnStore
     IReadOnlyList<StationIdnRecord> List();
     StationIdnRecord? Find(string planId, string slotName);
     void Upsert(StationIdnRecord record);
-    void Remove(string planId, string slotName);
+    /// Removes each matching record. Throws when the records cannot be read or changed, and
+    /// then never returns them again, so that an outdated identity cannot come back.
+    void Forget(Func<StationIdnRecord, bool> outdated);
 }
 
 public static class StationIdnRecords
@@ -44,13 +46,9 @@ public static class StationIdnRecords
     {
         try
         {
-            foreach (var record in store.List())
-            {
-                // A physical connection can also move from the ordinary VISA path to a native route.
-                var changed = record.NativeRoute is { } route ? !routes.Contains(route)
-                    : record.UseMockVisa != true && routes.Any(item => item.Address == record.Resource);
-                if (changed) store.Remove(record.PlanId, record.SlotName);
-            }
+            // A physical connection can also move from the ordinary VISA path to a native route.
+            store.Forget(record => record.NativeRoute is { } route ? !routes.Contains(route)
+                : record.UseMockVisa != true && routes.Any(item => item.Address == record.Resource));
             return null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
@@ -63,6 +61,7 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
     public const string FileName = "station-idn.json";
 
     private readonly string _path = Path.Combine(dataDirectory, FileName);
+    private readonly string _outdatedPath = Path.Combine(dataDirectory, FileName + ".outdated");
     private readonly ILogger? _log = log;
     private readonly object _gate = new();
 
@@ -73,56 +72,80 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
             string.Equals(r.PlanId, planId, StringComparison.OrdinalIgnoreCase)
             && string.Equals(r.SlotName, slotName, StringComparison.OrdinalIgnoreCase));
 
-    public void Upsert(StationIdnRecord record) => Replace(record.PlanId, record.SlotName, record);
-
-    public void Remove(string planId, string slotName) => Replace(planId, slotName, null);
-
-    private void Replace(string planId, string slotName, StationIdnRecord? record)
+    public void Upsert(StationIdnRecord record)
     {
         lock (_gate)
         {
-            var doc = LoadUnlocked();
-            var removed = doc.Records.RemoveAll(r =>
-                string.Equals(r.PlanId, planId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(r.SlotName, slotName, StringComparison.OrdinalIgnoreCase));
-            if (record is not null) doc.Records.Add(record);
-            else if (removed == 0) return;
-            var dir = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrWhiteSpace(dir))
+            StationIdnDocument doc;
+            try { doc = LoadUnlocked(); }
+            catch (JsonException error)
             {
-                _ = Directory.CreateDirectory(dir);
+                _log?.Warning(error, "Set aside a damaged station IDN sidecar {Path}", _path);
+                File.Move(_path, _path + ".damaged", overwrite: true);
+                doc = new();
             }
-
-            using var stream = File.Create(_path);
-            JsonSerializer.Serialize(stream, doc, AppJsonContext.Default.StationIdnDocument);
+            _ = doc.Records.RemoveAll(r =>
+                string.Equals(r.PlanId, record.PlanId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(r.SlotName, record.SlotName, StringComparison.OrdinalIgnoreCase));
+            doc.Records.Add(record);
+            Save(doc);
         }
+    }
+
+    public void Forget(Func<StationIdnRecord, bool> outdated)
+    {
+        lock (_gate)
+        {
+            try
+            {
+                var doc = LoadUnlocked();
+                if (doc.Records.RemoveAll(record => outdated(record)) > 0) Save(doc);
+            }
+            catch (JsonException error)
+            {
+                // Nothing in a damaged file is ever shown, so there is nothing to forget.
+                _log?.Warning(error, "Could not read station IDN sidecar {Path}", _path);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Remember this across a restart. The next successful access retires the file.
+                File.WriteAllText(_outdatedPath, string.Empty);
+                throw;
+            }
+        }
+    }
+
+    private void Save(StationIdnDocument doc)
+    {
+        _ = Directory.CreateDirectory(dataDirectory);
+        using var stream = File.Create(_path);
+        JsonSerializer.Serialize(stream, doc, AppJsonContext.Default.StationIdnDocument);
     }
 
     private StationIdnDocument Load()
     {
         lock (_gate)
         {
-            return LoadUnlocked();
+            try { return LoadUnlocked(); }
+            catch (Exception ex)
+            {
+                _log?.Warning(ex, "Could not read station IDN sidecar {Path}", _path);
+                return new StationIdnDocument();
+            }
         }
     }
 
     private StationIdnDocument LoadUnlocked()
     {
-        try
+        if (File.Exists(_outdatedPath))
         {
-            if (!File.Exists(_path))
-            {
-                return new StationIdnDocument();
-            }
-
-            using var stream = File.OpenRead(_path);
-            return JsonSerializer.Deserialize(stream, AppJsonContext.Default.StationIdnDocument)
-                   ?? new StationIdnDocument();
+            if (File.Exists(_path)) File.Move(_path, _path + ".old", overwrite: true);
+            File.Delete(_outdatedPath);
         }
-        catch (Exception ex)
-        {
-            _log?.Warning(ex, "Could not read station IDN sidecar {Path}", _path);
-            return new StationIdnDocument();
-        }
+        if (!File.Exists(_path)) return new StationIdnDocument();
+        using var stream = File.OpenRead(_path);
+        var doc = JsonSerializer.Deserialize(stream, AppJsonContext.Default.StationIdnDocument);
+        return doc?.Records is { } records && records.TrueForAll(record => record is not null)
+            ? doc : throw new JsonException("The identity file has no records or an empty record.");
     }
 }

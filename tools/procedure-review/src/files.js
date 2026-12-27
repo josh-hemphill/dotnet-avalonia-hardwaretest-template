@@ -23,18 +23,19 @@ const reviewFiles = (() => {
             } catch {
                 return null;
             }
-        const field = { "procedure-review/1": "draft", "hardwaretest-review/1": "project" }[value?.format];
-        return field ? { field, data: value } : null;
+        if (value?.format === "procedure-review/1") return { field: "draft", data: value };
+        return value?.format === "hardwaretest-review/1" ? { field: "project", data: value } : null;
     }
-    // Match names however they are spaced or hyphenated. A hyphen before a number is a
-    // sign after a space or another separator, and a hyphen right after a word. Signs, symbols and the
-    // separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V" are different.
+    // Match names however they are spaced or punctuated. A hyphen before a number is a
+    // hyphen right after a word, number or closing bracket, and a sign anywhere else. Signs,
+    // symbols and the separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V"
+    // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12".
     const plain = (s) =>
         s
             .toLowerCase()
-            .replace(/(^|[\s(_/:,;\u2013-])[-\u2013](?=\.?\d)/g, "$1\u2212")
-            .replace(/(?<=\d)[\s_-]+(?=\d)/g, "~")
+            .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\.?\d)/gu, "\u2212")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
+            .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
             .replace(/\s|(?![%#*@.,:;/])\p{P}|[.,:;/](?!\0)/gu, "")
             .replaceAll("\0", "");
     // The suites a list of names could mean. Exact spelling wins over a similar one.

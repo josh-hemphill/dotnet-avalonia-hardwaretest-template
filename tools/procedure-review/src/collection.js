@@ -230,12 +230,14 @@ function createCollections(M, { plain, similar }) {
                 const names = [name, restored?.name, key, file.replace(/(\.[a-z]+)+$/i, "")].filter(Boolean);
                 let s =
                     next.suites.find((x) => id && x.id === id) ??
-                    next.suites.find((x) => key && x.key === key);
+                    next.suites.find((x) => key && x.key === key) ??
+                    // A suite can hold several drafts, each with an ID of its own.
+                    (restored ? undefined : next.suites.find((x) => held.get(x)?.includes(key)));
                 if (target !== null) {
                     const wanted = next.suites[target];
                     if (s && s !== wanted)
                         throw Error("The suite “" + s.name + "” already uses the project ID " + key + ".");
-                    if (current(wanted) && wanted.key && wanted.key !== key)
+                    if (current(wanted) && wanted.key && wanted.key !== key && (restored || !held.get(wanted).includes(key)))
                         throw Error(
                             "This file has the project ID " +
                                 (key ?? "(none)") +
@@ -257,7 +259,7 @@ function createCollections(M, { plain, similar }) {
                         [name ?? restored.name],
                     );
                 // The same suite in two copies can have been given different drafts.
-                if (target === null && current(s)?.events.length && s.key && s.key !== key)
+                if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)))
                     throw Error(
                         "“" +
                             s.name +
@@ -275,7 +277,9 @@ function createCollections(M, { plain, similar }) {
                 }
                 if (s && touched.has(s))
                     throw Error(
-                        "Same suite as " + touched.get(s) + ". Give each suite's draft its own project ID.",
+                        s.key === key
+                            ? "Same suite as " + touched.get(s) + ". Give each suite's draft its own project ID."
+                            : "“" + s.name + "” holds this draft and " + touched.get(s) + ". Import this file again to load it too.",
                     );
                 const before = current(s);
                 const change = { file, kind, id: s?.project ?? null, action: "new", reopened: 0, absent: 0 };
@@ -342,7 +346,7 @@ function createCollections(M, { plain, similar }) {
                     if (next.suites.length > maxSuites)
                         throw (next.suites.pop(), Error("Split collections larger than 200 suites."));
                 }
-                s.key = key;
+                s.key = keyOf(result);
                 held.set(s, imports(result));
                 touched.set(s, file);
                 change.name = s.name;
@@ -503,8 +507,11 @@ function createCollections(M, { plain, similar }) {
         return { data: { ...data, suites }, carried };
     }
     // True when a file carries approvals that somebody else recorded.
-    const trusted = ({ kind, data }) =>
-        kind === "backup" || (kind === "collection" && data.suites?.some((s) => s?.project));
+    // Nobody has checked these files yet, so `suites` can be anything.
+    const packed = ({ kind, data }) => (kind === "collection" && Array.isArray(data.suites) ? data.suites : []);
+    const trusted = (x) => x.kind === "backup" || packed(x).some((s) => s?.project);
+    // True when a collection file only names its suites.
+    const bare = (x) => packed(x).length > 0 && packed(x).every((s) => s?.id && !s.project && !s.draft && !s.unread);
     // Combine opened drafts and backups into one collection file. Nobody has edited
     // its names or notes, so its age never lets it replace an auditor's own.
     function pack(name, inputs, at = new Date(0).toISOString(), limit = maxBytes) {
@@ -763,10 +770,12 @@ function createCollections(M, { plain, similar }) {
         read,
         record,
         size,
+        projectSize,
         fits,
         maxBytes,
         fill,
         trusted,
+        bare,
         pack,
         sheets,
     };

@@ -45,6 +45,15 @@ const store = (() => {
             tx.oncomplete = () => resolve({ saved: request.result, members });
         });
     }
+    // The collections alone, without the projects behind them.
+    function collections() {
+        return new Promise((resolve, reject) => {
+            const projects = db.transaction("projects").objectStore("projects");
+            const request = projects.getAll(IDBKeyRange.bound("collection:", "collection:\uffff"));
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => resolve(request.result);
+        });
+    }
     // Check every version first, then write or delete everything in one transaction.
     // Collections share the store so a batch can never be half saved. A null `data`
     // deletes the record.
@@ -75,8 +84,12 @@ const store = (() => {
                     if (conflict) return;
                     const found = request.result?.version ?? 0;
                     if (found !== expected && (data || found)) stop();
-                    else if (data)
-                        projects.put({ id, version: expected + 1, updated, data, ...(kind ? { kind } : {}) });
+                    else if (data) {
+                        // A deleted collection can come back from its file under the same ID.
+                        // Starting from the time gives it versions that the old one never had.
+                        const version = kind && !found ? Date.now() : expected + 1;
+                        projects.put({ id, version, updated, data, ...(kind ? { kind } : {}) });
+                    }
                     else projects.delete(id);
                 };
             }
@@ -116,5 +129,5 @@ const store = (() => {
             return null;
         }
     }
-    return { open, read, count, group, save, put, forget, remember, recall };
+    return { open, read, count, group, collections, save, put, forget, remember, recall };
 })();

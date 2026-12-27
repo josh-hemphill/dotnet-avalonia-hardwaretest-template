@@ -39,11 +39,15 @@ const passingNotice = () => {
 function remember() {
     if (!offline) store.remember(projectId, view);
 }
-function render() {
-    if (dialog.open) dialog.close();
+// The page alone. An open dialog and the focus in it stay as they are.
+function draw() {
     if (view.id) reader();
     else checklist();
     document.title = (view.id ? selected().name : suiteName()) + " · Procedure Review";
+}
+function render() {
+    if (dialog.open) dialog.close();
+    draw();
     remember();
     window.scrollTo(0, view.id ? 0 : view.scroll);
     const heading = main.querySelector("h1");
@@ -168,6 +172,14 @@ async function loadProject(id) {
     if (!saved) throw Error("Project unavailable. Choose another project or restore a backup.");
     // Replaying is the slow part. Reuse it while the stored version is unchanged.
     const known = audit?.versions.get(id) === saved.version && audit.projects.get(id);
+    // Another tab may have put it into a collection since this one listed it.
+    if (!audit?.data.suites.some((s) => s.project === id)) {
+        const home = (await store.collections()).find((x) => x.data.suites.some((s) => s.project === id));
+        if (home) {
+            audit = await readCollection(home.data.id);
+            store.remember("collection", home.data.id);
+        }
+    }
     install(id, saved.version, known || M.replay(saved.data), store.recall(id));
 }
 async function welcome() {
@@ -210,7 +222,7 @@ async function start() {
     }
     await welcome();
 }
-async function commit(cmd, after = "stay", also = []) {
+async function commit(cmd, after = "stay") {
     // Work on a detached copy. Publish the new state only after the transaction commits.
     const next = structuredClone(project);
     const oldOrder = after === "advance" ? scope() : [];
@@ -220,8 +232,9 @@ async function commit(cmd, after = "stay", also = []) {
         return;
     }
     const data = M.record(next);
-    if (data.events.length > 20000 || M.size(data) > M.maxBytes)
+    if (data.events.length > 20000 || C.projectSize(next) > M.maxBytes)
         throw Error("Project limit reached. Export this work and continue in a new project.");
+    const also = await claim(cmd);
     // Code is what fills a collection. Decisions are small and are never refused.
     if (audit && ["import", "edit"].includes(cmd.type))
         C.fits(audit.data, new Map(audit.projects).set(projectId, next), "Nothing was changed.");

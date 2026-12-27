@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Logging;
@@ -203,10 +204,15 @@ internal static class DeploymentSmokeCommand
         return run.Result == RunResult.Passed ? 0 : 1;
     }
 
-    private static AppSettings ReadSettings(string path) => File.Exists(path)
-        ? JsonSerializer.Deserialize(File.ReadAllText(path), AppJsonContext.Default.AppSettings)
-            ?? throw new InvalidDataException("The station settings document is empty.")
-        : new AppSettings();
+    private static AppSettings ReadSettings(string path)
+    {
+        if (!File.Exists(path)) return new AppSettings();
+        var text = File.ReadAllText(path);
+        var settings = JsonSerializer.Deserialize(text, AppJsonContext.Default.AppSettings)
+            ?? throw new InvalidDataException("The station settings document is empty.");
+        NativeGpibSimulationProfile.RequireScript(Encoding.UTF8.GetBytes(text), settings);
+        return settings;
+    }
 
     private static List<string> CopySmokePlugins(string[] directories, string installed, string evidence)
     {

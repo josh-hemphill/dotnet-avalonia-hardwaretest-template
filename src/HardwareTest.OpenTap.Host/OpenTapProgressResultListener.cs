@@ -104,6 +104,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _observations.Clear();
         _analyses.Clear();
         _rowVerdicts.Clear();
+        _incompleteRows.Clear();
         _skipDetails.Clear();
         _lastSampleReportTimestamp = 0;
         _coalescedSample = null;
@@ -335,7 +336,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
             var rawValue = valueCol.Data.GetValue(i);
-            var value = capture && (rawValue is null or DBNull) ? double.NaN : Convert.ToDouble(rawValue);
+            // Converting an empty cell gives zero, which would look like a reading.
+            var value = rawValue is null or DBNull ? double.NaN : Convert.ToDouble(rawValue);
             var channel = channelCol is null ? "VDC" : Convert.ToString(channelCol.Data.GetValue(i)) ?? "VDC";
             var rawIndex = indexCol is not null && i < indexCol.Data.Length ? indexCol.Data.GetValue(i) : null;
             var index = rawIndex is null or DBNull ? (int?)null : Convert.ToInt32(rawIndex);
@@ -490,6 +492,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         // skipped step. Resolve both verdict spellings on each publication.
         if (evaluated || hasSkips) verdictCol ??= rowVerdictCol;
         var rowCount = Math.Max(valueCol?.Data.Length ?? 0, verdictCol?.Data.Length ?? 0);
+        // An ordinary table without readings still has rows, and they can say that something failed.
+        if (!evaluated) rowCount = Math.Max(rowCount, rowVerdictCol?.Data.Length ?? 0);
         if (evaluated && ((valueCol is null && verdictCol is null) || (nameCol?.Data.Length ?? 0) > rowCount))
             Observe(stepRunId, Observations.Error);
 
@@ -577,7 +581,11 @@ internal sealed partial class ProgressResultListener : ResultListener
                 stored.LimitLow = stored.LimitHigh = null;
                 stored.SkipReason = ReadText(reasonCol, i)?.Trim();
             }
-            if (stored.RowVerdict is null) RememberRowVerdict(stepRunId, stored, ReadText(verdictCol, i) ?? ReadText(rowVerdictCol, i));
+            if (stored.RowVerdict is null)
+            {
+                RememberRowVerdict(stepRunId, stored, ReadText(verdictCol, i));
+                RememberRowVerdict(stepRunId, stored, ReadText(rowVerdictCol, i));
+            }
             ObserveRow(stepRunId, stored, evaluated || hasSkips);
             StampExecution(stored, stepRunId);
             _samples.Add(stored);

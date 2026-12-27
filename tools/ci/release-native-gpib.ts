@@ -49,7 +49,7 @@ export async function verifyNativeGpibInstaller(
         }],
         nativeGpibSimulation: { source: join(source, "transcript.json"), sha256: fixtureHashes["transcript.json"] },
         serialEndpoints: [
-            { slot: "Installer fixture serial", address: "com61", baudRate: 19200, timeoutMilliseconds: 500 },
+            { slot: "Installer fixture serial", address: "mock::fixture", baudRate: 19200, timeoutMilliseconds: 500 },
             { slot: "Installer mock serial", address: "mock::serial", baudRate: 115200, timeoutMilliseconds: 1000 },
         ],
         reportPlotPolicy: { embedPlots: true, typedCap: 6, logFrequency: true, prioritizeAcceptance: true },
@@ -93,7 +93,7 @@ export async function verifyNativeGpibInstaller(
     const settings = JSON.parse(await fs.readFile(join(payload, "seed", "settings.json"), "utf8"));
     const serial = settings.serialEndpoints?.[0];
     const mockSerial = settings.serialEndpoints?.[1];
-    if (settings.serialEndpoints?.length !== 2 || serial?.slot !== "Installer fixture serial" || serial?.address !== "COM61"
+    if (settings.serialEndpoints?.length !== 2 || serial?.slot !== "Installer fixture serial" || serial?.address !== "MOCK::FIXTURE"
         || serial?.baudRate !== 19200 || serial?.timeoutMilliseconds !== 500 || settings.embedPlotsInReport !== true
         || mockSerial?.slot !== "Installer mock serial" || mockSerial?.address !== "MOCK::SERIAL"
         || settings.reportTypedPlotCap !== 6 || settings.reportLogFrequency !== true || settings.prioritizeAcceptanceReportPlots !== true) {

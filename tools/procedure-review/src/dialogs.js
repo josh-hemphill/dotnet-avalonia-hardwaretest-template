@@ -379,7 +379,7 @@ function importDialog() {
             if (kind === "collection") await openCollectionFile(file.name, data);
             else if (kind === "backup") restoreDialog(data);
             else if (into === "new") await openDraft(data);
-            else await commit({ type: "import", data }, "list", await claim(data.project));
+            else await commit({ type: "import", data }, "list");
         },
     );
 }

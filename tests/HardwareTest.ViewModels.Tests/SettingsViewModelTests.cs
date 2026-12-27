@@ -291,8 +291,10 @@ public sealed class SettingsViewModelTests
         finally { folder.Delete(recursive: true); }
     }
 
-    [Fact]
-    public async Task A_locked_identity_file_is_reported_after_the_settings_are_saved()
+    [Theory]
+    [InlineData(FileShare.Read)]
+    [InlineData(FileShare.None)]
+    public async Task A_locked_identity_file_is_reported_and_its_identities_do_not_return(FileShare share)
     {
         var folder = Directory.CreateTempSubdirectory();
         try
@@ -304,11 +306,19 @@ public sealed class SettingsViewModelTests
             store.AppSettings.NativeGpibEndpoints = [meter];
             var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
             vm.NativeGpibEndpoints[0].DriverId = "hp.3458a";
-            using var held = File.Open(Path.Combine(folder.FullName, FileStationIdnStore.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
-            await vm.SaveCommand.ExecuteAsync();
+            using (File.Open(Path.Combine(folder.FullName, FileStationIdnStore.FileName), FileMode.Open, FileAccess.Read, share))
+            {
+                await vm.SaveCommand.ExecuteAsync();
+            }
             Assert.Equal("hp.3458a", store.AppSettings.NativeGpibEndpoints[0].DriverId);
             Assert.Contains("Saved at", vm.Status, StringComparison.Ordinal);
             Assert.Contains("identities could not be updated", vm.Status, StringComparison.Ordinal);
+            // The first connection comes back, here and after a restart. Its identity must not.
+            identities = new FileStationIdnStore(folder.FullName);
+            Assert.Null(identities.ForgetChangedRoutes([meter]));
+            Assert.Empty(identities.List());
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter });
+            Assert.Equal("Meter", Assert.Single(new FileStationIdnStore(folder.FullName).List()).SlotName);
         }
         finally { folder.Delete(recursive: true); }
     }

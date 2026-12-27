@@ -103,6 +103,30 @@ public sealed class CoreCompositionTests
         await using var provider = services.BuildServiceProvider();
         // Another program reads the file, so it cannot be replaced now.
         using var held = File.Open(Path.Combine(temp.Path, FileStationIdnStore.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
-        Assert.Equal("Meter", Assert.Single(provider.GetRequiredService<IStationIdnStore>().List()).SlotName);
+        Assert.Empty(provider.GetRequiredService<IStationIdnStore>().List());
+    }
+
+    [Theory]
+    [InlineData("""{"records":[null]}""")]
+    [InlineData("""{"records":null}""")]
+    [InlineData("null")]
+    [InlineData("{")]
+    public async Task A_damaged_identity_file_is_kept_and_does_not_stop_the_application_from_starting(string damaged)
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, FileStationIdnStore.FileName);
+        await File.WriteAllTextAsync(path, damaged);
+        var store = new SettingsStore(temp.Path);
+        await store.LoadAsync();
+        var services = new ServiceCollection();
+        _ = services.AddHardwareTestCore(store);
+        await using var provider = services.BuildServiceProvider();
+        var identities = provider.GetRequiredService<IStationIdnStore>();
+        Assert.Empty(identities.List());
+        Assert.Null(identities.Find("a", "Meter"));
+        Assert.Equal(damaged, await File.ReadAllTextAsync(path));
+        identities.Upsert(new() { PlanId = "a", SlotName = "Meter" });
+        Assert.Equal("Meter", Assert.Single(identities.List()).SlotName);
+        Assert.Equal(damaged, await File.ReadAllTextAsync(path + ".damaged"));
     }
 }

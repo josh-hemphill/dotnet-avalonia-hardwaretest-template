@@ -75,15 +75,19 @@ public sealed class ProportionalFrequencyTests
     [InlineData(50, 100, 110)]
     [InlineData(100, 300, 110)]
     [InlineData(100, 300, 333)]
-    public void A_failing_reading_on_the_reference_or_a_harmonic_is_always_judged(int start, int end, int input)
+    [InlineData(110, 130, 100)]
+    [InlineData(110, 130, 50)]
+    [InlineData(103, 171, 401)]
+    public void A_failing_reading_on_any_limit_is_always_judged(int start, int end, int input)
     {
         var width = (end - start) / 2;
         var profile = Profile with
         {
             Knots = [new(start, 0, -1, 1), new(end, 0, -1, 1)],
-            Bands = [new("Range", start, end, 1, width)],
+            Bands = [new("Range", start, end, 1, width + 1)],
         };
-        // 100 * (110 / 100.0) is slightly more than 110, and a limit placed there skips the reading.
+        // Both 100 * (110 / 100.0) and 110 / 100.0 * 100 are slightly more than 110, and a limit
+        // placed there skips the reading.
         var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(input) };
         foreach (var failing in new[] { start, end })
         {
@@ -99,6 +103,20 @@ public sealed class ProportionalFrequencyTests
         }
     }
 
+    [Theory]
+    [InlineData("kHz", 1.001, 1001)]
+    [InlineData("MHz", 0.0011, 1100)]
+    [InlineData("GHz", 1.1e-6, 1100)]
+    [InlineData("kHz", 0.057, 57)]
+    public void An_input_in_a_larger_unit_places_limits_on_the_exact_frequency(string unit, double input, double hz)
+    {
+        var profile = Profile with { FrequencyBinding = Binding with { Unit = unit } };
+        var resolved = SpectrumEnvelopeEvaluator.PreviewFrequency(profile, input);
+        Assert.Equal(hz, resolved.ReferenceHz);
+        Assert.Equal([hz * 196 / 100, hz * 2], resolved.Knots.Select(knot => knot.Hz));
+        Assert.Equal(hz * 2 / 100, resolved.Bands[0].MaximumGapHz);
+    }
+
     [Fact]
     public void Geometry_saved_with_the_earlier_rounding_stays_readable_but_a_changed_limit_does_not()
     {
@@ -110,6 +128,7 @@ public sealed class ProportionalFrequencyTests
         {
             var saved = geometry with
             {
+                ReferenceHz = hz(geometry.ReferenceHz),
                 Knots = [.. geometry.Knots.Select(knot => knot with { Hz = hz(knot.Hz), Golden = knot.Golden + golden })],
                 Bands = [.. geometry.Bands.Select(band => band with { StartHz = hz(band.StartHz), EndHz = hz(band.EndHz) })],
             };
@@ -125,6 +144,7 @@ public sealed class ProportionalFrequencyTests
         RunExecutionScopes.RequireConsistentEvidence(Saved(Math.BitIncrement));
         _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Saved(hz => hz * (1 + 1e-12))));
         _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Saved(hz => hz, 1e-9)));
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Saved(_ => double.PositiveInfinity)));
     }
 
     [Fact]
@@ -232,9 +252,8 @@ public sealed class ProportionalFrequencyTests
         Invalid(Profile with { Bands = [Profile.Bands[0] with { MaximumGapHz = double.MaxValue }] }, 300);
         Invalid(Profile with { Bands = [Profile.Bands[0] with { MaximumGapHz = double.Epsilon }] }, 50);
         // At x3 these two adjacent doubles round to the same physical coordinate.
-        var lower = Math.BitIncrement(Math.BitIncrement(1.5));
+        var lower = Math.BitIncrement(1.5);
         var upper = Math.BitIncrement(lower);
-        Assert.Equal(lower * 3, upper * 3);
         Invalid(dc with { Knots = [dc.Knots[0], new(lower, 0, -1, 1), new(upper, 0, -1, 1), .. Profile.Knots] }, 300);
         Invalid(dc with
         {

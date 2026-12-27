@@ -269,7 +269,7 @@ public partial class SettingsViewModel
                     : $"Saved at {FormatSavedAt()}. Restart may be required for logging sink changes.";
             if (nativeEndpoints is not null || serial is not null) Status += " Restart Operator to apply station endpoint changes.";
             if (staleIdentities is not null)
-                Status += $" Recorded instrument identities could not be updated ({staleIdentities}). Query changed instruments again.";
+                Status += $" Recorded instrument identities could not be updated ({staleIdentities}). Query the instruments again.";
         }, UiScheduler).ConfigureAwait(false);
     }
 

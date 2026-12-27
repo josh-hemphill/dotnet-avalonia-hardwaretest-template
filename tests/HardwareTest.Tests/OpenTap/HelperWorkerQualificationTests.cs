@@ -397,9 +397,11 @@ public sealed class HelperWorkerQualificationTests
     [InlineData("no-session")]
     [InlineData("unsafe-terminal")]
     [InlineData("unreadable")]
+    [InlineData("early-stop")]
     [InlineData("stop")]
     [InlineData("late-stop")]
     [InlineData("recording-stop")]
+    [InlineData("program-changed")]
     [InlineData("unreleased")]
     [InlineData("unreleased-gpib")]
     public async Task Physical_identity_query_uses_the_station_permit_and_can_be_stopped(string scenario)
@@ -452,7 +454,14 @@ public sealed class HelperWorkerQualificationTests
         // The host or the connector refuses the session, and then cannot close it.
         var unreleased = scenario switch { "unreleased" => "fail-setup-and-release.fixture", "unreleased-gpib" => "wrong-address-and-release.fixture", _ => null };
         if (unreleased is not null) await File.WriteAllTextAsync(Path.Combine(root.Path, unreleased), "");
+        if (scenario == "early-stop") await File.WriteAllTextAsync(Path.Combine(root.Path, "hold-dispatch.fixture"), "");
+        if (scenario == "program-changed") await File.WriteAllTextAsync(Path.Combine(root.Path, "change-program.fixture"), path);
         var asking = Ask();
+        if (scenario == "early-stop")
+        {
+            await Marker(root.Path, "dispatch-held");
+            worker.StopRun(() => { });
+        }
         if (scenario == "stop")
         {
             await Marker(root.Path, "provider-entered");
@@ -464,7 +473,7 @@ public sealed class HelperWorkerQualificationTests
         }
 
         if (scenario == "recorded") await asking.WaitAsync(TimeSpan.FromSeconds(45));
-        else if (scenario is "stop" or "late-stop" or "recording-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        else if (scenario is "early-stop" or "stop" or "late-stop" or "recording-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
         else _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
 
         Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
@@ -480,6 +489,15 @@ public sealed class HelperWorkerQualificationTests
             Assert.Equal(1, station.Interlock.Dispatches);
             Assert.Empty(replies);
             return;
+        }
+        if (scenario == "early-stop")
+        {
+            // Nothing was opened, so the station stays available for the next query.
+            Assert.False(File.Exists(Path.Combine(root.Path, "provider-opened")));
+            File.Delete(Path.Combine(root.Path, "hold-dispatch.fixture"));
+            await Ask().WaitAsync(TimeSpan.FromSeconds(45));
+            _ = Assert.Single(replies);
+            Assert.True(station.Interlock.IsRecoveryConfirmed);
         }
         CheckTerminal(root.Path);
         if (scenario == "stop") Assert.True(File.Exists(Path.Combine(root.Path, "provider-stop-observed")));

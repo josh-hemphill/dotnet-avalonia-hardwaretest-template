@@ -52,28 +52,30 @@ function syncSuite() {
     audit.versions.set(projectId, version);
     audit.data.suites.find((s) => s.project === projectId).key = C.keyOf(project);
 }
-// The first draft of a suite gives it a project ID. Another tab may have given that ID
-// to a second suite, so check what is stored now. Saving the collection along with the
-// draft makes the other tab's own import fail if it still works from an older copy.
-async function claim(key) {
+// A draft gives its suite a project ID, and code makes the collection larger. Another tab
+// may have used that ID or the space, so check what is stored now. Saving the collection
+// along with the suite makes the other tab's own change fail if it works from an older copy.
+async function claim({ type, data: draft }) {
+    if (!audit || !["import", "edit"].includes(type)) return [];
+    await refreshListed(true);
     if (!audit) return [];
-    await refreshListed();
-    if (!audit) return [];
-    C.accepts(audit.data, audit.projects, projectId, project, key);
+    if (draft) C.accepts(audit.data, audit.projects, projectId, project, draft.project);
     const data = structuredClone(audit.data);
     const s = data.suites.find((s) => s.project === projectId);
-    if (!s || C.keyOf(project)) return [];
-    s.key = key;
+    if (!s) return [];
+    if (draft) s.key = C.keyOf(project) ?? draft.project;
     return [{ id: recordId(data.id), expected: audit.version, data, kind: "collection" }];
 }
 // Bring this tab's copy of the collection up to date while one of its suites is open.
-async function refreshListed() {
+// Its version stays the same when only the work inside another suite changed.
+async function refreshListed(suites = false) {
     const listed = await store.read(recordId(audit.data.id));
-    if (!listed) {
-        // Another tab deleted the collection and kept this review, which is complete.
+    if (!listed?.data.suites.some((s) => s.project === projectId)) {
+        // Another tab deleted the collection or took this suite out of it. The review is
+        // complete on its own, and the auditor and conclusions are not about it any more.
         leaveCollection();
-        render();
-    } else if (listed.version !== audit.version) {
+        draw();
+    } else if (suites || listed.version !== audit.version) {
         audit = await readCollection(audit.data.id);
         syncSuite();
     }
@@ -252,7 +254,7 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
     for (const change of result.changes) {
         if (!change.project) continue;
         const data = M.record(change.project);
-        if (data.events.length > 20000 || M.size(data) > M.maxBytes)
+        if (data.events.length > 20000 || C.projectSize(change.project) > M.maxBytes)
             throw Error("“" + change.name + "” exceeds the project limit. Nothing was loaded.");
         const id = change.id ?? crypto.randomUUID();
         const expected = base.versions.get(id) ?? 0;
@@ -269,9 +271,7 @@ async function load(base, { inputs, problems, ignored = 0, carried = [] }, targe
     auditTab = "suites";
     auditFilter = "";
     await openCollection(result.next.id);
-    const bare = inputs.some(
-        (x) => x.kind === "collection" && x.data.suites?.length && !x.data.suites.some((s) => s.project || s.draft || s.unread),
-    );
+    const bare = inputs.some((x) => C.bare(x));
     report(result, [...problems, ...result.problems], ignored, bare, carried);
 }
 function report({ changes, without }, problems, ignored, bare, carried) {
@@ -510,12 +510,13 @@ async function renameCollection(id) {
 }
 // The reviews behind these suites that no other collection lists.
 async function ownReviews(id, suites) {
-    const all = await store.read();
     const others = new Set(
-        all.filter((x) => x.kind && x.id !== recordId(id)).flatMap((x) => x.data.suites.map((s) => s.project)),
+        (await store.collections())
+            .filter((x) => x.id !== recordId(id))
+            .flatMap((x) => x.data.suites.map((s) => s.project)),
     );
-    const mine = new Set(suites.map((s) => s.project));
-    return all.filter((x) => !x.kind && mine.has(x.id) && !others.has(x.id));
+    const mine = suites.map((s) => s.project).filter((p) => p && !others.has(p));
+    return (await Promise.all(mine.map((p) => store.read(p)))).filter(Boolean);
 }
 async function deleteCollection(id) {
     const saved = await storedCollection(id);
@@ -560,10 +561,10 @@ async function upToDate() {
     if (offline) return;
     if (project) {
         const saved = await store.read(projectId);
-        if (saved?.version !== version)
-            throw Error(
-                "Another tab saved or deleted this work after it was opened here. Reopen it from Projects, then export.",
-            );
+        // After a deletion this can be the last copy, and there is nothing newer to miss.
+        if (!saved) notice("Another tab deleted this project. The export holds the copy that is open here.", true);
+        else if (saved.version !== version)
+            throw Error("Another tab saved this work after it was opened here. Reopen it from Projects, then export.");
         // The workbook also names the suite, the auditor and the conclusions.
         if (audit) await refreshListed();
     } else {

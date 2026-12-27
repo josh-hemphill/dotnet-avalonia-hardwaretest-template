@@ -150,6 +150,20 @@ public sealed class SkippedObservationUiTests
         Assert.Equal(second, tree.FullHierarchy[1].ChipText);
     }
 
+    [Fact]
+    public void A_skipped_program_says_nothing_about_the_next_program()
+    {
+        OpenTapStepNode[] nodes = [new() { Name = "Erase", Id = "memory", Path = "Erase" }];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        tree.ApplyStepResults([new() { StepId = "memory", StepPath = "Erase", Message = "Skipped" }], RunResult.Skipped);
+        Assert.Equal("Skipped", Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
+        nodes = [new() { Name = "Rail", Id = "rail", Path = "Rail" }];
+        tree.RebuildFromHost();
+        tree.ApplyStepResults([new() { StepId = "rail", StepPath = "Rail", Passed = true, Message = "Pass" }], RunResult.Passed, selectionOnly: true);
+        Assert.Equal("Pass", Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
+    }
+
     [Theory]
     [InlineData("Fail")]
     [InlineData("Error")]

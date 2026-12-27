@@ -17,7 +17,7 @@ public sealed class StationDeviceContext
 
     public string PlanId { get; }
     private readonly FrozenDictionary<string, NativeGpibEndpoint> _native;
-    internal NativeGpibEndpoint? NativeRoute(string address) => _native.GetValueOrDefault(address);
+    internal NativeGpibEndpoint? NativeRoute(string address) => _native.GetValueOrDefault(_aliases.GetValueOrDefault(address, address));
     private readonly FrozenDictionary<string, string> _slots;
     private readonly FrozenDictionary<string, string> _aliases;
     private readonly FrozenSet<uint> _boards;

@@ -140,6 +140,8 @@ public sealed class SettingsStore : ISettingsStore
                                    or UnsupportedDocumentSchemaException or SchemaReadOnlyException)
         {
             if (scripted) throw new InvalidDataException(UnreadableScript + ex.Message, ex);
+            // Another program can lock the file after the check above.
+            if (ex is IOException or UnauthorizedAccessException) throw new InvalidDataException(UnknownStation + ex.Message, ex);
             _settingsWriteBlocked = true;
             IsSettingsWritable = false;
             SettingsSchemaWarning = ex.Message;
@@ -192,6 +194,8 @@ public sealed class SettingsStore : ISettingsStore
 
     private const string UnreadableScript = "settings.json describes a scripted station but cannot be read. ";
 
+    private const string UnknownStation = "settings.json cannot be opened, so it is unknown whether this station is scripted. Close the program that uses it, then start again. ";
+
     // Whether settings.json, or the backup that would replace it, describes a scripted station.
     // Defaults and an ordinary backup both lose the script, and with it the rule that this station
     // uses no physical equipment. Refuse here, before recovery can write such a backup over it.
@@ -199,6 +203,7 @@ public sealed class SettingsStore : ISettingsStore
     {
         var declared = false;
         Exception? unreadable = null;
+        Exception? unopened = null;
         foreach (var path in new[] { SettingsPath, SettingsPath + ".bak" })
         {
             if (!File.Exists(path)) continue;
@@ -208,16 +213,18 @@ public sealed class SettingsStore : ISettingsStore
                 declared |= NativeGpibSimulationProfile.IsDeclared(bytes);
                 _ = DocumentSchemaGate.ReadHeader(bytes, SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, path);
                 if (JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)?.NativeGpibSimulation is not null) return true;
-                if (!declared) return false;
+                if (!declared && unopened is null) return false;
                 unreadable ??= new JsonException("Its nativeGpibSimulation entry is misspelled, repeated or empty.");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
                                           or UnsupportedDocumentSchemaException)
             {
                 unreadable ??= error;
+                if (error is IOException or UnauthorizedAccessException) unopened ??= error;
             }
         }
-        return declared ? throw new InvalidDataException(UnreadableScript + unreadable?.Message, unreadable) : false;
+        if (declared) throw new InvalidDataException(UnreadableScript + unreadable?.Message, unreadable);
+        return unopened is null ? false : throw new InvalidDataException(UnknownStation + unopened.Message, unopened);
     }
 
     public event EventHandler? AppSettingsSaved;

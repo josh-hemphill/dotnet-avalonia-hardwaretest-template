@@ -341,7 +341,9 @@ test("anyone can respond to a note, and a requested clarification never blocks",
         M.apply(p, { type: "import", data });
         return M.responses(p.tests[1], p.tests[1].notes[wanted]).length;
     };
+    assert.doesNotMatch(M.handoff(p), /given before this request/);
     assert.equal(refresh((n) => (n.ask = "Who used it?")), 1);
+    assert.match(M.handoff(p), /^(Previous )?Response by Mel to “[^”]*” \(given before this request\) · /m);
     // It is shown with the new request, and does not count as its answer.
     const [now] = M.unanswered(p.tests[1]);
     assert.equal(now?.ask, "Who used it?");

@@ -89,6 +89,7 @@ if (args is ["--kernel-exit-fixture", var writerRelease])
 // Test-only executable. Both providers are replaced; every unmatched request fails.
 // Standard output is exclusively the actual production Worker's JSON-RPC stream.
 Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+ScriptedStation? scripted = null;
 await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(),
     static () =>
     {
@@ -102,7 +103,8 @@ await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.
             (_, _, _) => throw new InvalidOperationException("No native opens"))
         : args is ["--lifecycle", var scenario]
         ? new LifecycleStation(settings, scenario).Composition
-        : new ScriptedStation(settings).Composition);
+        : (scripted = new ScriptedStation(settings)).Composition,
+    beforeRunDispatch: control => scripted?.HoldDispatch(control));
 
 static MachinePolicySnapshot OfflineJourneyPolicy(string path)
 {
@@ -182,6 +184,14 @@ internal sealed class ScriptedStation
             throw;
         }
     };
+    // Lets a test stop the run after the Worker accepted it and before it starts.
+    internal void HoldDispatch(OpenTapRunControlState control)
+    {
+        if (!File.Exists(Path.Combine(_directory, "hold-dispatch.fixture"))) return;
+        Mark("dispatch-held");
+        if (!SpinWait.SpinUntil(() => control.IsCancellationRequested, TimeSpan.FromSeconds(30))) throw Fail("No stop reached the held run.");
+    }
+
     private void Mark(string name) => File.WriteAllText(Path.Combine(_directory, name), Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
     private JsonElement Next(string kind, string? message = null)
     {
@@ -256,6 +266,8 @@ internal sealed class ScriptedStation
                 }
             }
             if (method.Name != "Read") throw Fail("Unexpected raw method: " + method.Name);
+            var change = Path.Combine(_directory, "change-program.fixture");
+            if (File.Exists(change)) File.AppendAllText(File.ReadAllText(change), " ");
             if (_block)
             {
                 Mark("provider-entered");

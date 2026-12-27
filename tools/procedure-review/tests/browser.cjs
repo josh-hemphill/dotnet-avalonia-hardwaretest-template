@@ -659,7 +659,7 @@ async function run(browser, part) {
             page.evaluate(
                 async ({ data, into }) => {
                     try {
-                        if (into) await commit({ type: "import", data }, "list", await claim(data.project));
+                        if (into) await commit({ type: "import", data }, "list");
                         else await load(audit, { inputs: [{ file: "x.json", kind: "draft", data }], problems: [] }, null);
                         return "saved";
                     } catch (err) {
@@ -699,7 +699,146 @@ async function run(browser, part) {
         assert.match(await importFor(alone, "first-id", true), /Another tab/);
         await alone.close();
         // The tab that saved can go on working without opening the collection again.
-        assert.equal(await second.evaluate(async () => (await upToDate(), audit.version)), 4);
+        assert.ok(await second.evaluate(async () => (await upToDate(), audit.version === (await store.read(recordId("two"))).version)));
+        // A menu drawn before a project joined a collection opens it inside that collection.
+        await second.evaluate(async () => {
+            const own = M.project("Late");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            await store.put("late", 0, M.record(own));
+            leaveCollection();
+            await projectMenu();
+        });
+        await p.evaluate(async () => {
+            await openCollection("two");
+            const x = await store.read("late");
+            const data = C.attach(audit.data, audit.projects, "late", M.replay(x.data));
+            await saveCollection(data, [{ id: "late", expected: x.version, data: x.data }]);
+        });
+        await second.locator("dialog button", { hasText: "Late ·" }).click();
+        await second.waitForSelector("h1:has-text('Late')");
+        assert.equal(await second.evaluate(() => audit?.data.id), "two");
+        assert.match(await importFor(second, "first-id", true), /already uses the project ID first-id/);
+        // Two tabs each load code that fits on its own. Together it would not.
+        const sizes = await second.evaluate(async () => {
+            await loadProject("second");
+            return C.size(audit.data, audit.projects);
+        });
+        for (const page of [p, second])
+            await page.evaluate((limit) => {
+                window.fits = C.fits;
+                C.fits = (col, projects, outcome) => window.fits(col, projects, outcome, limit);
+            }, sizes + 9000);
+        const code = (page, id) =>
+            page.evaluate(async (id) => {
+                try {
+                    await commit({ type: "add", names: ["Large " + id], group: "Own" });
+                    const row = project.tests.at(-1).id;
+                    const text = "x = 1\n".repeat(1000);
+                    const { name, group, intent, depends } = M.get(project, row);
+                    const empty = { file: "", revision: "", from: 1, text: "" };
+                    await commit({ type: "edit", id: row, actor: "Mel", name, group, intent, depends, config: "",
+                        legacy: { file: "old.py", revision: "r1", from: 1, text }, target: empty });
+                    return "saved";
+                } catch (err) {
+                    return err.message;
+                }
+            }, id);
+        await p.evaluate(async () => {
+            await openCollection("two");
+            await loadProject("late");
+        });
+        assert.equal(await code(p, "late"), "saved");
+        assert.match(await code(second, "second"), /Nothing was changed/);
+        for (const page of [p, second]) await page.evaluate(() => (C.fits = window.fits));
+        // Another tab deletes the collection and restores it from its file. The copy that is
+        // still open here lists projects that are gone, so it must not be saved again.
+        await second.evaluate(() => openCollection("two"));
+        const restored = await p.evaluate(async () => {
+            await openCollection("two");
+            const data = C.record(audit.data, audit.projects);
+            const all = [recordId("two"), ...audit.projects.keys()];
+            const saved = await Promise.all(all.map((id) => store.read(id)));
+            await store.save(saved.map((x) => ({ id: x.id, expected: x.version, data: null })));
+            await load({ data: C.read(data), version: 0, projects: new Map(), versions: new Map() },
+                { inputs: [{ file: "two.json", kind: "collection", data }], problems: [] }, null);
+            return audit.data.suites.map((s) => s.project);
+        });
+        assert.equal(new Set(restored).size, 4);
+        await click("Notes and details", second);
+        await second.fill("[name=summary]", "Written on the old copy");
+        await second.locator("dialog button", { hasText: "Save" }).click();
+        await second.locator(".dialogError", { hasText: "Another tab" }).waitFor();
+        assert.deepEqual(
+            await second.evaluate(async () => (await store.read(recordId("two"))).data.suites.map((s) => s.project)),
+            restored,
+        );
+        // Another tab takes the open suite out of its collection. Its workbook must not carry
+        // the auditor and conclusions, and an import that fails keeps its dialog open.
+        await p.evaluate(async () => {
+            const own = M.project("Taken out");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            await store.put("out", 0, M.record(own));
+            const data = C.create("Rack 4", "A. Auditor", "Rack 4 only", "rack");
+            data.suites.push({ id: "o", name: "Listed name", key: null, project: "out" });
+            await saveCollection(data, [], { version: 0 });
+        });
+        const remove = () =>
+            p.evaluate(async () => {
+                const { data, version } = await store.read(recordId("rack"));
+                window.taken = data.suites;
+                await store.save([{ id: recordId("rack"), expected: version, data: { ...data, suites: [] }, kind: "collection" }]);
+            });
+        const reopen = () =>
+            second.evaluate(async () => {
+                await openCollection("rack");
+                await loadProject("out");
+            });
+        await reopen();
+        await remove();
+        await click("Export", second);
+        const [alone2] = await Promise.all([second.waitForEvent("download"), click("Download Excel workbook", second)]);
+        assert.equal(alone2.suggestedFilename(), "Taken_out.review.xlsx");
+        const sheet = fs.readFileSync(await alone2.path()).toString("latin1");
+        assert.doesNotMatch(sheet, /A\. Auditor|Rack 4 only/);
+        assert.equal(await second.evaluate(() => audit), undefined);
+        assert.equal(await second.getByText("Rack 4").count(), 0);
+        await p.evaluate(async () => {
+            const { data, version } = await store.read(recordId("rack"));
+            await store.save([{ id: recordId("rack"), expected: version, data: { ...data, suites: window.taken }, kind: "collection" }]);
+        });
+        await reopen();
+        await click("Import agent draft", second);
+        await second.setInputFiles("[name=file]", draft("late-one"));
+        await remove();
+        await second.evaluate(() => {
+            window.saving = store.save;
+            store.save = async () => {
+                throw Error("Storage full");
+            };
+        });
+        await click("Import draft", second);
+        await second.locator("dialog[open] .dialogError", { hasText: "Storage full" }).waitFor();
+        await second.evaluate(() => (store.save = window.saving));
+        await click("Close dialog", second);
+        // A project that another tab deleted can still be exported. This may be its last copy.
+        await second.evaluate(async () => {
+            leaveCollection();
+            const own = M.project("Deleted elsewhere");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            await newProject(own);
+        });
+        const lost = await second.evaluate(() => projectId);
+        await p.evaluate(async (id) => {
+            const x = await store.read(id);
+            await store.save([{ id, expected: x.version, data: null }]);
+        }, lost);
+        await click("Export", second);
+        const [backup] = await Promise.all([
+            second.waitForEvent("download"),
+            click("Download project backup · JSON", second),
+        ]);
+        assert.equal(backup.suggestedFilename(), "Deleted_elsewhere.project.json");
+        await second.locator("#notice", { hasText: "Another tab deleted this project" }).waitFor();
         await second.close();
         await p.evaluate(() => openCollection("tabs"));
         const again = await load(draft("psu", (d) => (d.tests[0].configuration = "75 Ω")));
@@ -1420,7 +1559,7 @@ async function run(browser, part) {
     for (const name of ["Download project backup · JSON", "Download Excel workbook"]) {
         await click("Export", stale);
         await click(name, stale);
-        await stale.locator("dialog,#toast,#notice", { hasText: /Another tab saved or deleted/ }).first().waitFor();
+        await stale.locator("dialog,#toast,#notice", { hasText: /Another tab saved this work/ }).first().waitFor();
         await stale.keyboard.press("Escape");
     }
     await stale.reload();

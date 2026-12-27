@@ -138,14 +138,13 @@ public partial class InstrumentsViewModel
     /// again, even when a later save restores the first address: the instrument there may differ.
     private void ForgetChangedIdentities()
     {
-        foreach (var record in _idnStore?.List() ?? [])
+        _idnStore?.Forget(record =>
         {
             var bound = SlotOverrides.Where(slot => string.Equals(slot.PlanId, record.PlanId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(slot.SlotName, record.SlotName, StringComparison.OrdinalIgnoreCase)).ToArray();
             // A program that failed to load says nothing about its bindings.
-            if (bound.Length > 0 && !bound.Any(slot => string.Equals(slot.EffectiveResource, record.Resource, StringComparison.Ordinal)))
-                _idnStore!.Remove(record.PlanId, record.SlotName);
-        }
+            return bound.Length > 0 && !bound.Any(slot => string.Equals(slot.EffectiveResource, record.Resource, StringComparison.Ordinal));
+        });
     }
 
     private SlotOverrideItemViewModel[] SlotsSharing(SlotOverrideItemViewModel slot, string address)

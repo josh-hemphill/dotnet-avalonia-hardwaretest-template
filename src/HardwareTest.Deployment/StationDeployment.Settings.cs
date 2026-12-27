@@ -113,11 +113,12 @@ public sealed partial class StationDeployment
         else if (recipe.NativeGpibSimulation is { } simulation)
         {
             if (recipe.NativeGpibEndpoints is not { Length: > 0 } routes || routes.Any(endpoint => endpoint.EnableInterfaceClearOnSafetyStop)
+                || canonical?.Any(item => !SerialEndpointAddress.IsMock(item.Address)) == true
                 || settings["nativeGpibSimulation"] is not null
                 || (settings["useMockVisa"] is { } configuredMode
                     && (configuredMode is not JsonValue mode || !mode.TryGetValue<bool>(out var useMock) || !useMock)))
             {
-                throw new InvalidDataException("A station simulation seed requires mock VISA, declared native routes without physical interface clear, and one approved profile.");
+                throw new InvalidDataException("A station simulation seed requires mock VISA, mock serial endpoints, declared native routes without physical interface clear, and one approved profile.");
             }
 
             var sourcePath = Resolve(input, simulation.Source);

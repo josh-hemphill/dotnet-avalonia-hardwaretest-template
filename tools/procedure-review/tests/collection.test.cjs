@@ -635,9 +635,49 @@ test("a draft loaded inside an open suite follows the same rules as the overview
     // A project that already holds two drafts keeps both, and neither starts a new suite.
     M.apply(manual, { type: "import", data: draft("other") });
     w.col.suites[0].key = C.keyOf(manual);
-    const r = w.load([file(draft("other", (d) => (d.tests[0].name = "Changed")))]);
-    assert.match(r.problems[0].message, /“Manual” already uses the project ID other/);
-    assert.equal(w.col.suites.length, 2);
+    const changed = (text) => file(draft("other", (d) => (d.tests[0].name = text)), "other.json");
+    assert.deepEqual(actions(w.load([changed("Changed")])), ["Manual updated"]);
+    assert.deepEqual(actions(w.load([changed("Again")], 0)), ["Manual updated"]);
+    assert.deepEqual(w.col.suites.map((s) => s.key), ["signals", "psu"]);
+    assert.ok(manual.events.length + 2 === w.project("Manual").events.length);
+    assert.match(w.load([file(draft("else"))], 0).problems[0].message, /the suite uses signals/);
+    // Both at once would need two changes to one suite.
+    const r = w.load([file(draft("signals"), "signals.json"), changed("Once more")]);
+    assert.match(r.problems[0].message, /“Manual” holds this draft and signals.json/);
+});
+test("two numbers in a suite name never become one", () => {
+    const pairs = [["CH 1 & 2", "CH 12"], ["CH 1–4", "CH 14"], ["Rev 1 (2)", "Rev 12"], ["PSU[-15V]", "PSU 15V"],
+        ["PSU 1, 5", "PSU 1,5"], ["PSU 1 .5", "PSU 1.5"], ["Load 10% 5", "Load 10 5"], ["PSU=-5V", "PSU=5V"]];
+    for (const pair of pairs)
+        for (const names of [pair, pair.toReversed()])
+            assert.deepEqual(C.expect(C.create("Audit"), names).suites.map((s) => s.name), names);
+    assert.equal(C.expect(C.create("Audit"), ["CH 1-4", "CH 1–4", "ch_1 — 4"]).suites.length, 1);
+    const w = world(C.expect(C.create("Audit"), ["CH 1 & 2"]));
+    w.load([file(draft("ch-12"), "ch-12.json")]);
+    assert.deepEqual(w.col.suites.map((s) => [s.name, !!s.project]), [["CH 1 & 2", false], ["ch-12", true]]);
+    for (const names of [["PSU -15V", "PSU 15V"], ["PSU 15V", "PSU -15V"]]) {
+        const v = world(C.expect(C.create("Audit"), names));
+        v.load([file(draft("rail-neg"), "PSU[-15V].json")]);
+        assert.deepEqual(v.col.suites.filter((s) => s.project).map((s) => s.name), ["PSU -15V"]);
+        const loose = { ...world().file(), drafts: { "PSU[-15V]": draft("rail-neg") }, suites: names.map((name, i) => ({ id: "s" + i, name })) };
+        const read = files.open(Buffer.from(JSON.stringify(loose))).data;
+        assert.deepEqual(read.suites.filter((s) => s.draft).map((s) => s.name), ["PSU -15V"]);
+    }
+});
+test("a suite only counts as filled when its data is a draft or a backup", () => {
+    const suites = [{ id: "s0", name: "X", meta: { format: "toString" } }];
+    const { data } = files.open(Buffer.from(JSON.stringify({ ...world().file(), suites })));
+    assert.deepEqual(data.suites, [{ id: "s0", name: "X", unread: ["meta"] }]);
+});
+test("a damaged collection file is reported beside the files that load", () => {
+    for (const suites of [{}, [null], ["psu"], null, 5]) {
+        const bad = file({ ...world().file(), suites }, "bad.json", "collection");
+        assert.equal(C.trusted(bad), false);
+        assert.equal(C.bare(bad), false);
+        const r = world().load([bad, file(draft("psu"))]);
+        assert.deepEqual(actions(r), ["psu new"]);
+        assert.deepEqual(r.problems.map((x) => x.file), ["bad.json"]);
+    }
 });
 test("a project that loaded two drafts keeps both IDs, in either order", () => {
     // Added from saved projects. One loaded the drafts of two suites.

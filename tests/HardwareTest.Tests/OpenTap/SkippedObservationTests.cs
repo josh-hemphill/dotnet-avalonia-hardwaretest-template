@@ -361,6 +361,49 @@ public sealed class SkippedObservationTests
         await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
     }
 
+    [Theory]
+    [InlineData("Pass", "Fail")]
+    [InlineData("", "Fail")]
+    [InlineData("Fail", "Pass")]
+    public async Task Either_verdict_column_of_an_ordinary_table_blocks_a_pass_beside_a_skip(string verdict, string rowVerdict)
+    {
+        using var temp = new TempDataDirectory();
+        var rail = new Publisher(results => results.PublishTable("Scalar", ["Name", "Value", "Verdict", "RowVerdict"],
+            new[] { "12.5" }, new[] { 1.0 }, new[] { verdict }, new[] { rowVerdict }))
+        { Name = "Rail" };
+        Assert.Equal(RunResult.Failed, (await Execute(temp, new(), Skip(), rail)).Result);
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), rail)).Result);
+    }
+
+    [Theory]
+    [InlineData("null", RunResult.Skipped)]
+    [InlineData("DBNull", RunResult.Skipped)]
+    [InlineData("zero", RunResult.Passed)]
+    public async Task An_empty_reading_is_not_a_zero_beside_a_skip(string cell, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var reading = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value"], new[] { "VDC" },
+            new object?[] { cell switch { "null" => null, "DBNull" => DBNull.Value, _ => 0.0 } }))
+        { Name = "Reading" };
+        var summary = await Execute(temp, new(), Skip(), reading);
+        Assert.Equal(expected, summary.Result);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var row = Assert.Single((await store.LoadAsync(summary.RunId))!.Samples, sample => !sample.IsSkipped);
+        Assert.Equal(cell == "zero" ? 0 : double.NaN, row.Value);
+    }
+
+    [Fact]
+    public async Task An_unreadable_reading_blocks_a_pass_beside_a_skip()
+    {
+        using var temp = new TempDataDirectory();
+        var reading = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value"],
+            new[] { "VDC", "VDC" }, new[] { "1", "bad" }))
+        { Name = "Reading" };
+        Assert.Equal(RunResult.Error, (await Execute(temp, new(), Skip(), reading)).Result);
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), reading)).Result);
+    }
+
     [Fact]
     public async Task An_analysis_of_another_steps_readings_counts_beside_a_skip()
     {
@@ -424,12 +467,21 @@ public sealed class SkippedObservationTests
     [InlineData("bad", "RowVerdict", false)]
     [InlineData(null, "Verdict", true)]
     [InlineData(null, "Verdict", false)]
+    [InlineData("", "RowVerdict", true)]
+    [InlineData("", "Verdict", false)]
+    [InlineData(null, "RowVerdict", true)]
+    [InlineData(null, "RowVerdict", false)]
     public async Task Rows_lost_from_an_ordinary_table_block_a_pass_beside_a_skip(string? unreadable, string column, bool skipFirst)
     {
         using var temp = new TempDataDirectory();
-        // The failed row either cannot be converted or comes in a table without values.
+        // The failed row cannot be converted, or its value is missing, or its table has no values.
         var rail = new Publisher(results =>
         {
+            if (unreadable is "")
+            {
+                results.PublishTable("Scalar", ["Name", "Value", column], new[] { "12.5", "12.6" }, new[] { 1.0 }, new[] { "Pass", "Fail" });
+                return;
+            }
             if (unreadable is not null)
             {
                 results.PublishTable("Scalar", ["Name", "Value", column],
