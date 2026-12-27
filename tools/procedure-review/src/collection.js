@@ -320,16 +320,26 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
     }
     // Manual projects have no draft ID. Different full names may have
     // identical shortened labels, so only an exact project can settle those.
-    function manualHolder(suites, projects, name) {
+    function manualHolder(suites, projects, backup, label) {
+        const name = backup.name;
         if (typeof name !== "string" || name.length > 180) return;
-        const label = suiteLabel(name);
-        const holders = suites.filter((s) => !s.key && s.name === label && projects.has(s.project));
-        // Older downloads and explicitly renamed suites use the label
-        // itself. Use normal name matching, which refuses ambiguous labels.
-        if (!holders.length || label === name) return;
-        const exact = holders.filter((s) => projects.get(s.project).name === name);
-        if (exact.length !== 1)
-            throw Error("Another suite has the same shortened name. Open the intended suite and load its backup there.");
+        // Loose files also match on the unshortened name. Packed entries
+        // carry their own label, which might be an explicit rename.
+        const matches = new Set((label === undefined ? [suiteLabel(name), name] : [label]).map(plain));
+        label ??= suiteLabel(name);
+        const holders = suites.filter((s) => !s.key && projects.has(s.project) && matches.has(plain(s.name)));
+        const full = (s) => projects.get(s.project).name;
+        if (!holders.length || (name.length <= 160 && holders.every((s) => full(s).length <= 160))) return;
+
+        // Older exports used the suite label, as do explicitly renamed
+        // suites. Only a unique, literal label can identify such a backup.
+        const exact = holders.filter((s) => name === label ? s.name === label : full(s) === name);
+        const holder = exact.length === 1 && projects.get(exact[0].project);
+        // Without any common history an old, shortened backup cannot be
+        // distinguished from an unrelated project named by the label.
+        if (!holder || (name !== holder.name && name === suiteLabel(holder.name) &&
+            !holder.events.length && backup.events?.length))
+            throw Error("The shortened name does not identify one project. Open the intended suite and load its backup there.");
         return exact[0];
     }
     function plan(col, projects, chosen, target = null) {
@@ -442,7 +452,7 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                     s = wanted;
                 }
                 if (!s && restored && !key) {
-                    s = manualHolder(listed, projects, restored.name);
+                    s = manualHolder(listed, projects, restored);
                     if (s) {
                         const { label } = labels(input, listed.map((x) => x.name));
                         const wrong = apart(similar(listed, label), [s]);
@@ -550,8 +560,13 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
                                     "” contain review work. The one here was kept. Open the backup as a separate project to compare them.",
                             );
                     }
-                    if (before && change.action === "updated")
+                    if (before && change.action === "updated") {
+                        // An older download may contain only the generated
+                        // label. Keep the identity for the next full backup.
+                        if (!key && before.name.length > 160 && restored.name === suiteLabel(before.name))
+                            result = { ...result, name: before.name };
                         change.reopened ||= lost(before, result);
+                    }
                     change.reviewed = result.tests.filter((t) => t.review).length;
                     change.reviewers = stats(restored).reviewers;
                 } else {
@@ -691,6 +706,9 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             used = new Set(),
             ids = new Set(data.suites.map((s) => s.id)),
             names = new Set(data.suites.map((s) => s.name));
+        // A previous entry using a stored project must not hide it from
+        // later identity checks. The plan reports repeated assignments.
+        const stored = next.suites.filter((x) => !ids.has(x.id) && projects.has(x.project));
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.
             const free = next.suites.filter(
@@ -700,9 +718,9 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
             const packed = s.project ?? s.draft;
             const key = packedKey(s);
             let known = free.find((x) => x.id === s.id) ?? free.find((x) => key && x.key === key);
-            if (!known && s.project && !key && typeof s.project.name === "string" && s.name === suiteLabel(s.project.name)) {
+            if (!known && s.project && !key) {
                 try {
-                    known = manualHolder(free, projects, s.project.name);
+                    known = manualHolder(stored, projects, s.project, s.name);
                 } catch (err) {
                     queued.push({ file: s.name, problem: err.message });
                     continue;

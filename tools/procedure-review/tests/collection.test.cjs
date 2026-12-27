@@ -1255,6 +1255,10 @@ test("a manual backup named by the suite refreshes a unique label but never choo
         M.apply(alias, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Checked" });
         assert.deepEqual(actions(w.load([backup()])), [name + " updated"]);
         assert.equal(w.col.suites.length, 1);
+        if (name === label) {
+            assert.equal(w.project(name).name, p.name);
+            assert.deepEqual(actions(w.load([manualBackup({ ...alias, name: p.name })])), [name + " unchanged"]);
+        }
     }
     const w = world();
     const pair = [["short", M.project(label)], ["long", M.project(label + "A")]];
@@ -1266,6 +1270,62 @@ test("a manual backup named by the suite refreshes a unique label but never choo
     const r = w.load([file(M.record(legacy), files.saved(label) + ".project.json", "backup")]);
     assert.equal(r.problems.length, 1);
     assert.deepEqual(w.file(), saved);
+});
+const manualBackup = (p) => file(M.record(p), files.saved(p.name) + ".project.json", "backup");
+const looseManual = (...projects) => {
+    const data = { ...world().file(), projects: projects.map((p) => M.record(p)) };
+    return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
+};
+function signedManual(name) {
+    const p = M.project(name);
+    M.apply(p, { type: "add", names: ["Meter"], group: "Own" });
+    const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+    M.apply(p, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+        depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+    review(p);
+    return p;
+}
+test("similar shortened names cannot transfer a manual approval", () => {
+    const prefix = "Power " + "x".repeat(154);
+    const other = "power-" + "x".repeat(154);
+    const signed = signedManual(other + "B");
+    const renamed = looseManual(signed);
+    renamed.data.suites[0].name = other;
+    renamed.data.suites[0].project.name = "Different manual project";
+    for (const count of [0, 1]) {
+        const original = M.project(prefix + "A");
+        original.events = structuredClone(signed.events.slice(0, count));
+        const short = { ...signed, name: other };
+        const inputs = [manualBackup(signed), looseManual(signed), manualBackup(short), looseManual(short), renamed];
+        if (!count) inputs.push(manualBackup({ ...signed, name: prefix }), looseManual({ ...signed, name: prefix }));
+        for (const input of inputs) {
+            const w = world();
+            w.load([manualBackup(original)]);
+            const before = w.file();
+            const r = w.load([structuredClone(input)]);
+            assert.equal(r.problems.length, 1, input.file);
+            assert.match(r.problems[0].message, /shortened name/);
+            assert.deepEqual(w.file(), before);
+            assert.deepEqual(approvedSuites(w), []);
+        }
+    }
+});
+test("shortened manual labels use the same stored projects throughout a batch", () => {
+    const prefix = "x".repeat(160);
+    const update = signedManual(prefix + "A");
+    const other = signedManual(prefix + "B");
+    for (const backups of [[update, other], [other, update], [update, update]]) {
+        for (const inputs of [[looseManual(...backups)], backups.map(manualBackup)]) {
+            const w = world();
+            w.load([manualBackup(M.project(update.name))]);
+            const r = w.load(inputs);
+            assert.deepEqual(actions(r), [prefix + " updated"]);
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, backups[0] === backups[1] ? /Same suite/ : /shortened name/);
+            assert.deepEqual(w.file().suites.map((s) => s.project), [M.record(update)]);
+            assert.deepEqual(approvedSuites(w), [prefix]);
+        }
+    }
 });
 test("a separate copy reports what the file holds twice or unreadably instead of filling it in", () => {
     const w = world();
