@@ -83,8 +83,8 @@
             <TextBox Text="{Binding WaitMessage}" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Wait message" AutomationProperties.LabeledBy="{Binding #WaitMessageLabel}"/>
             <TextBlock x:Name="WaitDurationLabel" Text="Wait time (seconds)" TextWrapping="Wrap"/>
             <TextBox x:Name="WaitDurationBox" Text="{Binding WaitDurationSeconds}" AutomationProperties.Name="Wait time in seconds" AutomationProperties.LabeledBy="{Binding #WaitDurationLabel}" AutomationProperties.HelpText="{Binding WaitDurationError}"/>
-            <TextBlock Text="{Binding WaitDurationHelp}" Classes="purpose" TextWrapping="Wrap"/>
             <TextBlock Text="{Binding WaitDurationError}" IsVisible="{Binding WaitDurationError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" Foreground="{DynamicResource AuthoringError}" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock Text="{Binding WaitDurationHelp}" Classes="purpose" TextWrapping="Wrap"/>
             <TextBlock x:Name="WaitSkipLabel" Text="Operator can skip" TextWrapping="Wrap"/>
             <ComboBox ItemsSource="{Binding WaitSkipOptions}" SelectedItem="{Binding WaitSkip}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can skip the wait" AutomationProperties.LabeledBy="{Binding #WaitSkipLabel}" AutomationProperties.HelpText="{Binding WaitSkipHelp}"/>
             <TextBlock Text="{Binding WaitSkipHelp}" Classes="purpose" TextWrapping="Wrap"/>

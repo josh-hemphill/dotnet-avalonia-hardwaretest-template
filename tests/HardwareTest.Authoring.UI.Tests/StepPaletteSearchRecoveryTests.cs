@@ -9,6 +9,27 @@ namespace HardwareTest.Authoring.UI.Tests;
 public sealed class StepPaletteSearchRecoveryTests
 {
     [AvaloniaTheory]
+    [InlineData("delay")]
+    [InlineData("soak")]
+    public void New_search_shows_its_first_match_after_the_list_was_scrolled(string words)
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        var window = fixture.Show(900, 600);
+        fixture.OpenRememberedWorkspace();
+        fixture.ViewModel.CreateDemoProgram("search-scroll");
+        AuthoringUiFixture.Click(fixture.Control<Button>("Add step"));
+        var palette = Assert.Single(window.OwnedWindows);
+        var recipes = fixture.Control<ListBox>("Recipe", palette);
+        recipes.ScrollIntoView(fixture.ViewModel.Recipes[^1]);
+        AuthoringUiFixture.Drain();
+        Assert.True(recipes.Scroll!.Offset.Y > 0);
+        fixture.Type(fixture.Control<TextBox>("Search sequence palette", palette), words);
+        AuthoringUiFixture.Drain();
+        Assert.Equal(AuthoringRecipeIds.Wait, fixture.ViewModel.Recipes[0].Id);
+        Assert.Equal(0, recipes.Scroll!.Offset.Y);
+    }
+
+    [AvaloniaTheory]
     [InlineData(14)]
     [InlineData(20)]
     public async Task Clearing_an_unmatched_search_restores_browsing_without_changing_insertion_target(int fontSize)

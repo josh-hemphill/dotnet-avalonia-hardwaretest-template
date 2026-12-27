@@ -86,8 +86,11 @@
                 VerticalAlignment="Top"
                 ToolTip.Tip="Jump to the stage and step waiting for input"
                 AutomationProperties.Name="Show this step" />
+        <!-- The padding keeps the focus ring off the text. The margin keeps the text aligned. -->
         <TextBlock x:Name="PromptTitle"
                    Focusable="True"
+                   Padding="6,3"
+                   Margin="-6,0,8,0"
                    Text="{Binding Interaction.InteractionTitle}"
                    FontWeight="Bold"
                    FontSize="13"

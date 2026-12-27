@@ -10,7 +10,7 @@ public static class AuthoringWaits
         $"Enter a wait time greater than 0 and at most {BasicExecutionLimits.MaximumWaitSeconds} seconds.";
 
     public static readonly string DurationHelp =
-        $"At most {BasicExecutionLimits.MaximumWaitSeconds} seconds. All waits and timed acquisitions in one program, repeats included, can take {BasicExecutionLimits.MaximumPlannedDwellMilliseconds / 60_000} minutes together.";
+        $"The whole program can wait and acquire for up to {BasicExecutionLimits.MaximumPlannedDwellMilliseconds / 1_000} seconds ({BasicExecutionLimits.MaximumPlannedDwellMilliseconds / 60_000} minutes), repeats included.";
 
     internal static TimedWaitDraft NewWait { get; } = new("Timed Wait", "Waiting before the next step.", 30);
 
@@ -38,7 +38,7 @@ public static class AuthoringWaits
         if (total <= Limit || !parts.Any(part => part.IsWait)) return null;
         static string Seconds(double value)
         {
-            return value.ToString("#,0.#", CultureInfo.InvariantCulture);
+            return value.ToString("0.#", CultureInfo.InvariantCulture);
         }
 
         return (parts.Where(part => part.IsWait).MaxBy(part => part.DurationSeconds).NodeId,

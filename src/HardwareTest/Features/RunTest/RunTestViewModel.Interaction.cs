@@ -73,7 +73,8 @@ public partial class RunTestViewModel
     private void RefreshPauseState()
     {
         Interaction.RefreshWaitPause();
-        if (Interaction.IsWaitRunning) Status = WaitStatus(Interaction.ProducerStepName);
+        // A stopped run also releases its pause, after its result is already in the status line.
+        if (Interaction is { IsAwaitingOperator: true, IsWaitRunning: true }) Status = WaitStatus(Interaction.ProducerStepName);
         RefreshHero();
     }
 
@@ -99,12 +100,17 @@ public partial class RunTestViewModel
 
     private string FrameStatus(PendingFrame frame)
     {
-        // The message of a coalesced frame can still be the step's own "Running …" line.
-        if (frame.Awaiting && frame.InteractionRequest is { Wait: { } wait } request)
-            return wait.Running ? WaitStatus(request.ProducerStepName) : $"Awaiting — {request.ProducerStepName ?? "Timed wait"}";
+        // The step's own "Running …" line can arrive with or after its open wait.
+        if (_runSession.PendingInteraction is { Wait: { } wait } open)
+            return wait.Running ? WaitStatus(open.ProducerStepName) : $"Awaiting — {open.ProducerStepName ?? "Timed wait"}";
         return _runControl.IsPaused ? $"Paused — {frame.Status}"
             : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status!;
     }
+
+    /// The engine can report a step as started after that step has already asked the operator.
+    private string? StepStatus(StepUpdate update)
+        => update.Status == "Running" && _runSession.PendingInteraction is { Wait: not { Running: true } } open
+            && open.ProducerStepId?.ToString() == update.Id ? "Awaiting operator" : update.Status;
 
     private async Task ContinueOperatorAsync(bool skipWait = false)
     {

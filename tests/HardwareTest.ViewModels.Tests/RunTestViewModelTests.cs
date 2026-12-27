@@ -1813,6 +1813,38 @@ public sealed class RunTestViewModelTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "Awaiting — Warm up", "Awaiting")]
+    [InlineData(true, "Waiting — Warm up", "Running")]
+    public async Task Step_start_that_arrives_after_its_wait_does_not_hide_it(bool running, string status, string chip)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.IsRunning = true;
+        var id = Guid.NewGuid();
+        session.Tree.Clear();
+        session.Tree.Add(new() { Id = id.ToString(), Name = "Warm up", Path = "Warm up" });
+        vm.StepTree.RebuildFromHost();
+        session.BeginInteraction(OperatorInteractionRequest.ForWait("Oven", "Warm up", 90, canSkip: true, running, WaitPausePolicy.AfterWait)
+            with { ProducerStepId = id, ProducerStepName = "Warm up" });
+        vm.RevealWaitingOperatorRequest();
+        vm.IngestProgress(new OpenTapProgress { Message = "Running Warm up", StepId = id.ToString(), StepName = "Warm up", StatusText = "Running", Verdict = "NotSet" });
+        await WaitUntilAsync(() => vm.StepTree.FullHierarchy[0].ChipText == chip && vm.Status == status);
+
+        // Stopping the run also releases its pause. The run's own last word stays.
+        session.Abort();
+        vm.Interaction.IsAwaitingOperator = false;
+        vm.IsRunning = false;
+        vm.Status = "Suite finished: Cancelled.";
+        control.Pause();
+        control.Resume();
+        Assert.Equal("Suite finished: Cancelled.", vm.Status);
+    }
+
     [Fact]
     public void Countdown_seconds_update_the_card_without_rebuilding_the_board()
     {

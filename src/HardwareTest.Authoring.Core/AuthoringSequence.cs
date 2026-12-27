@@ -111,7 +111,7 @@ public static class AuthoringChrome
     public const string RemoveProgramPurpose =
         "Drop this program from the session. Deletes its TapPlan and sidecar when those files exist.";
     public const string SetupHeader = "Setup";
-    public const string SetupPurpose = "Identity and operator prompts before measurements.";
+    public const string SetupPurpose = "Identity, operator prompts and waits before measurements.";
     public const string MeasureHeader = "Test steps";
     public const string MeasurePurpose = "Rename, reorder, and remove sections here. Setup and Shutdown remain at the boundaries.";
     public const string CleanupHeader = "Shutdown";

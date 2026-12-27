@@ -114,8 +114,8 @@ public sealed class AuthoringTimedWaitTests
         var over = With(3);
         var issue = Assert.Single(AuthoringIssueService.GetIssues(over), issue => issue.Code == AuthoringCompileCodes.WaitTotal);
         Assert.Equal(second.NodeId, issue.NodeId); // 1,200 s in the loop is more than the 1,000 s wait.
-        Assert.Contains("2,20", issue.Message, StringComparison.Ordinal);
-        Assert.Contains("1,800 s", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("take 220", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("1800 s", issue.Message, StringComparison.Ordinal);
         Assert.Equal("Edit wait time", issue.RecoveryLabel);
         var path = Path.Combine(Directory.CreateTempSubdirectory("wait-total-").FullName, "sample.TapPlan");
         Assert.Contains(AuthoringCompileCodes.WaitTotal, Assert.Throws<AuthoringWorkspaceException>(() => new PlanCompiler().Save(over, path)).Message, StringComparison.Ordinal);
@@ -223,7 +223,7 @@ public sealed class AuthoringTimedWaitTests
         vm.WaitDurationSeconds = "1000";
         Assert.Empty(vm.WaitDurationError);
         vm.DuplicateSelectedSequence();
-        Assert.Contains("take 2,000 s in one run", vm.WaitDurationError, StringComparison.Ordinal);
+        Assert.Contains("take 2000 s in one run", vm.WaitDurationError, StringComparison.Ordinal);
         vm.Undo();
         vm.WaitDurationSeconds = "45.5";
         // Clearing a selection list must not reset the stored choice.

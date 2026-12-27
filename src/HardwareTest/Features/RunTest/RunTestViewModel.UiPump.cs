@@ -407,7 +407,7 @@ public partial class RunTestViewModel
         var hasFailure = false;
         foreach (var update in updates)
         {
-            var step = StepTree.ApplyLiveStep(update.Id, update.Path, update.Status, update.Verdict, update.KeyValue);
+            var step = StepTree.ApplyLiveStep(update.Id, update.Path, StepStatus(update), update.Verdict, update.KeyValue);
             hasFailure |= step?.ChipText == "Fail";
         }
 
