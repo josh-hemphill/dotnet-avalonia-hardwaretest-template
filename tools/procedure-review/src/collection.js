@@ -480,9 +480,29 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             });
         };
         const copies = (x, y) => fromCopy(x, y) || fromCopy(y, x);
-        for (const group of groups.values()) {
+        const expectedNames = expected.map((s) => s.name);
+        for (const candidates of groups.values()) {
+            // A lone download goes through normal planning, which also
+            // honors a reviewer's explicit choice of destination.
+            if (candidates.length === 1 && !candidates[0].entry.looseFile) continue;
+            for (const x of candidates) x.stored = destination(x);
+            // Check loose files before choosing a duplicate or continuation.
+            // A collection arriving in the same batch can identify a renamed
+            // suite by its history even when neither name exists locally.
+            for (const x of candidates) {
+                const file = x.entry === x.input ? x.input.file : x.entry.looseFile;
+                if (!file) continue;
+                const { label: filed } = outer(file.split("/").at(-1), x.p.name, expectedNames);
+                if (!filed.length) continue;
+                const stored = x.entry.looseFile ? destination({ ...x, entry: {} }) : x.stored;
+                const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
+                    !copies(x, y) && (startsWith(y.p.events, x.p.events) || startsWith(x.p.events, y.p.events)));
+                const meant = stored ? [stored] : related.length ? related.map((y) => y.entry) : similar(expected, [x.p.name]);
+                const clash = apart(similar(expected, filed), meant);
+                if (clash) rejected.set(x.entry, { file, message: misfiled(clash).message });
+            }
+            const group = candidates.filter((x) => !rejected.has(x.entry));
             if (group.length < 2) continue;
-            for (const x of group) x.stored = destination(x);
             // A loose download of a listed project adds no information.
             // Never let it erase a separate suite in the same collection.
             const listed = group.filter((x) => x.explicit);
@@ -551,16 +571,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                 }
                 if (x.explicit) continue;
-                // A loose backup can lose its filename when its history is
-                // substituted into a listing. Validate it before doing that.
-                if (x.entry === x.input) {
-                    const { label: filed } = labels(x.input, expected.map((s) => s.name));
-                    const clash = apart(similar(expected, filed), x.stored ? [x.stored] : similar(expected, [x.p.name]));
-                    if (clash) {
-                        refuse(x, misfiled(clash).message);
-                        continue;
-                    }
-                }
                 const duplicate = owners.find((y) => !copies(x, y) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events));
                 if (duplicate) refuse(x, duplicate.p.name === x.p.name
@@ -592,7 +602,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // With incompatible independent exports there is no
                     // authoritative listing to add to the collection.
                     const branches = [x, ...matches];
-                    if (branches.some((y) => y.explicit && x.explicit && x.input !== y.input && entry.id !== y.entry.id))
+                    const listings = branches.filter((y) => y.explicit);
+                    if (new Set(listings.map((y) => y.input)).size > 1 && new Set(listings.map((y) => y.entry.id)).size > 1)
                         for (const y of branches) disputed.add(y.entry);
                     for (const y of branches) refuse(y, message);
                 }
