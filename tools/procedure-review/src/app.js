@@ -282,7 +282,9 @@ async function download(backup) {
     const named = { ...project, name: suiteName() };
     if (!backup) return saveFile(named.name + ".handoff.txt", M.handoff(named), "text/plain;charset=utf-8");
     const packed = (p) => new Blob([JSON.stringify(M.record(p))]);
-    let file = packed(named);
+    // An automatically shortened label cannot identify a manual project.
+    // Keep the full name in the backup unless the suite has been renamed.
+    let file = packed(named.name === reviewFiles.suiteLabel(project.name) ? project : named);
     // A longer name must not make a backup that cannot be opened again.
     if (file.size > M.maxBytes) {
         file = packed(project);

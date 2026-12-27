@@ -621,7 +621,7 @@ async function run(browser, part) {
                     const data = structuredClone(example);
                     data.project = id;
                     data.tests[0].configuration = load;
-                    return { id, name: id, draft: data };
+                    return { id, name: "Suite " + id, draft: data };
                 }),
             });
         const open = async (file, update = true) => {
@@ -648,6 +648,7 @@ async function run(browser, part) {
         await p.locator("dialog", { hasText: "1 updated · 0 unchanged" }).waitFor();
         assert.ok(await p.evaluate(() => dialog.contains(document.activeElement)));
         assert.deepEqual(await configs(), ["v1", "v2"]);
+        for (const id of names) assert.ok((await p.innerText("dialog")).includes("From “" + id + "” · review.json"));
         // The other suite's draft is still on offer.
         assert.equal(await p.locator("dialog [data-action=usedrafts]").count(), 1);
         await p.locator("dialog .card", { hasText: "one" }).locator("[data-action=usedrafts]").click();
@@ -1442,6 +1443,50 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "manual") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const label = "x".repeat(160);
+        await p.evaluate(async (label) => {
+            const long = M.project(label + "A");
+            M.apply(long, { type: "add", names: ["Meter"], group: "Own" });
+            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(long, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+            M.apply(long, { type: "review", id: 1, actor: "Mel" });
+            const pair = [["short", M.project(label)], ["long", long]];
+            for (const [id, project] of pair) await store.put(id, 0, M.record(project));
+            const data = C.attach(C.create("Twins", "", "", "twins"), new Map(), pair);
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("twins");
+            await loadProject("long");
+        }, label);
+        const file = JSON.parse(await download("Download project backup · JSON"));
+        await p.evaluate(() => openCollection("twins"));
+        await click("Import files");
+        await p.setInputFiles("[name=file]", { ...pack(file), name: "x".repeat(90) + ".project.json" });
+        await inDialog("Import");
+        await inDialog("Load decisions");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        const result = await p.evaluate(async () => {
+            const saved = await readCollection("twins");
+            const suites = saved.data.suites.map((s) => ({ ...s, project: saved.projects.get(s.project) }));
+            const tests = C.sheets(saved.data, suites).find((s) => s.name === "Tests").rows;
+            return {
+                counts: suites.map((s) => s.project.tests.length),
+                expected: suites[1].name + " [" + suites[1].id + "]",
+                reviewed: tests.filter((row) => row.includes("Mel")).map((row) => row[0]),
+            };
+        });
+        assert.deepEqual(result.counts, [0, 1]);
+        assert.deepEqual(result.reviewed, [result.expected]);
+        assert.equal(file.name, label + "A");
+        const message = await p.innerText("dialog");
+        assert.match(message, /0 new · 0 updated · 1 unchanged/);
+        assert.ok(message.includes("From “" + file.name + "” · " + "x".repeat(90) + ".project.json"));
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "reports") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1476,6 +1521,17 @@ async function run(browser, part) {
             assert.ok(text.includes("missing.json"));
             assert.ok(text.includes("From “power-supply” · valid.json"));
             assert.ok(!text.includes("exact.json"));
+            await close();
+            await p.evaluate(async (example) => {
+                const inputs = ["power-supply", "signals"].map((project) => ({
+                    file: project + ".json", data: { ...example, project }, kind: "draft",
+                }));
+                await load(audit, { inputs, problems: [] });
+            }, example);
+            const repeat = await p.innerText("dialog");
+            assert.ok(repeat.includes("2 unchanged"));
+            assert.ok(repeat.includes("From “power-supply” · power-supply.json"));
+            assert.ok(!repeat.includes("signals.json"));
             await close();
         }
         await p.evaluate(async (example) => {
@@ -2136,6 +2192,7 @@ async function run(browser, part) {
     try {
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
+        await run(browser, "manual");
         await run(browser, "reports");
         await run(browser, "storage");
         await run(browser, "drafts");

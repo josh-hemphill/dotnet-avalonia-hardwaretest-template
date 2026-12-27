@@ -37,7 +37,9 @@ const reviewFiles = (() => {
     // a preceding number would turn "MAP Sensor", "MOSFETs" and "5 MP Camera"
     // into measurements. The same symbols count with and without a quantity.
     const unitSymbol = /^(?:[JHFTNsmglL]|[VAW]p)$/;
-    const unitName = /^(?:bar|Pa|rad|sr|mol|cd|Wb|lm|lx|Bq|Gy|Sv|kat|Nm|eV|torr|volts?)$/i;
+    // Match only conventional spellings. For example, MLX90614 is a
+    // part number and MSR a reader, while lx and sr are unit symbols.
+    const unitName = /^(?:[bB]ar|P[aA]|[rR]ad|sr|mol|cd|Wb|lm|lx|Bq|Gy|Sv|kat|Nm|eV|[tT]orr|[vV]olts?)$/;
     const electrical = /^(?:Ω|ohms?|(?:[VAW]|VA|VAr)(?:h|hrs?|min|ac|dc|rms|pp|pk|peak)?)$/i;
     function prefix(word, scale, unit) {
         // S is siemens, s is seconds. Both can have either prefix.

@@ -862,7 +862,7 @@ test("a suite ID is not an alternate name for matching a loose review", () => {
 test("a leading M in a title or model number need not be a unit", () => {
     for (const name of ["Fixture MK2", "My Board", "MC Power", "Main", "Motor Control", "MR Sensor", "MP Output", "MD Module", "MPAC Bus",
         "MOSFETs", "MCUs", "MAP Sensor", "Map Check", "Pin Map", "Register Map", "Memory Map",
-        "MVP Board", "5 MP Camera", "Channel 2 Motor", "Rev 3 Main"]) {
+        "MVP Board", "5 MP Camera", "Channel 2 Motor", "Rev 3 Main", "MLX90614 Sensor", "MSR Reader", "MCD Board"]) {
         const key = name.toLowerCase().replaceAll(" ", "-");
         const packed = { ...world().file(), suites: [{ id: "s1", name: key, draft: draft(key) }] };
         for (const input of [file(draft(key)), file(packed, "pack.json", "collection")]) {
@@ -1239,6 +1239,33 @@ test("a hand-made backup updates by full project name even when the suite label 
     assert.deepEqual(actions(both.load([backup(a)])), [prefix + " updated"]);
     assert.deepEqual(actions(both.load([loose(a)])), [prefix + " unchanged"]);
     assert.deepEqual(both.file().suites.map((s) => s.project), [M.record(a), M.record(b)]);
+});
+test("a manual backup named by the suite refreshes a unique label but never chooses between twins", () => {
+    const label = "x".repeat(160);
+    for (const name of [label, "Renamed"]) {
+        const w = world();
+        const p = M.project(label + "A");
+        M.apply(p, { type: "add", names: ["By hand"], group: "Own" });
+        w.col = C.attach(w.col, w.projects, [["manual", p]]);
+        w.col.suites[0].name = name;
+        w.projects.set("manual", p);
+        const alias = M.replay({ ...M.record(p), name });
+        const backup = () => file(M.record(alias), files.saved(name) + ".project.json", "backup");
+        assert.deepEqual(actions(w.load([backup()])), [name + " unchanged"]);
+        M.apply(alias, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Checked" });
+        assert.deepEqual(actions(w.load([backup()])), [name + " updated"]);
+        assert.equal(w.col.suites.length, 1);
+    }
+    const w = world();
+    const pair = [["short", M.project(label)], ["long", M.project(label + "A")]];
+    w.col = C.attach(w.col, w.projects, pair);
+    w.projects = new Map(pair);
+    const saved = w.file();
+    const legacy = M.project(label);
+    M.apply(legacy, { type: "add", names: ["By hand"], group: "Own" });
+    const r = w.load([file(M.record(legacy), files.saved(label) + ".project.json", "backup")]);
+    assert.equal(r.problems.length, 1);
+    assert.deepEqual(w.file(), saved);
 });
 test("a separate copy reports what the file holds twice or unreadably instead of filling it in", () => {
     const w = world();

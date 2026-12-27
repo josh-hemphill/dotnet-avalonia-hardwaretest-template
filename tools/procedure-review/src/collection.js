@@ -324,9 +324,10 @@ function createCollections(M, { plain, suiteLabel, similar, closest, stem, outer
         if (typeof name !== "string" || name.length > 180) return;
         const label = suiteLabel(name);
         const holders = suites.filter((s) => !s.key && s.name === label && projects.has(s.project));
-        const full = (s) => projects.get(s.project).name;
-        if (!holders.length || (label === name && !holders.some((s) => full(s).length > 160))) return;
-        const exact = holders.filter((s) => full(s) === name);
+        // Older downloads and explicitly renamed suites use the label
+        // itself. Use normal name matching, which refuses ambiguous labels.
+        if (!holders.length || label === name) return;
+        const exact = holders.filter((s) => projects.get(s.project).name === name);
         if (exact.length !== 1)
             throw Error("Another suite has the same shortened name. Open the intended suite and load its backup there.");
         return exact[0];

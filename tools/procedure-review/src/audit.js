@@ -328,15 +328,17 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
         if (c.offered)
             offered.push({
                 file: c.name, name: c.name, kind: "draft", data: c.offered,
+                sourceFile: c.sourceFile, sourceName: c.sourceName,
                 owner: c.id, version: versions.get(c.id),
             });
     unloaded = problems;
     const older = "This suite held the file’s draft before and has a different one now. The one here was kept";
     const use = (index) => button("usedrafts", "Use the file’s draft", "link", index);
     const of = (action) => changes.filter((c) => c.action === action);
+    const source = (c) => c.sourceName !== c.name && "From “" + c.sourceName + "” · " + c.sourceFile;
     const describe = (c) =>
         [
-            c.sourceName !== c.name && "From “" + c.sourceName + "” · " + c.sourceFile,
+            source(c),
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
             c.offered && older,
@@ -361,9 +363,9 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
  )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
      "Unchanged, with something to know",
      [
-         ...kept.map((x, index) => [x.file, older, use(index)]),
+         ...kept.map((x, index) => [x.file, [source(x), older].filter(Boolean).join(" · "), use(index)]),
          ...of("unchanged")
-             .filter((c) => c.absent || c.offered)
+             .filter((c) => c.absent || c.offered || c.sourceName !== c.name)
              .map((c) => [c.name, describe(c), c.offered && use(offered.findIndex((x) => x.data === c.offered))]),
      ],
  )}${offered.length > 1 ? `<div class="actions">${button("usedrafts", "Use all " + offered.length + " drafts from the file")}</div>` : ""}${section(
