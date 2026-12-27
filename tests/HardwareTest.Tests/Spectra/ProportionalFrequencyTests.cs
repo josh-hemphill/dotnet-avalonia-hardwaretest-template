@@ -169,6 +169,31 @@ public sealed class ProportionalFrequencyTests
     }
 
     [Fact]
+    public void Saved_geometry_within_rounding_still_has_to_be_in_order()
+    {
+        var profile = Profile with { Knots = [Profile.Knots[0], new(Math.BitDecrement(200), 2, 1, 3), Profile.Knots[1]] };
+        var samples = Capture(600, 6);
+        var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(300) };
+        var result = SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields);
+        var geometry = result.ResolvedFrequency!;
+        void Read(SpectrumResolvedFrequency saved)
+        {
+            RunExecutionScopes.RequireConsistentEvidence(new()
+            {
+                Samples = [.. samples],
+                SessionFields = fields,
+                SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)],
+                SpectrumEnvelopeResults = [result with { ResolvedFrequency = saved }],
+            });
+        }
+
+        Read(geometry);
+        // Each is as close to the exact position as the earlier rounding.
+        _ = Assert.Throws<InvalidDataException>(() => Read(geometry with { Bands = [geometry.Bands[0] with { EndHz = Math.BitIncrement(600d) }] }));
+        _ = Assert.Throws<InvalidDataException>(() => Read(geometry with { Knots = [geometry.Knots[0], geometry.Knots[1] with { Hz = 600 }, geometry.Knots[2]] }));
+    }
+
+    [Fact]
     public void Measured_khz_input_requires_the_earlier_execution_in_the_same_iteration()
     {
         var producer = new StoredSample

@@ -207,13 +207,16 @@ public sealed class RunTestViewModelTests
             return [program.ChipText, .. board.StepTree.FullHierarchy[0].Children.Select(group => group.ChipText)];
         }
         var runs = 0;
-        string[] running = [];
+        string[] starting = [], running = [];
+        var listed = 0;
         var tap = new FakeOpenTapSession(preloadSample: false)
         {
             SampleTreeFactory = () => new() { Id = "root", Name = suite, Path = suite, IsStage = true, Children = [Group("First"), Group("Second")] },
             RunResponse = id =>
             {
-                _ = board!.StepTree.ApplyLiveStep("First-step", null, "Running", null, null);
+                starting = Shown();
+                listed = board!.StepTree.StepListItems.Count;
+                _ = board.StepTree.ApplyLiveStep("First-step", null, "Running", null, null);
                 board.StepTree.RollupParentStatuses();
                 running = Shown();
                 return new OpenTapRunSummary
@@ -234,6 +237,9 @@ public sealed class RunTestViewModelTests
         Assert.Equal([before, "Pass", before], Shown());
         await ConfirmReadyAsync(board);
         await board.Run.RunCommand.ExecuteAsync();
+        // No step runs yet, and the list shows them all, also after a failure.
+        Assert.Equal(["Running", "Pending", "Pending"], starting);
+        Assert.NotEqual(0, listed);
         Assert.Equal(["Running", "Running", "Pending"], running);
         Assert.Equal((2, stopped, stopped, "Pending"), (runs, Shown()[0], Shown()[1], Shown()[2]));
     }

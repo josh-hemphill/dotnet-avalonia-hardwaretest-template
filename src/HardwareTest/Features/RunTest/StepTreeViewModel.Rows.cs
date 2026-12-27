@@ -221,7 +221,7 @@ public partial class StepTreeViewModel
     public void RollupParentStatuses()
     {
         HierarchyRollup.Apply(_fullHierarchy);
-        var program = _programOutcome ?? (_programUnmeasured ? ObservationVerdict.Skipped : null);
+        var program = _underWay ? "Running" : _programOutcome ?? (_programUnmeasured ? ObservationVerdict.Skipped : null);
         foreach (var stage in Stages)
         {
             HierarchyRollup.ApplyToStage(stage, _fullHierarchy, program);
@@ -263,10 +263,15 @@ public partial class StepTreeViewModel
     // when none of them measured anything.
     private bool _programUnmeasured;
 
+    // From the start of a run of the whole program until its results are here. Between two steps
+    // none of them is running, and the program must not fall back to its earlier result.
+    private bool _underWay;
+
     /// Projects the finished run's per-step verdicts onto the tree.
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown,
         bool selectionOnly = false, IReadOnlyCollection<StoredSample>? samples = null)
     {
+        _underWay = false;
         if (!selectionOnly)
         {
             _programOutcome = result switch
@@ -287,8 +292,14 @@ public partial class StepTreeViewModel
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
-        var producers = (samples ?? []).Where(ObservationVerdict.IsReading).Select(row => row.ProducerStepId).Distinct()
-            .Select(id => id?.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var readings = (samples ?? []).Where(ObservationVerdict.IsReading).ToLookup(row => row.RowVerdict == "Pass", row => row.ProducerStepId);
+        HashSet<string?> Producers(bool judged)
+        {
+            return readings[judged].Distinct().Select(id => id?.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        // A row that the step judged counts by itself. Any other reading needs the verdict of the
+        // step that took it, and says nothing for a step with children.
+        HashSet<string?> judged = Producers(true), taken = Producers(false);
         foreach (var step in finished)
         {
             // A spectrum result has no row, and a step of the program can have the same name.
@@ -306,7 +317,7 @@ public partial class StepTreeViewModel
             vm.ChipText = StatusChip.FromStatus(status);
             _ = ran.Add(vm);
             if (vm.Children.Count > 0) groups[vm] = step.Message;
-            else vm.Measured = producers.Contains(step.StepId);
+            else vm.Measured = judged.Contains(step.StepId) || (step.Message == "Pass" && taken.Contains(step.StepId));
             if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
@@ -320,11 +331,10 @@ public partial class StepTreeViewModel
             var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
             var negative = recorded && StatusChip.NeedsAttention(group.ChipText);
             var skipped = recorded && group.ChipText == "Skipped";
-            if (recorded && (producers.Contains(group.Id) || leaves.Any(leaf => leaf.ChipText == "Skipped" && ran.Contains(leaf))))
+            if (recorded && (judged.Contains(group.Id) || leaves.Any(leaf => leaf.ChipText == "Skipped" && ran.Contains(leaf))))
             {
                 // The engine lets a group pass beside a skip only for a reading or its analysis.
-                group.Measured = false;
-                group.Measured = !negative && !skipped && !HierarchyRollup.HasReading([group]);
+                group.Measured = !negative && !skipped && !HierarchyRollup.HasReading(group.Children);
             }
             // The engine judges only what ran, and a failure hides the skip. What the steps last
             // did tells whether anything was measured, whichever runs that took.
@@ -414,17 +424,34 @@ public partial class StepTreeViewModel
     public void ClearRunState(bool keepProgramOutcome = false)
     {
         if (!keepProgramOutcome) _programOutcome = null;
-        StepStatusFilter = global::HardwareTest.Features.RunTest.StepStatusFilter.All;
+        _underWay = false;
         ResetSteps();
+        SyncFromNodes();
         ResolveSelectedStep();
         _refreshHero();
     }
 
     /// Forgets what the steps showed, before a run of all of them. Otherwise a step that this run
-    /// has not reached would go on showing the result of an earlier one. The program keeps its
-    /// own result until this run has one.
-    public void ResetSteps()
+    /// has not reached would go on showing the result of an earlier one. The program shows its
+    /// earlier result again if this run ends without one. The caller refreshes the tree.
+    public void StartFullRun()
     {
+        _underWay = true;
+        ResetSteps();
+    }
+
+    /// Only a run that failed before it had any outcome gets here with the program still running.
+    public void EndFullRun()
+    {
+        if (!_underWay) return;
+        _underWay = false;
+        RollupParentStatuses();
+    }
+
+    private void ResetSteps()
+    {
+        // Pending steps would be missing from a list of failed ones.
+        StepStatusFilter = global::HardwareTest.Features.RunTest.StepStatusFilter.All;
         ReplaceReferenceAcceptanceResults([]);
         _programUnmeasured = false;
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
@@ -435,8 +462,6 @@ public partial class StepTreeViewModel
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;
         }
-
-        SyncFromNodes();
     }
 
     public void ClearAttemptTexts()

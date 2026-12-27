@@ -1152,6 +1152,27 @@ async function run(browser, part) {
         assert.equal(await second.evaluate(async () => (await store.read("moved")).data.name), "Moved");
         await second.evaluate(() => (M.maxBytes = window.limit));
         await click("Close dialog", second);
+        // Another tab put the project into a collection after this list was drawn. Its name now
+        // counts for the size of that collection, so an old Rename button changes nothing.
+        await second.evaluate(async () => {
+            await store.put("loose", 0, M.record(M.project("Loose")));
+            await projectMenu();
+        });
+        await p.evaluate(async () => {
+            const { data, version } = await store.read("loose");
+            const rack = C.attach(C.create("Loose rack", "", "", "loose-rack"), new Map(), [["loose", M.replay(data)]]);
+            await saveCollection(rack, [{ id: "loose", expected: version, data }], { version: 0 });
+        });
+        await second.locator('dialog [aria-label="Rename Loose"]').click();
+        await second.fill("[name=name]", "Loose, with a much longer name");
+        await second.locator("dialog button", { hasText: "Rename" }).click();
+        await second.locator(".dialogError", { hasText: "Another tab saved, moved or deleted this work" }).waitFor();
+        assert.equal(await second.evaluate(async () => (await store.read("loose")).data.name), "Loose");
+        await second.evaluate(async () => {
+            const [rack, own] = [await store.read(recordId("loose-rack")), await store.read("loose")];
+            await store.save([rack, own].map((x) => ({ id: x.id, expected: x.version, data: null })));
+        });
+        await click("Close dialog", second);
         // A backup that only just fits is restored without the longer name of a copy.
         const names = await second.evaluate(async () => {
             const { data } = await store.read("moved");

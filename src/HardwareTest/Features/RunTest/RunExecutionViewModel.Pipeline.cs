@@ -177,7 +177,7 @@ public sealed partial class RunExecutionViewModel
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
             if (selectionOnly || diagnostic) return;
-            _stepTree.ResetSteps();
+            _stepTree.StartFullRun();
             _host.SyncHierarchyLive();
         }).ConfigureAwait(false);
         OpenTapRunSummary summary;

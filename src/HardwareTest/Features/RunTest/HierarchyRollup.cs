@@ -132,7 +132,7 @@ public static class HierarchyRollup
             return ("Awaiting", completed, total, failed);
         }
 
-        if (chips.Contains("Running"))
+        if (chips.Contains("Running") || outcome == "Running")
         {
             return ("Running", completed, total, failed);
         }

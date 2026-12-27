@@ -419,6 +419,11 @@ public sealed class SkippedObservationUiTests
     [InlineData("Skipped", "whole: meter=Skipped check=Pass group=Skipped", "part: other=Fail")]
     [InlineData("Pending", "whole: meter=Pass+ check=Error group=Error", "whole: other=Pass")]
     [InlineData("Error", "whole: meter=Pass+ check=Error group=Error", "part: other=Pass")]
+    // A reading needs the verdict of the step that took it, as in the engine.
+    [InlineData("Skipped", "part: meter=NotSet+ check=Skipped group=Skipped")]
+    [InlineData("Skipped", "whole: meter=NotSet+ check=Skipped group=Skipped", "part: spare=Pass group=Pass")]
+    // An ordinary reading of the group itself does not count, because it has steps.
+    [InlineData("Skipped", "whole: meter=Pass check=Skipped group=Skipped+", "part: spare=Pass group=Pass")]
     // An analysis judges readings from another group. Only the engine knows that it counts.
     [InlineData("Pass", "whole: other=Pass+ check=Pass meter=Skipped group=Pass", "part: other=Fail")]
     [InlineData("Pass", "whole: other=Pass+ check=Pass meter=Skipped group=Pass", "part: spare=Pass group=Pass")]
@@ -440,13 +445,18 @@ public sealed class SkippedObservationUiTests
         {
             var results = run.Split(' ')[1..].Select(item => item.Split('=')).Select(item => (Name: item[0], Verdict: item[1].TrimEnd('+'), Reading: item[1].EndsWith('+'))).ToArray();
             var part = run.StartsWith("part", StringComparison.Ordinal);
-            if (!part) tree.ResetSteps();
+            if (!part)
+            {
+                tree.StartFullRun();
+                tree.SyncFromNodes();
+            }
+
             foreach (var (name, _, _) in results) _ = tree.ApplyLiveStep(ids[name].ToString(), Path(name), "Running", null, null);
             tree.ApplyStepResults([.. results.Select(step => new StepResultRecord
             {
                 StepId = ids[step.Name].ToString(),
                 StepPath = Path(step.Name),
-                Passed = step.Verdict == "Pass",
+                Passed = step.Verdict is "Pass" or "NotSet",
                 Message = step.Verdict,
             })], selectionOnly: part,
                 samples: [.. results.Where(step => step.Reading).Select(step => new StoredSample { ProducerStepId = ids[step.Name], MetricKey = step.Name, Value = 5 })]);
@@ -462,6 +472,7 @@ public sealed class SkippedObservationUiTests
     [InlineData("Skipped", "erase=Skipped group=Skipped", "confirm=Pass group=Pass")]
     [InlineData("Pass", "confirm=Pass erase=Skipped group=Skipped", "erase=Pass+ group=Pass")]
     [InlineData("Pass", "confirm=Pass+ erase=Skipped group=Pass")]
+    [InlineData("Skipped", "confirm=NotSet+ erase=Skipped group=Skipped")]
     public void A_selection_cannot_pass_a_program_in_which_nothing_was_measured(string expected, params string[] runs)
     {
         var ids = new[] { "group", "confirm", "erase" }.ToDictionary(name => name, _ => Guid.NewGuid());
@@ -482,7 +493,7 @@ public sealed class SkippedObservationUiTests
             {
                 StepId = ids[item[0]].ToString(),
                 StepPath = item[0] == "group" ? "group" : "group/" + item[0],
-                Passed = item[1].StartsWith("Pass", StringComparison.Ordinal),
+                Passed = item[1].TrimEnd('+') is "Pass" or "NotSet",
                 Message = item[1].TrimEnd('+'),
             })], selectionOnly: true,
                 samples: [.. results.Where(item => item[1].EndsWith('+')).Select(item => new StoredSample { ProducerStepId = ids[item[0]], MetricKey = item[0], Value = 5 })]);

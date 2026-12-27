@@ -481,13 +481,21 @@ public sealed class HelperWorkerQualificationTests
             await Marker(root.Path, "provider-interface-cleared");
         }
 
-        if (scenario == "recorded") await asking.WaitAsync(TimeSpan.FromSeconds(45));
-        else if (scenario is "early-stop" or "stop" or "stop-clear" or "late-stop" or "recording-stop") _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        if (scenario == "recorded")
+        {
+            await asking.WaitAsync(TimeSpan.FromSeconds(45));
+        }
+        else if (scenario is "early-stop" or "stop" or "stop-clear" or "late-stop" or "recording-stop")
+        {
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        }
         else
         {
             var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
-            // Stop must not read like an ordinary cancellation while the station can still be driven.
-            if (scenario == "stop-unsafe") Assert.Contains("did not confirm its safe state", error.Message, StringComparison.Ordinal);
+            // An open instrument must not read like an ordinary failure or stop, and the reason stays.
+            Assert.Equal(!station.Interlock.IsRecoveryConfirmed,
+                error.Message.Contains("did not confirm its safe state. Physical runs stay unavailable", StringComparison.Ordinal));
+            if (unreleased is not null) Assert.StartsWith(error.InnerException!.Message, error.Message, StringComparison.Ordinal);
         }
 
         Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
@@ -512,6 +520,16 @@ public sealed class HelperWorkerQualificationTests
             await Ask().WaitAsync(TimeSpan.FromSeconds(45));
             _ = Assert.Single(replies);
             Assert.True(station.Interlock.IsRecoveryConfirmed);
+        }
+        if (scenario == "stop-unsafe")
+        {
+            // The station recovered meanwhile. A query stopped before it asks the station for
+            // anything does not blame it for the earlier one.
+            station.Interlock.IsRecoveryConfirmed = true;
+            var next = Ask();
+            worker.StopRun(() => { });
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next.WaitAsync(TimeSpan.FromSeconds(45)));
+            Assert.Equal((1, true), (station.Interlock.Dispatches, station.Interlock.IsRecoveryConfirmed));
         }
         CheckTerminal(root.Path);
         if (scenario is "stop" or "stop-unsafe") Assert.True(File.Exists(Path.Combine(root.Path, "provider-stop-observed")));

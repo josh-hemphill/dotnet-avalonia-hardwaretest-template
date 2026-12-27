@@ -27,8 +27,9 @@ public partial class HierarchyStepViewModel : ReactiveObject
     /// What the engine decided for a finished group, when its steps alone could suggest otherwise.
     internal string? CompletedGroupOutcome { get; set; }
 
-    /// The step took a reading the last time it ran. For a group, the engine found one in it
-    /// that no step below shows, such as an analysis of readings from elsewhere.
+    /// The step took a reading and passed the last time it ran, by the engine's rule for a step
+    /// beside a skip. For a group, the engine found one in it that no step below shows, such as
+    /// an analysis of readings from elsewhere.
     internal bool Measured { get; set; }
 
     public string Id { get; }

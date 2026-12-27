@@ -28,13 +28,14 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
             try { stop.Cancel(); }
             catch (ObjectDisposedException) { /* The query ended first. */ }
         }
+        var failures = Volatile.Read(ref PhysicalState.Failures);
         Volatile.Write(ref _stopIdentity, Cancel);
         try { await QueryIdentityInOwnWorkerAsync(target, dut, publish, Cancel, token).ConfigureAwait(false); }
-        catch (OperationCanceledException error) when (Volatile.Read(ref PhysicalState.Unavailable) != 0)
+        catch (Exception error) when (Volatile.Read(ref PhysicalState.Failures) != failures)
         {
-            // Whoever pressed Stop has to know that the instrument may still be driven.
-            throw new InvalidOperationException("The query was stopped, but the station did not confirm its safe state. "
-                + "Physical runs stay unavailable until its recovery is confirmed.", error);
+            // Whoever asked or pressed Stop has to know that the instrument may still be driven.
+            throw new InvalidOperationException((error is OperationCanceledException ? "The query was stopped." : error.Message)
+                + " The station did not confirm its safe state. Physical runs stay unavailable until its recovery is confirmed.", error);
         }
         finally { Volatile.Write(ref _stopIdentity, null); }
     }

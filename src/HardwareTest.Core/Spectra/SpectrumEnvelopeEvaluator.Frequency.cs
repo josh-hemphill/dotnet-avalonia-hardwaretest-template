@@ -73,7 +73,8 @@ public static partial class SpectrumEnvelopeEvaluator
         }
     }
 
-    // Runs saved by an earlier build resolved the same positions with other rounding.
+    // Runs saved by an earlier build resolved the same positions with other rounding. That build
+    // also refused limits that were out of order or outside the knots, however small the difference.
     private static bool SameGeometry(SpectrumResolvedFrequency expected, SpectrumResolvedFrequency saved)
     {
         static bool Near(double left, double right)
@@ -84,6 +85,7 @@ public static partial class SpectrumEnvelopeEvaluator
             && expected.Knots.Length == saved.Knots.Length && expected.Bands.Length == saved.Bands.Length
             && expected.Knots.Zip(saved.Knots).All(pair => pair.Second is { } knot && Near(pair.First.Hz, knot.Hz)
                 && pair.First == knot with { Hz = pair.First.Hz })
+            && ValidKnots(saved.Knots) && ValidBands(saved.Bands, saved.Knots)
             && expected.Bands.Zip(saved.Bands).All(pair => pair.Second is { } band && Near(pair.First.StartHz, band.StartHz)
                 && Near(pair.First.EndHz, band.EndHz) && Near(pair.First.MaximumGapHz, band.MaximumGapHz)
                 && pair.First == band with { StartHz = pair.First.StartHz, EndHz = pair.First.EndHz, MaximumGapHz = pair.First.MaximumGapHz });

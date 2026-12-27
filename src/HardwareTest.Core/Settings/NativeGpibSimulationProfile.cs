@@ -70,9 +70,10 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
         // of these letters, and JSON can also spell a letter by its number. The damage can be in
         // the name itself or in its quotes, so the middle of it, the staged file or a name that
         // only a script entry has inside is enough.
-        var text = Encoding.UTF8.GetString(settings).Replace("\0", "", StringComparison.Ordinal);
-        return ScriptTrace().IsMatch(
-            AsciiEscape().Replace(text, match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString()));
+        var text = AsciiEscape().Replace(Encoding.UTF8.GetString(settings).Replace("\0", "", StringComparison.Ordinal),
+            match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString());
+        return text.Contains("gpib-simulation.json", StringComparison.OrdinalIgnoreCase)
+            || ScriptTrace().IsMatch(TextValue().Replace(text, ":"));
     }
 
     // The beginning is enough, because a station recipe spells the same entry with an s.
@@ -81,10 +82,15 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
     [GeneratedRegex(@"\\u00([0-7][0-9A-Fa-f])", RegexOptions.CultureInvariant)]
     private static partial Regex AsciiEscape();
 
-    // An ordinary station can have a program called "scenario-a" or "gpib-simulator-check", so those
-    // names need their colon or the end of a file that was cut short there, and the staged file
-    // its whole name. A quote around them can be lost.
-    [GeneratedRegex(@"gpibsimul|gpib-simulation\.json|(?<![\w-])(scenarios?|sha256)""?\s*(:|$)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    // What an entry holds says nothing: an ordinary station can have a program with any name. Only
+    // a whole text counts as one, or the last one of a file that was cut short. A text that has
+    // quotes inside can be a wrapped settings file.
+    [GeneratedRegex(@":\s*""(?:[^""\\\r\n]|\\[^""\r\n])*(?:""\s*(?=[,}\]]|$)|$)", RegexOptions.CultureInvariant)]
+    private static partial Regex TextValue();
+
+    // Program names are also entry names, for report templates. So the less specific names need
+    // their colon or the end of a file that was cut short there. A quote around them can be lost.
+    [GeneratedRegex(@"nativegpibsimul|(gpibsimulations?|(?<![\w-])(scenarios?|sha256))""?\s*(:|$)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ScriptTrace();
 
     // At any depth, because an export can wrap the settings in another object. Also inside an

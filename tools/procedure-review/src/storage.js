@@ -56,7 +56,7 @@ const store = (() => {
     }
     // Check every version first, then write or delete everything in one transaction.
     // Collections share the store so a batch can never be half saved. A null `data`
-    // deletes the record. `also.check` gets the records in `also.ids` as they are stored
+    // deletes the record, and `alone` changes it only while no collection lists it. `also.check` gets the records in `also.ids` as they are stored
     // at that moment, and nothing is saved when it throws.
     function save(records, also = { ids: [] }) {
         return new Promise((resolve, reject) => {
@@ -71,8 +71,9 @@ const store = (() => {
                 tx.abort();
             };
             // Another tab may have put a review into a collection since this one offered
-            // to delete it. No collection can lose a review it still lists.
-            const gone = new Set(records.filter((x) => !x.data).map((x) => x.id));
+            // to delete or rename it. No collection can lose a review it still lists, or outgrow
+            // its file by a longer name that nobody measured with it.
+            const gone = new Set(records.filter((x) => !x.data || x.alone).map((x) => x.id));
             if (gone.size) {
                 const request = projects.getAll(IDBKeyRange.bound("collection:", "collection:\uffff"));
                 request.onsuccess = () => {

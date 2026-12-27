@@ -243,6 +243,7 @@ public partial class StepTreeViewModel : ReactiveObject
         _referenceAcceptanceParent = null;
         _programOutcome = null;
         _programUnmeasured = false;
+        _underWay = false;
         _fullHierarchy.Clear();
         Hierarchy.Clear();
         Stages.Clear();

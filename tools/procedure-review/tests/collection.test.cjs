@@ -833,7 +833,7 @@ test("a draft loaded inside an open suite follows the same rules as the overview
 test("two numbers in a suite name never become one", () => {
     const pairs = [["CH 1 & 2", "CH 12"], ["CH 1–4", "CH 14"], ["Rev 1 (2)", "Rev 12"], ["PSU[-15V]", "PSU 15V"],
         ["PSU 1, 5", "PSU 1,5"], ["PSU 1 .5", "PSU 1.5"], ["Load 10% 5", "Load 10 5"], ["PSU=-5V", "PSU=5V"],
-        ["Load 10 mΩ", "Load 10 MΩ"], ["Load 10mV", "Load 10MV"], ["5 mohm", "5 Mohm"],
+        ["Load 10 mΩ", "Load 10 MΩ"], ["Load 10mV", "Load 10MV"], ["5 mohm", "5 Mohm"], ["Load 1E-3 A", "Load 1E3 A"],
         ["DMM mΩ range", "DMM MΩ range"]];
     for (const pair of pairs)
         for (const names of [pair, pair.toReversed()])
@@ -1387,4 +1387,129 @@ test("the order of the files never decides which similarly named suite one gets"
             assert.match(problems[0].message, /“Rail_A” (is the suite of another file|already holds something else), and “Rail-A” only has a similar name/);
             assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Rail_A", "Rail_A"], ["Rail-A", null]]);
         }
+});
+test("a similar name never decides between two files, whatever their order", () => {
+    const made = (name, id) => {
+        const p = M.project(name);
+        if (id) M.apply(p, { type: "import", data: draft(id) });
+        return M.record(p);
+    };
+    const listed = (names, ...inputs) => {
+        const w = world(C.expect(C.create("Audit"), names));
+        const { problems } = w.load(structuredClone(inputs));
+        return { suites: w.col.suites.map((s) => [s.name, s.key ?? (s.project ? "by hand" : null)]).sort(), problems: problems.map((p) => p.file) };
+    };
+    const both = (names, one, two, suites) => {
+        for (const inputs of [[one, two], [two, one]]) assert.deepEqual(listed(names, ...inputs), { suites, problems: [] });
+    };
+    const drafts = [file(draft("rail-a"), "one.json"), file(draft("rail_a"), "two.json")];
+    both(["Rail A"], ...drafts, [["Rail A", null], ["rail-a", "rail-a"], ["rail_a", "rail_a"]]);
+    // One of them alone takes the suite.
+    assert.deepEqual(listed(["Rail A"], drafts[0]).suites, [["Rail A", "rail-a"]]);
+    for (const id of [["x", "y"], []])
+        both(["Rail A"], file(made("Rail-A", id[0]), "one.json", "backup"), file(made("Rail_A", id[1]), "two.json", "backup"),
+            [["Rail A", null], ["Rail-A", id[0] ?? "by hand"], ["Rail_A", id[1] ?? "by hand"]]);
+    // The file name counts like the contents when those fit no suite.
+    both(["Rail A"], file(draft("beta"), "Rail-A.json"), drafts[1], [["Rail A", null], ["beta", "beta"], ["rail_a", "rail_a"]]);
+    // An exact file name counts more than a similar one, and less than the exact name inside.
+    const [alpha, beta] = [file(draft("alpha"), "Rail-A.json"), file(draft("beta"), "Rail_A.json")];
+    both(["Rail_A"], alpha, beta, [["Rail_A", "beta"], ["alpha", "alpha"]]);
+    both(["Rail_A"], alpha, file(draft("Rail_A"), "x.json"), [["Rail_A", "Rail_A"], ["alpha", "alpha"]]);
+    for (const inputs of [[alpha, beta], [beta, alpha]]) {
+        const w = world(C.expect(C.create("Audit"), ["Rail_A", "Other"]));
+        w.col.suites[1].name = "Rail.A";
+        assert.deepEqual(w.load(structuredClone(inputs)).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Rail_A", "beta"], ["Rail.A", "alpha"]]);
+    }
+    // A file that belongs elsewhere or cannot be loaded keeps no suite from the others.
+    const invalid = file(draft("Rail_A", (d) => (d.tests = [])), "bad.json");
+    const broken = file({ ...made("Rail_A", "x"), events: [{}] }, "bad.json", "backup");
+    const unread = file({ ...world().file(), edited: 1, suites: [{ id: "a", name: "Rail_A", draft: draft("x") }] }, "bad.json", "collection");
+    const packed = file({ ...world().file(), suites: [{ id: "a", name: "Rail_A", draft: invalid.data }] }, "c.json", "collection");
+    const last = file(draft("rail-a-v2"), "Rail_A.json");
+    for (const bad of [invalid, broken, unread])
+        for (const inputs of [[bad, last], [last, bad]]) {
+            const w = world(C.expect(C.create("Audit"), ["Rail_A", "Other"]));
+            w.col.suites[1].name = "Rail-A";
+            assert.deepEqual(w.load(structuredClone(inputs)).problems.map((p) => p.file), ["bad.json"]);
+            assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Rail_A", "rail-a-v2"], ["Rail-A", null]]);
+        }
+    assert.deepEqual(listed(["Rail_A"], packed, last), { suites: [["Rail_A", "rail-a-v2"]], problems: ["Rail_A"] });
+    for (const inputs of [["Rail_A", last], [last, "Rail_A"]]) {
+        const w = world(C.expect(C.create("Audit"), ["Supply", "Rail_A", "Other"]));
+        w.load([file(draft("Rail_A"))], 0);
+        w.col.suites[2].name = "Rail-A";
+        const own = inputs.map((x) => (x === last ? x : file(draft("Rail_A"), "supply.json")));
+        assert.deepEqual(w.load(structuredClone(own)).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Supply", "Rail_A"], ["Rail_A", "rail-a-v2"], ["Rail-A", null]]);
+    }
+    // The one with exactly this name inside gets it, also from another collection file.
+    const collection = (name, ...names) => {
+        const w = world();
+        w.load(names.map((n) => file(draft(n.replace(/\W/g, "") + name))));
+        w.col.suites.forEach((s, i) => (s.name = names[i]));
+        return file({ ...w.file(), id: name, name }, name + ".json", "collection");
+    };
+    const exact = file(made("Rail A", "x"), "one.json", "backup");
+    both(["Rail A"], collection("c", "Rail-A"), exact, [["Rail A", "x"], ["Rail-A", "RailAc"]]);
+    both(["Rail A"], collection("c", "Rail-A"), collection("d", "Rail A"), [["Rail A", "RailAd"], ["Rail-A", "RailAc"]]);
+    both(["Rail A"], collection("c", "Rail-A"), collection("d", "Rail_A"), [["Rail A", null], ["Rail-A", "RailAc"], ["Rail_A", "Rail_Ad"]]);
+    both(["Rail A"], collection("c", "Rail-A"), drafts[1], [["Rail A", null], ["Rail-A", "RailAc"], ["rail_a", "rail_a"]]);
+    // The suites in one file follow the same rule.
+    for (const names of [["Rail-A", "Rail_A"], ["Rail_A", "Rail-A"]])
+        assert.deepEqual(listed(["Rail A"], collection("c", ...names)).suites.map((s) => s[0]), ["Rail A", "Rail-A", "Rail_A"]);
+    // A file whose project ID settles its suite leaves the others alone.
+    const w = world(C.expect(C.create("Audit"), ["Other", "Rail A"]));
+    w.load([file(draft("rail_a"))], 0);
+    w.load(structuredClone(drafts));
+    assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Other", "rail_a"], ["Rail A", "rail-a"]]);
+    // A suite from the collection file is not free for a loose file with a similar name.
+    both([], collection("c", "Rail A"), drafts[1], [["Rail A", "RailAc"], ["rail_a", "rail_a"]]);
+});
+test("any mix of files gives the same collection in every order", () => {
+    let seed = 7;
+    const below = (n) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 8) % n;
+    const names = ["Rail-A", "Rail_A", "Rail.A", "RailA", "Other"];
+    const pick = () => names[below(names.length)];
+    const at = new Date(0).toISOString();
+    const made = (name, id) => {
+        const p = M.project(name);
+        if (id) M.apply(p, { type: "import", data: draft(id, (d) => (d.tests = d.tests.slice(0, 1))) }, at);
+        return M.record(p);
+    };
+    const orders = (list) =>
+        list.length < 2 ? [list] : list.flatMap((x, i) => orders(list.toSpliced(i, 1)).map((rest) => [x, ...rest]));
+    const who = (p) => p?.events[0]?.cmd.data.project ?? (p && "by hand " + p.name);
+    for (let round = 0; round < 250; round++) {
+        const col = C.create("Audit"),
+            stored = new Map();
+        for (const [i, name] of [...new Set([pick(), pick(), pick()])].entries()) {
+            const s = { id: "s" + i, name, key: null, project: null };
+            col.suites.push(s);
+            if (below(3)) continue;
+            s.key = below(3) ? "stored-" + i : null;
+            s.project = s.id;
+            stored.set(s.id, M.replay(made(name, s.key)));
+        }
+        const inputs = Array.from({ length: 2 + below(2) }, (_, i) => {
+            const label = (below(2) ? pick() : "file" + i) + ".json",
+                id = below(2) ? pick() + i : "key" + i;
+            if (below(3)) return below(2) ? file(draft(id), label) : file(made(pick(), below(4) && id), label, "backup");
+            const suites = [...new Set([pick(), pick()])].map((name, n) => ({ id: "c" + i + n, name, draft: draft("packed" + i + n) }));
+            return file({ ...C.record(C.create("c" + i, "", "", "c" + i, at), new Map()), suites }, label, "collection");
+        });
+        // Two files for the same project are reported, and the first one counts.
+        const own = inputs.map((x) => (x.kind === "backup" ? who(x.data) : ""));
+        if (own.some((x, i) => x && own.indexOf(x) !== i)) continue;
+        const results = orders(inputs).map((chosen) => {
+            const r = C.plan(col, stored, structuredClone(chosen));
+            const now = r.next.suites.map((s, i) => [
+                s.id.startsWith("s") ? s.id : "new",
+                s.name,
+                who(r.changes.find((c) => c.suite === i)?.project) ?? null,
+            ]);
+            return JSON.stringify([now.map(String).sort(), r.problems.map((p) => p.file).sort()]);
+        });
+        assert.deepEqual([...new Set(results)].length, 1, JSON.stringify([col.suites.map((s) => s.name), inputs.map((x) => x.file)]));
+    }
 });

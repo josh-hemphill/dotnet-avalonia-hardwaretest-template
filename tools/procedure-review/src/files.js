@@ -27,7 +27,8 @@ const reviewFiles = (() => {
         return value?.format === "hardwaretest-review/1" ? { field: "project", data: value } : null;
     }
     // Match names however they are spaced or punctuated. A hyphen before a number is a
-    // hyphen right after a word, number or closing bracket, and a sign anywhere else. Signs,
+    // hyphen right after a word, number or closing bracket, and a sign anywhere else and in
+    // "1E-3". Signs,
     // symbols and the separators inside numbers stay, so "1.5 V", "15 V", "-15 V" and ".5 V"
     // are different. So do two numbers, so "CH 1 & 2" and "CH 1-2" are not "CH 12". The
     // case of a prefix counts where both are common, so "10 mΩ" is not "10 MΩ" and "mΩ range"
@@ -37,7 +38,7 @@ const reviewFiles = (() => {
             .replace(/(?:(?<!\p{L})m(?=(?:[ΩΩ]|ohms?)(?!\p{L}))|(?<=\d\s*)m(?=[vaw](?!\p{L})))/giu, (m) => (m === "M" ? "mega" : m))
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
-            .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\.?\d)/gu, "\u2212")
+            .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=\.?\d)/gu, "\u2212")
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
