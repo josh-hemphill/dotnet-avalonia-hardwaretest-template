@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, similar, stem, apart }) {
+function createCollections(M, { plain, similar, stem, outer, apart }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     const maxBytes = 200 * 1024 * 1024;
@@ -251,7 +251,12 @@ function createCollections(M, { plain, similar, stem, apart }) {
         }
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
-        for (const { file, kind, data, id, name, unread, several, near, clash } of inputs) {
+        // An empty suite waits for the file that has exactly its name inside, wherever that
+        // file is in the list.
+        const inside = (x) => [x.name, x.kind === "backup" ? x.data?.name : x.data?.project];
+        const waits = (s, input) => !inside(input).includes(s.name) && inputs.some((x) => inside(x).includes(s.name));
+        for (const input of inputs) {
+            const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
                 if (clash) throw misfiled(clash);
                 if (near) called(near, near.map((s) => s.name));
@@ -270,7 +275,6 @@ function createCollections(M, { plain, similar, stem, apart }) {
                 const restored = kind === "backup" ? M.replay(data) : null;
                 const key = restored ? keyOf(restored) : data.project;
                 const own = [name, restored?.name, key].filter(Boolean);
-                const label = stem(file, next.suites.map((x) => x.name));
                 let s =
                     next.suites.find((x) => id && x.id === id) ??
                     next.suites.find((x) => key && x.key === key) ??
@@ -293,19 +297,20 @@ function createCollections(M, { plain, similar, stem, apart }) {
                 // An expected suite without a project takes the first file with its name.
                 // Names that differ only in punctuation can still belong to different drafts.
                 if (!s) {
-                    const free = next.suites.filter((x) => !current(x) && !(key && touched.has(x)));
+                    const names = next.suites.map((x) => x.name);
+                    const { label, picks } = restored ? outer(file, restored.name, names) : { label: [stem(file, names)] };
+                    const free = next.suites.filter((x) => !current(x) && !(key && touched.has(x)) && !waits(x, input));
                     const meant = similar(free, own),
-                        filed = similar(free, [label]);
+                        filed = similar(free, label);
                     const both = meant.filter((x) => filed.includes(x));
                     // The suite that the contents or the file name fit can also have its draft already.
-                    const alike = (names) => next.suites.filter((x) => names.some((n) => plain(n) === plain(x.name)));
-                    const wrong = apart(filed, meant) ?? apart(alike([label]), alike(own));
+                    const wrong = apart(filed, meant) ?? apart(similar(next.suites, label), similar(next.suites, own));
                     if (wrong) throw misfiled(wrong);
-                    s = called(both.length ? both : free, [...own, label]);
+                    s = called(both.length ? both : free, [...own, ...(picks ?? label)]);
                 }
                 if (!s && restored && !key)
                     s = called(
-                        next.suites.filter((x) => !x.key),
+                        next.suites.filter((x) => !x.key && !waits(x, input)),
                         [name ?? restored.name],
                     );
                 // The same suite in two copies can have been given different drafts.
@@ -566,14 +571,18 @@ function createCollections(M, { plain, similar, stem, apart }) {
         const keys = data.suites.flatMap(packedKeys);
         const held = col.suites.filter((s) => projects.has(s.project) && !imports(projects.get(s.project)).some((k) => keys.includes(k)));
         const spare = held.filter((s) => !listed.has(s.id));
+        // A stored suite belongs to the one name in the file that fits it best, whatever the
+        // order. When two fit equally well, neither takes its reviews.
+        const added = data.suites.filter((s) => !stored.has(s.id));
+        const only = (found) => (found.length === 1 ? found[0] : undefined);
         const carried = [];
         const suites = data.suites.map((s) => {
             // Data that nobody could read may be this suite's draft. Report it instead of hiding it.
             if (s.project || s.draft || s.unread) return s;
             let from = held.find((x) => x.id === s.id);
-            if (!from && !stored.has(s.id)) {
-                const near = similar(spare, [s.name]);
-                if (near.length === 1) from = spare.splice(spare.indexOf(near[0]), 1)[0];
+            if (!from && added.includes(s)) {
+                const near = only(similar(spare, [s.name]));
+                if (near && only(similar(added, [near.name])) === s) from = near;
             }
             if (!from) return s;
             carried.push(s.name);
@@ -607,9 +616,11 @@ function createCollections(M, { plain, similar, stem, apart }) {
                 : { id: key, name: key, draft: data };
         });
         const file = { format, level: M.level, id, edited: at, ...details(name), suites };
-        const { problems } = plan(read(file), new Map(), [{ file: name, kind: "collection", data: file }]);
+        const { next, changes, problems } = plan(read(file), new Map(), [{ file: name, kind: "collection", data: file }]);
         if (problems.length) throw Error(problems.map((p) => p.file + ": " + p.message).join("\n"));
-        tooLarge(M.size(file), limit, "It was not written. Split it into two collections.");
+        // Opening the file turns each draft into a project, which is a little larger.
+        const projects = new Map(changes.map((c) => [(next.suites[c.suite].project = "p" + c.suite), c.project]));
+        tooLarge(Math.max(M.size(file), size(next, projects)), limit, "It was not written. Split it into two collections.");
         return file;
     }
     const date = (at) => (at ? new Date(at) : "");

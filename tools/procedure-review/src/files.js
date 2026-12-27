@@ -56,6 +56,18 @@ const reviewFiles = (() => {
             known = new Set(names.map(plain));
         return all.find((n) => known.has(plain(n))) ?? all.at(-1);
     }
+    // The name this app gives a file it saves. Signs, symbols and other letters are lost.
+    const saved = (name) => name.replace(/[^a-z0-9_-]/gi, "_").slice(0, 90);
+    // What the file name of a backup adds to the name inside it. The name this app saved it
+    // under adds nothing. One that differs only in signs or symbols can show a mix-up but never
+    // picks the suite, or "+5 V rail" could land in "5 V rail".
+    function outer(file, inside, names) {
+        const letters = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+        if (stems(file).includes(saved(inside))) return { label: [], picks: [] };
+        const label = [stem(file, names)];
+        const same = [inside, saved(inside)].map(letters).includes(letters(label[0]));
+        return { label, picks: same ? [] : label };
+    }
     // The suites a list of names could mean. Exact spelling wins over a similar one.
     function similar(suites, names) {
         const exact = suites.filter((s) => names.includes(s.name));
@@ -94,8 +106,10 @@ const reviewFiles = (() => {
                 x.field === "draft"
                     ? x.data.project
                     : x.data.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project;
-            x.file = /^\d+$/.test(x.label) ? "" : stem(x.label, listed);
-            x.names = [x.key, x.data.name, x.file].filter((n) => typeof n === "string" && n);
+            const backup = x.field === "project" && typeof x.data.name === "string";
+            const { label, picks } = backup ? outer(x.label, x.data.name, listed) : outer(x.label, "", listed);
+            x.file = /^\d+$/.test(x.label) ? "" : (label[0] ?? "");
+            x.names = [x.key, x.data.name, x.file && picks[0]].filter((n) => typeof n === "string" && n);
         }
         // Settle every exact match before a similar name can take its suite. When a
         // draft could belong to several suites, or several drafts to one, list the
@@ -115,14 +129,14 @@ const reviewFiles = (() => {
             const free = suites.filter((s) => s && !s.draft && !s.project && !s.several);
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
-            const fits = (names) => {
-                const exact = free.filter((s) => called(s).some((n) => names.includes(n)));
-                return exact.length ? exact : alike(free, names);
+            const fits = (names, among = free) => {
+                const exact = among.filter((s) => called(s).some((n) => names.includes(n)));
+                return exact.length ? exact : alike(among, names);
             };
             for (const x of matches === same[0] ? [] : loose.filter((x) => !x.placed && x.file)) {
                 const inside = x.names.filter((n) => n !== x.file);
                 // A suite that already has its draft can be the one the contents fit.
-                const clash = apart(fits([x.file]), fits(inside)) ?? apart(alike(listing, [x.file]), alike(listing, inside));
+                const clash = apart(fits([x.file]), fits(inside)) ?? apart(fits([x.file], listing), fits(inside, listing));
                 if (!clash) continue;
                 clashes.push({ file: x.label, ...clash });
                 x.placed = true;
@@ -186,6 +200,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, similar, stem, apart };
+    return { decode, open, plain, similar, stem, saved, outer, apart };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

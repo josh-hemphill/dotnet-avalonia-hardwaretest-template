@@ -212,6 +212,9 @@ public sealed partial class RunExecutionViewModel
         _diagnosticMask = null;
     }
 
+    private static string AttemptPath(StepResultRecord step)
+        => string.IsNullOrWhiteSpace(step.StepPath) ? step.StepType : step.StepPath;
+
     private void UpdateAttempts(RunSelectionEvidence evidence, IReadOnlyList<StepResultRecord> steps)
     {
         // An earlier diagnostic measurement cannot supply a missing step in a
@@ -221,7 +224,7 @@ public sealed partial class RunExecutionViewModel
         _diagnosticMask = mask;
         foreach (var step in steps)
         {
-            var path = string.IsNullOrWhiteSpace(step.StepPath) ? step.StepType : step.StepPath;
+            var path = AttemptPath(step);
             if (string.IsNullOrWhiteSpace(path))
             {
                 continue;
@@ -271,9 +274,12 @@ public sealed partial class RunExecutionViewModel
         // Earlier commissioned attempts remain in the session history. Their
         // declarations belong to the original run and cannot qualify this attempt.
         var uses = run.CommissioningUses.ToHashSet();
+        // Steps that share a name share a path, so each step of this run keeps its own last
+        // result. A path that this run did not reach keeps its last earlier one.
+        var reached = run.Steps.ToLookup(AttemptPath, StringComparer.OrdinalIgnoreCase);
         return [.. _attemptLedger.Values
-            .Select(l => l.Attempts.LastOrDefault())
-            .OfType<StepResultRecord>()
+            .SelectMany(l => l.Attempts.TakeLast(Math.Max(1, reached[l.StepPath].Count()))
+                .GroupBy(step => step.StepId, StringComparer.OrdinalIgnoreCase).Select(same => same.Last()))
             .Where(step => step.Commissioning is null || uses.Contains(step.Commissioning))
             .OrderBy(step => step.StepPath)];
     }

@@ -141,7 +141,7 @@ function room(data, projects, versions, records, outcome) {
         ids: data.suites.map((s) => s.project).filter((id) => projects.has(id) && !saving.has(id)),
         check(stored) {
             const newer = stored.filter((x) => x.version !== versions.get(x.id));
-            if (newer.length) C.fits(data, new Map([...projects, ...newer.map((x) => [x.id, M.replay(x.data)])]), outcome);
+            if (newer.length) C.fits(data, new Map([...projects, ...newer.map((x) => [x.id, x.data])]), outcome);
         },
     };
 }

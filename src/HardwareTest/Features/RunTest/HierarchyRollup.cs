@@ -27,7 +27,10 @@ public static class HierarchyRollup
         stage.TotalLeaves = total;
         stage.FailedLeaves = failed;
         stage.ProgressPercent = total == 0 ? 0 : 100.0 * completed / total;
-        stage.ProgressText = FormatProgressText(completed, total, failed);
+        // Say where a failure comes from that no step shows any more.
+        var earlier = stage.Step is null && programOutcome is not null && StatusChip.NeedsAttention(programOutcome)
+            && status == programOutcome && Summarize(fullHierarchy, null).Status != status;
+        stage.ProgressText = FormatProgressText(completed, total, failed) + (earlier ? " · last full run" : "");
 
         if (stage.Step is not null)
         {
@@ -112,14 +115,13 @@ public static class HierarchyRollup
         chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupOutcome).OfType<string>()
             .Where(own => own == "Pass" || StatusChip.NeedsAttention(own)));
 
-        if (chips.Contains("Error")) return ("Error", completed, total, failed);
-
-        if (chips.Contains("Fail"))
+        // A run can end worse than any step shows, also before every step had its turn. Its
+        // result says nothing about the run that is under way.
+        var ended = chips.Any(chip => chip is "Awaiting" or "Running") ? null : outcome;
+        foreach (var worst in new[] { "Error", "Fail", "Cancelled" })
         {
-            return ("Fail", completed, total, failed);
+            if (chips.Contains(worst) || ended == worst) return (worst, completed, total, failed);
         }
-
-        if (chips.Contains("Cancelled")) return ("Cancelled", completed, total, failed);
 
         if (chips.Contains("Awaiting"))
         {
@@ -130,9 +132,6 @@ public static class HierarchyRollup
         {
             return ("Running", completed, total, failed);
         }
-
-        // The run can also have ended before every step had its turn.
-        if (outcome is not null && StatusChip.NeedsAttention(outcome)) return (outcome, completed, total, failed);
 
         if (completed == total)
         {

@@ -688,13 +688,83 @@ test("a copy never fills a missing suite from another one with its name", () => 
     for (const s of names.suites) delete s.project;
     assert.deepEqual(copied(names), [null, "Mel"]);
     names.suites.forEach((s, i) => (s.id = "new" + i));
-    assert.deepEqual(copied(names), ["Mel", null]);
+    // Both have the name of the reviewed suite, so neither takes its approval.
+    assert.deepEqual(copied(names), [null, null]);
+    names.suites.shift();
+    assert.deepEqual(copied(names), ["Mel"]);
     // One project in two suites of a file would approve the same tests twice.
     const twice = structuredClone(bare);
     twice.suites[0].project = twice.suites[1].project;
     const r = world({ ...C.read(twice), id: "copy" }).load([file(twice, "c.json", "collection")]);
     assert.equal(r.changes.length, 1);
     assert.match(r.problems[0].message, /already uses the project ID two/);
+});
+test("a copy gives a review only to the suite with its exact name, in any order", () => {
+    const w = world(C.expect(C.create("Audit"), ["Power Supply"]));
+    w.load([file(draft("power-supply"))]);
+    review(w.project("Power Supply"));
+    for (const [names, exact] of [
+        [["Power-Supply", "Power Supply"], 1],
+        [["Power Supply", "Power-Supply"], 0],
+        [["Power-Supply", "Power_Supply"], -1],
+        [["Power-Supply"], 0],
+    ])
+        for (const own of [false, true]) {
+            const suites = names.map((name, i) => ({ id: "new" + i, name }));
+            // The suite with the exact name can also bring a draft of its own.
+            if (own && names.length > 1 && exact >= 0) suites[exact].draft = draft("other");
+            const { data } = C.fill({ ...w.file(), suites }, w.col, w.projects);
+            const copy = world({ ...C.read(data), id: "copy" });
+            assert.deepEqual(copy.load([file(data, "c.json", "collection")]).problems, []);
+            const listed = copy.col.suites.map((s) => ({ ...s, project: copy.projects.get(s.project) }));
+            const wanted = names.map((_, i) => (i === exact && !suites[i].draft ? 1 : 0));
+            assert.deepEqual(listed.map((s) => s.project?.tests.filter((t) => t.review).length ?? 0), wanted);
+            // The workbook shows the approval beside that suite only.
+            const tests = C.sheets(copy.col, listed).find((s) => s.name === "Tests").rows;
+            const approved = tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
+            assert.deepEqual(approved, names.filter((_, i) => wanted[i]));
+        }
+});
+test("a backup goes by the name inside it, not by the file name it was saved under", () => {
+    const backup = (name, as = files.saved(name)) => {
+        const w = world(C.expect(C.create("Audit"), [name]));
+        w.load([file(draft("rail"), name + ".json")], 0);
+        review(w.project(name));
+        return file({ ...M.record(w.project(name)), name }, as + ".project.json", "backup");
+    };
+    const reviewed = (w) => w.col.suites.map((s) => [s.name, !!s.project && C.stats(w.projects.get(s.project)).reviewed]);
+    for (const [name, other] of [["+5 V rail", "5 V rail"], ["±5 V", "5 V"], ["/CS low", "CS low"], ["CH 1.2", "CH 1-2"], ["10 mΩ", "10 m"]]) {
+        let w = world(C.expect(C.create("Audit"), [other]));
+        assert.deepEqual(w.load([backup(name)]).problems, []);
+        assert.deepEqual(reviewed(w), [[other, false], [name, 1]]);
+        w = world(C.expect(C.create("Audit"), [other, name]));
+        assert.deepEqual(w.load([backup(name)]).problems, []);
+        assert.deepEqual(reviewed(w), [[other, false], [name, 1]]);
+        // Somebody can also give the file the other suite's name.
+        w = world(C.expect(C.create("Audit"), [other]));
+        w.load([backup(name, other)]);
+        assert.equal(reviewed(w)[0][1], false);
+        w = world(C.expect(C.create("Audit"), [other, name]));
+        assert.match(w.load([backup(name, other)]).problems[0]?.message ?? "", /fits “.*” but its contents fit “/);
+        // The same inside a collection file that keeps its backups elsewhere.
+        const data = { ...world().file(), suites: [{ id: "s0", name: other }], drafts: { [files.saved(name)]: backup(name).data } };
+        const read = files.open(Buffer.from(JSON.stringify(data))).data;
+        assert.equal(read.suites.find((s) => s.name === other).project, undefined);
+    }
+});
+test("an expected suite waits for the file with its exact name, in any order", () => {
+    const named = (name, key) => file({ ...M.record(M.project(name)), events: imported(key) }, key + ".project.json", "backup");
+    const imported = (key) => {
+        const w = world();
+        w.load([file(draft(key))]);
+        return M.record(w.project(key)).events;
+    };
+    const both = [named("Power-Supply", "a"), named("Power Supply", "b")];
+    for (const inputs of [both, both.toReversed()]) {
+        const w = world(C.expect(C.create("Audit"), ["Power Supply"]));
+        assert.deepEqual(w.load(inputs).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Power Supply", "b"], ["Power-Supply", "a"]]);
+    }
 });
 test("a copy does not take a suite whose later draft the file holds elsewhere", () => {
     const w = world();
@@ -788,12 +858,19 @@ test("a file for a suite that has its draft already does not land in another one
         assert.match(w.load([input, file(draft("rails"), "rails.json")]).problems[0].message, /fits “Signals” but its contents fit “Power Supply”/);
         assert.deepEqual(w.col, before);
     }
+    // Two suites can have names that differ only in punctuation.
+    const near = world(C.expect(C.create("Audit"), ["Rail-A"]));
+    near.load([file(draft("rails"), "rails.json")]);
+    near.col.suites[1].name = "Rail A";
+    assert.match(near.load([file({ ...project, name: "Rail A" }, "Rail-A.json", "backup")]).problems[0].message, /fits “Rail-A” but its contents fit “Rail A”/);
     // The same inside a collection file that keeps its drafts elsewhere.
     const suites = [{ id: "s0", name: "Power Supply", draft: draft("rails") }, { id: "s1", name: "Signals" }];
     const loose = { ...world().file(), suites, drafts: { signals: draft("power-supply") } };
     const read = files.open(Buffer.from(JSON.stringify(loose))).data;
     assert.deepEqual(read.clashes, [{ file: "signals", filed: "Signals", meant: "Power Supply" }]);
     assert.deepEqual(read.suites.map((s) => [s.name, s.draft?.project]), [["Power Supply", "rails"], ["Signals", undefined]]);
+    const twins = { ...loose, suites: [{ id: "s0", name: "Rail A", draft: draft("rails") }, { id: "s1", name: "Rail-A" }], drafts: { "Rail-A": { ...project, name: "Rail A" } } };
+    assert.deepEqual(files.open(Buffer.from(JSON.stringify(twins))).data.clashes, [{ file: "Rail-A", filed: "Rail-A", meant: "Rail A" }]);
 });
 test("a separate copy reports what the file holds twice or unreadably instead of filling it in", () => {
     const w = world();
@@ -947,7 +1024,12 @@ test("a collection that could not be opened again is refused with its size", () 
 });
 test("a packed collection that could not be opened again is refused", () => {
     const inputs = [file(draft("psu")), file(draft("signals"))];
-    const bytes = Buffer.byteLength(JSON.stringify(C.pack("Rack", inputs)));
+    const packed = C.pack("Rack", inputs);
+    // Opened in the browser, each draft becomes a project, and the collection is larger.
+    const opened = world(C.read(packed));
+    opened.load([file(packed, "Rack.json", "collection")]);
+    const bytes = C.size(opened.col, opened.projects);
+    assert.ok(bytes > Buffer.byteLength(JSON.stringify(packed)));
     C.pack("Rack", inputs, undefined, bytes);
     assert.throws(() => C.pack("Rack", inputs, undefined, bytes - 1), /can be opened again\. It was not written/);
 });

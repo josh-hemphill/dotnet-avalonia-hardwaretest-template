@@ -153,21 +153,27 @@ public partial class InstrumentsViewModel
 
     // The store waits when another program holds its file, so this must not run on the window
     // thread. A later refresh or save also waits for what an earlier one still has to forget.
-    private Task ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
-        => _forgetting = ForgetIdentitiesAsync(outdated, _forgetting);
+    private Task<bool> ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+    {
+        var forgotten = ForgetIdentitiesAsync(outdated, _forgetting);
+        _forgetting = forgotten;
+        return forgotten;
+    }
 
-    private async Task ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated, Task earlier)
+    /// Tells whether the file could be updated.
+    private async Task<bool> ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated, Task earlier)
     {
         await earlier.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        if (_idnStore is null) return;
+        if (_idnStore is null) return true;
         var failure = await Task.Run(() =>
         {
             try { _idnStore.Forget(outdated); return null; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
         }).ConfigureAwait(false);
-        if (failure is null) return;
+        if (failure is null) return true;
         await RunOnUiAsync(() => Status += $" Recorded instrument identities could not be updated ({failure}). Query the instruments again.")
             .ConfigureAwait(false);
+        return false;
     }
 
     private SlotOverrideItemViewModel[] SlotsSharing(SlotOverrideItemViewModel slot, string address)

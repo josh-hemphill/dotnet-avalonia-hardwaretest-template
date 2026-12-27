@@ -25,7 +25,25 @@ public partial class HierarchyStepViewModel : ReactiveObject
 
     public OpenTapStepNode Node { get; }
     /// What the engine decided for a finished group, when its steps alone could suggest otherwise.
-    internal string? CompletedGroupOutcome { get; set; }
+    internal string? CompletedGroupOutcome
+    {
+        get;
+        set
+        {
+            field = value;
+            WasSkipped = value == "Skipped";
+        }
+    }
+
+    // Still known while the group runs again, because a selection may run only a part of it.
+    internal bool WasSkipped { get; private set; }
+
+    internal void StartGroup()
+    {
+        var skipped = WasSkipped;
+        CompletedGroupOutcome = null;
+        WasSkipped = skipped;
+    }
     public string Id { get; }
     public string Name { get; }
     public string Path { get; }
@@ -113,8 +131,10 @@ public static class StepHierarchy
     {
         if (!string.IsNullOrWhiteSpace(stepPath))
         {
-            var byPath = flat.FirstOrDefault(s =>
-                string.Equals(s.Path, stepPath, StringComparison.OrdinalIgnoreCase));
+            // Steps that share a name share a path. The ID tells them apart.
+            var samePath = flat.Where(s => string.Equals(s.Path, stepPath, StringComparison.OrdinalIgnoreCase)).ToList();
+            var byPath = samePath.FirstOrDefault(s => string.Equals(s.Id, stepId, StringComparison.OrdinalIgnoreCase))
+                ?? samePath.FirstOrDefault();
             if (byPath is not null)
             {
                 return byPath;

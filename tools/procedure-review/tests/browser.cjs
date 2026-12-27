@@ -1157,6 +1157,16 @@ async function run(browser, part) {
         await click("Export");
         const [book] = await Promise.all([p.waitForEvent("download"), inDialog("Download Excel workbook")]);
         assert.equal(book.suggestedFilename(), "Renamed_elsewhere.review.xlsx");
+        // The name inside the other two exports is the current one too.
+        for (const [label, ending, read] of [
+            ["Download full checklist handoff · Text", "handoff.txt", (s) => s.split("\n")[0]],
+            ["Download project backup · JSON", "project.json", (s) => JSON.parse(s).name],
+        ]) {
+            await click("Export");
+            const [dl] = await Promise.all([p.waitForEvent("download"), inDialog(label)]);
+            assert.equal(dl.suggestedFilename(), "Renamed_elsewhere." + ending);
+            assert.equal(read(fs.readFileSync(await dl.path(), "utf8")), "Renamed elsewhere");
+        }
         await p.evaluate(() => openCollection("tabs"));
         // Another tab saves two suites together, over and over. Each reading of the
         // collection has to hold both of one save.

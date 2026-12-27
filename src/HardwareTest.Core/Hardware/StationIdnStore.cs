@@ -103,7 +103,8 @@ public sealed class FileStationIdnStore(string dataDirectory, ILogger? log = nul
     }
 
     // A backup or virus scanner holds the file only for a moment. It can block the reading, or
-    // only the writing, which Windows can report as denied access.
+    // only the writing, which Windows can report as denied access. This waits for at most three
+    // pauses and the time that four attempts take. Each one reads and writes a small file.
     private void WhenFree(Action change)
     {
         for (var attempt = 1; ; attempt++)

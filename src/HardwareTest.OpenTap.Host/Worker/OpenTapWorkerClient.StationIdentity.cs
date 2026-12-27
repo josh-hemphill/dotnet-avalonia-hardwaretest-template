@@ -64,7 +64,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
             {
                 try
                 {
-                    // Until the Worker executes, nothing is enabled and cancelling is enough.
+                    // Until the Worker executes, no instrument is open and cancelling withdraws the
+                    // station's enable. If the enable was granted already, physical runs then stay
+                    // unavailable until recovery is confirmed, as they do when a run stops there.
                     if (worker.IsExecuting) worker.Abort(safetyStop: true);
                 }
                 catch (ObjectDisposedException) { /* The query ended first. */ }

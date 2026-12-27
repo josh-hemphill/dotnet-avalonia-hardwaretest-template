@@ -161,7 +161,7 @@ async function newProject(p) {
         return;
     const id = crypto.randomUUID();
     const data = M.record(p);
-    if (M.size(data) > M.maxBytes) throw Error("Backup too large to restore.");
+    if (C.projectSize(p) > M.maxBytes) throw Error("Backup too large to restore.");
     let v = 0;
     try {
         if (!offline) v = await store.put(id, 0, data);
@@ -278,15 +278,16 @@ async function commit(cmd, after = "stay") {
 }
 async function download(backup) {
     await upToDate();
-    if (backup)
-        saveFile(suiteName() + ".project.json", JSON.stringify(M.record(project)), "application/json");
-    else saveFile(suiteName() + ".handoff.txt", M.handoff(project), "text/plain;charset=utf-8");
+    // The suite can have been renamed since the project was made.
+    const named = { ...project, name: suiteName() };
+    if (backup) saveFile(named.name + ".project.json", JSON.stringify(M.record(named)), "application/json");
+    else saveFile(named.name + ".handoff.txt", M.handoff(named), "text/plain;charset=utf-8");
 }
 function saveFile(name, content, type) {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([content], { type }));
     const [, base, ending] = name.match(/^(.*?)((?:\.\w+){2})$/s);
-    link.download = base.replace(/[^a-z0-9_-]/gi, "_").slice(0, 90) + ending;
+    link.download = reviewFiles.saved(base) + ending;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     dialog.close();

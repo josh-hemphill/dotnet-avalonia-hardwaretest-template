@@ -108,6 +108,8 @@ public sealed class TransferFunctionTests
         var preview = Assert.Throws<AuthoringWorkspaceException>(() => TransferFunctionEval.ApplyWithSynthesizedClock(
             new("VDC", [1], [1, -10], 0.005, method), values, "VDC.filt"));
         Assert.Equal(ex.Message, preview.Message);
+        string[] titles = [.. new[] { "TF_INPUT", "TF_OUTPUT", "TF_ELSE" }.Select(AuthoringIssuePresentation.Headline)];
+        Assert.Equal(3, titles.Distinct().Count());
     }
 
     [Fact]

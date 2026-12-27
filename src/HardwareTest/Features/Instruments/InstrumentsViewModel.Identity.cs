@@ -174,14 +174,32 @@ public partial class InstrumentsViewModel
         worker.StopStationIdentity();
     }
 
-    private async Task QuerySelectedIdnAsync()
+    // What an earlier refresh or save still has to forget knows only the addresses of that time,
+    // and would also remove an identity recorded now for an edited one. A query waits for it, and
+    // opens nothing if somebody chose another target meanwhile.
+    private async Task<bool> IdentitiesForgottenAsync()
     {
-        if (IsBusy) return;
-        // What an earlier refresh or save still has to forget knows only the addresses of that
-        // time, and would also remove an identity recorded now for an edited one.
+        if (_forgetting.IsCompleted) return true;
+        object?[] Target()
+        {
+            return [_inventory, SelectedVisa, SelectedOpenTap, SelectedSlot, SelectedSlot?.BindingVersion];
+        }
+
+        var target = Target();
+        IsBusy = true;
+        Status = "Updating the recorded identities before the query…";
         while (!_forgetting.IsCompleted)
             await _forgetting.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
-        if (IsBusy) return;
+        IsBusy = false;
+        // Discovery that a mode change asked for can start right away.
+        if (!IsBusy && target.SequenceEqual(Target())) return true;
+        Status = "The selection changed before the query began. Check it and query again.";
+        return false;
+    }
+
+    private async Task QuerySelectedIdnAsync()
+    {
+        if (IsBusy || !await IdentitiesForgottenAsync()) return;
         var queriedVisa = SelectedVisa;
         var queriedOpenTap = SelectedOpenTap;
         var address = queriedVisa?.Resource ?? queriedOpenTap?.Address;

@@ -28,13 +28,13 @@ public sealed class SkippedObservationTests
     }
 
     [AllowAnyChild]
-    private sealed class Container(Action<ResultSource>? publish = null) : TestStep
+    private sealed class Container(Action<ResultSource>? publish = null, Verdict terminal = Verdict.Pass) : TestStep
     {
         public override void Run()
         {
             publish?.Invoke(Results);
             _ = RunChildSteps();
-            UpgradeVerdict(Verdict.Pass);
+            UpgradeVerdict(terminal);
         }
     }
 
@@ -369,6 +369,20 @@ public sealed class SkippedObservationTests
         // A record relabelled as a pass is refused too.
         saved.Result = RunResult.Passed;
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(saved));
+    }
+
+    [Theory]
+    [InlineData("Pass", RunResult.Passed)]
+    [InlineData("Fail", RunResult.Failed)]
+    [InlineData(null, RunResult.Passed)]
+    public async Task A_group_goes_by_the_row_it_judged_when_the_engine_has_no_verdict_for_it(string? row, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var group = new Container(results => { if (row is not null) results.Publish("Evaluated", ["Name", "Value", "Verdict"], "Level", 1.0, row); }, Verdict.NotSet) { Name = "Group" };
+        group.ChildTestSteps.Add(Skip());
+        var summary = await Execute(temp, new(), group, Reading("Scalar", Verdict.Pass));
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal(row ?? "Skipped", Assert.Single(summary.Steps, step => step.StepPath?.EndsWith("Group", StringComparison.Ordinal) == true).Message);
     }
 
     [Theory]

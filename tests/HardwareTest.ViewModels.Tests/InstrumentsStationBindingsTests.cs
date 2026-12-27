@@ -1013,6 +1013,13 @@ public sealed class InstrumentsStationBindingsTests
             await vm.RefreshSlotsCommand.ExecuteAsync();
             Assert.Equal(4, pauses);
             Assert.Equal(shown, vm.SelectedSlot!.LastIdnSummary);
+
+            // A file that stays held is not read once more, because a query waits for all of this.
+            pauses = -100;
+            using (held = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                await vm.RefreshSlotsCommand.ExecuteAsync();
+            Assert.Equal(-100 + 3 + 3, pauses);
+            Assert.False(vm.SelectedSlot!.HasLastIdn);
         }
         finally { folder.Delete(recursive: true); }
     }
@@ -1041,6 +1048,105 @@ public sealed class InstrumentsStationBindingsTests
             Assert.True(vm.SelectedSlot.HasLastIdn, vm.Status);
         }
         finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("resource")]
+    [InlineData("slot")]
+    [InlineData("address")]
+    [InlineData("refresh")]
+    public async Task A_query_that_waits_for_a_cleanup_opens_nothing_when_another_target_is_chosen(string change)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var settings = new FakeSettingsStore();
+            settings.AppSettings.UseMockVisa = true;
+            settings.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = "MOCK::DMM" }];
+            var history = new SlowCleanup(new FileStationIdnStore(folder.FullName));
+            var sessions = new RefusingVisa();
+            var vm = new InstrumentsViewModel(settings, new FakeVisaDiscovery(), new FakeOpenTapSession(), sessions, idnStore: history)
+            { UiScheduler = action => action() };
+            vm.FocusProgram("sample", "DMM");
+            vm.SelectedVisa = new() { Resource = "MOCK::DMM", Description = "First", SupportsMessageQuery = true };
+            var query = vm.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.True(vm.IsBusy);
+            if (change == "resource") vm.SelectedVisa = new() { Resource = "MOCK::DMM2", Description = "Second", SupportsMessageQuery = true };
+            if (change == "slot") vm.SelectedSlot = null;
+            if (change == "address") vm.SelectedSlot!.OverrideResource = "MOCK::DMM2";
+            var refresh = change == "refresh" ? vm.RefreshSlotsCommand.ExecuteAsync() : Task.CompletedTask;
+            history.Free.Set();
+            await query;
+            await refresh;
+            Assert.False(vm.IsBusy);
+            Assert.Equal(change == "nothing" ? 1 : 0, sessions.Opens);
+            Assert.Equal(change != "nothing", vm.Status.StartsWith("The selection changed", StringComparison.Ordinal));
+            Assert.Empty(history.List());
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_native_query_that_waits_for_a_cleanup_never_moves_to_another_slot(bool moved)
+    {
+        const string other = "GPIB247::9::INSTR";
+        var id = "station-" + Guid.NewGuid().ToString("N");
+        var path = WriteMeterPlan(id, "keysight.34461a");
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var plan = File.ReadAllText(path);
+            var end = plan.IndexOf("</Steps>", StringComparison.Ordinal);
+            var second = plan[plan.IndexOf("<TestStep ", StringComparison.Ordinal)..end]
+                .Replace("<Name>Meter</Name>", "<Name>Spare</Name>", StringComparison.Ordinal).Replace("b19f8595", "b19f8596", StringComparison.Ordinal);
+            File.WriteAllText(path, plan.Insert(end, second));
+            var store = new FakeSettingsStore();
+            store.AppSettings.UseMockVisa = true;
+            store.AppSettings.NativeGpibSimulation = new("script", new string('a', 64));
+            store.AppSettings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a"), new(other, DriverId: "keysight.34461a")];
+            store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = Canonical },
+                new() { PlanId = id, SlotName = "Spare", Resource = other }];
+            var worker = new IdentityWorker();
+            var history = new SlowCleanup(new FileStationIdnStore(folder.FullName));
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), worker, new RefusingVisa(), idnStore: history)
+            { UiScheduler = action => action() };
+            vm.FocusProgram(id, "Meter");
+            var query = vm.QuerySelectedIdnCommand.ExecuteAsync();
+            if (moved) vm.SelectedSlot = vm.VisibleSlots.Single(slot => slot.SlotName == "Spare");
+            history.Free.Set();
+            await query;
+            Assert.Equal(moved ? 0 : 1, worker.Queries);
+            Assert.Equal(moved ? [] : ["Meter"], history.List().Select(record => record.SlotName));
+        }
+        finally
+        {
+            File.Delete(path);
+            folder.Delete(recursive: true);
+        }
+    }
+
+    // Hides the records from one reading, as a held file does.
+    private sealed class LateRecords(IStationIdnStore store, Action reading) : IStationIdnStore
+    {
+        private bool? _hide;
+        public void HideOnce() => _hide = true;
+        public IReadOnlyList<StationIdnRecord> List()
+        {
+            if (_hide == true)
+            {
+                _hide = false;
+                return [];
+            }
+            var records = store.List();
+            if (_hide == false) reading();
+            return records;
+        }
+        public StationIdnRecord? Find(string planId, string slotName) => store.Find(planId, slotName);
+        public void Upsert(StationIdnRecord record) => store.Upsert(record);
+        public void Forget(Func<StationIdnRecord, bool> outdated) => store.Forget(outdated);
     }
 
     private sealed class SlowCleanup(IStationIdnStore store) : IStationIdnStore
@@ -1184,6 +1290,51 @@ public sealed class InstrumentsStationBindingsTests
         public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];
         public IReadOnlyList<OpenTapPackageInfo> ListInstalledPackages() => [];
         public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses() => list();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_route_saved_while_a_hidden_identity_is_read_leaves_the_slot_without_one(bool rerouted)
+    {
+        var id = "station-" + Guid.NewGuid().ToString("N");
+        var path = WriteMeterPlan(id, "keysight.34461a");
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new FakeSettingsStore();
+            store.AppSettings.UseMockVisa = false;
+            store.AppSettings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a")];
+            store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = Canonical }];
+            var program = ProgramCatalog.FromFile(path);
+            var records = new FileStationIdnStore(folder.FullName);
+            records.Upsert(new()
+            {
+                PlanId = id,
+                SlotName = "Meter",
+                Resource = Canonical,
+                UseMockVisa = false,
+                IdnRaw = "Keysight,34461A,1,1",
+                IdnSummary = "Keysight 34461A",
+                NativeRoute = store.AppSettings.NativeGpibEndpoints[0],
+                NativePlanSha256 = program.PlanSha256,
+                NativeSidecarSha256 = program.SidecarSha256,
+            });
+            var late = new LateRecords(records, () =>
+            {
+                if (rerouted) store.AppSettings.NativeGpibEndpoints = [store.AppSettings.NativeGpibEndpoints[0] with { IoTimeoutMilliseconds = 7000 }];
+            });
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new IdentityWorker(), new RefusingVisa(), idnStore: late)
+            { UiScheduler = action => action() };
+            late.HideOnce();
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            Assert.Equal(!rerouted, vm.SlotOverrides.Single(slot => slot.PlanId == id).HasLastIdn);
+        }
+        finally
+        {
+            File.Delete(path);
+            folder.Delete(recursive: true);
+        }
     }
 
     [Fact]

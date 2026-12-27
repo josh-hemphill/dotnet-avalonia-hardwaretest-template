@@ -68,7 +68,8 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
 
         // Not a settings object. Windows PowerShell saves UTF-16, which has a zero byte beside each
         // of these letters, and JSON can also spell a letter by its number. The damage can be in
-        // the name itself or in its quotes, so the middle of it, or the staged file, is enough.
+        // the name itself or in its quotes, so the middle of it, the staged file or a name that
+        // only a script entry has inside is enough.
         var text = Encoding.UTF8.GetString(settings).Replace("\0", "", StringComparison.Ordinal);
         return ScriptTrace().IsMatch(
             AsciiEscape().Replace(text, match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString()));
@@ -80,7 +81,7 @@ public sealed partial record NativeGpibSimulationProfile(string Path = "", strin
     [GeneratedRegex(@"\\u00([0-7][0-9A-Fa-f])", RegexOptions.CultureInvariant)]
     private static partial Regex AsciiEscape();
 
-    [GeneratedRegex("gpib-?simul", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex("gpib-?simul|\"(scenario|sha256)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ScriptTrace();
 
     // At any depth, because an export can wrap the settings in another object.

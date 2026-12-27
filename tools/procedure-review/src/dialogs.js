@@ -363,7 +363,7 @@ function restoreDialog(data) {
         async () => {
             // The longer name must not make a backup too large that fits without it.
             const copy = { ...restored, name: restored.name.slice(0, 170) + " (copy)" };
-            await newProject(M.size(M.record(copy)) > M.maxBytes ? restored : copy);
+            await newProject(C.projectSize(copy) > M.maxBytes ? restored : copy);
         },
     );
 }

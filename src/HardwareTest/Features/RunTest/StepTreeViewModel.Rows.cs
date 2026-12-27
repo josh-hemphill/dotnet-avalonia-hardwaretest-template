@@ -253,31 +253,42 @@ public partial class StepTreeViewModel
     }
 
     // The whole program has no step of its own to carry the result of the run, which can also
-    // fail or pass where no step shows it, such as in a spectrum envelope. A result that a step
-    // shows is not kept here, so it changes when that step runs again. Only a run of the whole
-    // program sets this. A selection says nothing about the other steps.
+    // fail or pass where no step shows it, such as in a spectrum envelope. Only a run of the
+    // whole program sets this, and it stays until the next one. A selection says nothing about
+    // the other steps, nor about what failed outside them.
     private string? _programOutcome;
 
     /// Projects the finished run's per-step verdicts onto the tree.
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown,
         bool selectionOnly = false)
     {
-        var hidden = false;
-        var passed = new HashSet<HierarchyStepViewModel>();
+        if (!selectionOnly)
+        {
+            _programOutcome = result switch
+            {
+                RunResult.Passed => "Pass",
+                RunResult.Skipped => ObservationVerdict.Skipped,
+                RunResult.Failed => "Fail",
+                RunResult.Error => "Error",
+                RunResult.Cancelled => "Cancelled",
+                _ => null,
+            };
+        }
+        var ran = new HashSet<HierarchyStepViewModel>();
+        // The last result of a repeated group counts.
+        var groups = new Dictionary<HierarchyStepViewModel, string?>();
         var finished = steps.ToArray();
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
         foreach (var step in finished)
         {
+            // A spectrum result has no row, and a step of the program can have the same name.
+            if (step.StepId.StartsWith("spectrum:", StringComparison.Ordinal)) continue;
             var vm = step.StepId.StartsWith("reference:", StringComparison.Ordinal)
                 ? flat.FirstOrDefault(item => item.Id == step.StepId)
                 : StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType);
-            if (vm is null)
-            {
-                hidden |= StatusChip.NeedsAttention(StatusChip.FromStatus(ResolveStatusText(step)));
-                continue;
-            }
+            if (vm is null) continue;
 
             var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail" : ResolveStatusText(step);
             vm.StatusText = status;
@@ -285,35 +296,23 @@ public partial class StepTreeViewModel
             vm.Node.StatusText = status;
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
-            if (vm.Children.Count > 0)
-            {
-                vm.CompletedGroupOutcome = StatusChip.NeedsAttention(vm.ChipText) || vm.ChipText == "Skipped" ? vm.ChipText : null;
-                // The last result of a repeated group counts.
-                _ = step.Message == "Pass" ? passed.Add(vm) : passed.Remove(vm);
-            }
+            _ = ran.Add(vm);
+            if (vm.Children.Count > 0) groups[vm] = step.Message;
             if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
-        // A group can judge a reading of its own while everything in it was skipped.
-        foreach (var group in passed.Where(group => !HierarchyRollup.EnumerateLeaves([group]).Any(leaf => leaf.ChipText == "Pass")))
-            group.CompletedGroupOutcome = "Pass";
-
-        if (!selectionOnly)
+        foreach (var (group, message) in groups)
         {
-            // A repeated step shows only its last result.
-            var results = flat.Select(item => item.Children.Count == 0 ? item.ChipText : item.CompletedGroupOutcome).OfType<string>().ToArray();
-            var shown = results.Any(StatusChip.NeedsAttention);
-            _programOutcome = result switch
-            {
-                RunResult.Skipped => ObservationVerdict.Skipped,
-                RunResult.Passed when !results.Contains("Pass") => "Pass",
-                RunResult.Failed when hidden || !shown => "Fail",
-                RunResult.Error when hidden || !shown => "Error",
-                RunResult.Cancelled when hidden || !shown => "Cancelled",
-                _ => null,
-            };
+            var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
+            // A selection that leaves a skipped step out cannot tell that the group passes now.
+            var stillSkipped = selectionOnly && group.WasSkipped && leaves.Any(leaf => leaf.ChipText == "Skipped" && !ran.Contains(leaf));
+            group.CompletedGroupOutcome = StatusChip.NeedsAttention(group.ChipText) ? group.ChipText
+                : group.ChipText == "Skipped" || stillSkipped ? "Skipped"
+                // It can judge a reading of its own while everything in it was skipped.
+                : message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
         }
+
         RollupParentStatuses();
         _refreshHero();
     }
@@ -350,7 +349,7 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
-            if (statusText == "Running") vm.CompletedGroupOutcome = null;
+            if (statusText == "Running") vm.StartGroup();
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }

@@ -228,10 +228,10 @@ public partial class InstrumentsViewModel : ReactiveObject
         return identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : _forgetting;
     }
 
-    private async Task ShowIdentitiesAsync(Task forgotten, StationSlotInventory? inventory)
+    private async Task ShowIdentitiesAsync(Task<bool> forgotten, StationSlotInventory? inventory)
     {
-        await forgotten.ConfigureAwait(false);
-        if (_idnStore is null) return;
+        // A file that is still held would only make a waiting query wait longer.
+        if (!await forgotten.ConfigureAwait(false) || _idnStore is null) return;
         var identities = await Task.Run(_idnStore.List).ConfigureAwait(false);
         if (identities.Count == 0) return;
         await RunOnUiAsync(() =>
@@ -240,6 +240,8 @@ public partial class InstrumentsViewModel : ReactiveObject
             if (_inventory != inventory) return;
             foreach (var slot in SlotOverrides.Where(slot => !slot.HasLastIdn))
                 slot.LastIdnSummary = FindIdentity(slot, identities);
+            // Settings can have saved another route since the file was read.
+            ForgetReroutedIdentities();
         }).ConfigureAwait(false);
     }
 
@@ -257,7 +259,7 @@ public partial class InstrumentsViewModel : ReactiveObject
             ReviewSavedEntries(saved);
             var useMockVisa = _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa;
             // The page needs these to open. When another program holds the file, the window waits
-            // here for at most 150 ms, or until an update of the file that is under way ends.
+            // here for 150 ms and four attempts to read it at most, or until an update of the file that is under way ends.
             var identities = _idnStore?.List() ?? [];
             var failures = 0;
             string? firstFailure = null;

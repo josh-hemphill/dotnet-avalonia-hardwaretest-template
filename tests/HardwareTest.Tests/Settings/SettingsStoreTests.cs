@@ -319,6 +319,9 @@ public sealed class SettingsStoreTests
     [InlineData("""{"useMockVisa":true,nativeGpibSimulation:{"path":"a.json"}}""", false)]
     [InlineData("""{"useMockVisa":true,"n"ativeGpibSimulation":{"path":"a.json"}}""", false)]
     [InlineData("""{"useMockVisa":true,"nat{"path":"native-gpib-simulation.json","sha256":"x"}}""", false)]
+    [InlineData("""{"useMockVisa":true,"nat{"path":"/srv/bench/a.json","sha256":"x"}}""", false)]
+    [InlineData("""{"useMockVisa":true,"nat{"version":2,"scenarios":[{"programId":"a",""", null)]
+    [InlineData("""{"useMockVisa":true,"nat{"version":2,"scenarios":[{"programId":"a",""", false)]
     public async Task An_unreadable_scripted_station_never_opens_with_ordinary_settings(string damaged, bool? scriptedBackup)
     {
         using var temp = new TempDataDirectory();
@@ -333,7 +336,8 @@ public sealed class SettingsStoreTests
         }
         damaged = damaged.Replace("SCHEMA", SchemaVersions.AppSettings.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         await File.WriteAllTextAsync(store.SettingsPath, damaged);
-        if ((damaged.Contains("ativeGpib", StringComparison.Ordinal) || damaged.Contains("-gpib-", StringComparison.Ordinal)) && scriptedBackup != true)
+        // Every case but the first three has a script entry.
+        if (damaged != "{" && scriptedBackup != true)
         {
             for (var start = 0; start < 2; start++)
             {

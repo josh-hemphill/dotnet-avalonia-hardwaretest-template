@@ -148,6 +148,8 @@ internal sealed partial class ProgressResultListener
             // A negative row in another step also blocks a mixed group, even if
             // the publisher or a container reported Pass to the engine.
             ApplyObservations(id, step, evidence);
+            // A row that the step judged itself counts without a verdict from the engine.
+            if (step.Message == "NotSet" && _observations.GetValueOrDefault(id).HasFlag(Observations.Pass)) step.Message = "Pass";
             if (latest.Contains(step) && (evidence.HasFlag(Observations.Skip) || step.Message != _completedVerdicts[id]))
             {
                 var status = step.Message!;
