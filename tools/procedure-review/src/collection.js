@@ -289,7 +289,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const { label, picks } = labels(x, names);
             return [{ ...claim, own: [x.name, backup ? x.data.name : key].filter(Boolean), label: picks ?? label, filed: label }];
         });
-        const byInput = new Map();
+        const byInput = new Map(), readableIds = new Set();
         const holders = new Map();
         for (const s of suites) {
             if (s.key) holders.set(s.key, s);
@@ -299,7 +299,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             let sure = suites.find((s) => c.id && s.id === c.id) ?? holders.get(c.key);
             // The backup cannot be applied if even one of its drafts belongs elsewhere.
             const backup = replayed(c.from.kind === "backup" ? c.from.data : c.from.project);
-            if (backup && imports(backup).some((id) => holders.has(id) && holders.get(id) !== sure)) continue;
+            // Include loose entries and other files before resolving
+            // destinations. A damaged listing cannot use their draft IDs.
+            const ids = backup ? imports(backup) : [c.key];
+            for (const id of ids) if (id) readableIds.add(id);
+            if (backup && ids.some((id) => holders.has(id) && holders.get(id) !== sure)) continue;
             // Reserve the suite the backup will actually update. A
             // renamed project can leave its old name free for a draft.
             if (!sure && backup) {
@@ -327,7 +331,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // True when a file has to leave this suite to the one it belongs to or that fits it
         // better. When two fit it equally well both leave it, unless both have exactly its name
         // inside. Then either can have it, and their IDs keep the choice the same in any order.
-        return (s, from) => {
+        const leaves = (s, from) => {
             // A suite added by another collection in this batch was not an expected
             // name. Only an exact match to an empty listing can use it.
             const me = byInput.get(from);
@@ -342,6 +346,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 return c.sure || other > mine || (other === mine && (mine < 3 || c.same < me.same));
             });
         };
+        return { leaves, readableIds };
     }
     // Restore as copy deliberately creates independent work. A matching
     // name and history can explain a relationship, not choose a destination.
@@ -1580,7 +1585,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
-        const leaves = claims(next.suites, projects, inputs, brought, loads, replayed);
+        const { leaves } = claims(next.suites, projects, inputs, brought, loads, replayed);
         for (const input of inputs) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
@@ -2035,7 +2040,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // Merge names, auditor and conclusions, then queue each suite as its own file.
     // The most recently edited description wins. Review work never merges here.
-    function unpack(next, data, projects, leaves, ambiguous, replayed, loads, seenProjects) {
+    function unpack(next, data, projects, { leaves, readableIds }, ambiguous, replayed, loads, seenProjects) {
         const source = read(data);
         // Earlier files in this batch may have introduced more IDs.
         data = separateListings(data, next, projects, loads, replayed);
@@ -2185,7 +2190,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // An unreadable row next to a valid claim is a separate
             // missing listing. Its broken ID cannot identify the owner.
-            const damaged = !readable && packedKeys(s).some((k) => firstListing.has(k));
+            const damaged = !readable && packedKeys(s).some((k) => readableIds.has(k));
             if (!damaged) known ??= free.find((x) => key && x.key === key);
             // A previous manifest can leave an empty row under this ID.
             // It cannot take a continuation from an unlisted manual review.

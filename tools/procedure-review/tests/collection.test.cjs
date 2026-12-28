@@ -5785,7 +5785,8 @@ test("co-listed reviews retain their labels when a secondary ID overlaps · " + 
     }
 });
 for (const secondary of [false, true])
-test("a damaged sibling cannot stop an update to a stored draft · secondary " + secondary, () => {
+for (const placement of ["listed", "standalone", "peer", "loose"])
+test("a damaged sibling cannot stop an update to a stored draft · secondary " + secondary + " · " + placement, () => {
     for (const reverse of [false, true]) for (const backup of [false, true]) {
         const w = world(), p = M.project("Power supply");
         if (secondary) M.apply(p, { type: "import", data: draft("core") });
@@ -5798,7 +5799,17 @@ test("a damaged sibling cannot stop an update to a stored draft · secondary " +
         const bad = { id: "r1", name: "Broken rail", ...broken };
         const good = { id: "r2", name: secondary ? "PSU" : p.name,
             draft: draft("psu", (d) => d.tests[0].configuration = "Revised") };
-        const r = w.load([manualCollection("both", ...reverse ? [good, bad] : [bad, good])]);
+        const brokenFile = manualCollection("broken", bad);
+        const inputs = () => {
+            if (placement === "listed") return [manualCollection("both", ...reverse ? [good, bad] : [bad, good])];
+            if (placement === "loose") {
+                const data = { ...brokenFile.data, entries: [good.draft] };
+                return [{ file: "both.json", ...files.open(Buffer.from(JSON.stringify(data))) }];
+            }
+            const revision = placement === "peer" ? manualCollection("peer", good) : file(good.draft, "psu.json");
+            return reverse ? [revision, brokenFile] : [brokenFile, revision];
+        };
+        const r = w.load(inputs());
         assert.equal(r.problems.length, 1);
         assert.match(r.problems[0].message, backup ? /version 99/ : /tests/i);
         assert.deepEqual(r.without, [bad.name]);
@@ -5928,17 +5939,33 @@ test("a damaged sibling does not duplicate an existing signed suite · backup " 
         assert.deepEqual(approvedSuites(restored), [p.name]);
     }
 });
-test("a loose backup with its own listed name can follow a renamed draft on retry", () => {
-    const w = world(), p = M.project("Power supply");
-    M.apply(p, { type: "import", data: draft("psu") });
-    review(p);
-    w.load([file(draft("psu"))]);
-    w.col.suites[0].name = "PSU bench";
-    const peer = { ...world().file(), suites: [{ id: "s1", name: p.name }], entries: { "Power supply.json": M.record(p) } };
-    const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) }]);
-    assert.deepEqual(r.problems, []);
-    assert.deepEqual(r.without, []);
-    assert.deepEqual(approvedSuites(w), ["PSU bench"]);
+for (const kind of ["renamed", "expected", "duplicate"])
+test("a loose backup with its own listed name can follow a renamed draft on retry · " + kind, () => {
+    for (const length of [12, 160, 161, 180]) {
+        const local = kind === "expected" ? "PSU" : "PSU bench";
+        const w = world(C.expect(C.create("Rack"), kind === "expected" ? [local] : []));
+        const p = M.project(length === 12 ? "Power supply" : "P".repeat(length));
+        const name = files.suiteLabel(p.name);
+        M.apply(p, { type: "import", data: draft("psu") });
+        review(p);
+        const peer = { ...world().file(), suites: [{ id: "s1", name }], entries: { [name + ".json"]: M.record(p) } };
+        const input = () => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) });
+        if (kind === "duplicate") {
+            const unsigned = M.project(local);
+            M.apply(unsigned, { type: "import", data: draft("psu") });
+            const first = w.load([file(M.record(unsigned), "PSU bench.json", "backup"), input()]);
+            assert.deepEqual(first.without, []);
+            assert.match(first.problems[0].message, /Import the newer backup on its own/);
+        } else {
+            w.load([file(draft("psu"), "psu.json")]);
+            if (kind === "renamed") w.col.suites[0].name = local;
+        }
+        const r = w.load([input()]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(r.without, []);
+        assert.equal(w.col.suites.length, 1);
+        assert.deepEqual(approvedSuites(w), [local]);
+    }
 });
 for (const conflict of ["misfiled", "secondary", "primary"])
 test("a refused earlier file cannot redirect a signed listing · " + conflict, () => {
