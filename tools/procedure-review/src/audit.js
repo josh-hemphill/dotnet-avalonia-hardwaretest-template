@@ -327,11 +327,11 @@ function detailChanges(before, after) {
 // Check the proposed destinations together, before writing any records.
 function confirmMatches(placements, save) {
     const matches = [];
-    for (const { suite, project, file, sourceSuite } of placements) {
+    for (const { expected, project, file, sourceSuite } of placements) {
         matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
             (file ? `<small>File · ${esc(file)}</small>` : "") +
-            `<p>Expected suite · ${esc(suite.name)}</p></div>`);
+            `<p>Expected suite · ${esc(expected)}</p></div>`);
     }
     if (!matches.length) return save();
     modal(
@@ -348,7 +348,7 @@ async function load(base, chosen, target) {
     const replacements = details.filter((change) => change.saved);
     const placements = result.changes
         .filter((c) => c.confirmMatch)
-        .map((c) => ({ suite: result.next.suites[c.suite], project: c.project, file: c.sourceFile, sourceSuite: c.sourceSuite }));
+        .map((c) => ({ expected: c.confirmMatch, project: c.project, file: c.sourceFile, sourceSuite: c.sourceSuite }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();
     const show = (value) => value ? esc(value) : "<i>(empty)</i>";
@@ -568,10 +568,13 @@ async function addSuites() {
                 added.push({ id, expected: x.version, data: x.data });
             }
             const data = C.attach(listed, base.projects, chosen);
-            const placements = chosen.map(([id, project]) => ({
-                suite: data.suites.find((s) => s.project === id), project,
-            })).filter(({ suite, project }) => listed.suites.some((s) => s.id === suite.id && !s.key) &&
-                suite.name !== project.name && project.tests.some((t) => t.review));
+            const placements = [];
+            for (const [id, project] of chosen) {
+                const suite = data.suites.find((s) => s.project === id);
+                if (listed.suites.some((s) => s.id === suite.id && !s.key) &&
+                    suite.name !== project.name && project.tests.some((t) => t.review))
+                    placements.push({ expected: suite.name, project });
+            }
             return confirmMatches(placements, async () => {
                 const projects = new Map([...base.projects, ...chosen]);
                 await saveCollection(data, added, base, room(data, projects, base, added, "Nothing was added."));

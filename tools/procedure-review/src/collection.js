@@ -1588,19 +1588,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         }
                     }
                     const { reviewed, reviewers } = stats(result);
-                    // A loose backup may fill an expectation listed in
-                    // this same batch. A packed suite with its own project
-                    // already has a destination when restored as a whole.
-                    // A blank project has no shared history to prove a match.
+                    // An empty project has no history to establish ownership.
+                    // Keep the expected label from the moment of matching:
+                    // another manifest or a deferred rename can change it.
                     if (reviewed && target === null && s && !before?.events.length && !s.key) {
+                        const expected = input.matchedName ?? s.name;
                         if (input.carried) {
-                            if (input.carried.id !== s.id && input.carried.name !== s.name) {
-                                change.confirmMatch = true;
+                            if (input.carried.id !== s.id && input.carried.name !== expected) {
+                                change.confirmMatch = expected;
                                 change.sourceSuite = input.carried.name;
                             }
-                        } else if (s.name !== restored.name &&
-                            (!id || input.inferred || col.suites.some((slot) => slot.id === s.id)))
-                            change.confirmMatch = true;
+                        } else if (!id || input.matchedName || input.inferred) {
+                            if (input.matchedName && name !== expected) change.sourceSuite = name;
+                            if (change.sourceSuite || restored.name !== expected) change.confirmMatch = expected;
+                        }
                     }
                     change.reviewed = reviewed;
                     change.reviewers = reviewers;
@@ -1986,6 +1987,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 });
                 continue;
             }
+            let matchedName;
             if (!known) {
                 // A similar name that the file lists as a suite of its own is not this one.
                 const near = closest(
@@ -1999,6 +2001,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     continue;
                 }
                 known = near[0];
+                matchedName = known?.name;
             }
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
@@ -2054,6 +2057,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     data: packed,
                     id: known.id,
                     listingId: s.id,
+                    matchedName,
                     inferred: s.looseFile !== undefined && !s.referenced,
                     carried: s[carriedProject],
                     alias,

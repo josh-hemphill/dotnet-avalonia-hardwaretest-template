@@ -780,7 +780,7 @@ async function run(browser, part) {
         console.log("PASS · confirm signed suite placement before saving · " + part);
         return ctx.close();
     }
-    if (part === "matches" || part === "blankmatch") {
+    if (["matches", "blankmatch", "batchmatch", "idrename", "namerename"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const backup = await p.evaluate(async (part) => {
@@ -807,6 +807,52 @@ async function run(browser, part) {
             await inDialog("Import");
             await inDialog("Load decisions");
         };
+        if (["batchmatch", "idrename", "namerename"].includes(part)) {
+            const base = await p.evaluate(() => C.record(audit.data, new Map()));
+            const before = await stored();
+            const batch = part === "batchmatch";
+            const slot = { id: "slot", name: "CH 2–5" };
+            const incoming = { ...base, edited: new Date(Date.parse(base.edited) + 1000).toISOString(),
+                suites: [{ id: part === "idrename" ? base.suites[0].id : "external",
+                    name: batch ? slot.name : backup.name, project: backup }] };
+            const files = batch ? [pack({ ...base, id: "list", suites: [slot] }),
+                { ...pack({ ...incoming, id: "packed" }), name: "packed.json" }] : [pack(incoming)];
+            for (const accept of [false, true]) {
+                await click("Import files");
+                await p.setInputFiles("[name=file]", files);
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                if (!batch) {
+                    await p.waitForFunction(() => !busy);
+                    assert.equal(await p.innerText("#dialogTitle"), "Replace saved details?");
+                    if (part === "idrename" && !accept) {
+                        await inDialog("Cancel");
+                        assert.deepEqual(await stored(), before);
+                        continue;
+                    }
+                    await inDialog("Replace and import");
+                }
+                await p.waitForFunction(() => !busy);
+                if (part !== "idrename") {
+                    assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                    const text = await p.innerText("dialog");
+                    assert.ok(text.includes("Expected suite · " + (batch ? slot.name : "CH 1–4")), text);
+                    assert.ok(text.includes("Project · " + backup.name), text);
+                    assert.deepEqual(await stored(), before);
+                    await inDialog(accept ? "Use these matches" : "Cancel");
+                    if (!accept) assert.deepEqual(await stored(), before);
+                }
+            }
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            assert.deepEqual(await p.evaluate(async () => {
+                const { data, projects } = await readCollection("rack");
+                return data.suites.filter((s) => projects.get(s.project)?.tests[0].review).map((s) => s.name);
+            }), [batch ? slot.name : backup.name]);
+            assert.deepEqual(errors, []);
+            console.log("PASS · confirm signed suite placement before saving · " + part);
+            return ctx.close();
+        }
         for (const fromFile of [true, false]) {
             const before = await stored();
             const propose = async () => {
@@ -3023,6 +3069,9 @@ async function run(browser, part) {
         await run(browser, "copymatch");
         await run(browser, "matches");
         await run(browser, "blankmatch");
+        await run(browser, "batchmatch");
+        await run(browser, "idrename");
+        await run(browser, "namerename");
         await run(browser, "details");
         await run(browser, "cancel");
         await run(browser, "paired");

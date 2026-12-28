@@ -406,6 +406,44 @@ test("sign-offs need confirmation when a different name fills an empty suite", (
     verify(linked, [backup()], false);
     verify(world(), [file(linked.file(), "saved.json", "collection")], false);
 });
+test("a packed sign-off respects empty listings from another manifest in either order", () => {
+    const signed = signedManual("CH 1-4");
+    const list = world(C.expect(C.create("List"), ["CH 1–4"])).file();
+    const slots = file(list, "list.json", "collection");
+    for (const name of ["CH 1-4", "CH 1–4"]) {
+        const project = M.record(signed);
+        const packed = file({ ...world().file(), suites: [{ id: "other", name, project }] },
+            "packed.json", "collection");
+        for (const batch of [[slots, packed], [packed, slots]]) {
+            const w = world();
+            const result = w.load(batch);
+            assert.deepEqual(result.problems, []);
+            assert.equal(result.changes.length, 1);
+            // A listing from another file in this batch accepts only an
+            // exact suite label. The project can still have another name.
+            const shared = name === "CH 1–4";
+            assert.equal(result.changes[0].confirmMatch, shared ? name : undefined);
+            assert.deepEqual(result.without, shared ? [] : ["CH 1–4"]);
+            assert.deepEqual(approvedSuites(w), [name]);
+        }
+        const single = world().load([packed]);
+        assert.equal(!!single.changes[0].confirmMatch, false);
+    }
+});
+test("a rename checks the previous expected name only when the match was inferred", () => {
+    const signed = signedManual("CH 1-4");
+    for (const sameId of [true, false]) {
+        const w = world(C.expect(C.create("Rack"), ["CH 1–4"]));
+        const id = sameId ? w.col.suites[0].id : "new-row";
+        const peer = { ...w.file(), edited: new Date(Date.parse(w.col.edited) + 1000).toISOString(),
+            suites: [{ id, name: signed.name, project: M.record(signed) }] };
+        const result = w.load([file(peer, "update.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes[0].confirmMatch, sameId ? undefined : "CH 1–4");
+        if (!sameId) assert.equal(result.changes[0].sourceSuite, signed.name);
+        assert.deepEqual(approvedSuites(w), [signed.name]);
+    }
+});
 test("a blank manual project cannot prove who owns a signed backup", () => {
     const signed = signedManual("CH 1-4");
     for (const name of ["CH 1–4", signed.name]) for (const target of [0, null]) {
