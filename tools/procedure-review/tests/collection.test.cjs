@@ -294,12 +294,24 @@ test("negative quantities preserve their sign through attachment and import · "
     }
 });
 test("pin polarity is independent of the following measurement or connection", () => {
-    for (const pin of ["VIN", "D", "d0", "AIN12", "P2A8", "INPUT"])
+    for (const pin of ["VIN", "D", "d0", "AIN12", "P2A8", "INPUT", "P1.0", "GPIO_1", "AIN[1]", "AIN_1", "CH_2"])
         for (const suffix of ["", " 1.8 V", " .5V", " 100 mA", " and output-stage", " to GND-sense"])
             for (const sign of ["-", "–", "‑", "−", " (-)", " [ – ]"]) {
                 const marked = pin + sign + suffix;
                 assert.notEqual(files.plain(marked), files.plain(pin + suffix), marked);
                 assert.equal(files.plain(marked), files.plain(pin + "−" + suffix), marked);
+            }
+});
+test("pin polarity and measurement sign stay attached to different tokens", () => {
+    for (const pin of ["AIN1", "GPIO_1", "VIN", "P1.0", "AIN[1]"])
+        for (const sign of ["-", "–", "−", "+"])
+            for (const value of ["3.3 V", ".5V", "100 mA"]) {
+                const signedPin = pin + sign + " " + value;
+                const signedValue = pin + " " + sign + value;
+                assert.notEqual(files.plain(signedPin), files.plain(signedValue), signedPin);
+                assert.equal(files.plain(pin + sign + "(" + value + ")"), files.plain(signedPin));
+                assert.equal(files.plain(pin + " (" + sign + ") " + value), files.plain(signedPin));
+                assert.equal(files.plain(pin + " (" + sign + value + ")"), files.plain(signedValue));
             }
 });
 for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], ["Rail -V", "Rail V"], ["D- signal", "D signal"],
@@ -312,7 +324,13 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["VIN- and VOUT-sense", "VIN and VOUT-sense"], ["D- or D-plus", "D or D-plus"],
     ["INPUT- or OUTPUT-stage", "INPUT or OUTPUT-stage"], ["VIN (-)", "VIN"], ["VIN [ – ]", "VIN"], ["(-)VIN", "VIN"], ["VIN -", "VIN"], ["- VIN", "VIN"],
     ["VIN+ -5 V", "VIN+ - 5 V"], ["VIN+ -5 V", "VIN+ — 5 V"],
-    ["VIN- -5 V", "VIN- - 5 V"], ["AIN1- -5 V", "AIN1- - 5 V"]])
+    ["VIN- -5 V", "VIN- - 5 V"], ["AIN1- -5 V", "AIN1- - 5 V"],
+    ["AIN1- 3.3 V", "AIN1 -3.3 V"], ["VIN (-) 5 V", "VIN (-5 V)"], ["VIN (+) 5 V", "VIN (+5 V)"],
+    ["VIN+ 5 V", "VIN +5 V"], ["P1.0- 3.3 V", "P1.0 3.3 V"], ["GPIO_1- 3.3 V", "GPIO_1 3.3 V"], ["AIN[1]- 3.3 V", "AIN[1] 3.3 V"],
+    ...["Input- and Output- short", "Input- & Output+ short", "input- and output- short", "input- & output+ short",
+        "Input- or Output", "Input- and Output− short"].map((s) => [s, s.replace("-", "")]),
+    ...[">", "<", "≥", "≤", "@", "&", "=", ":", "“", '"'].flatMap((op) =>
+        ["-", "–"].map((dash) => ["Trip " + op + " " + dash + " 5 V", "Trip " + op + " 5 V"]))])
 test("pin and rail polarity survives import and export · " + negative + " vs " + positive, () => {
     const signed = M.project(negative);
     M.apply(signed, { type: "import", data: draft("negative") });

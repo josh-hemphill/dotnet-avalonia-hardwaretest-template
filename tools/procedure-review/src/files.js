@@ -67,28 +67,32 @@ const reviewFiles = (() => {
         ["post", "pre"], ["input", "output"], ["output", "input"]]);
     function suspended(match, word, next) {
         const partner = titlePairs.get(word.toLowerCase());
-        return partner && word !== word.toUpperCase() && next.toLowerCase().startsWith(partner) ? word : match;
+        // The second word must actually be a compound, not another
+        // pin such as Output- or Output+. Input and output take a
+        // joining dash. Prefixes like under also join directly.
+        if (!partner || word === word.toUpperCase() || !next.toLowerCase().startsWith(partner)) return match;
+        const tail = next.slice(partner.length);
+        const compound = /^\p{Pd}\p{L}/u.test(tail) ||
+            (partner !== "input" && partner !== "output" && /^\p{L}/u.test(tail));
+        return compound ? word : match;
     }
     function polarity(s) {
         if (!/\p{Pd}/u.test(s)) return s;
         return s
-            .replace(/(?<![\p{L}\p{N}])(\p{L}+)\p{Pd}(?=\s+(?:and|or|&)\s+(\p{L}+))/giu, suspended)
-            // Dashes at the ends of pin names indicate polarity, including
-            // AIN1- and –VCC. Keep connecting and suspended hyphens as
-            // separators (psu-main, Over- and under-voltage), as well
-            // as numeric ranges such as CH 1- 4.
+            .replace(/(?<![\p{L}\p{N}])(\p{L}+)\p{Pd}(?=\s+(?:and|or|&)\s+(\S+))/giu, suspended)
+            // A range starts with a standalone number (CH 1- 4).
+            // Digits in P1.0-, AIN[1]- and GPIO_1- belong to the pin
+            // even when a measurement follows it.
+            .replace(/(?<!\S)(\d+(?:[.,]\d+)?)\p{Pd}(?=\s+[.,]?\d)/gu, "$1 ")
+            // Preserve signs at pin boundaries but not joining dashes
+            // such as the one in psu-main.
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\p{L})/gu, "\u2212")
-            .replace(/(?<=\p{L})\p{Pd}(?![\p{L}\p{N}\p{Pd}])/gu, "\u2212")
-            // A standalone sign can also be spaced or bracketed.
+            .replace(/(?<=[\p{L}\p{N}\p{Pe}])\p{Pd}(?![\p{L}\p{N}\p{Pd}])/gu, "\u2212")
             .replace(/(?<=(?:^|\p{Ps})\s*)\p{Pd}|\p{Pd}(?=\s*(?:$|\p{Pe}))/gu, "\u2212")
-            // A measurement after a numbered pin (AIN1- 3.3 V)
-            // does not make the pin number the start of a range.
-            .replace(/(?<=\p{L}\p{N}+)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
-            .replace(/(?<=\p{N})\p{Pd}(?![\p{L}\p{N}\p{Pd}]|\s*[.,]?\d)/gu, "\u2212")
-            // A spaced dash separates title segments even after a pin
-            // sign or unit symbol (VIN+ - 5 V). Keep it as a sign at
-            // the start, inside brackets or after a value delimiter.
-            .replace(/(?<=[=:;,/]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            // A spaced dash following a title or signed pin separates
+            // title segments. After an operator or delimiter it belongs
+            // to the value (Trip > - 5 V).
+            .replace(/(?<![\p{L}\p{N}\p{Pe}+\u2212]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
     }
     function plain(s) {
@@ -101,6 +105,10 @@ const reviewFiles = (() => {
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix);
         return polarity(units)
+            // Retain the word boundary after a pin sign before removing
+            // spaces and brackets. VIN- 5 V and VIN (-) 5 V name the
+            // negative pin, while VIN -5 V and VIN (-5 V) do not.
+            .replace(/(?<=[\p{L}\p{N}\p{Pe}])[+−](?=\s|\p{Ps})|[+−](?=\s*(?:$|\p{Pe}))/gu, "$&~")
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
