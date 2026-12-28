@@ -129,12 +129,14 @@ const reviewFiles = (() => {
             const tight = separator === "/" && !/\s$/.test(left) && !/^\s/.test(right);
             return !tight || /[+−]/.test(end[1]) || /^(?:ch|channel|chan|ain|din|out|pin|gpio|adc|tp)$/u.test(label.at(-1));
         }
-        // In AIN1-/3.3 V the second number measures the signed pin.
-        if (/[+−]/.test(end[1])) return false;
+        const tail = right.slice(start[0].length);
+        // AIN1-/3.3 V gives a measurement for one pin. A trailing
+        // sign on both numbers identifies two pins, as in CH 1- & 2-.
+        if (/[+−]/.test(end[1]))
+            return /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail);
         // Repeated suffixes can be units, terminal letters or words
         // such as "V DC", "1B" and "2-wire". Match whole words.
         const suffix = end[1].match(/\p{L}+/gu) ?? [];
-        const tail = right.slice(start[0].length);
         const next = tail.match(/\p{L}+/gu) ?? [];
         if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
         // Two attached letters in a terminal list can themselves be

@@ -344,6 +344,10 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["Power Supply 1 & Power Supply 2", "Power Supply 1–Power Supply 2"],
     ["Relay K1 / Relay K2", "Relay K1–Relay K2"],
     ["Slot 1B / 2C", "Slot 1B – 2C"],
+    ["CH 1- & 2-", "CH 1- – 2-"], ["CH 1+ / 2+", "CH 1+ – 2+"],
+    ["AIN 1- & 2-", "AIN 1- – 2-"], ["CH 1 (-) & 2 (-)", "CH 1 (-) – 2 (-)"],
+    ["100 mV DC / 5 V DC", "100 mV DC – 5 V DC"], ["5 V DC / 12 V AC", "5 V DC – 12 V AC"],
+    ["100 mV RMS & 2 V RMS", "100 mV RMS – 2 V RMS"], ["5 V DC / 12 V", "5 V DC – 12 V"],
     ["CH 1 / 4", "CH 1–4"], ["5 V / 12 V", "5 V–12 V"], ["5V/12V", "5V–12V"],
     ["1/4 V", "1 & 4 V"], ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
     ["CH1 & CH4", "CH1–CH4"], ["5 V & 12 V", "5 V–12 V"], ["CH1,CH4", "CH1–CH4"],
@@ -613,6 +617,8 @@ for (const [first, second, id] of [
     ["Pin 1V", "2A", "pin-1v-and-2a"],
     ["5 V DC", "12 V AC", "5-v-dc-and-12-v-ac"],
     ["10 mV DC", "1 V DC", "10-mv-dc-and-1-v-dc"],
+    ["100 mV RMS", "2 V RMS", "100-mv-rms-and-2-v-rms"],
+    ["5 V DC", "12 V", "5-v-dc-and-12-v"],
     ["1 VAC", "2 VDC", "1-vac-and-2-vdc"],
     ["Power Supply 1", "Power Supply 2", "power-supply-1-and-power-supply-2"],
     ["Test Point 1", "Test Point 4", "test-point-1-and-test-point-4"],
@@ -685,6 +691,18 @@ test("a numeric range inside brackets keeps its meaning across dash spacing", ()
             }
     assert.equal(files.plain("Load 50% - 5 V"), files.plain("Load 50% 5 V"));
     assert.equal(files.plain("AIN1-: 3.3 V"), files.plain("AIN1- 3.3 V"));
+});
+test("signed channels can share a label without taking a range draft", () => {
+    for (const first of ["CH 1-", "CH [1]-", "CH 1 (-)"]) for (const second of ["2-", "[2]-", "2 (-)"])
+        for (const separator of [" / ", " & ", ", ", "; "]) {
+            const name = first + separator + second;
+            const w = world(C.expect(C.create("Rack"), [name]));
+            assert.deepEqual(w.load([file(draft("ch-1-_2-"))]).without, [name]);
+            assert.deepEqual(w.load([file(draft("ch-1-_and-2-"))]).without, []);
+        }
+    for (const end of ["2+", "2 (-)", "2 (+)", "[2]-", "2B-"])
+        assert.equal(files.plain("CH 1- / " + end), files.plain("CH 1- and " + end), end);
+    assert.equal(files.plain("AIN1- / -3.3 V"), files.plain("AIN1- -3.3 V"));
 });
 test("numbered pins and signed measurements retain selection separators", () => {
     for (const [first, second] of [["5 V", "- 12 V"], ["5 V", "+ 12 V"], ["AIN1-", "AIN2-"],
