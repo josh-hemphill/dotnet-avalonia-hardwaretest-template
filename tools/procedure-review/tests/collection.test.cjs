@@ -514,6 +514,52 @@ test("refusing competing entries preserves a renamed local review and allows a c
         else assert.equal(w.project(local.name).tests[0].config, "Revised");
     }
 });
+for (const problem of ["competing", "invalid draft", "invalid backup"])
+test("a refused loose entry cannot rename its separately listed signed suite · " + problem, () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    const [suite] = w.col.suites;
+    suite.name = "PSU original";
+    const before = w.file().suites[0];
+    const revision = draft("psu", (d) => d.tests[0].configuration = "Revised");
+    const edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+    const name = "DC supply";
+    const data = { ...w.file(), edited, suites: [{ id: suite.id, name }] };
+    const load = (entries) => w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify({ ...data, entries }))) }]);
+    const refused = load(problem === "competing" ? [revision, before.project] :
+        problem === "invalid draft" ? [{ ...revision, tests: null }] : [{ ...before.project, level: 99 }]);
+    assert.equal(refused.problems.length, 1);
+    assert.deepEqual(w.file().suites[0], before);
+    assert.deepEqual(approvedSuites(w), [before.name]);
+    assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+    const retry = load([revision]);
+    assert.deepEqual(retry.problems, []);
+    assert.deepEqual(actions(retry), [name + " updated"]);
+    assert.deepEqual(approvedSuites(w), []);
+});
+test("a separate copy keeps its signed review when a loose file has a name conflict", () => {
+    const w = world(C.expect(C.create("Rack"), ["Power Supply", "signals"]));
+    w.load([file(draft("power-supply"))]);
+    review(w.project("Power Supply"));
+    const saved = w.file();
+    for (const reverse of [true, false]) for (const loose of [draft("power-supply"), saved.suites[0].project]) {
+        const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+        if (reverse) suites.reverse();
+        const data = { ...saved, suites, entries: { "signals.json": loose } };
+        const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, ["Power Supply"]);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.without, ["signals"]);
+        assert.deepEqual(approvedSuites(copy), ["Power Supply"]);
+        assert.deepEqual(copy.project("Power Supply").events, w.project("Power Supply").events);
+        assert.equal(result.problems.length, 1);
+        assert.equal(result.problems[0].file, "signals.json");
+        assert.match(result.problems[0].message, /fits “signals” but its contents fit “Power Supply”/);
+    }
+});
 test("JSON in a suite name survives export and reopening as text", () => {
     for (const format of ["procedure-review/1", "hardwaretest-review/1"]) {
         const w = world();
@@ -601,7 +647,8 @@ test("a rejected draft or backup cannot rename an existing review", () => {
 });
 for (const [id, peerId, name] of [
     ["s1", "s1", "PSU rev B"], ["s1", "peer-s1", "PSU"], ["psu", "peer-s1", "PSU"],
-]) test("a paired rename waits for its review and can be retried after rejection · " + id + " / " + peerId, () => {
+    ["s1", "s1", "DC supply"], ["s1", "peer-s1", "DC supply"], ["psu", "peer-s1", "DC supply"],
+]) test("a paired rename waits for its review and can be retried after rejection · " + id + " / " + peerId + " / " + name, () => {
     const suite = { id, name: "PSU original" };
     const renamed = { id, name };
     const signed = M.project("psu");

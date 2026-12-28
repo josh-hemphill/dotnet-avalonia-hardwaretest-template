@@ -419,6 +419,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         return exact[0];
     }
     const earlierManual = (p, backup) => backup?.events.length && startsWith(p.events, backup.events);
+    function protectNames(suites, refused, col, projects) {
+        if (!refused.size) return suites;
+        // A separately listed local suite can be named independently of
+        // the refused records. Its name must wait for a corrected import.
+        const rejectedKeys = new Set([...refused].flatMap(packedKeys));
+        const blocked = new Set(col.suites.filter((s) => {
+            const held = projects.get(s.project);
+            return held && imports(held).some((key) => rejectedKeys.has(key));
+        }).map((s) => s.id));
+        return suites.map((s) => blocked.has(s.id) && !s.draft && !s.project && !s.unread
+            ? { ...s, unread: [] } : s);
+    }
+    // A stored project supplied by fill belongs to the local collection,
+    // not to the file whose own entries are checked for conflicts.
+    const carriedProject = Symbol("carriedProject");
     // Inside one manifest a loose draft and its listed review are
     // competing entries, not successive revisions. Check only readable
     // items so a damaged record cannot displace its healthy sibling.
@@ -430,6 +445,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (!unplaced.length && !entries.some(loose)) return input;
         const groups = new Map();
         for (const s of [...entries, ...unplaced]) {
+            if (s[carriedProject]) continue;
             const p = replayed(s.project);
             const keys = p ? imports(p) : s.draft && loads({ kind: "draft", data: s.draft }) ? [s.draft.project] : [];
             for (const key of new Set(keys)) {
@@ -454,7 +470,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { id: s.id, name: s.name, unread: [] };
         });
         // Keep each outstanding filename clash with its original entry.
-        return { ...input, data: { ...input.data, suites,
+        return { ...input, data: { ...input.data, suites: protectNames(suites, refused, col, projects),
             unplaced: unplaced.filter((s) => !refused.has(s)),
             clashes: clashes.filter((_, i) => !refused.has(unplaced[i])),
         } };
@@ -495,10 +511,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!unplaced.length && !packed(input).some((s) => s.looseFile !== undefined)) return input;
             // Recover a name conflict within a single manifest only for a
             // uniquely identified, still empty listing of the stored suite.
+            const refused = new Set();
             const valid = (entry) => {
                 const { error } = entry.project ? attempt({ kind: "backup", data: entry.project }) :
                     attempt({ kind: "draft", data: entry.draft });
                 if (!error) return true;
+                refused.add(entry);
                 // Keep a matching project label's spelling, but identify a
                 // distinct filename when that is how the entry was filed.
                 const file = entry.loose && entry.name.toLowerCase() === entry.looseFile.toLowerCase()
@@ -555,6 +573,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 slots.set(slot, slots.has(slot) ? null : i);
             }
             const recovered = new Set(slots.values());
+            for (const [i, entry] of unplaced.entries()) if (!recovered.has(i)) refused.add(entry);
             const clashes = reported.filter((_, i) => !recovered.has(i) && !invalid.has(i));
             const redirected = new Map();
             const suites = data.suites.flatMap((s) => {
@@ -573,6 +592,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // An unassigned record has no inferred destination to
                     // protect. A listed history may settle it in manualCopies.
                     if (s.loose && !s.looseFile) return s;
+                    refused.add(s);
                     problems.push({ file: s.looseFile || input.file, message: error.message });
                     return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 }
@@ -594,12 +614,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // that already holds this project under a different name.
                     const same = listsReview(s, stored, owner);
                     const omit = s.loose || (same && col.suites.includes(stored) && stored.id !== s.id && stored.name !== s.name);
-                    const source = same && !omit ? attempt(input).value : null;
-                    revisions.set(owner, revisions.has(owner) ? null : { entry: s, file: input.file, omit, source });
+                    // A name unrelated to the draft ID or filename may
+                    // have left the local listing separate from the draft.
+                    const listing = data.suites.find((x) => x.id === stored.id && !x.loose &&
+                        !x.draft && !x.project && !x.unread) ?? (same && !omit ? s : null);
+                    const source = listing && attempt(input).value;
+                    revisions.set(owner, revisions.has(owner) ? null : { entry: s, file: input.file, omit, source, listing });
                     return s;
                 }
                 const clash = !direct && apart(similar(expected, label, picks[0]), meant);
                 if (clash) {
+                    refused.add(s);
                     clashes.push({ file: s.looseFile, ...clash });
                     return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 }
@@ -620,6 +645,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const index = suites.findIndex((s) => s.id === stored.id);
                 const slot = suites[index] ?? { id: stored.id, name: stored.name };
                 if (entries.length > 1 || slot.project || slot.draft || slot.unread) {
+                    for (const entry of entries) refused.add(entry);
                     for (const entry of entries) problems.push({ file: entry.looseFile || input.file,
                         message: "Several entries fit “" + stored.name + "”. Compare them and import one at a time." });
                     continue;
@@ -628,12 +654,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const value = entry.project ? { project: entry.project } : { draft: entry.draft };
                 suites[index < 0 ? suites.length : index] = { ...slot, ...value, looseFile: entry.looseFile };
             }
-            return { ...input, data: { ...data, suites, clashes } };
+            return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects), clashes } };
         });
         if (!revisions.size) return checked;
-        const paired = new Map();
+        const paired = new Map(), deferred = new Set();
         for (const [owner, revision] of revisions) {
             if (!revision) continue;
+            if (revision.listing) deferred.add(revision.listing);
             paired.set(revision.entry, revision);
             pending.set(owner.project, revision);
         }
@@ -641,11 +668,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!packed(input).some((s) => paired.has(s))) return input;
             const suites = packed(input).flatMap((s) => {
                 const revision = paired.get(s);
-                if (!revision) return s;
-                if (revision.omit) return [];
+                if (!revision && !deferred.has(s)) return s;
+                if (revision?.omit) return [];
                 // Defer a proposed rename just like an unread draft. Only
                 // acceptance of this pair may apply it to a stored review.
-                return { id: s.id, name: s.name, ...(revision.source && { unread: [] }) };
+                return { id: s.id, name: s.name, ...(deferred.has(s) && { unread: [] }) };
             });
             return { ...input, data: { ...input.data, suites } };
         });
@@ -1135,7 +1162,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         change.reopened ||= lost(before, result);
                     }
                     if (pending.has(data)) {
-                        const { entry, file, source } = pending.get(data);
+                        const { entry, file, source, listing } = pending.get(data);
                         pending.delete(data);
                         try {
                             const draft = entry.draft;
@@ -1153,7 +1180,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             change.revisionName = draft.project;
                             const proposed = s?.pendingName;
                             if (source && source.id === next.id && source.edited === next.edited &&
-                                proposed?.edited === source.edited && proposed.name === entry.name.trim())
+                                proposed?.edited === source.edited && proposed.name === listing.name.trim())
                                 renames.set(s, proposed.name);
                         } catch (error) {
                             problems.push({ file: entry.looseFile, message: error.message });
@@ -1467,7 +1494,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             if (!from) return s;
             carried.push(s.name);
-            return { ...s, project: M.record(projects.get(from.project)) };
+            return { ...s, project: M.record(projects.get(from.project)), [carriedProject]: true };
         });
         return { data: { ...data, suites }, carried };
     }

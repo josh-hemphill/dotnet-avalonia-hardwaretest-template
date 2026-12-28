@@ -610,6 +610,45 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "copyclash") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const data = await p.evaluate(async (example) => {
+            const data = C.expect(C.create("Rack"), ["Power Supply", "signals"]);
+            const draft = { ...example, project: "power-supply" };
+            const own = M.project("Power Supply");
+            M.apply(own, { type: "import", data: draft });
+            const questions = own.tests[0].questions;
+            while (questions.some((q) => !q.answer))
+                M.apply(own, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer),
+                    actor: "Mel", answer: "CR-1" });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            const incoming = C.record(data, new Map());
+            await store.put("psu", 0, M.record(own));
+            data.suites[0].project = "psu";
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            return { ...incoming, entries: { "signals.json": draft } };
+        }, example);
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", pack(data));
+        await inDialog("Open");
+        await p.selectOption("[name=into]", "copy");
+        await inDialog("Continue");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        const result = await p.innerText("dialog");
+        assert.match(result, /Power Supply. It was copied/);
+        assert.match(result, /signals.json[^]*fits “signals” but its contents fit “Power Supply”/);
+        assert.doesNotMatch(result, /Still without a draft[^]*Power Supply/);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.equal(await p.evaluate(() => audit.projects.get(audit.data.suites[0].project).tests[0].review.actor), "Mel");
+        assert.deepEqual(errors, []);
+        console.log("PASS · a separate copy preserves signed work beside an unrelated filename conflict");
+        return ctx.close();
+    }
     if (part === "identity") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -2565,6 +2604,7 @@ async function run(browser, part) {
         await run(browser, "reports");
         await run(browser, "storage");
         await run(browser, "drafts");
+        await run(browser, "copyclash");
         await run(browser, "identity");
         await run(browser, "cancel");
         await run(browser, "paired");
