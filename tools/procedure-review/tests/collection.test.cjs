@@ -403,6 +403,114 @@ test("competing loose drafts and backups in one manifest leave only the real lis
         }
     }
 });
+for (const direct of [true, false]) test("competing entries include " +
+    (direct ? "backups assigned by ID" : "files set aside for name conflicts"), () => {
+    const p = M.project("PSU");
+    M.apply(p, { type: "import", data: draft("psu") });
+    review(p);
+    const backup = M.record(p);
+    const revised = draft("psu", (d) => d.tests[0].configuration = "Revised");
+    for (const reverse of [false, true]) for (const array of direct ? [true, false] : [false])
+        for (const [listed, loose] of [[{ draft: revised }, backup], [{ project: backup }, revised]]) {
+            const first = { id: "s1", name: "PSU", ...listed };
+            const second = { id: direct ? "psu" : "s2", name: "PSU rev B" };
+            const suites = reverse ? [second, first] : [first, second];
+            suites.push({ id: "meter", name: "Meter", draft: draft("meter") });
+            const entries = array ? [loose] : { "PSU rev B.json": loose };
+            const data = { ...world().file(), suites, entries };
+            const input = { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+            if (!direct) assert.equal(input.data.unplaced.length, 1);
+            const w = world();
+            const r = w.load([input]);
+            assert.deepEqual(actions(r), ["Meter new"]);
+            assert.deepEqual(r.without, suites.slice(0, 2).map((s) => s.name));
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /more than one draft or backup.*psu/i);
+            assert.deepEqual(approvedSuites(w), []);
+            const restored = world();
+            const again = restored.load([file(w.file(), "saved.json", "collection")]);
+            assert.deepEqual(again.problems, []);
+            assert.deepEqual(again.without, r.without);
+            assert.deepEqual(approvedSuites(restored), []);
+        }
+});
+test("colliding entries leave unrelated filename errors and valid siblings intact", () => {
+    const signed = M.project("PSU");
+    M.apply(signed, { type: "import", data: draft("psu") });
+    review(signed);
+    for (const invalid of [false, true]) for (const reverse of [false, true]) {
+        const w = world();
+        const suites = [
+            { id: "a", name: "PSU", project: M.record(signed) },
+            { id: "b", name: "Meter", draft: draft("meter") },
+            { id: "c", name: "Signal" }, { id: "d", name: "Scope" },
+        ];
+        const revision = draft("psu");
+        if (invalid) revision.tests = null;
+        const filesByName = [["Meter.json", revision], ["Scope.json", draft("signal")]];
+        const entries = Object.fromEntries(reverse ? filesByName.reverse() : filesByName);
+        const data = { ...world().file(), suites, entries };
+        const input = { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+        assert.equal(input.data.unplaced.length, 2);
+        const r = w.load([input]);
+        assert.equal(r.problems.length, 2);
+        assert.match(r.problems.find((x) => x.file === "Scope.json").message, /fits “Scope” but its contents fit “Signal”/);
+        if (invalid) assert.match(r.problems.find((x) => x.file === "Meter.json").message, /tests/);
+        else assert.match(r.problems.find((x) => x.file === "rack.json").message, /more than one draft or backup.*psu/);
+        assert.deepEqual(approvedSuites(w), invalid ? ["PSU"] : []);
+        assert.ok(w.project("Meter"));
+    }
+});
+test("refusing competing entries preserves a renamed local review and allows a corrected retry", () => {
+    const signed = M.project("PSU");
+    M.apply(signed, { type: "import", data: draft("psu") });
+    review(signed);
+    const continued = structuredClone(signed);
+    M.apply(continued, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Follow up" });
+    const changed = draft("psu", (d) => d.tests[0].configuration = "Revised");
+    const local = { id: "local", name: "PSU rev B", project: M.record(signed) };
+    for (const array of [false, true]) for (const backup of [false, true]) for (const id of ["local", "s1", "psu"]) {
+        const w = world();
+        w.load([manualCollection("stored", structuredClone(local))]);
+        const listed = backup ? { project: M.record(continued) } : { draft: changed };
+        const loose = backup ? changed : M.record(continued);
+        const data = { ...world().file(), suites: [{ id, name: "PSU", ...listed }] };
+        const load = (data) => w.load([{ file: "incoming.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        const before = w.file();
+        const result = load({ ...data, entries: array ? [loose] : { "PSU.json": loose } });
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, /more than one draft or backup.*psu/);
+        assert.deepEqual(result.changes, []);
+        assert.deepEqual(result.without, []);
+        assert.deepEqual(w.file(), before);
+        assert.deepEqual(approvedSuites(w), [local.name]);
+        const corrected = load(data);
+        assert.deepEqual(corrected.problems, []);
+        assert.deepEqual(actions(corrected), [local.name + " updated"]);
+        assert.equal(w.col.suites.length, 1);
+        assert.deepEqual(approvedSuites(w), backup ? [local.name] : []);
+        if (backup) assert.deepEqual(w.project(local.name).events, continued.events);
+        else assert.equal(w.project(local.name).tests[0].config, "Revised");
+    }
+});
+test("JSON in a suite name survives export and reopening as text", () => {
+    for (const format of ["procedure-review/1", "hardwaretest-review/1"]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        review(w.project("psu"));
+        const name = JSON.stringify({ format });
+        w.col.suites[0].name = C.suiteName(name);
+        const empty = JSON.stringify({ format, empty: true });
+        w.col = C.expect(w.col, [empty]);
+        const data = w.file();
+        const restored = world();
+        const result = restored.load([{ file: "saved.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, [empty]);
+        assert.deepEqual(approvedSuites(restored), [name]);
+        assert.deepEqual(restored.file().suites, data.suites);
+    }
+});
 test("a suite name with a dot is not taken for a file ending", () => {
     for (const [name, ending] of [["DMM.A", ".review.json"], ["DMM.A", ".json"], ["DMM.Backup", ".json"], ["DMM.Backup", ".project.json"]]) {
         const col = C.expect(C.create("Audit"), ["DMM", name]);

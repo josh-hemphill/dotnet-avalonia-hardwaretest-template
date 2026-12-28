@@ -130,11 +130,16 @@ const reviewFiles = (() => {
         const known = ["format", "level", "id", "edited", "name", "auditor", "summary", "suites"];
         const suites = data.suites.map((s) => {
             const kept = { id: s.id, name: s.name };
-            const found = Object.entries(s).flatMap(([k, v]) => content(v) ? [{ k, ...content(v) }] : []);
+            // Names and IDs are metadata even when the label is JSON.
+            const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
+            const found = fields.flatMap((k) => {
+                const value = content(s[k]);
+                return value ? [{ k, ...value }] : [];
+            });
             // Choosing one would lose the other, which can hold somebody's decisions.
             if (found.length > 1) return { ...kept, unread: found.map((x) => x.k), several: true };
             if (found.length) return { ...kept, [found[0].field]: found[0].data };
-            const unread = Object.keys(s).filter((k) => !Object.hasOwn(kept, k) && s[k] !== null && s[k] !== "");
+            const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
         });
         const loose = Object.entries(data)
@@ -205,6 +210,9 @@ const reviewFiles = (() => {
                     // Keep the source of a draft even when its ID settles
                     // the destination. Another manifest can hold its review.
                     if (x.field === "draft" || s.id !== x.key) s.looseFile = x.label;
+                    // An exact-ID backup counts as a listed review for
+                    // pairing, but still came from outside the suite row.
+                    else s.looseBackup = true;
                     if (s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label)))
                         s.referenced = true;
                     delete s.unread;

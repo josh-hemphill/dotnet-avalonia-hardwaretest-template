@@ -422,11 +422,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Inside one manifest a loose draft and its listed review are
     // competing entries, not successive revisions. Check only readable
     // items so a damaged record cannot displace its healthy sibling.
-    function competingEntries(input, loads, replayed, problems) {
+    function competingEntries(input, loads, replayed, problems, col, projects) {
         const entries = packed(input);
-        if (!entries.some((s) => s?.looseFile !== undefined) || !loads(input)) return input;
+        if (input.kind !== "collection" || !loads(input)) return input;
+        const { unplaced = [], clashes = [] } = input.data;
+        const loose = (s) => s.looseFile !== undefined || s.looseBackup;
+        if (!unplaced.length && !entries.some(loose)) return input;
         const groups = new Map();
-        for (const s of entries) {
+        for (const s of [...entries, ...unplaced]) {
             const p = replayed(s.project);
             const keys = p ? imports(p) : s.draft && loads({ kind: "draft", data: s.draft }) ? [s.draft.project] : [];
             for (const key of new Set(keys)) {
@@ -436,14 +439,25 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         const refused = new Set();
         for (const [key, group] of groups) {
-            if (group.length < 2 || !group.some((s) => s.looseFile !== undefined)) continue;
+            if (group.length < 2 || !group.some(loose)) continue;
             for (const s of group) refused.add(s);
             problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
                 key + ". None was loaded. Keep one entry for that project in the collection and import it again." });
         }
         if (!refused.size) return input;
-        const suites = entries.flatMap((s) => !refused.has(s) ? s : s.loose ? [] : { id: s.id, name: s.name, unread: [] });
-        return { ...input, data: { ...input.data, suites } };
+        const suites = entries.flatMap((s) => {
+            if (!refused.has(s)) return s;
+            if (s.loose) return [];
+            // The local review can have another ID and name. An empty
+            // alias would claim the listing ID on the corrected retry.
+            if (!col.suites.some((x) => x.id === s.id) && owner(col.suites, projects, packedKeys(s))) return [];
+            return { id: s.id, name: s.name, unread: [] };
+        });
+        // Keep each outstanding filename clash with its original entry.
+        return { ...input, data: { ...input.data, suites,
+            unplaced: unplaced.filter((s) => !refused.has(s)),
+            clashes: clashes.filter((_, i) => !refused.has(unplaced[i])),
+        } };
     }
     // A filename in a collection can match an expected suite which the
     // file itself omits. Check before the entry competes for any suite.
@@ -895,7 +909,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
-        chosen = chosen.map((input) => competingEntries(input, loads, replayed, problems));
+        chosen = chosen.map((input) => competingEntries(input, loads, replayed, problems, col, projects));
         const relatives = new Map();
         const expected = [...col.suites];
         for (const input of chosen)
