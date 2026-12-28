@@ -5996,6 +5996,48 @@ test("a damaged sibling does not duplicate an existing signed suite · backup " 
         assert.deepEqual(approvedSuites(restored), [p.name]);
     }
 });
+for (const backup of [false, true])
+test("an unreadable duplicate of the stored name cannot reserve a suite · backup " + backup, () => {
+    for (const reverse of [false, true]) for (const secondary of [false, true]) {
+        const p = M.project("Power supply"), w = world();
+        if (secondary) M.apply(p, { type: "import", data: draft("core") });
+        M.apply(p, { type: "import", data: draft("psu") });
+        review(p, p.tests.find((t) => t.key.startsWith("psu/")).id);
+        w.load([manualCollection("own", packedManual("a", p))]);
+        const broken = backup ? { project: { ...M.record(p), level: 99 } } : { draft: { ...draft("psu"), tests: null } };
+        const bad = { id: "r1", name: p.name, ...broken };
+        const good = { id: "r2", name: "PSU", draft: draft("psu", (d) => d.tests[0].configuration = "Revised") };
+        const r = w.load([manualCollection("both", ...reverse ? [good, bad] : [bad, good])]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, backup ? /version 99/ : /tests/);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(w.col.suites.map((s) => s.name), [p.name]);
+        assert.equal(w.project(p.name).tests.find((t) => t.key.startsWith("psu/")).config, "Revised");
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("a named loose draft follows a renamed owner only when its listing fits the draft", () => {
+    for (const name of ["PSU", "Meter"]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        w.col.suites[0].name = "PSU bench";
+        review(w.project("PSU bench"));
+        const revised = draft("psu", (d) => d.tests[0].configuration = "Revised");
+        const peer = { ...world().file(), suites: [{ id: "s1", name }], entries: { [name + ".json"]: revised } };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) }]);
+        if (name === "Meter") {
+            assert.match(r.problems[0].message, /file name fits “Meter”/);
+            assert.deepEqual(r.without, [name]);
+            assert.deepEqual(approvedSuites(w), ["PSU bench"]);
+        } else {
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.name), ["PSU bench"]);
+            assert.equal(w.project("PSU bench").tests[0].config, "Revised");
+            assert.deepEqual(approvedSuites(w), []);
+        }
+    }
+});
 for (const kind of ["renamed", "expected", "duplicate"])
 test("a loose backup with its own listed name can follow a renamed draft on retry · " + kind, () => {
     for (const length of [12, 160, 161, 180]) {

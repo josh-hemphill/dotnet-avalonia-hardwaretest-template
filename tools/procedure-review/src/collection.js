@@ -944,14 +944,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const row = mapped[col.suites.indexOf(stored)];
                 const paired = !s.loose && row?.id === s.id && stored.id !== s.id;
                 const filed = similar(expected, label, picks[0]);
-                // A backup filed under its own unique label can belong
+                // An entry filed under its own unique label can belong
                 // to a renamed local suite with the same project ID.
                 // A competing listing still wins.
-                const namedBackup = s.project && stored?.key && stored.key === packedKey(s) &&
+                const namedEntry = stored?.key && stored.key === packedKey(s) &&
                     filed.length === 1 && filed[0] === s &&
                     !s.loose && contentMatches([s], [inside]).length && row?.id === stored.id &&
                     !data.suites.some((x) => x.id === stored.id) && !col.suites.some((x) => x.id === s.id);
-                const clash = !direct && !namedBackup && apart(filed, paired ? [...meant, row] : meant);
+                const clash = !direct && !namedEntry && apart(filed, paired ? [...meant, row] : meant);
                 if (clash) {
                     refused.add(s);
                     clashes.push({ file: s.looseFile, ...clash });
@@ -2191,6 +2191,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // An unreadable row next to a valid claim is a separate
             // missing listing. Its broken ID cannot identify the owner.
             const damaged = !readable && packedKeys(s).some((k) => readableIds.has(k));
+            // Report a damaged copy under an existing exact label even
+            // when its readable sibling has already used that suite.
+            // The broken copy must not reserve the suite if it comes first.
+            if (damaged && !known) {
+                const matches = stored.filter((x) => x.project && x.name === s.name);
+                if (matches.length === 1) {
+                    queued.push({ file: s.name, name: s.name, kind: s.project ? "backup" : "draft", data: packed });
+                    continue;
+                }
+            }
             if (!damaged) known ??= free.find((x) => key && x.key === key);
             // A previous manifest can leave an empty row under this ID.
             // It cannot take a continuation from an unlisted manual review.
