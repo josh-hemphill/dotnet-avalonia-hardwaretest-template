@@ -479,10 +479,28 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 remembered.set(pair.listing, prior === undefined || prior === id ? id : null);
             }
         }
-        return suites.map((s) => {
-            if (s.draft || s.project || s.loose || s.unread?.length) return s;
+        // A collector listing can be left bare when several loose
+        // entries compete for its ID. Treat that just like one damaged
+        // direct entry. Never let the alias reserve a corrected retry.
+        const rejected = new Map();
+        for (const entry of refused) {
+            if (!looseEntry(entry)) continue;
+            const key = packedKey(entry);
+            if (!key) continue;
+            if (!rejected.has(key)) rejected.set(key, []);
+            rejected.get(key).push(entry);
+        }
+        return suites.flatMap((s) => {
+            if (s.draft || s.project || s.loose || s.unread?.length || s[fallbackId]) return s;
             const prior = remembered.get(s.id);
             if (prior) return { ...s, id: copying ? s.id : prior, [fallbackId]: prior, unread: [] };
+            if (rejected.has(s.id) && !col.suites.some((x) => x.id === s.id)) {
+                const owners = blockedOwners(col.suites, rejected.get(s.id), projects);
+                const [id] = owners;
+                if (owners.size === 1 && col.suites.some((x) => x.id === id && x.key === s.id) &&
+                    !suites.some((x) => !x.loose && x.id === id))
+                    return copying ? { ...s, [fallbackId]: id, unread: [] } : [];
+            }
             return blocked.has(s.id) ? { ...s, unread: [] } : s;
         });
     }
@@ -821,21 +839,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
                 if (!looseEntry(s)) return s;
-                if (!valid(s)) {
-                    if (s.loose) return [];
-                    // A damaged collector entry can still have its exact
-                    // project ID. Do not reserve that ID as a new empty
-                    // suite and block a corrected file from its owner.
-                    const row = { id: s.id, name: s.name, unread: [] };
-                    if (s.id === packedKey(s) && !col.suites.some((x) => x.id === s.id)) {
-                        const owners = blockedOwners(col.suites, [s], projects);
-                        const [id] = owners;
-                        if (owners.size === 1 && col.suites.some((x) => x.id === id && x.key === s.id) &&
-                            !data.suites.some((x) => !x.loose && x.id === id))
-                            return copying ? { ...row, [fallbackId]: id } : [];
-                    }
-                    return row;
-                }
+                if (!valid(s)) return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 if (s.looseBackup) return s; // A backup matched by exact project ID is already placed.
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
@@ -904,7 +908,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // project key as an ID. Only a listed ID is authoritative.
                 if (direct || !stored || (!s.loose && stored.id === s.id) || !col.suites.includes(stored)) return s;
                 if (paired) return { ...s, [resolvedLoose]: stored.id };
-                const target = data.suites.find((x) => !x.loose && x.id === row.id);
+                const target = data.suites.find((x) => !x.loose && (x.id === row.id || x[fallbackId] === row.id));
                 if (!target && similar(data.suites.filter(availableRow), [stored.name]).length) {
                     refused.add(s);
                     problems.push({ file: s.looseFile || s.name, message: "The file does not identify one suite for “" +
@@ -920,7 +924,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 return s.loose ? [] : { id: s.id, name: s.name };
             });
             for (const [stored, entries] of redirected) {
-                const index = suites.findIndex((s) => s.id === stored.id);
+                const index = suites.findIndex((s) => !s.loose && (s.id === stored.id || s[fallbackId] === stored.id));
                 const slot = suites[index] ?? { id: stored.id, name: stored.name };
                 if (entries.length > 1 || slot.project || slot.draft || slot.unread) {
                     for (const entry of entries) refused.add(entry);
