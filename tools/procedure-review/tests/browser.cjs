@@ -735,10 +735,10 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (part === "copymatch") {
+    if (part === "copymatch" || part === "loosematch") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const data = await p.evaluate(async () => {
+        const data = await p.evaluate(async (part) => {
             const own = M.project("CH 1-4");
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -749,8 +749,9 @@ async function run(browser, part) {
             await store.put("local", 0, M.record(own));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
-            return { ...C.record(data, new Map()), suites: [{ id: "external", name: "CH 1–4" }] };
-        });
+            return { ...C.record(data, new Map()), suites: [{ id: "external", name: "CH 1–4" }],
+                ...(part === "loosematch" && { backups: [M.record(own)] }) };
+        }, part);
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
         for (const accept of [false, true]) {
@@ -760,6 +761,7 @@ async function run(browser, part) {
             await inDialog("Open");
             await p.selectOption("[name=into]", "copy");
             await inDialog("Continue");
+            if (part === "loosematch") await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             assert.match(await p.innerText("dialog"), /Saved suite · CH 1-4[^]*Expected suite · CH 1–4/);
@@ -3074,6 +3076,7 @@ async function run(browser, part) {
         await run(browser, "renameprogress");
         await run(browser, "staleprogress");
         await run(browser, "copymatch");
+        await run(browser, "loosematch");
         await run(browser, "matches");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");

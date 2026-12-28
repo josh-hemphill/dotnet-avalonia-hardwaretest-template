@@ -479,6 +479,37 @@ test("an exact full manual project name cannot establish an empty suite's identi
         assert.deepEqual(approvedSuites(w), [slot.name]);
     }
 });
+for (const kind of ["manual", "drafted", "redirected"])
+test("a separate copy confirms the original suite of a loose signed backup · " + kind, () => {
+    const saved = "CH 1-4", original = kind === "redirected" ? "Old Name" : saved;
+    const w = world();
+    const local = kind === "manual" ? signedManual(original) : M.project(original);
+    if (kind !== "manual") M.apply(local, { type: "import", data: draft("ch-1-4") });
+    w.col = C.attach(w.col, w.projects, [["local", local]]);
+    w.projects.set("local", local);
+    const [owner] = w.col.suites;
+    owner.name = saved;
+    const signed = M.replay(M.record(local));
+    if (kind !== "manual") review(signed);
+    for (const id of [owner.id, "external"]) for (const name of [saved, "CH 1–4"])
+        for (const dictionary of [true, false]) {
+            const suites = [{ id, name }];
+            if (kind === "redirected") suites.push({ id: "old", name: original });
+            const backups = dictionary ? { [files.saved(original) + ".project.json"]: M.record(signed) } : [M.record(signed)];
+            const opened = files.open(Buffer.from(JSON.stringify({ ...w.file(), suites, backups }))).data;
+            const filled = C.fill(opened, w.col, w.projects);
+            assert.deepEqual(filled.carried, []);
+            const copy = world({ ...C.read(opened), id: "copy" });
+            const result = copy.load([file(filled.data, "copy.json", "collection")]);
+            assert.deepEqual(result.problems, []);
+            const [change] = result.changes;
+            const inferred = id !== owner.id && name !== saved;
+            assert.equal(change.confirmMatch, inferred ? name : undefined, JSON.stringify({ id, name, dictionary }));
+            if (inferred) assert.equal(change.sourceSuite, saved);
+            assert.deepEqual(approvedSuites(copy), [name]);
+            assert.deepEqual(copy.project(name).events, signed.events);
+        }
+});
 test("a separate copy confirms a signed suite carried by a similar name alone", () => {
     for (const projectName of ["CH 1-4", "CH 1–4", "Previously named"]) {
         const w = world();

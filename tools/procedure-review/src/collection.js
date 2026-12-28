@@ -605,6 +605,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A stored project supplied by fill belongs to the local collection,
     // not to the file whose own entries are checked for conflicts.
     const carriedProject = Symbol("carriedProject");
+    // A loose backup belongs to the file, even when a saved suite
+    // identifies its destination. Keep that identity for confirmation
+    // without treating the incoming backup as a local fallback.
+    const copiedOwner = Symbol("copiedOwner");
     const fallbackId = Symbol("fallbackId");
     const resolvedLoose = Symbol("resolvedLoose");
     const matchedListing = Symbol("matchedListing");
@@ -906,7 +910,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const { looseFile, ...resolved } = s;
                     // Its destination is known, but it was not an
                     // independent packed history in the original file.
-                    return { ...resolved, [resolvedLoose]: true };
+                    return { ...resolved, [resolvedLoose]: true, [copiedOwner]: stored[copiedOwner] };
                 }
                 // A provisional match to the old name can belong to a
                 // different row. Resolve it before unpack uses its ID.
@@ -941,7 +945,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const [entry] = entries;
                 const value = entry.project ? { project: entry.project } : { draft: entry.draft };
                 suites[index < 0 ? suites.length : index] = {
-                    ...slot, ...value, [resolvedLoose]: true, ...(!copying && { looseFile: entry.looseFile }),
+                    ...slot, ...value, [resolvedLoose]: true,
+                    ...(copying ? { [copiedOwner]: stored[copiedOwner] } : { looseFile: entry.looseFile }),
                 };
             }
             return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects, data.id, copying), clashes } };
@@ -1593,10 +1598,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // another manifest or a deferred rename can change it.
                     if (reviewed && target === null && s && !before?.events.length && !s.key) {
                         const expected = input.matchedName ?? s.name;
-                        if (input.carried) {
-                            if (input.carried.id !== s.id && input.carried.name !== expected) {
+                        if (input.copiedFrom) {
+                            if (input.copiedFrom.id !== s.id && input.copiedFrom.name !== expected) {
                                 change.confirmMatch = expected;
-                                change.sourceSuite = input.carried.name;
+                                change.sourceSuite = input.copiedFrom.name;
                             }
                         } else if (!id || input.matchedName || input.inferred) {
                             if (input.matchedName && name !== expected) change.sourceSuite = name;
@@ -2061,7 +2066,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     listingId: s.id,
                     matchedName,
                     inferred: s.looseFile !== undefined && !s.referenced,
-                    carried: s[carriedProject],
+                    copiedFrom: s[carriedProject] ?? s[copiedOwner],
                     alias,
                     name: s.name,
                     sourceFile: s[historySource],
@@ -2121,7 +2126,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A separate copy of a file that omits some drafts takes them from the collection
     // already stored here, with the review work done on them.
     function fill(data, col, projects) {
-        const mapped = mapListings(data, col, projects);
+        const mapped = mapListings(data, col, projects).map((row, i) => {
+            const { id, name } = col.suites[i];
+            return { ...row, [copiedOwner]: { id, name } };
+        });
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.
         const problems = [];
@@ -2173,11 +2181,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             copied.add(from.project);
             const name = s.unread ? from.name : s.name;
             carried.push(name);
-            // mapListings may have assigned the file’s ID by name. Keep
-            // the saved suite identity until the copy has been confirmed.
-            const original = col.suites.find((x) => x.project === from.project);
             return { id: s.id, name, project: M.record(projects.get(from.project)),
-                [carriedProject]: { id: original.id, name: original.name } };
+                [carriedProject]: from[copiedOwner] };
         });
         return { data: { ...data, suites, [copyProblems]: problems }, carried };
     }
