@@ -1596,6 +1596,74 @@ function signedManual(name) {
     review(p);
     return p;
 }
+function forkManual(signed) {
+    const fork = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    M.apply(fork, { type: "review", id: 1, actor: "Lee" });
+    return fork;
+}
+for (const reason of ["misfiled", "unreadable", "diverged"])
+test("protect a manual review from a refused rename · " + reason, () => {
+    const signed = signedManual("PSU");
+    const revised = structuredClone(signed);
+    M.apply(revised, { type: "reopen", id: 1 });
+    const rejected = reason === "diverged" ? M.record(forkManual(signed)) : M.record(revised);
+    if (reason === "unreadable") rejected.level = 99;
+    for (const reverse of [false, true]) for (const named of reason === "misfiled" ? [true] : [false, true]) {
+        const w = world();
+        w.load([manualBackup(signed)]);
+        const [local] = w.col.suites;
+        local.name = "PSU original";
+        const before = w.file().suites[0];
+        const name = "DC supply", edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+        const suites = [{ id: local.id, name }, { id: "s2", name: "Meter" }];
+        if (reverse) suites.reverse();
+        const load = (entries) => {
+            const data = { ...w.file(), edited, suites, entries };
+            return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        const result = load(named ? { [reason === "misfiled" ? "Meter.json" : "PSU.json"]: rejected } : [rejected]);
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, reason === "misfiled" ? /fits “Meter”/ :
+            reason === "unreadable" ? /needs version 99/ : /different review work|contain review work/);
+        assert.deepEqual(result.changes, []);
+        assert.deepEqual(approvedSuites(w), [before.name]);
+        assert.deepEqual(w.file().suites[0], before);
+        assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+        const reopened = world();
+        const saved = { file: "saved.json", ...files.open(Buffer.from(JSON.stringify(w.file()))) };
+        assert.deepEqual(reopened.load([saved]).problems, []);
+        assert.deepEqual(approvedSuites(reopened), [before.name]);
+        // A tab reload restores local metadata, including the pending name.
+        w.col = structuredClone(w.col);
+        w.projects = structuredClone(w.projects);
+        const retry = load([M.record(revised)]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(actions(retry), [name + " updated"]);
+        assert.deepEqual(approvedSuites(w), []);
+        assert.deepEqual(w.project(name).events, revised.events);
+        assert.equal(w.col.suites[0].pendingName, undefined);
+    }
+});
+test("a separate copy preserves its manual review beside a divergent loose backup", () => {
+    const signed = signedManual("PSU");
+    const w = world();
+    w.load([manualBackup(signed)]);
+    const [suite] = w.col.suites;
+    suite.name = "DC supply";
+    const fork = M.record(forkManual(signed));
+    for (const entries of [[fork], { "PSU.json": fork }]) {
+        const data = { ...w.file(), suites: [{ id: suite.id, name: suite.name }], entries };
+        const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, [suite.name]);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.without, []);
+        assert.equal(result.problems.length, 1);
+        assert.deepEqual(approvedSuites(copy), [suite.name]);
+        assert.deepEqual(copy.file().suites, w.file().suites);
+    }
+});
 test("a continuing manual history follows its renamed suite ahead of an empty name match", () => {
     for (const name of ["Meter", "Meter " + "x".repeat(170)]) {
         const signed = signedManual(name);

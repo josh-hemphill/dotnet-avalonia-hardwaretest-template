@@ -424,9 +424,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A separately listed local suite can be named independently of
         // the refused records. Its name must wait for a corrected import.
         const rejectedKeys = new Set([...refused].flatMap(packedKeys));
+        // Manual reviews have no draft ID. A shared starting event also
+        // identifies a fork, even when the project or suite was renamed.
+        // These clues can hold a name back, never authorize an import.
+        const backups = [...refused].map((entry) => entry.project).filter(Boolean);
         const blocked = new Set(col.suites.filter((s) => {
             const held = projects.get(s.project);
-            return held && imports(held).some((key) => rejectedKeys.has(key));
+            if (!held) return false;
+            if (imports(held).some((key) => rejectedKeys.has(key))) return true;
+            const first = held.events[0];
+            if (first?.cmd.type === "import") return false;
+            return backups.some((backup) => {
+                const start = backup.events?.[0];
+                if (start?.cmd?.type === "import") return false;
+                if (backup.name === held.name || backup.name === s.name) return true;
+                return first && start?.cmd?.type === first.cmd.type && sameEvent(first, start);
+            });
         }).map((s) => s.id));
         return suites.map((s) => blocked.has(s.id) && !s.draft && !s.project && !s.unread
             ? { ...s, unread: [] } : s);
@@ -591,8 +604,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 } catch (error) {
                     // An unassigned record has no inferred destination to
                     // protect. A listed history may settle it in manualCopies.
-                    if (s.loose && !s.looseFile) return s;
                     refused.add(s);
+                    if (s.loose && !s.looseFile) return s;
                     problems.push({ file: s.looseFile || input.file, message: error.message });
                     return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 }
@@ -853,7 +866,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const listings = branches.filter((y) => y.explicit);
                     if (new Set(listings.map((y) => y.input)).size > 1 && new Set(listings.map((y) => y.entry.id)).size > 1)
                         for (const y of branches) disputed.add(y.entry);
-                    for (const y of branches) refuse(y, message);
+                    // A review carried from local storage is the fallback
+                    // for the copy. Reject the competing file histories only.
+                    for (const y of branches) if (!y.entry[carriedProject]) refuse(y, message);
                 }
             }
         }
@@ -908,7 +923,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Consuming a loose entry never consumes its inferred listing.
                 return !s.loose && s.looseFile !== undefined ? { id: s.id, name: s.name, unread: [] } : [];
             });
-            return { ...x, data: { ...x.data, suites } };
+            const refused = new Set(packed(x).filter((s) => rejected.has(s)));
+            return { ...x, data: { ...x.data, suites: protectNames(suites, refused, col, projects) } };
         });
     }
     function plan(col, projects, chosen, target = null) {
