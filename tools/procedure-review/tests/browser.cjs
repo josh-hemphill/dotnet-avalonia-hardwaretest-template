@@ -850,7 +850,7 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
-    if (part === "secondaryid") {
+    if (part === "secondaryid" || part === "standaloneid") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async (example) => {
@@ -871,9 +871,10 @@ async function run(browser, part) {
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
         }, example);
-        for (const batch of [[signed, update], [update]]) {
+        const first = part === "standaloneid" ? signed.suites[0].project : signed;
+        for (const batch of [[first, update], [update]]) {
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-            await p.setInputFiles("[name=file]", batch.map((data) => ({ ...pack(data), name: data.id + ".json" })));
+            await p.setInputFiles("[name=file]", batch.map((data) => ({ ...pack(data), name: data === first ? "A.json" : "B.json" })));
             await inDialog("Import");
             if (batch.length === 2) await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
@@ -891,7 +892,7 @@ async function run(browser, part) {
             }), [["Bench"], batch.length === 2 ? ["Bench"] : []]);
         }
         assert.deepEqual(errors, []);
-        console.log("PASS · retry a secondary draft without a false gap or stale approval");
+        console.log("PASS · retry a secondary draft without a false gap or stale approval · " + part);
         return ctx.close();
     }
     if (part === "sameproject" || part === "differentids") {
@@ -3729,6 +3730,7 @@ async function run(browser, part) {
         await run(browser, "sameproject");
         await run(browser, "differentids");
         await run(browser, "secondaryid");
+        await run(browser, "standaloneid");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");

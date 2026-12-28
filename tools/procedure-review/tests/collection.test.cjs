@@ -5594,6 +5594,40 @@ test("two unlisted exports of the same project still use one destination", () =>
         assert.deepEqual(approvedSuites(w), [w.col.suites[0].name]);
     }
 });
+for (const standalone of ["draft", "backup", "multi"])
+test("a standalone file and a collection share one project across retries · " + standalone, () => {
+    for (const reverse of [false, true]) for (const listed of [false, true]) {
+        const w = world(listed ? C.expect(C.create("Rack"), ["Calibration"]) : undefined);
+        const raw = draft("psu");
+        const p = M.project("Power supply");
+        if (standalone === "multi") M.apply(p, { type: "import", data: draft("core") });
+        M.apply(p, { type: "import", data: raw });
+        const test = p.tests.find((t) => t.key.startsWith("psu/"));
+        review(p, test.id);
+        const single = standalone === "draft" ? file(raw, "psu.json") : file(M.record(p), "Power supply.project.json", "backup");
+        const collector = (d) => file(C.pack("Collector", [file(d)]), "collector.json", "collection");
+        const collection = standalone === "draft" ? manualCollection("signed", packedManual("s1", p)) : collector(raw);
+        const expected = listed ? ["Calibration"] : [];
+        const r = w.load(reverse ? [collection, single] : [single, collection]);
+        assert.equal(r.problems.length, 1);
+        assert.deepEqual(r.without, expected);
+        assert.equal(w.col.suites.length, expected.length + 1);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const retry = standalone === "draft" ? collection : collector(draft("psu", (d) => d.tests[0].configuration = "Revised"));
+        const update = restored.load([retry]);
+        assert.deepEqual(update.problems, []);
+        assert.deepEqual(update.without, expected);
+        assert.equal(restored.col.suites.length, expected.length + 1);
+        const suite = restored.col.suites.find((s) => s.project);
+        assert.deepEqual(approvedSuites(restored), standalone === "draft" ? [suite.name] : []);
+        if (standalone !== "draft") {
+            const item = restored.project(suite.name).tests.find((t) => t.key.startsWith("psu/"));
+            assert.equal(item.config, "Revised");
+            assert.equal(item.review, null);
+        }
+    }
+});
 test("a shared secondary ID cannot authorize a backup or leave a false gap", () => {
     const { saved } = signedCollector();
     const p = M.project("Meter");
