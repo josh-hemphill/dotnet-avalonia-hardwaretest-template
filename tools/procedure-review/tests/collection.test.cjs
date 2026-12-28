@@ -880,6 +880,30 @@ test("check inferred punctuation matches before importing an unsigned draft", ()
         assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
     }
 });
+test("an explicit suite ID in a draft dictionary needs no filename confirmation", () => {
+    for (const id of ["s-1", "100"]) for (const name of ["Power rails", "CH 1, 4 V range"]) {
+        const w = world(C.expect(C.create("Rack"), [name]));
+        w.col.suites[0].id = id;
+        const data = { ...w.file(), drafts: { [id]: draft("rails-v2") } };
+        const input = { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
+        const result = w.load([input]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, []);
+        assert.equal(result.changes[0].confirmMatch, undefined);
+        assert.equal(w.col.suites[0].key, "rails-v2");
+        assert.equal(w.load([input]).changes[0].confirmMatch, undefined);
+        // A file can have the same stem as a suite ID. It is not a
+        // literal ID, and a similarly named suite elsewhere may differ.
+        const viaFile = { ...data, drafts: { [id + ".review.json"]: draft("rails-v2") } };
+        const opened = files.open(Buffer.from(JSON.stringify(viaFile)));
+        const fresh = world();
+        const fromFile = fresh.load([{ ...opened, file: "rack.json" }]);
+        assert.equal(fromFile.changes[0].confirmMatch, name);
+        const other = world(C.expect(C.create("Other"), [name.toUpperCase()]));
+        const across = other.load([input]);
+        assert.equal(across.changes[0].confirmMatch, name.toUpperCase());
+    }
+});
 for (const dictionary of [false, true])
 test("confirm a draft placed by its filename alone · " + (dictionary ? "dictionary" : "folder"), () => {
     const title = "CH 1-4 V range", filename = "CH 1, 4 V range.review.json";

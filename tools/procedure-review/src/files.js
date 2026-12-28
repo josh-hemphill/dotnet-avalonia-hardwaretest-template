@@ -397,7 +397,10 @@ const reviewFiles = (() => {
                     // An exact-ID backup counts as a listed review for
                     // pairing, but still came from outside the suite row.
                     else s.looseBackup = true;
-                    if (s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label)))
+                    // A literal draft dictionary key can name the suite by
+                    // ID. A filename with a matching stem is still a hint.
+                    if ((x.field === "draft" && x.label && x.label === s.id) ||
+                        s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label)))
                         s.referenced = true;
                     delete s.unread;
                     x.placed = true;

@@ -866,6 +866,32 @@ async function run(browser, part) {
         console.log("PASS · confirm suite placement before saving · " + part);
         return ctx.close();
     }
+    if (part === "entryid") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const listing = await p.evaluate(async () => {
+            const data = C.expect(C.create("Rack"), ["Power rails", "CH 1, 4 V range"]);
+            data.suites[0].id = "s-1";
+            data.suites[1].id = "100";
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            return C.record(data, new Map());
+        });
+        const drafts = { "s-1": { ...example, project: "rails-v2" }, "100": { ...example, project: "meter-v2" } };
+        await click("Import files");
+        await p.setInputFiles("[name=file]", pack({ ...listing, drafts }));
+        await inDialog("Import");
+        await p.waitForFunction(() => !busy);
+        assert.equal(await p.innerText("#dialogTitle"), "Import results");
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.id, s.name, s.key])),
+            listing.suites.map((s) => [s.id, s.name, drafts[s.id].project]));
+        assert.deepEqual(errors, []);
+        console.log("PASS · use explicit draft dictionary IDs without filename confirmation");
+        return ctx.close();
+    }
     if (["draftmatch", "filematch", "entrymatch"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3311,6 +3337,7 @@ async function run(browser, part) {
         await run(browser, "draftmatch");
         await run(browser, "filematch");
         await run(browser, "entrymatch");
+        await run(browser, "entryid");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
         await run(browser, "batchmatch");
