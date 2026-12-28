@@ -595,10 +595,10 @@ public sealed class TimedWaitWorkflowTests
         return run;
     }
 
-    /// Wait actions stay off for a moment after their card changes.
+    /// The card can take a moment to appear, and its actions stay off for a moment after it changes.
     private static async Task PressWhenReadyAsync(Window window, string name)
     {
-        await E2EHarness.WaitUntilAsync(() => Find(window, name).IsEffectivelyEnabled, failureMessage: $"{name} stayed off.");
+        await E2EHarness.WaitUntilAsync(() => TryFind(window, name)?.IsEffectivelyEnabled == true, failureMessage: $"{name} did not appear or stayed off.");
         Press(window, Find(window, name));
     }
 
@@ -607,10 +607,13 @@ public sealed class TimedWaitWorkflowTests
 
     /// The transport bar can offer an action of the card under the same name. The card's own button is meant then.
     private static Button Find(Window window, string name)
+        => TryFind(window, name) ?? throw new InvalidOperationException($"There is no visible button '{name}'.");
+
+    private static Button? TryFind(Window window, string name)
     {
         var buttons = window.GetVisualDescendants().OfType<Button>()
             .Where(button => button.IsEffectivelyVisible && AutomationProperties.GetName(button) == name).ToArray();
-        return buttons.Length == 1 ? buttons[0] : buttons.Single(button => button.FindAncestorOfType<InteractionHostView>() is not null);
+        return buttons.Length == 1 ? buttons[0] : buttons.SingleOrDefault(button => button.FindAncestorOfType<InteractionHostView>() is not null);
     }
 
     private static void Press(Window window, Button button)

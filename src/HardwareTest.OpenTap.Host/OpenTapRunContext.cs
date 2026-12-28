@@ -31,6 +31,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     private readonly ExecutionResourceLimits _resourceLimits;
     private readonly object _safetyCleanupCreditSync = new();
     private IProgress<OpenTapProgress>? _progress;
+    private readonly object _announceSync = new();
+    private string? _announcedId;
     private readonly bool _ownsControl;
     internal WorkerShutdown? Shutdown { get; set; }
     internal RestorationAttempt? RestorationOwner { get; init; }
@@ -263,16 +265,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             Control.Token.ThrowIfCancellationRequested();
         }
         Control.BeginPendingInteraction(request);
-        _progress?.Report(new OpenTapProgress
-        {
-            Message = request.Message,
-            StepId = request.ProducerStepId?.ToString(),
-            StepName = request.ProducerStepName,
-            AwaitingOperator = true,
-            OperatorPromptMessage = request.Message,
-            InteractionRequest = request,
-            StatusText = request.Wait is { Running: true } ? "Running" : "Awaiting operator",
-        });
+        Announce();
         if (request.Wait is { Running: true } wait) return CountDown(request, wait);
         var update = request;
         var response = Control.WaitForInteractionResponse(request.Id, read is null ? null : () =>
@@ -301,6 +294,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 });
             }
         });
+        Announce();
         if (!response.Cancelled && notice is not null)
         {
             Control.Token.ThrowIfCancellationRequested();
@@ -331,13 +325,33 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 IsInteractionUpdate = true,
             });
         }, freezes: wait.Pause == WaitPausePolicy.FreezeCountdown);
-        if (response.WaitElapsed)
-        {
-            // Nobody answered, so no reply tells the client that this prompt is gone.
-            _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = request.Id });
-        }
-
+        // Nobody answered an elapsed wait, so no reply tells the client that this prompt is gone.
+        Announce(closed: response.WaitElapsed ? request.Id : null);
         return response;
+    }
+
+    /// Tells the client which request is on screen now, also when one returns after a parallel prompt covered it.
+    /// Reading and reporting under one lock keeps the frames of parallel branches in order.
+    private void Announce(string? closed = null)
+    {
+        lock (_announceSync)
+        {
+            if (closed is not null) _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closed });
+            var shown = Control.PendingInteraction;
+            if (shown?.Id == _announcedId) return;
+            _announcedId = shown?.Id;
+            if (shown is null) return;
+            _progress?.Report(new OpenTapProgress
+            {
+                Message = shown.Message,
+                StepId = shown.ProducerStepId?.ToString(),
+                StepName = shown.ProducerStepName,
+                AwaitingOperator = true,
+                OperatorPromptMessage = shown.Message,
+                InteractionRequest = shown,
+                StatusText = shown.Wait is { Running: true } ? "Running" : "Awaiting operator",
+            });
+        }
     }
 
     public Task<OpenTapRunSummary> ExecuteAsync(

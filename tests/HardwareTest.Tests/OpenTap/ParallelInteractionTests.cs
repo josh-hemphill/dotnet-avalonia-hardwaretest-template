@@ -1,0 +1,200 @@
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
+using OpenTap;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+/// Steps of parallel branches can ask the operator at the same time. One request is on screen,
+/// and no request may be lost behind another.
+[Collection("OpenTapSerial")]
+public sealed class ParallelInteractionTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+
+    private static OperatorInteractionRequest Wait(string name, double seconds, bool running = true)
+        => OperatorInteractionRequest.ForWait(name, name, seconds, canSkip: true, running);
+
+    private static bool Answer(OpenTapRunControlState control, OperatorInteractionRequest request)
+        => control.TryResume(OperatorInteractionResponse.Continue(request.Id), transportOnly: false);
+
+    [Fact]
+    public void Newest_question_shows_first_and_the_covered_one_returns()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        OperatorInteractionRequest first = OperatorInteractionRequest.ConfirmOnly("Close the door"), second = Wait("Oven", 60, running: false);
+        control.BeginPendingInteraction(first);
+        control.BeginPendingInteraction(second);
+        Assert.Equal((second.Id, second.Message), (control.PendingInteraction?.Id, control.OperatorPromptMessage));
+        Assert.False(Answer(control, first)); // Only the request on screen can be answered.
+        Assert.True(Answer(control, second));
+        Assert.Equal((first.Id, first.Message), (control.PendingInteraction?.Id, control.OperatorPromptMessage));
+        Assert.True(control.IsAwaitingOperator && control.IsPaused);
+        Assert.False(control.WaitPauseGate(0));
+        Assert.True(Answer(control, first));
+        Assert.Null(control.PendingInteraction);
+        Assert.False(control.IsAwaitingOperator || control.IsPaused);
+        Assert.True(control.WaitPauseGate(0));
+    }
+
+    [Fact]
+    public void Countdown_never_covers_a_question_and_returns_with_its_current_time()
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        control.BeginRun(CancellationToken.None);
+        OperatorInteractionRequest question = OperatorInteractionRequest.ConfirmOnly("Close the door"), older = Wait("Oven", 60), newer = Wait("Soak", 60);
+        control.BeginPendingInteraction(older);
+        control.BeginPendingInteraction(question);
+        control.BeginPendingInteraction(newer);
+        Assert.Equal(question.Id, control.PendingInteraction?.Id);
+        Assert.False(control.UpdatePendingReadout(older with { Readout = new("Time remaining", "s", 41), ReadoutSequence = 1 }));
+        Assert.True(Answer(control, question));
+        Assert.Equal(newer.Id, control.PendingInteraction?.Id);
+        // The clock ends the newer countdown. The older one is still running.
+        Assert.True(control.WaitForElapsed(newer.Id, TimeSpan.FromSeconds(60), _ => time.Advance(60)).WaitElapsed);
+        Assert.Equal((older.Id, 41), (control.PendingInteraction?.Id, control.PendingInteraction?.Readout?.Value));
+        Assert.True(control.IsAwaitingOperator && control.IsPaused);
+        Assert.True(control.WaitForElapsed(older.Id, TimeSpan.FromSeconds(60), _ => time.Advance(60)).WaitElapsed);
+        Assert.False(control.IsAwaitingOperator || control.IsPaused);
+    }
+
+    [Fact]
+    public void Countdown_that_ends_behind_a_guarded_reading_leaves_it_ready_and_a_covered_reading_expires()
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        control.BeginRun(CancellationToken.None);
+        var guarded = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { Target = 1, LimitLow = 0.9, LimitHigh = 1.1, RequireInRange = true },
+        };
+        OperatorInteractionResponse Reply(long sequence)
+        {
+            return OperatorInteractionResponse.Continue(guarded.Id, null, sequence);
+        }
+
+        bool Read(long sequence)
+        {
+            return control.UpdatePendingReadout(guarded with { Readout = guarded.Readout! with { Value = 1 }, ReadoutSequence = sequence });
+        }
+
+        control.BeginPendingInteraction(guarded);
+        Assert.True(Read(1));
+        var question = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        control.BeginPendingInteraction(question);
+        Assert.True(Answer(control, question));
+        Assert.False(control.TryResume(Reply(1), transportOnly: false)); // The reading is from before the prompt covered it.
+
+        var soak = Wait("Soak", 60);
+        control.BeginPendingInteraction(soak);
+        Assert.True(Read(2));
+        time.PerRead = TimeSpan.FromSeconds(60); // The countdown is over at its first look at the clock, so the reading stays fresh.
+        Assert.True(control.WaitForElapsed(soak.Id, TimeSpan.FromSeconds(60), _ => Assert.Fail("The time was up.")).WaitElapsed);
+        Assert.True(control.TryResume(Reply(2), transportOnly: false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Stop_ends_every_open_request(bool running)
+    {
+        using var control = new OpenTapRunControlState();
+        if (running) control.BeginRun(CancellationToken.None);
+        OperatorInteractionRequest[] requests = [Wait("Oven", 60), OperatorInteractionRequest.ConfirmOnly("One"), OperatorInteractionRequest.ConfirmOnly("Two")];
+        foreach (var request in requests) control.BeginPendingInteraction(request);
+        var answers = requests.Select(request => Task.Run(() => request.Wait is null ? control.WaitForInteractionResponse(request.Id)
+            : control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ => { }))).ToArray();
+        control.Abort();
+        Assert.All(await Task.WhenAll(answers).WaitAsync(Limit), answer => Assert.True(answer.Cancelled));
+        Assert.Null(control.PendingInteraction);
+        Assert.False(control.IsAwaitingOperator || control.IsPaused);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Both_branches_finish_and_the_client_sees_each_request_again(bool countdownLast)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        using var asked = new ManualResetEventSlim();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true });
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        // Both branches start before either asks, so that the first request cannot hold the second at its start.
+        using var started = new Barrier(2);
+        OperatorInteractionRequest question = OperatorInteractionRequest.ConfirmOnly("Close the door"), soak = Wait("Soak", 60);
+        var ask = new AskStep { Name = "Door", Request = question, Before = () => { _ = started.SignalAndWait(Limit); if (!countdownLast) _ = asked.Wait(Limit); } };
+        var wait = new AskStep { Name = "Soak", Request = soak, Before = () => { _ = started.SignalAndWait(Limit); if (countdownLast) _ = asked.Wait(Limit); } };
+        var parallel = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.ParallelStep").CreateInstance();
+        parallel.ChildTestSteps.Add(ask);
+        parallel.ChildTestSteps.Add(wait);
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(parallel);
+
+        var shown = new List<string>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = Task.Run(() => context.ExecuteAsync(plan, "parallel", null, null, new Observer(value =>
+        {
+            worker.ApplyFromProgress(value);
+            if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
+            lock (shown) shown.Add(request.Message);
+            asked.Set();
+        }), timeout.Token, "parallel-run", (_, _, _, _, _) => { }, (_, name) => name, null, null, null));
+
+        // The countdown owns its clock, behind the question or in front of it.
+        await time.Counting.WaitAsync(Limit);
+        await Until(() => worker.PendingInteraction?.Id == question.Id);
+        if (countdownLast)
+        {
+            time.Advance(60);
+            await Until(() => wait.Response is not null);
+            Assert.True(wait.Response!.WaitElapsed);
+        }
+
+        Assert.Equal(question.Id, worker.PendingInteraction?.Id);
+        Assert.True(Answer(control, question));
+        if (!countdownLast)
+        {
+            await Until(() => worker.PendingInteraction?.Id == soak.Id);
+            time.Advance(60);
+        }
+
+        var run = await running.WaitAsync(Limit);
+        Assert.True(wait.Response!.WaitElapsed);
+        Assert.False(ask.Response!.Cancelled);
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal(countdownLast ? [question.Message] : [soak.Message, question.Message, soak.Message], shown);
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        using var limit = new CancellationTokenSource(Limit);
+        while (!condition()) await Task.Delay(10, limit.Token);
+    }
+
+    public sealed class AskStep : RuntimeAwareTestStep
+    {
+        internal Action? Before { get; init; }
+        internal OperatorInteractionRequest? Request { get; init; }
+        internal OperatorInteractionResponse? Response { get; private set; }
+
+        public override void Run()
+        {
+            Before?.Invoke();
+            Response = RequestInteraction(Request!);
+            UpgradeVerdict(Response.Cancelled ? Verdict.Aborted : Verdict.Pass);
+        }
+    }
+
+    private sealed class Observer(Action<OpenTapProgress> report) : IProgress<OpenTapProgress>
+    {
+        public void Report(OpenTapProgress value) => report(value);
+    }
+}

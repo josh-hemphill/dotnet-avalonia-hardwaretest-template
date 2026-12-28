@@ -30,7 +30,7 @@ internal sealed partial class ProgressResultListener
         var wait = _waits[runId] = new(Seconds("PlannedSeconds"), Seconds("WaitedSeconds"), Convert.ToString(Read("Outcome")) ?? "");
         // Result delivery may precede or follow the completion callback.
         if (_completedSteps.TryGetValue(runId, out var completed)) RecordWait(runId, completed);
-        if (wait.Outcome == TimedWaitResult.Skipped) Observe(runId, Observations.Skip);
+        if (wait.Outcome == TimedWaitResult.Skipped) Observe(runId, Observations.SkipWait);
 
         // The step can stay open while the operator's pause holds the program, so show its outcome now.
         var producer = ResultProducer(runId);

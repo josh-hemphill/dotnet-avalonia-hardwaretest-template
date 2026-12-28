@@ -159,6 +159,11 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         draft = draft with { Measure = [.. draft.Measure, node] };
         var issue = Assert.Single(AuthoringIssueService.GetIssues(draft), issue => issue.Code == AuthoringCompileCodes.WaitDuration);
         Assert.Equal((node.NodeId, nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)), (issue.NodeId, issue.Field));
+        // Text typed over an unusable time is one problem, not two.
+        var state = draft.AuthoringState.Clone();
+        state.IncompleteNumericText[AuthoringDocumentState.FieldKey(node.NodeId, nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds))] = "abc";
+        issue = Assert.Single(AuthoringIssueService.GetIssues(draft with { AuthoringState = state }), issue => issue.Code == AuthoringCompileCodes.WaitDuration);
+        Assert.EndsWith("Saved input: 'abc'.", issue.Message, StringComparison.Ordinal);
         var path = Path.Combine(Folder(), "sample.TapPlan");
         Assert.Contains(AuthoringCompileCodes.WaitDuration, Assert.Throws<AuthoringWorkspaceException>(() => new PlanCompiler().Save(draft, path)).Message, StringComparison.Ordinal);
     }
@@ -235,6 +240,9 @@ public sealed class AuthoringTimedWaitTests : IDisposable
             var draft = Program() with { Setup = [], Measure = [new MetricNode(metric), new WaitNode(new("Soak", "Soaking", seconds - 900)), new WaitNode(new("Rest", "Resting", 900))] };
             Assert.Equal(over == 1, AuthoringWaits.TotalIssue(draft) is not null);
         }
+
+        // The form adds up the program after each key. It must not build the measurement again for that.
+        Assert.True(AuthoringWaits.MeasuredDwell.TryGetValue((MeasureSource)metric.Source, out _));
     }
 
     [Fact]

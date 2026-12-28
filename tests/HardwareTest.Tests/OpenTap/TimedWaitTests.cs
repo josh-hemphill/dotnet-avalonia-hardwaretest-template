@@ -41,7 +41,6 @@ public sealed class TimedWaitTests
         Assert.Equal("Pass", step.OutcomeLabel);
         Assert.True(step.CompletedAt - step.StartedAt >= TimeSpan.FromSeconds(1.2));
         AssertRecorded(step, 1.2, TimedWaitResult.Completed, minimum: 1.2);
-        Assert.StartsWith("Waited 1.", step.OutcomeDetail, StringComparison.Ordinal);
         AssertNoMeasurements(run);
     }
 
@@ -294,6 +293,41 @@ public sealed class TimedWaitTests
         Assert.Equal(RunResult.Passed, run.Result);
         Assert.Equal(["Skipped", "Pass"], run.Steps.Select(step => step.OutcomeLabel));
         Assert.Equal("Pass", Assert.Single(run.Samples).RowVerdict);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Skipped_measurement_elsewhere_does_not_erase_the_work_beside_a_skipped_wait(bool worked)
+    {
+        // This parent publishes a value without a verdict of its own. Only its Pass says that it worked.
+        ITestStep parent = worked ? new RepeatStep { Name = "Vendor check" } : new TestGroupStep { Name = "Vendor check" };
+        parent.ChildTestSteps.Add(Skippable("Oven"));
+        var run = await RunPlanAsync(Plan(parent, new NotApplicableStep { Name = "Option" }), SkipAll);
+        Assert.Equal(worked ? RunResult.Passed : RunResult.Skipped, run.Result);
+        Assert.Equal(["Skipped", worked ? "Pass" : "Skipped", "Skipped"], run.Steps.Select(step => step.OutcomeLabel));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Vendor_step_that_shares_the_name_of_a_loop_is_work(bool beside)
+    {
+        var steps = beside ? new ITestStep[] { Skippable("Oven"), new NotApplicableStep { Name = "Option" } } : [Skippable("Oven")];
+        var run = await RunPlanAsync(Plan([new RepeatStep { Name = "Vendor check" }, .. steps]), SkipAll);
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal("Pass", run.Steps[0].OutcomeLabel);
+    }
+
+    [Fact]
+    public void Only_steps_that_do_nothing_but_run_their_children_count_as_groups()
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        foreach (var name in new[] { "SequenceStep", "ParallelStep", "RepeatStep", "SweepLoop", "SweepLoopRange", "SweepParameterStep", "SweepParameterRangeStep" })
+            Assert.True(OpenTapStepKinds.IsGrouping((ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps." + name).CreateInstance()), name);
+        Assert.All(new ITestStep[] { new TestGroupStep(), new RepeatLoopStep() }, step => Assert.True(OpenTapStepKinds.IsGrouping(step)));
+        Assert.All(new ITestStep[] { new RepeatStep(), new WorkingParent(), new TimedWaitStep() }, step => Assert.False(OpenTapStepKinds.IsGrouping(step)));
+        Assert.False(OpenTapStepKinds.IsGrouping(null));
     }
 
     [Theory]
@@ -617,6 +651,27 @@ public sealed class TimedWaitTests
         {
             _ = RunChildSteps();
             Results.PublishTable("Evaluated", ["Name", "Verdict", "Value"], new[] { "Leakage" }, new[] { "Pass" }, new[] { 1.5 });
+            UpgradeVerdict(Verdict.Pass);
+        }
+    }
+
+    /// Named like an engine loop, but it measures something itself.
+    [AllowAnyChild]
+    public sealed class RepeatStep : TestStep
+    {
+        public override void Run()
+        {
+            _ = RunChildSteps();
+            Results.Publish("Leakage", ["Value"], 1.5);
+            UpgradeVerdict(Verdict.Pass);
+        }
+    }
+
+    public sealed class NotApplicableStep : TestStep
+    {
+        public override void Run()
+        {
+            Results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"], new[] { "12.4" }, new[] { "NA" }, new[] { "Option not fitted" });
             UpgradeVerdict(Verdict.Pass);
         }
     }

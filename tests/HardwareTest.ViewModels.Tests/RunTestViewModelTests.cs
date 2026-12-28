@@ -2176,6 +2176,38 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Answering_a_prompt_brings_back_the_countdown_that_it_covered()
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        vm.IsRunning = true;
+        var soak = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown);
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        session.BeginInteraction(soak);
+        vm.RevealWaitingOperatorRequest();
+        await vm.PauseWaitCommand.ExecuteAsync();
+        Assert.True(vm.Interaction.IsWaitFrozen);
+
+        session.BeginInteraction(door);
+        vm.IngestProgress(new OpenTapProgress { Message = door.Message, AwaitingOperator = true, InteractionRequest = door });
+        await Task.Delay(50);
+        Assert.Equal((door.Id, false), (vm.Interaction.RequestId, vm.Interaction.IsWaitRunning));
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+
+        // Continue ends the pause in the host, so the returned card must not claim that its countdown is frozen.
+        Assert.Equal((soak.Id, true, true), (vm.Interaction.RequestId, vm.Interaction.IsAwaitingOperator, vm.Interaction.IsWaitRunning));
+        Assert.False(control.IsPaused || vm.Interaction.IsWaitFrozen);
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = soak.Id });
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+        session.Abort();
+    }
+
+    [Fact]
     public async Task Continue_requests_scroll_to_current_step_after_prompt()
     {
         var openTap = new FakeOpenTapSession

@@ -37,11 +37,16 @@ public static class OpenTapStepKinds
            || TypeNameIs(step, "TimedWaitStep")
            || TypeNameIs(step, "OperatorInputStep");
 
-    /// Steps that only run their children. Their own Pass says nothing about work done.
+    /// Steps that only run their children. Their own Pass says nothing about work done. These are exact types:
+    /// a vendor step that happens to be called RepeatStep can measure something itself.
     internal static bool IsGrouping(ITestStep? step)
-        => step is TestGroupStep || OpenTapLoopProgress.IsLoopStep(step)
-           || step?.GetType().FullName is "OpenTap.Plugins.BasicSteps.SequenceStep" or "OpenTap.Plugins.BasicSteps.ParallelStep"
-           || (step is not null && TypeNameIs(step, "TestGroupStep"));
+        => step is not null && (TypeNameIs(step, "TestGroupStep") || TypeNameIs(step, "RepeatLoopStep")
+            || (step.GetType() is { Namespace: "OpenTap.Plugins.BasicSteps" } type && EngineGroups.Contains(type.Name)));
+
+    private static readonly HashSet<string> EngineGroups = new(StringComparer.Ordinal)
+    {
+        "SequenceStep", "ParallelStep", "RepeatStep", "SweepLoop", "SweepLoopRange", "SweepParameterStep", "SweepParameterRangeStep",
+    };
 
     public static bool IsPresentationExempt(ITestStep step)
         => IsIdentity(step)

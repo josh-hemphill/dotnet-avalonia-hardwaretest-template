@@ -11,6 +11,9 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<string, TaskCompletionSource<OperatorInteractionResponse>> _interactions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _seenPrompts = new(StringComparer.Ordinal);
+    // Every request without an answer, oldest first. Steps of parallel branches can ask at the same time.
+    private readonly List<OperatorInteractionRequest> _open = [];
+    private string? _shownId;
     private long? _readoutTimestamp;
     private static readonly TimeSpan MaximumReadoutAge = TimeSpan.FromSeconds(1);
     private CancellationTokenSource? _cts;
@@ -20,7 +23,7 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly ManualResetEventSlim _pauseGate = new(true);
     private bool _disposed;
     private bool _manualPause;
-    // Keyed by request: another prompt can replace a running wait on screen without ending it.
+    // Keyed by request: another prompt can cover a running wait on screen without ending it.
     private readonly Dictionary<string, WaitClock> _waitClocks = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
 
@@ -96,10 +99,11 @@ public sealed class OpenTapRunControlState : IDisposable
 
     public string? OperatorPromptMessage { get; set; }
 
+    /// The request that the operator sees: the newest one that needs an answer, otherwise the newest countdown.
+    /// When it closes, the one that it covered returns.
     public OperatorInteractionRequest? PendingInteraction
     {
-        get { lock (_sync) return field; }
-        private set;
+        get { lock (_sync) return _open.FindLast(request => request.Wait is not { Running: true }) ?? _open.LastOrDefault(); }
     }
 
     public OperatorInteractionResponse? LastInteractionResponse { get; set; }
@@ -146,9 +150,9 @@ public sealed class OpenTapRunControlState : IDisposable
             _cts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
             _safetyStopLatched = false;
             _seenPrompts.Clear();
+            _open.Clear();
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
-            PendingInteraction = null;
             LastInteractionResponse = null;
             var source = _cts;
             _cancelLeases[source] = 0;
@@ -236,16 +240,11 @@ public sealed class OpenTapRunControlState : IDisposable
                     ?? OperatorInteractionResponse.Continue(pending.Id));
             }
 
-            IsAwaitingOperator = false;
-            OperatorPromptMessage = null;
-            PendingInteraction = null;
-            _manualPause = IsPaused = keepPause;
+            _manualPause = keepPause;
+            ShowOpen_NoLock();
+            // A wait that a parallel prompt covered must not stay frozen without a pause.
             if (!keepPause)
-            {
-                _pauseGate.Set();
-                // A wait that a parallel prompt replaced must not stay frozen without a pause.
                 foreach (var clock in _waitClocks.Values) clock.Resume();
-            }
         }
 
         RaiseOperatorState();
@@ -260,20 +259,17 @@ public sealed class OpenTapRunControlState : IDisposable
         CancellationTokenSource? cancellation;
         lock (_sync)
         {
-            if (PendingInteraction is not null)
-            {
-                LastInteractionResponse = CompleteInteraction_NoLock(OperatorInteractionResponse.Cancel(PendingInteraction.Id));
-            }
-
+            if (PendingInteraction is { } shown)
+                LastInteractionResponse = CompleteInteraction_NoLock(OperatorInteractionResponse.Cancel(shown.Id));
+            _open.Clear();
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
-            PendingInteraction = null;
             cancellation = _cts;
             // During a run, OnRunCancelled opens the pause gate after the token is signalled.
             if (cancellation is null)
             {
-                _manualPause = IsPaused = false;
-                _pauseGate.Set();
+                _manualPause = false;
+                CancelInteractions_NoLock();
             }
             else
             {
@@ -412,13 +408,9 @@ public sealed class OpenTapRunControlState : IDisposable
             if (!_interactions.TryAdd(request.Id, new(TaskCreationOptions.RunContinuationsAsynchronously)))
                 throw new InvalidOperationException("An operator interaction with this ID is already outstanding.");
             _seenPrompts[request.Id] = needsUniqueId;
-            _readoutTimestamp = null;
-            PendingInteraction = request;
+            _open.Add(request);
             LastInteractionResponse = null;
-            IsPaused = true;
-            _pauseGate.Reset();
-            IsAwaitingOperator = true;
-            OperatorPromptMessage = request.Message;
+            ShowOpen_NoLock();
             if (_cts?.IsCancellationRequested == true)
                 OnRunCancelled(_cts);
         }
@@ -426,23 +418,23 @@ public sealed class OpenTapRunControlState : IDisposable
         RaiseOperatorState();
     }
 
+    /// Returns true when the operator sees the new reading. A covered request keeps it for its return.
     public bool UpdatePendingReadout(OperatorInteractionRequest update)
     {
         lock (_sync)
         {
-            if (PendingInteraction is not { } pending || pending.Id != update.Id || _cts?.IsCancellationRequested == true
-                || update.ReadoutSequence <= pending.ReadoutSequence)
-            {
-                return false;
-            }
+            var index = _open.FindIndex(request => request.Id == update.Id);
+            if (index < 0 || _cts?.IsCancellationRequested == true || update.ReadoutSequence <= _open[index].ReadoutSequence) return false;
+            var pending = _open[index];
             // Readout refreshes cannot change the active prompt contract.
             var value = update.Readout?.Value;
             if (value is { } measured && !double.IsFinite(measured)) value = null;
-            PendingInteraction = pending with
+            _open[index] = pending with
             {
                 Readout = pending.Readout is { } readout ? readout with { Value = value } : null,
                 ReadoutSequence = update.ReadoutSequence,
             };
+            if (PendingInteraction!.Id != update.Id) return false;
             _readoutTimestamp = Stopwatch.GetTimestamp();
             return true;
         }
@@ -474,14 +466,7 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             _ = _interactions.Remove(requestId);
-            stateChanged = response.Cancelled && PendingInteraction is null;
-            if (PendingInteraction?.Id == requestId)
-            {
-                PendingInteraction = null;
-                IsAwaitingOperator = false;
-                OperatorPromptMessage = null;
-                stateChanged = true;
-            }
+            stateChanged = response.Cancelled && _open.Count == 0;
         }
 
         if (stateChanged) RaiseOperatorState();
@@ -553,15 +538,25 @@ public sealed class OpenTapRunControlState : IDisposable
         // A skip or stop that arrived first already owns the answer.
         var elapsed = Elapsed(requestId);
         if (!_interactions[requestId].TrySetResult(elapsed)) return;
-        // Another step may have opened a prompt since. It keeps the screen and its own pause.
-        if (PendingInteraction?.Id != requestId) return;
-        LastInteractionResponse = elapsed;
-        IsAwaitingOperator = false;
-        OperatorPromptMessage = null;
-        PendingInteraction = null;
+        if (PendingInteraction?.Id == requestId) LastInteractionResponse = elapsed;
+        // During a stop, the pause gate opens only after the token is signalled.
+        if (_open.RemoveAll(request => request.Id == requestId) == 0) return;
         // Unlike an operator's Continue, the clock must not release a manual pause.
-        IsPaused = _manualPause;
-        if (!_manualPause) _pauseGate.Set();
+        ShowOpen_NoLock();
+    }
+
+    /// Any open request holds the program, and so does the operator's own pause.
+    private void ShowOpen_NoLock()
+    {
+        var shown = PendingInteraction;
+        // A reading from before the request was covered cannot authorize Continue.
+        if (shown?.Id != _shownId) _readoutTimestamp = null;
+        _shownId = shown?.Id;
+        IsAwaitingOperator = shown is not null;
+        OperatorPromptMessage = shown?.Message;
+        IsPaused = _manualPause || shown is not null;
+        if (IsPaused) _pauseGate.Reset();
+        else _pauseGate.Set();
     }
 
     public OperatorInteractionResponse HandleInteraction(OperatorInteractionRequest request)
@@ -582,12 +577,8 @@ public sealed class OpenTapRunControlState : IDisposable
         CancellationTokenSource? retired;
         lock (_sync)
         {
+            _manualPause = false;
             CancelInteractions_NoLock();
-            IsAwaitingOperator = false;
-            OperatorPromptMessage = null;
-            PendingInteraction = null;
-            _manualPause = IsPaused = false;
-            _pauseGate.Set();
             retired = DetachCts_NoLock();
         }
         try { RaiseOperatorState(); } finally { retired?.Dispose(); }
@@ -605,12 +596,8 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             if (!ReferenceEquals(_cts, source)) return;
+            _manualPause = false;
             CancelInteractions_NoLock();
-            IsAwaitingOperator = false;
-            OperatorPromptMessage = null;
-            PendingInteraction = null;
-            _manualPause = IsPaused = false;
-            _pauseGate.Set();
         }
     }
 
@@ -631,6 +618,7 @@ public sealed class OpenTapRunControlState : IDisposable
         // A stop that arrives after the time is up cannot take the finished wait back.
         if (_waitClocks.TryGetValue(response.RequestId, out var clock) && !clock.End()) response = Elapsed(response.RequestId);
         _ = completion.TrySetResult(response);
+        _ = _open.RemoveAll(request => request.Id == response.RequestId);
         return response;
     }
 
@@ -638,6 +626,8 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         foreach (var id in _interactions.Keys)
             _ = CompleteInteraction_NoLock(OperatorInteractionResponse.Cancel(id));
+        _open.Clear();
+        ShowOpen_NoLock();
     }
 
     private void RaiseOperatorState() => OperatorStateChanged?.Invoke();

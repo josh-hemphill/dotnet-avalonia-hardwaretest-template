@@ -278,7 +278,7 @@ public sealed class TimedWaitClockTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Wait_elapses_although_another_prompt_replaced_it(bool answered)
+    public void Wait_elapses_although_another_prompt_covered_it(bool answered)
     {
         var time = new ManualTime();
         using var control = Started(time, out var request, WaitPausePolicy.Never);
@@ -289,7 +289,12 @@ public sealed class TimedWaitClockTests
             if (opened) return;
             opened = true;
             control.BeginPendingInteraction(other);
-            if (answered) Assert.True(control.TryResume(OperatorInteractionResponse.Continue(other.Id), transportOnly: false));
+            if (answered)
+            {
+                Assert.True(control.TryResume(OperatorInteractionResponse.Continue(other.Id), transportOnly: false));
+                Assert.Equal(request.Id, control.PendingInteraction?.Id);
+            }
+
             time.Advance(60);
         });
         Assert.True(response.WaitElapsed);
@@ -299,7 +304,7 @@ public sealed class TimedWaitClockTests
     }
 
     [Fact]
-    public async Task Answering_a_parallel_prompt_also_resumes_the_frozen_wait_it_replaced()
+    public async Task Answering_a_parallel_prompt_also_resumes_the_frozen_wait_it_covered()
     {
         var time = new ManualTime();
         using var control = Started(time, out var request, WaitPausePolicy.FreezeCountdown);
@@ -313,9 +318,10 @@ public sealed class TimedWaitClockTests
         await Task.Delay(200);
         Assert.False(held.IsCompleted);
         Assert.True(control.TryResume(OperatorInteractionResponse.Continue(other.Id), transportOnly: false));
-        Assert.False(control.IsPaused);
+        Assert.Equal(request.Id, control.PendingInteraction?.Id);
         time.Advance(60);
         var response = await held.WaitAsync(Limit);
+        Assert.False(control.IsPaused);
         Assert.True(response.WaitElapsed);
         Assert.Equal(60, response.WaitedSeconds);
     }

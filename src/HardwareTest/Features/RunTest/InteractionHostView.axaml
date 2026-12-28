@@ -185,6 +185,7 @@
                      AutomationProperties.LiveSetting="Assertive"
                      TextWrapping="Wrap" />
           <TextBlock Text="{Binding Interaction.SeverityLabel}" FontWeight="Bold" Foreground="{Binding Interaction.PromptBorder}"
+                     AutomationProperties.LiveSetting="Assertive"
                      IsVisible="{Binding Interaction.SeverityLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
           <Button x:Name="DiagramButton" Click="OpenDiagram" HorizontalAlignment="Left"
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"

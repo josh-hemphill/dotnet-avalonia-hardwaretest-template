@@ -172,6 +172,8 @@ public partial class RunTestViewModel
                 var pending = _runSession.PendingInteraction;
                 if (pending is not null && pending.Id != request.Id)
                 {
+                    // Another request came or came back. An answered prompt still ends a pause, as it does in the host.
+                    if (acknowledged && request.Wait is null) _runControl.Resume();
                     RevealWaitingOperatorRequest();
                     return;
                 }

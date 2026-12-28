@@ -5,7 +5,7 @@ namespace HardwareTest.OpenTap.Host;
 internal sealed partial class ProgressResultListener
 {
     [Flags]
-    private enum Observations { None = 0, Pass = 1, Skip = 2, Fail = 4, Cancel = 8, Error = 16, Pending = 32 }
+    private enum Observations { None = 0, Pass = 1, Skip = 2, Fail = 4, Cancel = 8, Error = 16, Pending = 32, SkipWait = 64 }
 
     // Key by execution, never by name, authored step or "current" step. Result callbacks
     // can arrive on either side of completion, including after the next repeat starts.
@@ -44,7 +44,8 @@ internal sealed partial class ProgressResultListener
         if (rows.HasFlag(Observations.Fail)) return "Fail";
         if (rows.HasFlag(Observations.Cancel)) return "Cancelled";
         if (rows.HasFlag(Observations.Pending)) return "Inconclusive";
-        return rows.HasFlag(Observations.Skip) && !rows.HasFlag(Observations.Pass) ? ObservationVerdict.Skipped : engine;
+        return (rows & (Observations.Skip | Observations.SkipWait)) != 0 && !rows.HasFlag(Observations.Pass)
+            ? ObservationVerdict.Skipped : engine;
     }
 
     private void ApplyObservations(Guid id, StepResultRecord step, Observations rows)
@@ -95,7 +96,10 @@ internal sealed partial class ProgressResultListener
             if (_measurementOutcomes.ContainsKey(id)) evidence |= Observations.Fail;
             // A negative row in another step also blocks a mixed group, even if
             // the publisher or a container reported Pass to the engine.
-            ApplyObservations(id, step, evidence);
+            // As in CompleteSkippedWaits, a parent that only skipped a wait can have done work of its own.
+            var ownWork = children.Contains(id) && !OpenTapStepKinds.IsGrouping(execution.Step)
+                && (evidence & (Observations.Skip | Observations.SkipWait)) == Observations.SkipWait;
+            ApplyObservations(id, step, ownWork ? evidence & ~Observations.SkipWait : evidence);
             if (latest.Contains(step) && (evidence.HasFlag(Observations.Skip) || step.Message != _completedVerdicts[id]))
             {
                 Republish(step);
@@ -105,8 +109,8 @@ internal sealed partial class ProgressResultListener
                 "Error" => Observations.Error,
                 "Fail" => Observations.Fail,
                 "Cancelled" or "Aborted" => Observations.Cancel,
-                "Pass" when !children.Contains(id) && !OpenTapStepKinds.IsGrouping(execution.Step) => Observations.Pass,
-                "NotSet" when !children.Contains(id) && evidence == Observations.None => Observations.Pending,
+                "Pass" when ownWork || (!children.Contains(id) && !OpenTapStepKinds.IsGrouping(execution.Step)) => Observations.Pass,
+                "NotSet" when ownWork || (!children.Contains(id) && evidence == Observations.None) => Observations.Pending,
                 "Inconclusive" => Observations.Pending,
                 _ => Observations.None,
             });

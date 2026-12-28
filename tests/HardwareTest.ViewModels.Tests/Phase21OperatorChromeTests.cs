@@ -74,8 +74,8 @@ public sealed class Phase21OperatorChromeTests
         var host = File.ReadAllText(FindRepoFile("src/HardwareTest/Features/RunTest/InteractionHostView.axaml"));
         Assert.Equal(0, CountOccurrences(run, "AutomationProperties.LiveSetting"));
         Assert.Equal(0, CountOccurrences(header, "AutomationProperties.LiveSetting"));
-        // Title, instruction, wait note and validation are announced; the countdown never is.
-        Assert.Equal(4, CountOccurrences(host, "AutomationProperties.LiveSetting"));
+        // Title, instruction, severity, wait note and validation are announced; the countdown never is.
+        Assert.Equal(5, CountOccurrences(host, "AutomationProperties.LiveSetting"));
         var countdown = XDocument.Parse(host).Descendants().Single(element => element.Attributes().Any(name => name.Name.LocalName == "Name" && name.Value == "WaitRemaining"));
         Assert.DoesNotContain(countdown.AncestorsAndSelf(), element => element.Attribute("AutomationProperties.LiveSetting") is not null);
         Assert.Contains("AutomationProperties.Name=\"Operator prompt validation\"", host, StringComparison.Ordinal);

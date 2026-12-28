@@ -120,12 +120,15 @@ public static class AuthoringWaits
     /// program but share the step's XML text, so the text finds the first estimate again.
     internal static readonly ConditionalWeakTable<string, StepDwell> ImportedDwell = [];
 
+    /// Every edit adds up the whole program, but an unchanged measurement keeps its source object.
+    internal static readonly ConditionalWeakTable<MeasureSource, StepDwell> MeasuredDwell = [];
+
     /// Asks the host's own budget about a measurement or an imported step, with everything inside it.
     private static StepDwell? Estimate(MeasureNode node)
         => node switch
         {
             RawStepNode raw => ImportedDwell.GetValue(raw.XmlFragment, _ => Of(() => PlanCompiler.PreviewRawStep(raw))),
-            MetricNode { Metric.Source: MeasureSource } metric => Of(() => PlanCompiler.PreviewStep(metric.Metric)),
+            MetricNode { Metric.Source: MeasureSource source } metric => MeasuredDwell.GetValue(source, _ => Of(() => PlanCompiler.PreviewStep(metric.Metric))),
             _ => null,
         };
 
