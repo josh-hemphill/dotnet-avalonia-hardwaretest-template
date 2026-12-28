@@ -1086,6 +1086,67 @@ test("foreign unknown fields stay reported on the correct missing suite", () => 
         }
     }
 });
+for (const kind of ["manual", "signed", "draft", "backup"])
+test("a manual continuation retains its owner beside an unrelated foreign suite · " + kind, () => {
+    const signed = kind === "manual" || kind === "signed";
+    for (const together of signed ? [false, true] : [true]) for (const reverse of [false, true]) {
+        const power = signedManual("Power rails", "2026-01-01T00:00:00.000Z");
+        const w = world(C.attach(C.create("Rack"), new Map(), [["local", power]]));
+        w.projects.set("local", power);
+        const [local] = w.col.suites;
+        const thermal = { id: local.id, name: "Thermal limits" };
+        const raw = draft("thermal-limits");
+        if (kind === "draft") thermal.draft = raw;
+        else if (kind === "manual") thermal.project = M.record(signedManual(thermal.name, "2026-02-01T00:00:00.000Z"));
+        else {
+            const p = M.project(thermal.name);
+            M.apply(p, { type: "import", data: raw });
+            if (signed) review(p);
+            thermal.project = M.record(p);
+        }
+        const suites = [thermal];
+        const next = structuredClone(power);
+        if (together) {
+            M.apply(next, { type: "reopen", id: 1 });
+            suites.push({ id: "peer-power", name: power.name, project: M.record(next) });
+        }
+        if (reverse) suites.reverse();
+        const peer = { ...world().file(), suites };
+        const input = { file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) };
+        for (let n = 0; n < 2; n++) {
+            const r = w.load([input]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.ok(r.changes.every((c) => !c.confirmMatch));
+            assert.equal(w.col.suites[0].id, local.id);
+            assert.deepEqual(w.file().suites.map((s) => s.name), [power.name, thermal.name]);
+            assert.deepEqual(w.project(power.name).events, next.events);
+            assert.deepEqual(approvedSuites(w), signed ? (together ? [thermal.name] : [power.name, thermal.name]) : []);
+        }
+    }
+});
+test("renamed snapshots of one foreign suite keep one listing after an ID collision", () => {
+    for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft("power-rails"))]);
+        const [power] = w.col.suites;
+        power.name = "Power rails";
+        review(w.project(power.name));
+        const source = world().file();
+        const old = { ...source, suites: [{ id: power.id, name: "Thermal limits" }] };
+        const newer = { ...source, edited: new Date(Date.parse(source.edited) + 1000).toISOString(),
+            suites: [{ id: power.id, name: "Thermal limits v2", draft: draft("thermal-limits") }] };
+        const inputs = [file(old, "old.json", "collection"), file(newer, "new.json", "collection")];
+        if (reverse) inputs.reverse();
+        for (let n = 0; n < 2; n++) {
+            const r = w.load(inputs);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["power-rails", "thermal-limits"]);
+            assert.deepEqual(approvedSuites(w), [power.name]);
+        }
+    }
+});
 for (const action of ["same", "reopen", "draft", "fork", "invalid"])
 test("a returning manual review does not consume an unrelated foreign listing · " + action, () => {
     for (const reverse of [false, true]) for (const unread of [false, true]) {

@@ -1403,7 +1403,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // sibling can still take its exact name, in either row order.
     // An empty unread list marks a refused entry held for retry. Actual
     // unread fields must still be reported under their missing suite.
-    function separateListings(data, col, projects, loads) {
+    function separateListings(data, col, projects, loads, replayed, aliases = new Map()) {
         if (data.id === col.id || !col.suites.length) return data;
         const local = new Map(col.suites.map((s) => [s.id, s]));
         const conflict = (s) => {
@@ -1417,14 +1417,29 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (provisional(s)) return true;
             if (!loads(s.project ? { kind: "backup", data: s.project } : { kind: "draft", data: s.draft })) return true;
             const held = projects.get(here.project);
-            if (!here.key || here.key === key) return false;
+            if (!here.key) {
+                if (!manualHistory(held)) return false;
+                const incoming = replayed(s.project);
+                // An unrelated review cannot continue this manual suite.
+                // Its real continuation can be listed under another ID.
+                if (incoming && human(incoming)) return !sameEvent(held.events[0], incoming.events[0]);
+                return data.suites.some((other) => other !== s && !other.loose && other.project &&
+                    continuesManual(here, held, other, replayed(other.project)));
+            }
+            if (here.key === key) return false;
             // A hand-built review can predate its first draft.
             if (!key) return !held || !earlierManual(held, s.project);
             return !held || !imports(held).includes(key);
         };
-        if (!data.suites.some(conflict)) return data;
-        return { ...data, suites: data.suites.map((s) =>
-            conflict(s) ? { ...s, [originalListingId]: s.id, id: crypto.randomUUID() } : s) };
+        // Multiple snapshots of one foreign collection still share the
+        // same listing even when the author has renamed it.
+        return { ...data, suites: data.suites.map((s) => {
+            if (!conflict(s)) return s;
+            if (!aliases.has(data.id)) aliases.set(data.id, new Map());
+            const ids = aliases.get(data.id);
+            if (!ids.has(s.id)) ids.set(s.id, crypto.randomUUID());
+            return { ...s, [originalListingId]: sourceId(s), id: ids.get(s.id) };
+        }) };
     }
     function prepareEntries(col, projects, chosen, problems, copying = false) {
         const tried = new Map();
@@ -1444,8 +1459,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
+        const aliases = new Map();
         if (!copying) chosen = batchListings(chosen, col, loads).map((input) => input.kind === "collection" && loads(input)
-            ? { ...input, data: separateListings(input.data, col, projects, loads) } : input);
+            ? { ...input, data: separateListings(input.data, col, projects, loads, replayed, aliases) } : input);
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
             ? refusedPairs(input, col, projects, problems, copying, attempt) : input);
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
@@ -1960,7 +1976,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function unpack(next, data, projects, leaves, ambiguous, replayed, loads) {
         const source = read(data);
         // Earlier files in this batch may have introduced more IDs.
-        data = separateListings(data, next, projects, loads);
+        data = separateListings(data, next, projects, loads, replayed);
         const newer = source.id === next.id && Date.parse(source.edited) > Date.parse(next.edited);
         if (newer) {
             const { name, auditor, summary, edited } = source;
