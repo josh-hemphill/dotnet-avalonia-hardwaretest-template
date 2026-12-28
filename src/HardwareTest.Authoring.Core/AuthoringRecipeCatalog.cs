@@ -115,7 +115,7 @@ public static class AuthoringRecipeCatalog
                     "Enter the fixture id, then Continue.",
                     "fixtureId",
                     null)),
-            AuthoringRecipeIds.Wait => draft with { Measure = [.. draft.Measure, new WaitNode(AuthoringWaits.NewWait)] },
+            AuthoringRecipeIds.Wait => draft with { Measure = [.. draft.Measure, new WaitNode(AuthoringWaits.WithUniqueName(AuthoringWaits.NewWait, AuthoringWaits.StepNames(draft)))] },
             AuthoringRecipeIds.Acquire => WithMeasure(draft, AcquireMetric(instrumentSlot ?? DefaultSlot(draft))),
             AuthoringRecipeIds.MeanGte => WithMeasure(draft, MeanGteMetric(instrumentSlot ?? DefaultSlot(draft))),
             AuthoringRecipeIds.BandScalar => WithMeasure(draft, BandScalarMetric()),

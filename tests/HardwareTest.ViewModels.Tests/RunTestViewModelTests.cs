@@ -1706,14 +1706,18 @@ public sealed class RunTestViewModelTests
         vm.IsRunning = true;
         var id = Guid.NewGuid();
         session.Tree.Clear();
-        session.Tree.Add(new() { Id = id.ToString(), Name = "Soak", Path = "Soak", StatusText = "Running" });
+        var soak = new OpenTapStepNode { Id = id.ToString(), Name = "Soak", Path = "Setup/Soak", StatusText = "Running" };
+        session.Tree.Add(new() { Id = "setup", Name = "Setup", Path = "Setup", StatusText = "Running", Children = { soak } });
         vm.StepTree.RebuildFromHost();
+        var group = vm.StepTree.FullHierarchy[0];
         session.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, policy) with { ProducerStepId = id, ProducerStepName = "Soak" });
         vm.RevealWaitingOperatorRequest();
         Assert.True(vm.Interaction.CanPauseWait);
         const string automatic = "The program continues by itself when the time is up.";
         Assert.Equal((pause, automatic), (vm.Interaction.PauseWaitLabel, vm.Interaction.WaitNote));
         Assert.Equal("Running", vm.HeroChipText);
+        vm.StepTree.SelectedStep = group.Children[0];
+        vm.OpenSelectedStepDetail();
 
         await vm.PauseWaitCommand.ExecuteAsync();
         Assert.True(control.IsPaused);
@@ -1721,11 +1725,13 @@ public sealed class RunTestViewModelTests
         // A pause that begins after the wait has not stopped anything yet.
         var frozen = policy == WaitPausePolicy.FreezeCountdown;
         Assert.Equal((frozen ? "Paused" : "Running", frozen ? "Paused — Soak" : "Waiting — Soak"), (vm.HeroChipText, vm.Status));
-        Assert.Equal(vm.HeroChipText, vm.StepTree.FullHierarchy[0].ChipText);
+        Assert.Equal((vm.HeroChipText, vm.HeroChipText), (group.Children[0].ChipText, group.ChipText));
+        Assert.Equal((vm.HeroChipText, vm.HeroChipText), (vm.StepDetail.DetailChipText, vm.StepDetail.DetailPrimaryLine));
         await vm.PauseWaitCommand.ExecuteAsync();
         Assert.False(control.IsPaused);
+        Assert.Equal(("Running", "Running"), (vm.StepDetail.DetailChipText, vm.StepDetail.DetailPrimaryLine));
         Assert.Equal(pause, vm.Interaction.PauseWaitLabel);
-        Assert.Equal("Running", vm.StepTree.FullHierarchy[0].ChipText);
+        Assert.Equal(("Running", "Running"), (group.Children[0].ChipText, group.ChipText));
         Assert.True(vm.Interaction.IsAwaitingOperator);
 
         await vm.PauseWaitCommand.ExecuteAsync();
@@ -1752,13 +1758,92 @@ public sealed class RunTestViewModelTests
         session.BeginInteraction(OperatorInteractionRequest.ForWait("Warm up", "Warm up", 600, canSkip: true, running: false));
         vm.RevealWaitingOperatorRequest();
         Assert.Equal(("Start wait", "Start wait"), (vm.Interaction.ContinueLabel, vm.Interaction.ContinueAutomationName));
-        Assert.Equal("The program stops here until you start or skip this wait.", vm.Interaction.WaitNote);
+        Assert.Equal("The program stops here until you start or skip this wait. Once started, it cannot be skipped.", vm.Interaction.WaitNote);
         Assert.True(vm.Interaction.CanSkipWait);
         Assert.Equal("Wait time: 10:00", vm.Interaction.WaitRemainingText);
         await (skip ? vm.SkipWaitCommand : vm.ContinueOperatorCommand).ExecuteAsync();
         Assert.Equal(skip, session.LastInteractionResponse!.Skipped);
         Assert.False(vm.Interaction.IsAwaitingOperator);
         Assert.Equal("Continue operator prompt", vm.Interaction.ContinueAutomationName);
+    }
+
+    [Fact]
+    public void Actions_turn_on_when_the_settle_time_ends_while_they_are_being_turned_off()
+    {
+        var card = new InteractionHostViewModel();
+        var settle = new TaskCompletionSource();
+        card.SettleDelay = _ => settle.Task;
+        // The delay ends on the clock's thread, at the worst moment: between the reads of the card.
+        card.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(card.ActionsReady) && !card.ActionsReady) settle.SetResult();
+        };
+        card.Apply(OperatorInteractionRequest.ForWait("Warm up", "Warm up", 60, canSkip: true, running: false), null);
+        Assert.True(SpinWait.SpinUntil(() => card.ActionsReady, TimeSpan.FromSeconds(10)));
+    }
+
+    [Theory]
+    [InlineData(false, WaitPausePolicy.Never, "The pause you asked for follows.")]
+    [InlineData(true, WaitPausePolicy.AfterWait, "The pause you asked for follows.")]
+    [InlineData(false, WaitPausePolicy.FreezeCountdown, "You asked for a pause, so the countdown starts paused.")]
+    [InlineData(true, WaitPausePolicy.FreezeCountdown, "You asked for a pause, so the countdown starts paused.")]
+    public async Task Answering_an_offered_wait_keeps_a_pause_that_was_on_its_way(bool skip, WaitPausePolicy policy, string note)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        control.Pause();
+        session.BeginInteraction(OperatorInteractionRequest.ForWait("Warm up", "Warm up", 600, canSkip: true, running: false, policy, canSkipLater: true));
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal("The program stops here until you start or skip this wait. You can still skip it after it starts. " + note, vm.Interaction.WaitNote);
+        await (skip ? vm.SkipWaitCommand : vm.ContinueOperatorCommand).ExecuteAsync();
+        Assert.Equal(skip, session.LastInteractionResponse!.Skipped);
+        Assert.True(control.IsPaused);
+    }
+
+    [Theory]
+    [InlineData(0.04, "Wait time: 0.04 s")]
+    [InlineData(1.2, "Wait time: 1.2 s")]
+    [InlineData(5, "Wait time: 0:05")]
+    [InlineData(90, "Wait time: 1:30")]
+    [InlineData(90.5, "Wait time: 90.5 s")]
+    [InlineData(0.0004, "Wait time: 0.0004 s")]
+    [InlineData(3600, "Wait time: 1:00:00")]
+    public void Offer_shows_the_authored_time(double seconds, string text)
+    {
+        var card = new InteractionHostViewModel();
+        card.Apply(OperatorInteractionRequest.ForWait("Settle", "Settle", seconds, canSkip: true, running: false), null);
+        Assert.Equal(text, card.WaitRemainingText);
+    }
+
+    [Fact]
+    public async Task Pause_can_be_withdrawn_on_the_card_of_an_offered_wait()
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        control.Pause();
+        var offer = OperatorInteractionRequest.ForWait("Warm up", "Warm up", 600, canSkip: true, running: false);
+        session.BeginInteraction(offer);
+        session.Pause();
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal((true, "Don't pause"), (vm.Interaction.CanPauseWait, vm.Interaction.PauseWaitLabel));
+        await vm.PauseWaitCommand.ExecuteAsync();
+        Assert.False(control.IsPaused);
+        Assert.False(vm.Interaction.CanPauseWait);
+        Assert.Equal("The program stops here until you start or skip this wait. Once started, it cannot be skipped.", vm.Interaction.WaitNote);
+        Assert.Equal(offer.Id, session.PendingInteraction?.Id);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.False(control.IsPaused);
+        Assert.Null(session.PendingInteraction);
     }
 
     [Fact]
@@ -1883,6 +1968,72 @@ public sealed class RunTestViewModelTests
         Assert.False(control.IsPaused);
         Assert.Equal((false, "The program continues by itself when the time is up."), (vm.Interaction.CanPauseWait, vm.Interaction.WaitNote));
         session.Abort();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Pause_on_the_card_of_a_wait_that_just_ended_counts_only_while_the_program_runs(bool runs)
+    {
+        var session = new FakeOpenTapSession { SimulateExecuting = true };
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        vm.IsRunning = true;
+        session.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true, WaitPausePolicy.AfterWait));
+        vm.RevealWaitingOperatorRequest();
+        // The session drops its wait before the card closes, both at the end of the wait and at the end of the run.
+        session.Abort();
+        session.SimulateExecuting = runs;
+        Assert.Null(session.PendingInteraction);
+        await vm.PauseWaitCommand.ExecuteAsync();
+        Assert.Equal(runs, control.IsPaused);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Next_round_of_a_wait_starts_without_the_last_outcome(bool together)
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        vm.IsRunning = true;
+        session.Tree.Clear();
+        session.Tree.Add(new() { Id = "soak", Name = "Soak", Path = "Soak" });
+        vm.StepTree.RebuildFromHost();
+        var row = vm.StepTree.FullHierarchy[0];
+        vm.IngestProgress(new OpenTapProgress { Message = "Skipped after 2 of 60 s", StepId = "soak", StepName = "Soak", StatusText = "Skipped", Verdict = "Skipped", KeyValue = "Skipped after 2 of 60 s" });
+        if (!together) await WaitUntilAsync(() => row.KeyValue == "Skipped after 2 of 60 s");
+        vm.IngestProgress(new OpenTapProgress { Message = "Running Soak", StepId = "soak", StepName = "Soak", StatusText = "Running", Verdict = "NotSet", KeyValue = string.Empty });
+        vm.IngestProgress(new OpenTapProgress { Message = "Soak", StepId = "soak", StepName = "Soak", StatusText = "Running" });
+        await WaitUntilAsync(() => row.ChipText == "Running");
+        Assert.Equal(string.Empty, row.KeyValue);
+    }
+
+    [Fact]
+    public async Task Outcome_that_arrives_before_its_card_closes_stays_in_the_paused_status()
+    {
+        var session = new FakeOpenTapSession { SimulateExecuting = true };
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.IsRunning = true;
+        var wait = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true, WaitPausePolicy.AfterWait);
+        session.BeginInteraction(wait);
+        vm.RevealWaitingOperatorRequest();
+        control.Pause();
+        session.Abort();
+        vm.IngestProgress(new OpenTapProgress { Message = "Waited 90 of 90 s", StatusText = "Pass", Verdict = "Pass", StepName = "Soak" });
+        await WaitUntilAsync(() => vm.Status == "Paused — Waited 90 of 90 s");
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = wait.Id });
+        await WaitUntilAsync(() => !vm.Interaction.IsAwaitingOperator);
+        Assert.Equal("Paused — Waited 90 of 90 s", vm.Status);
     }
 
     [Fact]

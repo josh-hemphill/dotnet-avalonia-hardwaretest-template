@@ -37,11 +37,6 @@
   #sys.inputs.measurementOutcomes
 ]
 
-#if sys.inputs.at("timedWaits", default: "") != "" [
-  == Timed waits
-  #sys.inputs.timedWaits
-]
-
 #if sys.inputs.executionScopeKind == "diagnostic-selection" [
   #text(fill: orange)[*DIAGNOSTIC SELECTION ONLY*]
   This run cannot certify production acceptance.
@@ -56,6 +51,11 @@
   #text(fill: green)[*PASS*]
 ] else [
   #text(fill: red)[*FAIL*]
+]
+
+#if sys.inputs.at("timedWaits", default: "") != "" [
+  == Timed waits
+  #sys.inputs.timedWaits
 ]
 
 #if sys.inputs.includeReferenceEvidence == "true" [

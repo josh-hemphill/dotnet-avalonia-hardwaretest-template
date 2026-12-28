@@ -42,6 +42,7 @@ public sealed partial class PlanCompiler
             ? draft.PlanId
             : draft.Sidecar.DisplayName!;
         var measureGroup = new TestGroupStep { Name = suiteName };
+        if (suiteName == SetupGroupName) measureGroup.Id = MeasureGroupNamedSetup;
         foreach (var node in draft.Measure)
         {
             measureGroup.ChildTestSteps.Add(CreateMeasureStep(node, instruments));

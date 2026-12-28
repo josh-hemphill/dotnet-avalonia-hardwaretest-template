@@ -54,10 +54,16 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     [Reactive] private string? _waitRemainingText;
     [Reactive] private double _waitPercent;
     private WaitPausePolicy _waitPause;
+    private bool _freezesOnceStarted;
+    private bool _canSkipLater;
     internal bool IsWaitFrozen { get; private set; }
     [Reactive] private bool _canPauseWait;
     [Reactive] private string _pauseWaitLabel = string.Empty;
     [Reactive] private string? _waitNote;
+    /// A small window shows two lines of a wait message until the operator asks for all of it.
+    [Reactive] private bool _isMessageExpanded;
+    /// Set by the view, which knows the size of the text.
+    [Reactive] private bool _isMessageCut;
 
     internal string? RequestId { get; private set; }
     internal Guid? ProducerStepId { get; private set; }
@@ -88,10 +94,13 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         ContinueLabel = request?.Wait is not null ? "Start wait"
             : RequiresDeliberateConfirmation ? "Acknowledge and continue" : "Continue";
         ContinueAutomationName = request?.Wait is not null ? "Start wait" : "Continue operator prompt";
+        IsMessageExpanded = false;
         IsWait = request?.Wait is not null;
         IsWaitRunning = request?.Wait?.Running == true;
         CanSkipWait = request?.Wait?.CanSkip == true;
         _waitPause = IsWaitRunning ? request!.Wait!.Pause : WaitPausePolicy.Never;
+        _freezesOnceStarted = request?.Wait is { Running: false, Pause: WaitPausePolicy.FreezeCountdown };
+        _canSkipLater = request?.Wait?.CanSkipLater == true;
         RefreshWaitPause();
         WaitRemainingText = null;
         WaitPercent = 0;
@@ -183,7 +192,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         if (request.Wait is { } wait)
         {
             var remaining = TimeSpan.FromSeconds(readout.Value ?? wait.Seconds);
-            WaitRemainingText = wait.Running ? $"{FormatWait(remaining)} remaining" : $"Wait time: {FormatWait(remaining)}";
+            WaitRemainingText = wait.Running ? $"{FormatWait(remaining)} remaining" : $"Wait time: {FormatOffer(wait.Seconds)}";
             WaitPercent = Math.Clamp(100 * (1 - (remaining.TotalSeconds / wait.Seconds)), 0, 100);
             return;
         }
@@ -234,8 +243,10 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         // A short countdown must leave time to use the actions it offers.
         var delay = SettleDelay(next.Wait is { Running: true } wait && wait.Seconds / 2 < SettleTime.TotalSeconds
             ? TimeSpan.FromSeconds(wait.Seconds / 2) : SettleTime);
-        ActionsReady = delay.IsCompleted;
-        if (delay.IsCompleted) return;
+        // Read once. A delay that ends between two readings would leave the actions off for good.
+        var settled = delay.IsCompleted;
+        ActionsReady = settled;
+        if (settled) return;
         void Ready()
         {
             if (generation == _settleGeneration) ActionsReady = true;
@@ -248,23 +259,31 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     {
         var paused = isPaused?.Invoke() == true;
         // A pause that was already on its way holds the program after any wait, also one that offers none.
-        var pause = paused && IsWaitRunning && _waitPause == WaitPausePolicy.Never ? WaitPausePolicy.AfterWait : _waitPause;
+        var pause = paused && IsWait && _waitPause == WaitPausePolicy.Never ? WaitPausePolicy.AfterWait : _waitPause;
         CanPauseWait = pause != WaitPausePolicy.Never;
+        var offered = "The program stops here until you start or skip this wait. "
+            + (_canSkipLater ? "You can still skip it after it starts." : "Once started, it cannot be skipped.");
         const string Automatic = "The program continues by itself when the time is up.";
         (PauseWaitLabel, WaitNote) = (pause, paused) switch
         {
             (WaitPausePolicy.AfterWait, false) => ("Pause after wait", Automatic),
-            (WaitPausePolicy.AfterWait, true) => ("Don't pause", "The program will pause when this wait ends."),
+            (WaitPausePolicy.AfterWait, true) => ("Don't pause", IsWaitRunning ? "The program will pause when this wait ends."
+                : offered + (_freezesOnceStarted ? " You asked for a pause, so the countdown starts paused." : " The pause you asked for follows.")),
             (WaitPausePolicy.FreezeCountdown, false) => ("Pause countdown", Automatic),
             (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", CanSkipWait
                 ? "Countdown paused. Skipping the wait does not resume the program."
                 : "Countdown paused. The program stops here until you resume it."),
-            _ => (string.Empty, IsWaitRunning ? Automatic : IsWait ? "The program stops here until you start or skip this wait." : null),
+            _ => (string.Empty, IsWaitRunning ? Automatic : IsWait ? offered : null),
         };
         // An open pausable countdown that is frozen, as opposed to a pause that has not begun yet.
         IsWaitFrozen = paused && _waitPause == WaitPausePolicy.FreezeCountdown;
         if (IsWaitRunning) PromptBorder = IsWaitFrozen ? NormalBrush : WaitBrush;
     }
+
+    /// An offer names the authored time. A countdown rounds up to whole seconds.
+    private static string FormatOffer(double seconds)
+        => seconds == Math.Floor(seconds) ? FormatWait(TimeSpan.FromSeconds(seconds))
+            : seconds.ToString("0.#########", CultureInfo.InvariantCulture) + " s";
 
     private static string FormatWait(TimeSpan time)
         => time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);

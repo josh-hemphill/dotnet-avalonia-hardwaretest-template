@@ -64,6 +64,7 @@ public sealed class TimedWaitTests
 
         Assert.Equal(RunResult.Passed, run.Result);
         Assert.Equal(policy == WaitSkipPolicy.WhileWaiting, Assert.Single(requests).Running);
+        Assert.Equal(policy == WaitSkipPolicy.BeforeStartOrWhileWaiting, requests[0].CanSkipLater);
         Assert.Equal(["Skipped", "Pass"], run.Steps.Select(row => row.OutcomeLabel));
         Assert.False(run.Steps[0].Passed);
         AssertRecorded(run.Steps[0], 600, TimedWaitResult.Skipped);
@@ -159,6 +160,57 @@ public sealed class TimedWaitTests
     }
 
     [Theory]
+    [InlineData(WaitPausePolicy.FreezeCountdown)]
+    [InlineData(WaitPausePolicy.AfterWait)]
+    [InlineData(WaitPausePolicy.Never)]
+    public async Task Pause_asked_for_while_a_wait_is_offered_does_what_the_card_says(WaitPausePolicy policy)
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        var shown = new TaskCompletionSource();
+        var closed = new TaskCompletionSource();
+        var next = new QuietStep { Name = "Next" };
+        var running = RunPlanAsync(Plan(new TimedWaitStep { Name = "Soak", DurationSeconds = 60, Skip = WaitSkipPolicy.BeforeStart, Pause = policy }, next), (context, value) =>
+        {
+            if (value.InteractionRequest is { Wait.Running: false } offer)
+            {
+                // The card needs the authored choice to say what the pause will do.
+                Assert.Equal(policy, offer.Wait!.Pause);
+                context.Pause();
+                context.Resume(OperatorInteractionResponse.Continue(offer.Id));
+            }
+
+            if (value.InteractionRequest is { Wait.Running: true }) _ = shown.TrySetResult();
+            if (value.ClosedInteractionId is not null) _ = closed.TrySetResult();
+        }, control: control);
+        await shown.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        if (policy == WaitPausePolicy.FreezeCountdown)
+        {
+            time.Advance(1_000);
+            await Task.Delay(200);
+            Assert.False(closed.Task.IsCompleted);
+            control.Resume(transportOnly: true);
+            await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+            time.Advance(60);
+        }
+        else
+        {
+            await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+            time.Advance(60);
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            await Task.Delay(200);
+            Assert.True(control.IsPaused);
+            Assert.Equal(DateTime.MinValue, next.RanAt);
+            control.Resume(transportOnly: true);
+        }
+
+        var run = await running;
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal(60, run.Steps[0].TimedWait!.WaitedSeconds);
+        Assert.NotEqual(DateTime.MinValue, next.RanAt);
+    }
+
+    [Theory]
     [InlineData(WaitPausePolicy.FreezeCountdown, 60)]
     [InlineData(WaitPausePolicy.AfterWait, 110)]
     public async Task Plan_pause_choice_decides_whether_held_time_counts(WaitPausePolicy policy, double counted)
@@ -191,7 +243,7 @@ public sealed class TimedWaitTests
         var loop = new RepeatLoopStep { Name = "Soaks", Count = 2 };
         loop.ChildTestSteps.Add(Skippable("Soak"));
         var final = new Dictionary<string, string>();
-        var run = await RunPlanAsync(Plan(group, loop), SkipAll, update: (_, name, status) => final[name!] = status);
+        var run = await RunPlanAsync(Plan(group, loop), SkipAll, update: (_, name, status, _) => final[name!] = status);
         Assert.Equal(RunResult.Skipped, run.Result);
         Assert.All(run.Steps, step => Assert.Equal(("Skipped", false), (step.OutcomeLabel, step.Passed)));
         Assert.All(["Warm up", "Soaks"], name => Assert.Equal("Skipped", final[name]));
@@ -212,11 +264,18 @@ public sealed class TimedWaitTests
         var loop = new RepeatLoopStep { Name = "Soaks", Count = 2 };
         loop.ChildTestSteps.Add(Skippable("Soak", seconds: 0.2));
         var loops = 0;
+        var reported = new List<string?>();
+        var mirrored = new List<string?>();
         var run = await RunPlanAsync(Plan(group, loop), (context, value) =>
         {
+            if (value.Message == "Running Soak") reported.Add(value.KeyValue);
             if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
             if (request.ProducerStepName == "Oven" || loops++ == 0) context.Resume(OperatorInteractionResponse.Skip(request.Id));
-        });
+        }, update: (_, name, status, detail) => { if ((name, status) == ("Soak", "Running")) mirrored.Add(detail); });
+        // Each round starts without the outcome of the one before, in Operator and in the host's own tree.
+        Assert.Equal(2, reported.Count);
+        Assert.All(reported.Concat(mirrored), detail => Assert.Equal(string.Empty, detail));
+        Assert.Equal(2, mirrored.Count);
         Assert.Equal(RunResult.Passed, run.Result);
         Assert.Equal(["Skipped", "Pass", "Pass", "Skipped", "Pass", "Pass"], run.Steps.Select(step => step.OutcomeLabel));
 
@@ -236,6 +295,11 @@ public sealed class TimedWaitTests
 
         var valid = new TimedWaitResult(90, 90.02, TimedWaitResult.Completed);
         Assert.Equal("Waited 90 of 90 s", valid.Describe());
+        // A short wait must not read as no wait at all.
+        Assert.Equal("Waited 0.0412 of 0.04 s", new TimedWaitResult(0.04, 0.04123, TimedWaitResult.Completed).Describe());
+        Assert.Equal("Skipped after 0.52 of 1.25 s", new TimedWaitResult(1.25, 0.5213, TimedWaitResult.Skipped).Describe());
+        Assert.Equal("Skipped after 0 of 1.2 s", new TimedWaitResult(1.2, 0, TimedWaitResult.Skipped).Describe());
+        Assert.Equal("Stopped after 12.5 of 600 s", new TimedWaitResult(600, 12.53, TimedWaitResult.Stopped).Describe());
         RunExecutionScopes.RequireConsistentEvidence(Record(valid, 11));
         _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Record(valid, 10)));
         foreach (var invalid in new[] { valid with { PlannedSeconds = 0 }, valid with { WaitedSeconds = -1 }, valid with { WaitedSeconds = double.NaN }, valid with { Outcome = "Later" } })
@@ -485,7 +549,7 @@ public sealed class TimedWaitTests
         => RunPlanAsync(Plan([step, .. rest]), observe);
 
     private static async Task<OpenTapRunSummary> RunPlanAsync(TestPlan plan, Action<OpenTapRunContext, OpenTapProgress> observe,
-        ExecutionResourceLimits? limits = null, OpenTapRunControlState? control = null, Action<string, string?, string>? update = null)
+        ExecutionResourceLimits? limits = null, OpenTapRunControlState? control = null, Action<string, string?, string, string?>? update = null)
     {
         using var temp = new TempDataDirectory();
         OpenTapPluginSearch.SearchSerialized();
@@ -493,7 +557,7 @@ public sealed class TimedWaitTests
             cancelExecuteWithToken: true, clock: null, referenceAcceptancePrepared: false, referenceAcquisition: false, control, limits);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         return await context.ExecuteAsync(plan, "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
-            "wait-run", (id, name, status, _, _) => update?.Invoke(id, name, status), (_, name) => name, null, null, null);
+            "wait-run", (id, name, status, _, detail) => update?.Invoke(id, name, status, detail), (_, name) => name, null, null, null);
     }
 
     public sealed class QuietStep : TestStep

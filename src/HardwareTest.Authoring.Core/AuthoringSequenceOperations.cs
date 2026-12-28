@@ -52,7 +52,7 @@ public static partial class AuthoringSequenceOperations
             : draft;
         // A wait belongs wherever the author selected; other recipes have one fixed phase.
         var appended = recipeId == AuthoringRecipeIds.Wait && target?.Section == SequenceSection.Setup
-            ? draft with { Setup = [.. draft.Setup, new TimedWaitSetup(AuthoringWaits.NewWait)] }
+            ? draft with { Setup = [.. draft.Setup, new TimedWaitSetup(AuthoringWaits.WithUniqueName(AuthoringWaits.NewWait, AuthoringWaits.StepNames(draft)))] }
             : AuthoringRecipeCatalog.Apply(context, recipeId, instrumentSlot);
         if (ReferenceEquals(appended, context)) return draft;
         if (appended.Setup.Count > draft.Setup.Count)
@@ -234,6 +234,7 @@ public static partial class AuthoringSequenceOperations
             var action = AuthoringSequence.ResolveSetup(draft, target.IndexPath)!;
             if (action is IdentitySetup) throw Fail("Identity checks already exist for this instrument.");
             var clone = action with { NodeId = Guid.NewGuid() };
+            if (clone is TimedWaitSetup copied) clone = copied with { Wait = AuthoringWaits.WithUniqueName(copied.Wait, AuthoringWaits.StepNames(draft)) };
             var state = draft.AuthoringState.Clone();
             CopyState(draft, state, action.NodeId, clone.NodeId);
             var at = target.IndexPath[0] + 1;
@@ -253,6 +254,7 @@ public static partial class AuthoringSequenceOperations
         }
         var authoring = draft.AuthoringState.Clone();
         var originals = new Dictionary<Guid, Guid>();
+        var names = AuthoringWaits.StepNames(draft);
         MeasureNode Clone(MeasureNode node)
         {
             var id = Guid.NewGuid();
@@ -268,7 +270,7 @@ public static partial class AuthoringSequenceOperations
                     Metric = WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]) with
                     { Source = RemapSource(WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]).Source, channels) }
                 },
-                WaitNode wait => wait with { NodeId = id },
+                WaitNode wait => wait with { NodeId = id, Wait = AuthoringWaits.WithUniqueName(wait.Wait, names) },
                 _ => throw Fail("Opaque steps cannot be duplicated.")
             };
         }

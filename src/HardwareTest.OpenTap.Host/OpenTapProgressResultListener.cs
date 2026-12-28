@@ -116,9 +116,11 @@ internal sealed partial class ProgressResultListener : ResultListener
         _currentStepId = id;
         _currentStepName = stepRun.TestStepName;
         _stepStarted[id] = _clock.UtcNow;
-        _updateNode(id, stepRun.TestStepName, "Running", "NotSet", null);
-
         var step = OpenTapLoopProgress.FindStepById(_plan, stepRun.TestStepId);
+        // The outcome of an earlier round must not stand beside a new countdown. Null would keep it.
+        var keyValue = step is Plugins.Basic.TimedWaitStep ? string.Empty : null;
+        _updateNode(id, stepRun.TestStepName, "Running", "NotSet", keyValue);
+
         if (step is not null && _loops.Count > 0)
         {
             var loopStep = OpenTapLoopProgress.FindStepById(_plan, _loops.Peek().StepId);
@@ -150,7 +152,8 @@ internal sealed partial class ProgressResultListener : ResultListener
             stepRun.TestStepName,
             id,
             "Running",
-            "NotSet");
+            "NotSet",
+            keyValue);
     }
 
     public override void OnTestStepRunCompleted(TestStepRun stepRun)
@@ -275,7 +278,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         string? stepName,
         string stepId,
         string statusText,
-        string verdict)
+        string verdict,
+        string? keyValue = null)
     {
         int? iterationIndex = null;
         int? iterationTotal = null;
@@ -299,6 +303,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             StepPath = _resolvePath(stepId, stepName),
             StatusText = statusText,
             Verdict = verdict,
+            KeyValue = keyValue,
             OverallPercent = OverallPercent,
             IterationIndex = iterationIndex,
             IterationTotal = iterationTotal,

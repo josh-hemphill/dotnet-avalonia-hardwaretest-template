@@ -99,6 +99,105 @@ public sealed class TimedWaitClockTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Answer_at_the_very_end_is_judged_and_recorded_by_one_reading(bool skip)
+    {
+        var time = new ManualTime();
+        using var control = Started(time, out var request, WaitPausePolicy.Never, canSkip: true);
+        OperatorInteractionResponse? last = null;
+        var response = control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ =>
+        {
+            time.Advance(59.9);
+            time.PerRead = TimeSpan.FromSeconds(0.2);
+            if (skip) Assert.True(control.TryResume(OperatorInteractionResponse.Skip(request.Id), transportOnly: false));
+            else control.Abort();
+            last = control.LastInteractionResponse;
+        });
+        Assert.Equal((skip, !skip, false), (response.Skipped, response.Cancelled, response.WaitElapsed));
+        Assert.Equal((skip, !skip, false), (last!.Skipped, last.Cancelled, last.WaitElapsed));
+        Assert.Equal(59.9, response.WaitedSeconds);
+    }
+
+    [Fact]
+    public void Stop_after_the_time_is_up_answers_with_the_finished_wait()
+    {
+        var time = new ManualTime();
+        using var control = Started(time, out var request, WaitPausePolicy.Never);
+        _ = control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ => { time.Advance(60); control.Abort(); });
+        Assert.True(control.LastInteractionResponse!.WaitElapsed);
+        Assert.False(control.LastInteractionResponse.Cancelled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Countdown_ticks_when_its_seconds_change_and_announces_its_end_once(bool skip)
+    {
+        var time = new ManualTime();
+        using var control = Started(time, out var request, WaitPausePolicy.Never, canSkip: true);
+        var announced = 0;
+        control.OperatorStateChanged += () => announced++;
+        var ticks = new List<double>();
+        var response = control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(1.2), remaining =>
+        {
+            ticks.Add(remaining.TotalSeconds);
+            if (skip && ticks.Count == 2) control.Resume(OperatorInteractionResponse.Skip(request.Id));
+            else time.Advance(OpenTapRunControlState.UntilNextSecond(remaining) / 1_000d);
+        });
+        Assert.Equal((skip, !skip), (response.Skipped, response.WaitElapsed));
+        Assert.Equal([1.2, 1], ticks);
+        Assert.Equal(1, announced);
+    }
+
+    [Theory]
+    [InlineData(60, 1_000)]
+    [InlineData(59.75, 750)]
+    [InlineData(1.0005, 1)]
+    [InlineData(1, 1_000)]
+    [InlineData(0.4, 400)]
+    [InlineData(0.0001, 1)]
+    public void Countdown_sleeps_until_the_shown_seconds_change(double remaining, int milliseconds)
+        => Assert.Equal(milliseconds, OpenTapRunControlState.UntilNextSecond(TimeSpan.FromSeconds(remaining)));
+
+    [Fact]
+    public void Countdown_does_not_poll()
+    {
+        using var control = Started(TimeProvider.System, out var request, WaitPausePolicy.Never);
+        var ticks = 0;
+        _ = control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(1.5), _ => ticks++);
+        // The start and the change to the last second. A busy computer can only leave ticks out,
+        // and a timer that fires early may add one for each.
+        Assert.InRange(ticks, 1, 4);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Time_after_an_answer_that_beats_the_clock_never_counts(bool skip)
+    {
+        var time = new ManualTime();
+        using var control = Started(time, out var request, WaitPausePolicy.Never, canSkip: true);
+        // The answer arrives while the plan thread is held at the first reading of its clock.
+        Task? answer = null;
+        time.BeforeRead = () =>
+        {
+            time.BeforeRead = null;
+            answer = Task.Run(() =>
+            {
+                if (skip) control.Resume(OperatorInteractionResponse.Skip(request.Id));
+                else control.Abort();
+            });
+            // Without the lock around the start, the answer gets through here and later time counts.
+            if (answer.Wait(200)) time.Advance(30);
+        };
+        var response = await Task.Run(() => control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ => { })).WaitAsync(Limit);
+        await answer!;
+        Assert.Equal((skip, !skip), (response.Skipped, response.Cancelled));
+        Assert.Equal(0, response.WaitedSeconds);
+    }
+
+    [Theory]
     [InlineData(20, false)]
     [InlineData(20, true)]
     [InlineData(60, false)]
@@ -115,6 +214,39 @@ public sealed class TimedWaitClockTests
             time.Advance(5);
         });
         Assert.Equal((seconds < 60, seconds >= 60, seconds), (response.Cancelled, response.WaitElapsed, response.WaitedSeconds));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Pause_that_arrives_as_an_offer_opens_holds_the_program_after_the_answer(bool skip)
+    {
+        using var control = new OpenTapRunControlState();
+        var offer = OperatorInteractionRequest.ForWait("Warm up", "Warm up", 60, canSkip: true, running: false);
+        control.BeginPendingInteraction(offer);
+        control.Pause();
+        Assert.True(control.TryResume(skip ? OperatorInteractionResponse.Skip(offer.Id) : OperatorInteractionResponse.Continue(offer.Id), transportOnly: false));
+        Assert.True(control.IsPaused);
+        Assert.False(control.IsAwaitingOperator);
+        Assert.True(control.TryResume(response: null, transportOnly: true));
+        Assert.False(control.IsPaused);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Pause_can_be_withdrawn_while_a_wait_is_still_offered(bool skip)
+    {
+        using var control = new OpenTapRunControlState();
+        var offer = OperatorInteractionRequest.ForWait("Warm up", "Warm up", 60, canSkip: true, running: false);
+        control.BeginPendingInteraction(offer);
+        control.Pause();
+        Assert.True(control.TryResume(response: null, transportOnly: true));
+        // Withdrawing the pause must not answer the offer.
+        Assert.Equal(offer.Id, control.PendingInteraction?.Id);
+        Assert.True(control.IsAwaitingOperator);
+        Assert.True(control.TryResume(skip ? OperatorInteractionResponse.Skip(offer.Id) : OperatorInteractionResponse.Continue(offer.Id), transportOnly: false));
+        Assert.False(control.IsPaused);
     }
 
     [Fact]

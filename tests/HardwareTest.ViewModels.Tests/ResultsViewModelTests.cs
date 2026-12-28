@@ -1744,6 +1744,57 @@ public sealed class ResultsViewModelTests
     }
 
     [Fact]
+    public async Task Every_repeat_of_a_wait_shows_its_own_times()
+    {
+        var store = new FakeRunStore();
+        var start = new DateTimeOffset(2026, 4, 2, 0, 0, 0, TimeSpan.Zero);
+        StepResultRecord Attempt(string path, int number, TimedWaitResult? wait)
+        {
+            return new() { StepId = path, StepPath = path, StepType = "Step", Passed = true, AttemptNumber = number, OutcomeDetail = wait?.Describe(), TimedWait = wait, Message = "Pass", CompletedAt = start.AddSeconds(number) };
+        }
+
+        StepAttemptSummary Ledger(string path, params StepResultRecord[] attempts)
+        {
+            return new() { StepPath = path, StepName = path, AttemptCount = attempts.Length, PassedCount = attempts.Length, LatestPassed = true, Attempts = [.. attempts] };
+        }
+
+        store.Seed(new TestRunRecord
+        {
+            SchemaVersion = SchemaVersions.TestRunRecord,
+            RunId = "waits",
+            PlanName = "Sample",
+            StartedAt = start,
+            Result = RunResult.Passed,
+            StepAttempts =
+            [
+                Ledger("Soak", Attempt("Soak", 1, new(5, 5.2, TimedWaitResult.Completed)), Attempt("Soak", 2, new(5, 5.7, TimedWaitResult.Completed))),
+                Ledger("Measure", Attempt("Measure", 1, null), Attempt("Measure", 2, null)),
+            ],
+        });
+
+        var vm = new ResultsViewModel(store, new FakeReportService());
+        await vm.OpenRunByIdAsync("waits");
+        vm.ShowFailedStepsOnly = false;
+        Assert.Contains(vm.StepDetails, line => line.StartsWith("  #1", StringComparison.Ordinal) && line.EndsWith("Waited 5.2 of 5 s", StringComparison.Ordinal));
+        Assert.Contains(vm.StepDetails, line => line.StartsWith("  #2", StringComparison.Ordinal) && line.EndsWith("Waited 5.7 of 5 s", StringComparison.Ordinal));
+        // Passing repeats of any other step stay one line.
+        Assert.Equal(4, vm.StepDetails.Count);
+
+        // A list that is cut says so.
+        store.Seed(new TestRunRecord
+        {
+            SchemaVersion = SchemaVersions.TestRunRecord,
+            RunId = "many",
+            PlanName = "Sample",
+            StartedAt = start,
+            Result = RunResult.Passed,
+            StepAttempts = [Ledger("Soak", [.. Enumerable.Range(1, 250).Select(number => Attempt("Soak", number, new(5, 5, TimedWaitResult.Completed)))])],
+        });
+        await vm.OpenRunByIdAsync("many");
+        Assert.Equal("…and 51 more attempts (see run.json / report).", vm.StepDetails[^1]);
+    }
+
+    [Fact]
     public async Task First_fail_marker_and_attempts_follow_path_across_retries()
     {
         var store = new FakeRunStore();

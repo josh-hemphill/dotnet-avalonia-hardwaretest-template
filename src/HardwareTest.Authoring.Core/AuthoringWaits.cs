@@ -1,5 +1,10 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Xml;
+using System.Xml.Linq;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
+using OpenTap;
 
 namespace HardwareTest.Authoring;
 
@@ -14,11 +19,64 @@ public static class AuthoringWaits
 
     internal static TimedWaitDraft NewWait { get; } = new("Timed Wait", "Waiting before the next step.", 30);
 
+    /// Names a new or copied wait apart from every other step. Operator blocks a program in which two
+    /// steps share a path, and two loops give their steps the same path.
+    internal static TimedWaitDraft WithUniqueName(TimedWaitDraft wait, ISet<string> used)
+    {
+        var name = wait.Name;
+        // "Soak 2" is followed by "Soak 3", not by "Soak 2 2".
+        var space = name.LastIndexOf(' ');
+        var (stem, number) = space > 0 && int.TryParse(name.AsSpan(space + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var last)
+            && last < int.MaxValue / 2 ? (name[..space], last) : (name, 1);
+        while (!used.Add(name)) name = $"{stem} {(++number).ToString(CultureInfo.InvariantCulture)}";
+        return wait with { Name = name };
+    }
+
+    internal static HashSet<string> StepNames(ProgramDraft draft)
+    {
+        static IEnumerable<string> Names(IEnumerable<MeasureNode> nodes)
+        {
+            return nodes.SelectMany(node => node switch
+            {
+                WaitNode wait => [wait.Wait.Name],
+                MetricNode metric => [metric.Metric.Name],
+                SectionNode section => Names(section.Children).Prepend(section.Name),
+                RepeatNode repeat => Names(repeat.Children),
+                RawStepNode raw => ImportedNames(raw),
+                _ => [],
+            });
+        }
+
+        // A step that Authoring keeps as it was, such as a disabled one, still has its name in the program.
+        static IEnumerable<string> ImportedNames(RawStepNode raw)
+        {
+            try
+            {
+                return XElement.Parse(raw.XmlFragment).DescendantsAndSelf().Where(element => element.Name.LocalName == "TestStep")
+                    .Select(step => step.Elements().FirstOrDefault(element => element.Name.LocalName == "Name")?.Value ?? string.Empty);
+            }
+            catch (XmlException)
+            {
+                return []; // The compiler reports a step that cannot be read.
+            }
+        }
+
+        return draft.Setup.Select(action => action switch
+        {
+            TimedWaitSetup wait => wait.Wait.Name,
+            OperatorPromptSetup prompt => prompt.Name,
+            OperatorInputSetup input => input.Name,
+            _ => string.Empty,
+        }).Concat(Names(draft.Measure)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
     public static string Describe(TimedWaitDraft wait)
     {
         ArgumentNullException.ThrowIfNull(wait);
-        var text = $"Wait {wait.DurationSeconds.ToString("0.###", CultureInfo.InvariantCulture)} s";
-        if (wait.Skip != WaitSkipPolicy.Never) text += " · can skip";
+        var text = $"Wait {wait.DurationSeconds.ToString("0.#########", CultureInfo.InvariantCulture)} s";
+        // Asking first stops an unattended station, so the row says so.
+        if (wait.Skip is WaitSkipPolicy.BeforeStart or WaitSkipPolicy.BeforeStartOrWhileWaiting) text += " · asks first";
+        if (wait.Skip is WaitSkipPolicy.WhileWaiting or WaitSkipPolicy.BeforeStartOrWhileWaiting) text += " · can skip";
         if (wait.Pause != WaitPausePolicy.Never) text += " · can pause";
         return text;
     }
@@ -28,6 +86,8 @@ public static class AuthoringWaits
     /// with an unusable time is its own problem, so the total waits until that is fixed.
     internal static (Guid NodeId, string Message)? TotalIssue(ProgramDraft draft)
     {
+        var editable = In(draft).Select(item => item.NodeId).ToHashSet();
+        if (editable.Count == 0 && !HasImportedWait(draft.Measure)) return null;
         var parts = draft.Setup.OfType<TimedWaitSetup>()
             .Select(action => (action.NodeId, IsWait: true, Milliseconds: WaitMilliseconds(action.Wait)))
             .Concat(Dwell(draft.Measure, 1)).ToArray();
@@ -39,7 +99,8 @@ public static class AuthoringWaits
             return (milliseconds / 1_000).ToString("0.###", CultureInfo.InvariantCulture);
         }
 
-        return (parts.Where(part => part.IsWait).MaxBy(part => part.Milliseconds).NodeId,
+        // An imported step has no wait form, so prefer a wait that the author can shorten here.
+        return (parts.Where(part => part.IsWait).MaxBy(part => (editable.Contains(part.NodeId), part.Milliseconds)).NodeId,
             $"Waits and timed acquisitions take {Seconds(total)} s in one run, repeats included. Operator refuses to run a program above {Seconds(Limit)} s. Shorten a wait or repeat it less often.");
     }
 
@@ -49,27 +110,54 @@ public static class AuthoringWaits
             WaitNode wait => [(wait.NodeId, true, WaitMilliseconds(wait.Wait) * times)],
             SectionNode section => Dwell(section.Children, times),
             RepeatNode repeat => Dwell(repeat.Children, times * Math.Max(repeat.Count, 1)),
-            MetricNode { Metric.Source: MeasureSource source } => [(node.NodeId, false, AcquisitionMilliseconds(source) * times)],
+            _ when Estimate(node) is { Milliseconds: > 0 } dwell => [(node.NodeId, dwell.HasWait, dwell.Milliseconds * times)],
             _ => Array.Empty<(Guid, bool, double)>(),
+        });
+
+    private sealed record StepDwell(bool HasWait, double Milliseconds);
+
+    /// Nodes do not change once made, so one estimate serves every later edit elsewhere in the program.
+    private static readonly ConditionalWeakTable<MeasureNode, StepDwell> HostDwell = [];
+
+    /// Asks the host's own budget about a measurement or an imported step, with everything inside it.
+    private static StepDwell Estimate(MeasureNode node)
+    {
+        if (HostDwell.TryGetValue(node, out var known)) return known;
+        var dwell = new StepDwell(false, 0);
+        try
+        {
+            var step = node switch
+            {
+                RawStepNode raw => PlanCompiler.PreviewRawStep(raw),
+                MetricNode { Metric.Source: MeasureSource } metric => PlanCompiler.PreviewStep(metric.Metric),
+                _ => null,
+            };
+            if (step is not null) dwell = new(HasWait(step), PlanExecutionBudget.DwellMilliseconds(step));
+        }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
+        {
+            // A step that cannot be built or estimated is reported by its own checks.
+        }
+
+        HostDwell.AddOrUpdate(node, dwell);
+        return dwell;
+    }
+
+    private static bool HasWait(ITestStep step)
+        => step.Enabled && (step is TimedWaitStep || step.ChildTestSteps.Any(HasWait));
+
+    private static bool HasImportedWait(IEnumerable<MeasureNode> nodes)
+        => nodes.Any(node => node switch
+        {
+            RawStepNode raw => raw.XmlFragment.Contains(nameof(TimedWaitStep), StringComparison.Ordinal),
+            SectionNode section => HasImportedWait(section.Children),
+            RepeatNode repeat => HasImportedWait(repeat.Children),
+            _ => false,
         });
 
     /// An unusable time makes the total not a number, so it cannot exceed the limit.
     private static double WaitMilliseconds(TimedWaitDraft wait)
         => BasicExecutionLimits.IsValidWait(wait.DurationSeconds) ? BasicExecutionLimits.WaitMilliseconds(wait.DurationSeconds) : double.NaN;
-
-    private static double AcquisitionMilliseconds(MeasureSource source)
-    {
-        var count = source.FunctionId switch
-        {
-            AuthoringFunctionIds.BasicAcquireVoltage => "SampleCount",
-            AuthoringFunctionIds.BasicBitSweepAcquire => "BitCount",
-            _ => null,
-        };
-        return count is not null
-            && int.TryParse(source.Settings.GetValueOrDefault(count), CultureInfo.InvariantCulture, out var samples)
-            && int.TryParse(source.Settings.GetValueOrDefault("IntervalMs"), CultureInfo.InvariantCulture, out var interval)
-            ? Math.Max(samples - 1d, 0) * Math.Max(interval, 0) : 0;
-    }
 
     internal static IEnumerable<(Guid NodeId, TimedWaitDraft Wait)> In(ProgramDraft draft)
         => draft.Setup.OfType<TimedWaitSetup>().Select(action => (action.NodeId, action.Wait)).Concat(In(draft.Measure));

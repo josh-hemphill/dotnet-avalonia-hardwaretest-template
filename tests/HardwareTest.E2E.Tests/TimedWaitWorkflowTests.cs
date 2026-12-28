@@ -136,7 +136,7 @@ public sealed class TimedWaitWorkflowTests
         var sidecar = Path.ChangeExtension(path, ".program.json");
         var plan = new global::OpenTap.TestPlan();
         plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Before" });
-        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", Message = string.Join(" ", Enumerable.Repeat("The unit is soaking.", 12)), DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = policy });
+        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", Message = string.Join("\n", Enumerable.Repeat("The unit is soaking.", 12)), DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = policy });
         plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
         plan.Save(path);
         File.WriteAllText(sidecar, $$"""{"displayName":"{{program}}","requireSerial":true,"requireOperator":false}""");
@@ -163,6 +163,15 @@ public sealed class TimedWaitWorkflowTests
                 await E2EHarness.WaitUntilAsync(() => run.Interaction.PauseWaitLabel == pause, failureMessage: $"A later click on {button.Name} did not resume.");
                 await Task.Delay(600);
             }
+
+            // The whole message can cover the list. Asking for the step brings it back.
+            run.Interaction.IsMessageExpanded = true;
+            await E2EHarness.PumpUiAsync();
+            Assert.False(IsStepVisible(window, "Soak"));
+            Press(window, Find(window, "Show this step"));
+            await E2EHarness.PumpUiAsync();
+            Assert.False(run.Interaction.IsMessageExpanded);
+            AssertStepVisible(window, "Soak");
 
             // A bound command would disable the button while it runs, and focus could be lost with it.
             Assert.Null(card.Command);
@@ -192,15 +201,69 @@ public sealed class TimedWaitWorkflowTests
         {
             window.MouseDown(point, MouseButton.Left);
             window.MouseUp(point, MouseButton.Left);
-            await E2EHarness.PumpUiAsync();
+            // Clicks belong together only within the double-click time, so do not wait between them.
+            Dispatcher.UIThread.RunJobs();
         }
+
+        await E2EHarness.PumpUiAsync();
     }
+
+    private static bool IsStepVisible(Window window, string name)
+        => window.GetVisualDescendants().OfType<ListBoxItem>().Any(item => item.IsEffectivelyVisible && item.DataContext is StepListItemViewModel step && step.DisplayName == name
+            && item.GetVisualAncestors().OfType<ScrollViewer>().First() is { } list && item.TranslatePoint(default, list) is { } top
+            && top.Y >= 0 && top.Y + item.Bounds.Height <= list.Viewport.Height + 1);
 
     /// A small window must still show which step is waiting, whatever the card's message needs.
     private static void AssertStepVisible(Window window, string name)
     {
         var row = window.GetVisualDescendants().OfType<ListBoxItem>().Single(item => item.IsEffectivelyVisible && item.DataContext is StepListItemViewModel step && step.DisplayName == name);
         OperatorWorkflowUiTests.Inside(row, window);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(900, 600, true, true)]
+    [InlineData(900, 600, false, false)]
+    [InlineData(1280, 800, true, false)]
+    public async Task Small_window_shows_that_a_message_goes_on_and_lets_the_keyboard_read_it(int width, int height, bool isLong, bool cut)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        (window.Width, window.Height) = (width, height);
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.IsAwaitingOperator = true;
+        // The empty line does not take one of the two lines that a small window shows.
+        var message = isLong ? "The unit is soaking.\n\nKeep the chamber door closed.\n\nTell the shift lead if the alarm sounds.\nDo not touch the leads." : "The unit is soaking.";
+        card.Apply(OperatorInteractionRequest.ForWait(message, "Soak", 600, canSkip: true, running: true), null);
+        card.RequestAttention();
+        await E2EHarness.PumpUiAsync();
+        var scroller = window.GetVisualDescendants().OfType<ScrollViewer>().Single(item => item.Name == "PromptBodyScroller");
+        var read = window.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().Single(item => item.Name == "ReadMessageButton");
+        Assert.Equal(cut, read.IsEffectivelyVisible);
+        var text = window.GetVisualDescendants().OfType<TextBlock>().Single(item => item.Name == "PromptMessage");
+        Assert.Equal((cut ? message.Replace("\n\n", "\n", StringComparison.Ordinal) : message, message), (text.Text, AutomationProperties.GetName(text)));
+        if (!cut) return;
+
+        Capture(window, "wait-message-cut");
+        Assert.Equal("PromptTitle", (window.FocusManager?.GetFocusedElement() as Control)?.Name);
+        Key(window, Avalonia.Input.Key.PageDown, PhysicalKey.PageDown);
+        await E2EHarness.PumpUiAsync();
+        Assert.True(scroller.Offset.Y > 0);
+
+        Assert.True(read.Focus());
+        Key(window, Avalonia.Input.Key.Space, PhysicalKey.Space);
+        await E2EHarness.PumpUiAsync();
+        Assert.True(scroller.Extent.Height <= scroller.Viewport.Height + 1);
+        Assert.Equal(message, text.Text);
+        Assert.True(read.IsEffectivelyVisible);
+        OperatorWorkflowUiTests.Inside(Find(window, "Skip wait"), window);
+        Capture(window, "wait-message-expanded");
+
+        // The next card starts short again.
+        card.Apply(OperatorInteractionRequest.ForWait("The unit is soaking.", "Soak", 600, canSkip: true, running: true), null);
+        await E2EHarness.PumpUiAsync();
+        Assert.False(card.IsMessageExpanded);
+        Assert.False(read.IsEffectivelyVisible);
     }
 
     [AvaloniaTheory]
@@ -260,11 +323,14 @@ public sealed class TimedWaitWorkflowTests
         (window.Width, window.Height) = (width, height);
         shown.Main.NavigateToPageId("RunTest");
         var card = shown.Main.RunTest.Interaction;
+        TaskCompletionSource? settle = null;
+        card.SettleDelay = _ => (settle = new()).Task;
         card.IsAwaitingOperator = true;
         var offer = OperatorInteractionRequest.ForWait("Let the oven reach temperature.", "Warm up", 95, canSkip: true, running: false);
         card.Apply(offer, null);
         await E2EHarness.PumpUiAsync();
         Assert.False(Find(window, "Start wait").IsEffectivelyEnabled);
+        settle!.SetResult();
         await E2EHarness.WaitUntilAsync(() => card.ActionsReady);
         await E2EHarness.PumpUiAsync();
         Assert.True(Find(window, "Start wait").IsEffectivelyEnabled);
@@ -277,9 +343,192 @@ public sealed class TimedWaitWorkflowTests
         var hit = (window.InputHitTest(point) as Visual)?.GetSelfAndVisualAncestors().OfType<Button>().FirstOrDefault();
         Assert.True(hit is null || !hit.IsEffectivelyEnabled, "A second click would reach an active button.");
         Assert.False(Find(window, "Skip wait").IsEffectivelyEnabled);
+        settle!.SetResult();
         await E2EHarness.WaitUntilAsync(() => card.ActionsReady);
         await E2EHarness.PumpUiAsync();
         Assert.True(Find(window, "Skip wait").IsEffectivelyEnabled);
+        card.Clear();
+        card.IsAwaitingOperator = false;
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Prompt_right_after_a_wait_takes_the_keyboard_while_its_buttons_are_off(bool settled)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.SettleDelay = _ => Task.CompletedTask;
+        card.IsAwaitingOperator = true;
+        card.Apply(OperatorInteractionRequest.ForWait("Soaking.", "Soak", 5, canSkip: true, running: true), null);
+        await E2EHarness.PumpUiAsync();
+        // The focused button goes away with its card.
+        Assert.True(Find(window, "Skip wait").Focus());
+        var settle = new TaskCompletionSource();
+        if (!settled) card.SettleDelay = _ => settle.Task;
+        card.Apply(new OperatorInteractionRequest { Id = "cover", Title = "Cover", Message = "Remove the cover." }, null);
+        await E2EHarness.PumpUiAsync();
+        Assert.Equal(settled, card.ActionsReady);
+        var focused = window.FocusManager?.GetFocusedElement() as Control;
+        Assert.Equal(settled ? "ContinueButton" : "PromptTitle", focused?.Name);
+        // It takes the place of Skip wait and stops the run.
+        var cancel = Find(window, "Cancel prompt");
+        Assert.Equal(settled, cancel.IsEffectivelyEnabled);
+        settle.SetResult();
+        await E2EHarness.WaitUntilAsync(() => card.ActionsReady);
+        Assert.True(cancel.IsEffectivelyEnabled);
+        card.Clear();
+        card.IsAwaitingOperator = false;
+    }
+
+    [AvaloniaFact]
+    public async Task Unconfirmed_skip_gives_the_keyboard_back_to_the_card()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.SettleDelay = _ => Task.CompletedTask;
+        card.IsAwaitingOperator = true;
+        card.Apply(OperatorInteractionRequest.ForWait("Soaking.", "Soak", 90, canSkip: true, running: true), null);
+        await E2EHarness.PumpUiAsync();
+        var skip = Find(window, "Skip wait");
+        Assert.True(skip.Focus());
+        // As its command does while the answer is on its way.
+        skip.IsEnabled = false;
+        await E2EHarness.PumpUiAsync();
+        Assert.Null(window.FocusManager?.GetFocusedElement());
+        card.InteractionValidationError = "Skip wait was not confirmed. Select it again to retry.";
+        await E2EHarness.PumpUiAsync();
+        Assert.Equal("PromptTitle", (window.FocusManager?.GetFocusedElement() as Control)?.Name);
+        card.Clear();
+        card.IsAwaitingOperator = false;
+    }
+
+    [AvaloniaFact]
+    public async Task Double_click_on_Start_does_not_skip_a_wait_that_is_shorter_than_the_click()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        (window.Width, window.Height) = (900, 600);
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.SettleDelay = _ => Task.CompletedTask;
+        card.IsAwaitingOperator = true;
+        card.Apply(OperatorInteractionRequest.ForWait("Let it settle.", "Settle", 0.5, canSkip: true, running: false), null);
+        await E2EHarness.PumpUiAsync();
+        var skips = 0;
+        var startButton = Find(window, "Start wait");
+        startButton.Command = null; // No program runs here that could answer. The test swaps the card itself.
+        startButton.Click += (_, _) => skips = -100;
+        window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "SkipWaitButton").Click += (_, _) => skips++;
+        TimeSpan between;
+        Point point;
+        var attempt = 0;
+        do
+        {
+            skips = 0;
+            card.Apply(OperatorInteractionRequest.ForWait("Let it settle.", "Settle", 0.4, canSkip: true, running: false), null);
+            await E2EHarness.PumpUiAsync();
+            point = startButton.TranslatePoint(new(startButton.Bounds.Width / 2, startButton.Bounds.Height / 2), window)!.Value;
+            await Task.Delay(700); // Longer than a double-click, so the next press is a first one.
+            var first = System.Diagnostics.Stopwatch.GetTimestamp();
+            Click();
+            Assert.Equal(-100, skips);
+            // The running card is already active when the second press lands on it.
+            card.Apply(OperatorInteractionRequest.ForWait("Let it settle.", "Settle", 0.4, canSkip: true, running: true), null);
+            await E2EHarness.WaitUntilAsync(() =>
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1); // Hit testing follows the rendered frame.
+                return (window.InputHitTest(point) as Visual)?.GetSelfAndVisualAncestors().OfType<Button>().FirstOrDefault()
+                    is { Name: "SkipWaitButton", IsEffectivelyEnabled: true };
+            }, failureMessage: "Skip wait did not take the place of Start wait.");
+            skips = 0;
+            Click();
+            between = System.Diagnostics.Stopwatch.GetElapsedTime(first);
+        }
+        while (between > TimeSpan.FromMilliseconds(350) && ++attempt < 20); // A busy computer made it two separate clicks.
+
+        Assert.Equal(0, skips);
+        await Task.Delay(700);
+        Click();
+        Assert.Equal(1, skips);
+        void Click()
+        {
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        card.Clear();
+        card.IsAwaitingOperator = false;
+    }
+
+    [AvaloniaTheory]
+    [InlineData(900, 600)]
+    [InlineData(1280, 800)]
+    public async Task Very_long_step_name_leaves_the_message_and_actions_in_view(int width, int height)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        (window.Width, window.Height) = (width, height);
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.IsAwaitingOperator = true;
+        var name = string.Join(" ", Enumerable.Repeat("Thermal soak", 75));
+        card.Apply(OperatorInteractionRequest.ForWait("Keep the door closed.", name, 600, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown), null);
+        await E2EHarness.PumpUiAsync();
+        var host = window.GetVisualDescendants().OfType<InteractionHostView>().Single(view => view.IsEffectivelyVisible);
+        var border = host.FindControl<Border>("PromptCard")!;
+        foreach (var part in new[] { "PromptTitle", "PromptMessage", "WaitRemaining", "WaitNote", "SkipWaitButton", "PauseWaitButton" })
+        {
+            var control = host.FindControl<Control>(part)!;
+            Assert.True(control.IsEffectivelyVisible, part);
+            var top = control.TranslatePoint(default, border)!.Value.Y;
+            Assert.InRange(top, 0, border.Bounds.Height);
+            Assert.InRange(top + control.Bounds.Height, 0, border.Bounds.Height);
+        }
+
+        // Nothing is lost: the tip and the screen reader give the whole name.
+        var title = host.FindControl<TextBlock>("PromptTitle")!;
+        Assert.InRange(title.Bounds.Height, 20, 50);
+        Assert.Equal(name, title.Text);
+        Assert.Equal(name, ToolTip.GetTip(title));
+        Capture(window, $"wait-long-name-{width}");
+        card.Clear();
+        card.IsAwaitingOperator = false;
+    }
+
+    [AvaloniaFact]
+    public async Task Tab_goes_through_the_wait_card_from_top_to_bottom()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        (window.Width, window.Height) = (900, 600);
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.SettleDelay = _ => Task.CompletedTask;
+        card.IsAwaitingOperator = true;
+        var message = string.Join("\n", Enumerable.Range(1, 6).Select(line => $"Line {line}: keep the door closed."));
+        card.Apply(OperatorInteractionRequest.ForWait(message, "Soak", 600, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown), null);
+        card.RequestAttention();
+        await E2EHarness.PumpUiAsync();
+        string? Focused()
+        {
+            return (window.FocusManager?.GetFocusedElement() as Control)?.Name;
+        }
+
+        Assert.Equal("PromptTitle", Focused());
+        var seen = new List<string?>();
+        for (var press = 0; press < 4; press++)
+        {
+            Key(window, Avalonia.Input.Key.Tab, PhysicalKey.Tab);
+            seen.Add(Focused());
+        }
+
+        Assert.Equal(["ReadMessageButton", "ShowThisStepButton", "PauseWaitButton", "SkipWaitButton"], seen);
         card.Clear();
         card.IsAwaitingOperator = false;
     }

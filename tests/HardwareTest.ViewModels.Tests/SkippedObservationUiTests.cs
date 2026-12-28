@@ -18,6 +18,7 @@ public sealed class SkippedObservationUiTests
     [InlineData("NotSet", "Pending", 1)]
     [InlineData("", "Pending", 1)]
     [InlineData("invalid", "Pending", 1)]
+    [InlineData("Paused", "Paused", 1)]
     [InlineData("Cancelled", "Cancelled", 2)]
     [InlineData("Error", "Error", 2)]
     [InlineData("Fail", "Fail", 2)]
@@ -49,6 +50,51 @@ public sealed class SkippedObservationUiTests
         Assert.Equal("Error", StatusChip.FromStatus("Skipped", "Error"));
         Assert.Equal("Fail", StatusChip.FromStatus("Fail", "N/A"));
         Assert.Equal("Skipped", StatusChip.FromStatus("Pending", "NA"));
+    }
+
+    [Theory]
+    [InlineData("Pass")]
+    [InlineData("Skipped")]
+    public void Loop_keeps_its_own_verdict_when_its_last_wait_was_skipped(string verdict)
+    {
+        OpenTapStepNode[] nodes =
+        [
+            new() { Name = "Soaks", Id = "loop", Path = "Soaks", IsStage = true, Children = [new() { Name = "Soak", Id = "soak", Path = "Soaks/Soak" }] },
+        ];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        static StepResultRecord Round(string outcome)
+        {
+            return new() { StepId = "soak", StepPath = "Soaks/Soak", Message = outcome == TimedWaitResult.Completed ? "Pass" : "Skipped", TimedWait = new(5, 2, outcome) };
+        }
+
+        tree.ApplyStepResults([Round(verdict == "Pass" ? TimedWaitResult.Completed : TimedWaitResult.Skipped), Round(TimedWaitResult.Skipped),
+            new() { StepId = "loop", StepPath = "Soaks", Message = verdict }]);
+        tree.SyncFromNodes();
+        var loop = tree.FullHierarchy[0];
+        Assert.Equal((verdict, "Skipped"), (loop.ChipText, loop.Children[0].ChipText));
+        Assert.All(tree.Stages.Where(stage => stage.Step == loop), stage => Assert.Equal(verdict, stage.ChipText));
+
+        // A new round starts from its own steps again.
+        _ = tree.ApplyLiveStep("loop", null, "Running", null, null);
+        tree.SyncFromNodes();
+        Assert.Equal("Skipped", loop.ChipText);
+    }
+
+    [Theory]
+    [InlineData("Cancelled", "2/2")]
+    [InlineData("Fail", "2/2 · 1F")]
+    [InlineData("Error", "2/2 · 1F")]
+    public void Step_count_does_not_call_a_stopped_step_a_failure(string outcome, string text)
+    {
+        OpenTapStepNode[] nodes =
+        [
+            new() { Name = "Settle", Id = "settle", Path = "Settle", StatusText = "Pass" },
+            new() { Name = "Soak", Id = "soak", Path = "Soak", StatusText = outcome },
+        ];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        Assert.Equal(text, tree.BreadcrumbDetailText);
     }
 
     [Theory]

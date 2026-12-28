@@ -101,6 +101,9 @@ internal static class PlanExecutionBudget
         }
     }
 
+    /// The dwell that a run would count for one step and everything in it. Authoring uses the same number.
+    internal static long DwellMilliseconds(ITestStep step) => Estimate(step, physical: false).DwellMilliseconds;
+
     private static Cost EstimateChildren(ITestStepParent parent, bool physical)
     {
         var total = default(Cost);

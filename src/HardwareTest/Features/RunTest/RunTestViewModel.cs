@@ -465,6 +465,11 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
     {
         StepTree.SyncFromNodes();
         RefreshHero();
+        SyncShownDetail();
+    }
+
+    private void SyncShownDetail()
+    {
         if (StepTree.SelectedStep is { } selected
             && StepDetail.DetailStep is { } shown
             && ReferenceEquals(shown, selected))

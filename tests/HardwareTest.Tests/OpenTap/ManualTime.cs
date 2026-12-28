@@ -13,10 +13,16 @@ internal sealed class ManualTime : TimeProvider
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp()
     {
+        BeforeRead?.Invoke();
         if (Interlocked.Increment(ref _reads) == 2) _ = _counting.TrySetResult();
-        return Interlocked.Read(ref _ticks);
+        return Interlocked.Add(ref _ticks, PerRead.Ticks) - PerRead.Ticks;
     }
 
+    /// Runs before a read returns, to stop a thread at that point.
+    public Action? BeforeRead { get; set; }
+
+    /// Time that passes after every read, so that two reads for one decision disagree.
+    public TimeSpan PerRead { get; set; }
 
     public void Advance(double seconds) => _ = Interlocked.Add(ref _ticks, TimeSpan.FromSeconds(seconds).Ticks);
 }

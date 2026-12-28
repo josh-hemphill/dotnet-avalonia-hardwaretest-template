@@ -55,7 +55,8 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
 
     public IReadOnlyList<OpenTapStepNode> StepTree => Tree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => Slots;
-    public bool IsExecuting => Volatile.Read(ref _runGate) != 0;
+    public bool SimulateExecuting { get; set; }
+    public bool IsExecuting => SimulateExecuting || Volatile.Read(ref _runGate) != 0;
     public bool IsAwaitingOperator
     {
         get => _runControl.IsAwaitingOperator;

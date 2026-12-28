@@ -122,6 +122,7 @@ public sealed partial class PlanCompiler
         ref CleanupPolicy cleanup,
         IReadOnlyDictionary<string, XElement> xmlById)
     {
+        var inSetup = step.Parent is TestGroupStep { Name: SetupGroupName } group && group.Id != MeasureGroupNamedSetup;
         if (step is RequireOperatorReferenceAcceptanceStep) return;
         if (IsColdLibraryCarrier(step, xmlById))
         {
@@ -164,7 +165,7 @@ public sealed partial class PlanCompiler
             return;
         }
 
-        if (OpenTapStepKinds.IsIdentity(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "QueryIdentity" } && step.Parent is TestGroupStep { Name: SetupGroupName }))
+        if (OpenTapStepKinds.IsIdentity(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "QueryIdentity" } && inSetup))
         {
             setup.Add(new IdentitySetup(ImportedInstrumentSlot(step, xmlById)) { NodeId = step.Id });
             return;
@@ -199,7 +200,7 @@ public sealed partial class PlanCompiler
             return;
         }
 
-        if (step is TimedWaitStep wait && step.Parent is TestGroupStep { Name: SetupGroupName })
+        if (step is TimedWaitStep wait && inSetup)
         {
             setup.Add(new TimedWaitSetup(ToWait(wait)) { NodeId = step.Id });
             return;

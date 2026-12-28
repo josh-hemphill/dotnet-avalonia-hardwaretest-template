@@ -71,7 +71,8 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
 
         if (Skip is WaitSkipPolicy.BeforeStart or WaitSkipPolicy.BeforeStartOrWhileWaiting)
         {
-            var offer = RequestInteraction(OperatorInteractionRequest.ForWait(Message, Name, DurationSeconds, canSkip: true, running: false));
+            var offer = RequestInteraction(OperatorInteractionRequest.ForWait(Message, Name, DurationSeconds, canSkip: true, running: false, Pause,
+                canSkipLater: Skip == WaitSkipPolicy.BeforeStartOrWhileWaiting));
             if (offer.Skipped)
             {
                 Finish(SkippedOutcome, 0);

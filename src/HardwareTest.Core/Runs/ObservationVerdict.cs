@@ -46,10 +46,12 @@ public static class ObservationVerdict
 
         var waits = (run.Steps ?? []).Concat((run.StepAttempts ?? []).SelectMany(ledger => ledger?.Attempts ?? []))
             .Select(step => step?.TimedWait).OfType<TimedWaitResult>().ToArray();
-        if (waits.Length > 0 && run.SchemaVersion < SchemaVersions.TimedWaits)
+        if ((waits.Length > 0 || run.SuiteTimedWaits is not null) && run.SchemaVersion < SchemaVersions.TimedWaits)
             throw new InvalidDataException("Timed waits require run schema 11 or later.");
         if (waits.Any(wait => !wait.IsValid()))
             throw new InvalidDataException("A timed wait has an invalid duration or outcome.");
+        if (run.SuiteTimedWaits is { } suite && (!SuiteMembership.IsAggregate(run) || suite.Any(wait => wait?.IsValid() != true)))
+            throw new InvalidDataException("Suite timed waits belong to a suite and each one needs its run, duration and outcome.");
         if (legacy) return;
         if (!hasSkipped && run.Result == RunResult.Skipped && !waits.Any(wait => wait.Outcome == TimedWaitResult.Skipped))
             throw new InvalidDataException("A skipped run requires an explicit skipped observation or timed wait.");

@@ -45,12 +45,21 @@ public sealed partial class AuthoringWorkspaceViewModel
         get
         {
             if (SelectedWait is not { } wait || SelectedProgram is not { } program || SelectedSequence?.NodeId is not { } nodeId) return string.Empty;
-            return !BasicExecutionLimits.IsValidWait(wait.DurationSeconds)
-                || program.AuthoringState.IncompleteNumericText.ContainsKey(AuthoringDocumentState.FieldKey(nodeId, nameof(WaitDurationSeconds)))
-                ? AuthoringWaits.DurationRequirement
-                : AuthoringWaits.TotalIssue(program)?.Message ?? string.Empty;
+            // The form reads this three times after each key, and the total walks the whole program.
+            if (!ReferenceEquals(_waitError.Program, program) || _waitError.NodeId != nodeId) _waitError = (program, nodeId, Find());
+            return _waitError.Text;
+
+            string Find()
+            {
+                return !BasicExecutionLimits.IsValidWait(wait.DurationSeconds)
+                    || program.AuthoringState.IncompleteNumericText.ContainsKey(AuthoringDocumentState.FieldKey(nodeId, nameof(WaitDurationSeconds)))
+                    ? AuthoringWaits.DurationRequirement
+                    : AuthoringWaits.TotalIssue(program)?.Message ?? string.Empty;
+            }
         }
     }
+
+    private (ProgramDraft? Program, Guid NodeId, string Text) _waitError;
 
     public string WaitDurationHelp => AuthoringWaits.DurationHelp;
 

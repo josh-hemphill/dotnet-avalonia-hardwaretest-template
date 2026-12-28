@@ -164,6 +164,9 @@ public sealed class TestRunRecord
     public string? StationHealthSha256 { get; set; }
     public StationHealthUse? StationHealth { get; set; }
     public Dictionary<string, StationHealthUse>? SuiteHealthVariances { get; set; }
+    /// Every wait of every program in a suite. Null in the record of a single run.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<SuiteTimedWait>? SuiteTimedWaits { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
@@ -317,9 +320,11 @@ public sealed record TimedWaitResult(double PlannedSeconds, double WaitedSeconds
 
     public string Describe()
     {
-        static string Seconds(double value)
+        // Tenths for a usual wait. A shorter one gets the digits that keep it from reading as zero.
+        var format = "0." + new string('#', Math.Clamp(3 - (int)Math.Ceiling(Math.Log10(PlannedSeconds)), 1, 9));
+        string Seconds(double value)
         {
-            return value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+            return value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
         }
 
         var counted = $"{Seconds(WaitedSeconds)} of {Seconds(PlannedSeconds)} s";
@@ -328,6 +333,12 @@ public sealed record TimedWaitResult(double PlannedSeconds, double WaitedSeconds
 
     internal bool IsValid() => double.IsFinite(PlannedSeconds) && PlannedSeconds > 0
         && double.IsFinite(WaitedSeconds) && WaitedSeconds >= 0 && Outcome is Completed or Skipped or Stopped;
+}
+
+/// One wait of a suite. Attempt is null when the step waited only once.
+public sealed record SuiteTimedWait(string RunId, string Program, string StepPath, int? Attempt, TimedWaitResult Wait)
+{
+    internal bool IsValid() => !string.IsNullOrWhiteSpace(RunId) && Attempt is null or > 0 && Wait?.IsValid() == true;
 }
 
 public sealed class StepResultRecord

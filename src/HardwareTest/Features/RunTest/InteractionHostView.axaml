@@ -16,8 +16,10 @@
           MaxHeight="{x:Static shell:OperatorTouchDensity.InteractionHostMaxHeight}"
           AutomationProperties.Name="{Binding Interaction.InteractionTitle}">
     <!-- Only the title, message and state are live. A live card would announce every countdown second. -->
-    <DockPanel LastChildFill="True">
-      <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+    <!-- The actions come first so they always get their height. Tab still goes from top to bottom. -->
+    <DockPanel LastChildFill="True" KeyboardNavigation.TabNavigation="Local">
+      <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0"
+                  KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="2">
         <TextBlock Text="{Binding Interaction.InteractionValidationError}"
                    Foreground="{DynamicResource OperatorErrorText}"
                    TextWrapping="Wrap"
@@ -56,10 +58,12 @@
                   Margin="0,0,8,0"
                   MinWidth="120"
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
-                  ToolTip.Tip="End this wait now and record it as skipped. A pause you asked for still applies."
+                  ToolTip.Tip="Skip this wait and record it as skipped. A pause you asked for still applies."
                   AutomationProperties.Name="Skip wait" />
           <Button Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
-                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"/>
+                  IsEnabled="{Binding Interaction.ActionsReady}"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  AutomationProperties.Name="Cancel prompt" />
         </WrapPanel>
       </StackPanel>
 
@@ -67,18 +71,21 @@
       <StackPanel x:Name="WaitPanel" DockPanel.Dock="Bottom" Spacing="4" Margin="0,6,0,0" IsVisible="{Binding Interaction.IsWait}">
         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
           <TextBlock x:Name="WaitRemaining" Text="{Binding Interaction.WaitRemainingText}" FontSize="22" FontWeight="Bold"/>
+          <!-- The text beside it says the same. A screen reader would announce the bar every second. -->
           <ProgressBar Grid.Column="1" Value="{Binding Interaction.WaitPercent}" Maximum="100" Height="8"
                        MinWidth="0" VerticalAlignment="Center"
                        IsVisible="{Binding Interaction.IsWaitRunning}"
-                       AutomationProperties.Name="Timed wait progress"/>
+                       AutomationProperties.AccessibilityView="Raw"/>
         </Grid>
         <TextBlock x:Name="WaitNote" Text="{Binding Interaction.WaitNote}" TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite"
                    IsVisible="{Binding Interaction.WaitNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
       </StackPanel>
 
-      <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="0,0,0,6">
+      <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="0,0,0,6"
+                 KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
         <Button x:Name="ShowThisStepButton"
+                TabIndex="2"
                 DockPanel.Dock="Right"
                 Content="Show this step"
                 Command="{Binding ShowCurrentStepCommand}"
@@ -87,10 +94,31 @@
                 Margin="8,0,0,0"
                 MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                 VerticalAlignment="Top"
-                ToolTip.Tip="Jump to the stage and step waiting for input"
+                ToolTip.Tip="Jump to the stage and step that is waiting"
                 AutomationProperties.Name="Show this step" />
+        <ToggleButton x:Name="ReadMessageButton"
+                      TabIndex="1"
+                      DockPanel.Dock="Right"
+                      IsChecked="{Binding Interaction.IsMessageExpanded}"
+                      Content="Read all"
+                      FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
+                      Padding="8,2"
+                      Margin="8,0,0,0"
+                      MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                      VerticalAlignment="Top"
+                      ToolTip.Tip="Show the whole message"
+                      AutomationProperties.Name="Read all">
+          <ToggleButton.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.And}">
+              <Binding Path="Interaction.IsWait"/>
+              <Binding Path="IsCompactHeight"/>
+              <Binding Path="Interaction.IsMessageCut"/>
+            </MultiBinding>
+          </ToggleButton.IsVisible>
+        </ToggleButton>
         <!-- The padding keeps the focus ring off the text. The margin keeps the text aligned. -->
         <TextBlock x:Name="PromptTitle"
+                   TabIndex="0"
                    Focusable="True"
                    Padding="6,3"
                    Margin="-6,0,8,0"
@@ -99,7 +127,17 @@
                    FontSize="13"
                    AutomationProperties.LiveSetting="Assertive"
                    TextWrapping="Wrap"
-                   VerticalAlignment="Center" />
+                   VerticalAlignment="Center"
+                   Classes.wait="{Binding Interaction.IsWait}">
+          <!-- A wait is titled with its step name, which has no length limit. -->
+          <TextBlock.Styles>
+            <Style Selector="TextBlock.wait">
+              <Setter Property="MaxLines" Value="2"/>
+              <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+              <Setter Property="ToolTip.Tip" Value="{Binding Interaction.InteractionTitle}"/>
+            </Style>
+          </TextBlock.Styles>
+        </TextBlock>
       </DockPanel>
 
       <TextBlock DockPanel.Dock="Top"
@@ -120,19 +158,28 @@
       <ScrollViewer x:Name="PromptBodyScroller"
                     VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Disabled"
+                    KeyboardNavigation.TabNavigation="Local"
+                    KeyboardNavigation.TabIndex="1"
                     Classes.wait="{Binding Interaction.IsWait}"
-                    Classes.compact="{Binding IsCompactHeight}">
+                    Classes.compact="{Binding IsCompactHeight}"
+                    Classes.expanded="{Binding Interaction.IsMessageExpanded}">
         <ScrollViewer.Styles>
           <Style Selector="ScrollViewer#PromptBodyScroller">
             <Setter Property="MaxHeight" Value="{x:Static shell:OperatorTouchDensity.InteractionHostBodyMaxHeight}"/>
           </Style>
           <!-- A small window keeps the waiting step visible below the card. -->
-          <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact">
+          <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact:not(.expanded)">
             <Setter Property="MaxHeight" Value="{x:Static shell:OperatorTouchDensity.CompactWaitBodyMaxHeight}"/>
+          </Style>
+          <Style Selector="TextBlock#PromptMessage">
+            <Setter Property="Text" Value="{Binding Interaction.OperatorPromptMessage}"/>
+          </Style>
+          <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact:not(.expanded) TextBlock#PromptMessage">
+            <Setter Property="Text" Value="{Binding Interaction.OperatorPromptMessage, Converter={x:Static vm:InteractionHostView.WithoutEmptyLines}}"/>
           </Style>
         </ScrollViewer.Styles>
         <StackPanel Spacing="6">
-          <TextBlock x:Name="PromptMessage" Text="{Binding Interaction.OperatorPromptMessage}"
+          <TextBlock x:Name="PromptMessage" AutomationProperties.Name="{Binding Interaction.OperatorPromptMessage}"
                      FontWeight="SemiBold"
                      AutomationProperties.LiveSetting="Assertive"
                      TextWrapping="Wrap" />

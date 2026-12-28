@@ -41,10 +41,65 @@ public sealed class AuthoringTimedWaitTests
         Assert.Equal(id, draft.Measure[1].NodeId);
         draft = AuthoringSequenceOperations.Duplicate(draft, Row(draft, id));
         Assert.NotEqual(id, draft.Measure[2].NodeId);
-        Assert.Equal(((WaitNode)draft.Measure[1]).Wait, Assert.IsType<WaitNode>(draft.Measure[2]).Wait);
+        Assert.Equal(((WaitNode)draft.Measure[1]).Wait with { Name = "Soak 2" }, Assert.IsType<WaitNode>(draft.Measure[2]).Wait);
         draft = AuthoringSequenceOperations.AddSection(draft, "Power");
         draft = AuthoringSequenceOperations.MoveToSection(draft, Row(draft, id), draft.Measure[^1].NodeId);
         Assert.Equal(id, Assert.Single(Assert.IsType<SectionNode>(draft.Measure[^1]).Children).NodeId);
+    }
+
+    [Fact]
+    public void Added_and_duplicated_waits_get_names_that_Operator_accepts()
+    {
+        var draft = Program();
+        ProgramDraft Add(SequenceRow? at)
+        {
+            return AuthoringSequenceOperations.Insert(draft, AuthoringRecipeIds.Wait, at, before: false);
+        }
+        ProgramDraft Copy(Guid id)
+        {
+            return AuthoringSequenceOperations.Duplicate(draft, Row(draft, id));
+        }
+
+        // Setup, Measure, and two loops, which give their steps the same path.
+        draft = Add(Row(draft, draft.Setup[^1].NodeId));
+        draft = Copy(draft.Setup[^1].NodeId);
+        draft = Add(null);
+        draft = Copy(draft.Measure[^1].NodeId);
+        draft = AuthoringSequenceOperations.Repeat(draft, Row(draft, draft.Measure[0].NodeId));
+        draft = Add(Row(draft, Assert.IsType<RepeatNode>(draft.Measure[0]).Children[0].NodeId));
+        draft = Copy(draft.Measure[0].NodeId);
+        // An author who numbers their own steps gets the next number.
+        draft = AuthoringSequenceOperations.Rename(draft, Row(draft, draft.Measure[^1].NodeId), "Zone 7");
+        draft = Copy(draft.Measure[^1].NodeId);
+        Assert.Equal(["Timed Wait", "Timed Wait 2", "Timed Wait 5", "Timed Wait 6", "Timed Wait 3", "Zone 7", "Zone 8"],
+            AuthoringWaits.In(draft).Select(item => item.Wait.Name));
+
+        // The metric keeps its name when its loop is copied, so compile the waits alone.
+        var waits = draft with { Measure = [.. draft.Measure.Select(node => node is RepeatNode loop ? loop with { Children = [loop.Children[^1]] } : node)] };
+        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-names-").FullName, "sample.TapPlan");
+        new PlanCompiler().Save(waits, path);
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, new PlanContractOptions()).Findings, finding => finding.Code == PlanContractValidator.Codes.DuplicateLeafPath);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void Waits_keep_their_phase_in_a_program_called_Setup(bool inSetup, bool inMeasure)
+    {
+        var draft = Program();
+        draft.Sidecar.DisplayName = "Setup";
+        var measured = new WaitNode(new("Soak", "Soaking", 5));
+        var before = new TimedWaitSetup(new("Warm up", "Warming", 10));
+        draft = draft with { Setup = inSetup ? [before] : [], Measure = inMeasure ? [measured] : [] };
+        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-setup-").FullName, draft.PlanId + ".TapPlan");
+        for (var round = 0; round < 2; round++)
+        {
+            new PlanCompiler().Save(draft, path);
+            draft = new PlanCompiler().Load(path);
+            Assert.Equal(inSetup ? [before.NodeId] : [], draft.Setup.Select(action => action.NodeId));
+            Assert.Equal(inMeasure ? [measured] : [], draft.Measure);
+        }
     }
 
     [Fact]
@@ -138,6 +193,84 @@ public sealed class AuthoringTimedWaitTests
         var acquisition = draft with { Setup = [], Measure = [.. exact.Measure, draft.Measure[0]] };
         _ = Assert.NotNull(AuthoringWaits.TotalIssue(acquisition));
         Assert.Null(AuthoringWaits.TotalIssue(draft with { Measure = [.. Enumerable.Repeat(draft.Measure[0], 5)] }));
+    }
+
+    [Theory]
+    [InlineData(AuthoringFunctionIds.BasicAcquireVoltage, null, null)]
+    [InlineData(AuthoringFunctionIds.BasicAcquireVoltage, "samplecount", "12")]
+    [InlineData(AuthoringFunctionIds.BasicAcquireVoltage, "INTERVALMS", "9")]
+    [InlineData(AuthoringFunctionIds.BasicAcquireVoltage, "Enabled", "false")]
+    [InlineData(AuthoringFunctionIds.BasicBitSweepAcquire, null, null)]
+    [InlineData(AuthoringFunctionIds.BasicBitSweepAcquire, "bitcount", "7")]
+    public void Total_counts_an_acquisition_exactly_as_Operator_does(string function, string? setting, string? value)
+    {
+        var settings = new Dictionary<string, string>();
+        if (setting is not null) settings[setting] = value!;
+        var metric = new MetricDraft("Acquire", "VDC", "Series", "V", null, null, new MeasureSource("DMM", function, settings));
+        // Find the acquisition's share that Operator counts, then put the total on its limit and one step above it.
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(PlanCompiler.PreviewStep(metric));
+        var counted = Enumerable.Range(0, 1_000).First(limit =>
+        {
+            try { PlanExecutionBudget.Validate(plan, new() { MaximumPlannedDwellMilliseconds = limit }); return true; }
+            catch (InvalidDataException) { return false; }
+        });
+        Assert.Equal(value == "false", counted == 0);
+        foreach (var over in new[] { 0, 1 })
+        {
+            var seconds = (BasicExecutionLimits.MaximumPlannedDwellMilliseconds - counted + over) / 1_000d;
+            var draft = Program() with { Setup = [], Measure = [new MetricNode(metric), new WaitNode(new("Soak", "Soaking", seconds - 900)), new WaitNode(new("Rest", "Resting", 900))] };
+            Assert.Equal(over == 1, AuthoringWaits.TotalIssue(draft) is not null);
+        }
+    }
+
+    [Fact]
+    public void New_wait_avoids_the_name_of_a_disabled_one()
+    {
+        // Authoring keeps a disabled step as it was, and Operator counts it when it looks for shared paths.
+        var draft = Program();
+        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-disabled-").FullName, draft.PlanId + ".TapPlan");
+        new PlanCompiler().Save(draft with { Measure = [new SectionNode("Rail", [draft.Measure[0], new WaitNode(AuthoringWaits.NewWait)])] }, path);
+        var plan = TestPlan.Load(path);
+        plan.ChildTestSteps.RecursivelyGetAllTestSteps(TestStepSearch.All).OfType<TimedWaitStep>().Single().Enabled = false;
+        plan.Save(path);
+        draft = new PlanCompiler().Load(path);
+        var section = Assert.IsType<SectionNode>(draft.Measure[0]);
+        _ = Assert.IsType<RawStepNode>(section.Children[1]);
+        var added = AuthoringWaits.WithUniqueName(AuthoringWaits.NewWait, AuthoringWaits.StepNames(draft));
+        Assert.Equal("Timed Wait 2", added.Name);
+        new PlanCompiler().Save(draft with { Measure = [section with { Children = [.. section.Children, new WaitNode(added)] }] }, path);
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, new PlanContractOptions()).Findings, finding => finding.Code == PlanContractValidator.Codes.DuplicateLeafPath);
+        Assert.DoesNotContain("<TestStep", AuthoringWaits.StepNames(draft with { Measure = [new RawStepNode("Vendor.Step", "<TestStep")] }));
+    }
+
+    [Fact]
+    public void Total_counts_what_an_imported_group_holds()
+    {
+        AuthoringPluginSearch.Search();
+        static RawStepNode Imported(bool enabled)
+        {
+            // A group that Authoring cannot show keeps its original steps.
+            var group = new RepeatLoopStep { Name = "Vendor", Count = 1, Enabled = enabled };
+            group.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", DurationSeconds = 700 });
+            group.ChildTestSteps.Add(new AcquireVoltageStep { SampleCount = 101, IntervalMs = 1_000 });
+            var plan = new TestPlan();
+            plan.ChildTestSteps.Add(group);
+            var path = Path.Combine(Directory.CreateTempSubdirectory("wait-import-").FullName, "raw.TapPlan");
+            plan.Save(path);
+            var xml = System.Xml.Linq.XDocument.Load(path).Descendants().First(element => element.Name.LocalName == "TestStep");
+            return new(group.GetType().FullName!, xml.ToString(System.Xml.Linq.SaveOptions.DisableFormatting));
+        }
+
+        var rest = new WaitNode(new("Rest", "Resting", 300));
+        var draft = Program() with { Setup = [], Measure = [new RepeatNode(2, [Imported(true)]), rest] };
+        var (nodeId, message) = AuthoringWaits.TotalIssue(draft)!.Value;
+        Assert.Contains("take 1900 s", message, StringComparison.Ordinal);
+        Assert.Equal(rest.NodeId, nodeId); // The wait that can be edited here, although the import takes longer.
+        var alone = Imported(true);
+        Assert.Equal(alone.NodeId, AuthoringWaits.TotalIssue(draft with { Measure = [new RepeatNode(3, [alone])] })!.Value.NodeId);
+        Assert.Null(AuthoringWaits.TotalIssue(draft with { Measure = [new RepeatNode(2, [Imported(false)]), rest] }));
+        Assert.Null(AuthoringWaits.TotalIssue(draft with { Measure = [new RepeatNode(3, [new RawStepNode("Vendor.TimedWaitStep", "<TestStep type='Vendor.TimedWaitStep' />")]), rest] }));
     }
 
     [Theory]
@@ -285,6 +418,11 @@ public sealed class AuthoringTimedWaitTests
         Assert.Empty(vm.WaitDurationError);
         Assert.Equal(new TimedWaitDraft("Timed Wait", "Chamber settling", 45.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait), Selected(vm));
         Assert.Equal("Wait 45.5 s · can skip · can pause", vm.SelectedSequence.Detail);
+        vm.WaitSkip = "Before it starts";
+        Assert.Equal("Wait 45.5 s · asks first · can pause", vm.SelectedSequence.Detail);
+        vm.WaitSkip = "Before it starts or while waiting";
+        Assert.Equal("Wait 45.5 s · asks first · can skip · can pause", vm.SelectedSequence.Detail);
+        vm.WaitSkip = "While waiting";
         // A total that Operator would refuse shows at the field, not only in Issues.
         vm.WaitDurationSeconds = "1000";
         Assert.Empty(vm.WaitDurationError);

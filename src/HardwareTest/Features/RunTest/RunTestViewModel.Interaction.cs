@@ -52,6 +52,7 @@ public partial class RunTestViewModel
     private void ShowCurrentStep()
     {
         _ = PinWaitingStep();
+        Interaction.IsMessageExpanded = false; // The whole message can cover the list in a small window.
         Workspace.OpenSteps();
         StepTree.JumpToCurrent(changeScope: true);
     }
@@ -66,7 +67,8 @@ public partial class RunTestViewModel
 
     private void ReportPauseAfterWait()
     {
-        if (_runControl.IsPaused) Status = "Paused. Select Resume to continue.";
+        // The step can report its outcome first. That line says more.
+        if (_runControl.IsPaused && !Status.StartsWith("Paused —", StringComparison.Ordinal)) Status = "Paused. Select Resume to continue.";
     }
 
     /// Pause and Resume can come from the wait card, the transport bar or the host.
@@ -75,7 +77,12 @@ public partial class RunTestViewModel
         Interaction.RefreshWaitPause();
         if (OpenWaitStatus() is { } waiting) Status = waiting;
         if (_runSession.PendingInteraction is { Wait: { Running: true, Pause: WaitPausePolicy.FreezeCountdown }, ProducerStepId: { } step })
+        {
             _ = StepTree.ApplyLiveStep(step.ToString(), null, Interaction.IsWaitFrozen ? "Paused" : "Running", null, null);
+            StepTree.RollupParentStatuses(); // No progress arrives while the countdown is frozen.
+        }
+
+        SyncShownDetail();
         RefreshHero();
     }
 
@@ -87,7 +94,10 @@ public partial class RunTestViewModel
     private void TogglePauseWait()
     {
         if (!Interaction.ActionsReady) return;
-        if (!Interaction.CanPauseWait || _runSession.PendingInteraction?.Wait is not { Running: true }) return;
+        // The wait can end just before its card closes. The program still runs then, so the click counts.
+        var open = _runSession.PendingInteraction is { } pending ? pending.Wait is not null
+            : _runSession.IsExecuting && !_runControl.IsSafetyStopping;
+        if (!Interaction.CanPauseWait || !open) return;
         Session.TouchActivity();
         if (_runControl.IsPaused)
         {
@@ -180,7 +190,7 @@ public partial class RunTestViewModel
                 }
 
                 // The host keeps a pause requested during the wait, so the shell must too.
-                if (request.Wait is not { Running: true }) _runControl.Resume();
+                if (request.Wait is null) _runControl.Resume();
                 CompleteOperatorResponse(request.Id);
                 ReportPauseAfterWait();
             }).ConfigureAwait(false);

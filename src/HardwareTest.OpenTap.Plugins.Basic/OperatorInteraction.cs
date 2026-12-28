@@ -67,7 +67,8 @@ public sealed record OperatorPromptReadout(string Label, string Unit, double? Va
 
 /// A timed wait. While <see cref="Running"/>, only the host can report that the time elapsed.
 /// When not running, the operator is choosing between starting the wait and skipping it.
-public sealed record OperatorWait(double Seconds, bool CanSkip, bool Running, WaitPausePolicy Pause = WaitPausePolicy.Never);
+/// <see cref="CanSkipLater"/> tells an operator who is offered the wait whether Start commits to its full time.
+public sealed record OperatorWait(double Seconds, bool CanSkip, bool Running, WaitPausePolicy Pause = WaitPausePolicy.Never, bool CanSkipLater = false);
 
 /// Request from a plan step to the host/UI. Empty Fields = confirm-only.
 /// Called on the OpenTAP plan thread — must not touch Avalonia controls directly.
@@ -111,11 +112,11 @@ public sealed record OperatorInteractionRequest
     /// Offers the wait (<paramref name="running"/> false) or runs its countdown. The remaining
     /// whole seconds travel as the readout so an open prompt refreshes like any live reading.
     public static OperatorInteractionRequest ForWait(string message, string title, double seconds, bool canSkip, bool running,
-        WaitPausePolicy pause = WaitPausePolicy.Never)
+        WaitPausePolicy pause = WaitPausePolicy.Never, bool canSkipLater = false)
         => ConfirmOnly(message, title) with
         {
             ContinueOnly = true,
-            Wait = new(seconds, canSkip, running, pause),
+            Wait = new(seconds, canSkip, running, pause, canSkipLater),
             Readout = new("Time remaining", "s", Math.Ceiling(seconds)),
         };
 }

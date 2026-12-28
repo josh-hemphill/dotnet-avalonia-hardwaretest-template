@@ -281,7 +281,7 @@ public partial class StepTreeViewModel
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
             if (vm.Children.Count > 0)
-                vm.CompletedGroupFailure = StatusChip.NeedsAttention(vm.ChipText) ? vm.ChipText : null;
+                vm.CompletedGroupVerdict = StatusChip.NeedsAttention(vm.ChipText) || vm.ChipText == "Pass" ? vm.ChipText : null;
             if ((status == ObservationVerdict.Skipped || step.TimedWait is not null) && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
@@ -323,7 +323,7 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
-            if (statusText == "Running") vm.CompletedGroupFailure = null;
+            if (statusText == "Running") vm.CompletedGroupVerdict = null;
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }
@@ -359,7 +359,7 @@ public partial class StepTreeViewModel
         ReplaceReferenceAcceptanceResults([]);
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
-            step.CompletedGroupFailure = null;
+            step.CompletedGroupVerdict = null;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;
@@ -474,7 +474,7 @@ public partial class StepTreeViewModel
 
         var leaves = HierarchyRollup.EnumerateLeaves(scope is null ? _fullHierarchy : [scope]).ToArray();
         var completed = leaves.Count(leaf => StatusChip.IsTerminal(leaf.ChipText));
-        var failed = leaves.Count(leaf => StatusChip.NeedsAttention(leaf.ChipText));
+        var failed = leaves.Count(leaf => leaf.ChipText is "Fail" or "Error"); // Stopping a run is not a failure.
         BreadcrumbDetailText = leaves.Length == 0 ? string.Empty : HierarchyRollup.FormatProgressText(completed, leaves.Length, failed);
     }
 }
