@@ -1128,6 +1128,71 @@ test("a manual continuation retains its owner beside an unrelated foreign suite 
         }
     }
 });
+for (const kind of ["manual", "reopened", "drafted"])
+test("an unlisted draft cannot claim a stored suite by its generated ID · " + kind, () => {
+    for (const same of [false, true]) for (const backup of [false, true]) {
+        const p = kind === "drafted" ? M.project("Power rails") : signedManual("Power rails");
+        if (kind === "drafted") {
+            M.apply(p, { type: "import", data: draft("power-rails") });
+            review(p);
+        }
+        const w = world(C.attach(C.create("Rack"), new Map(), [["local", p]]));
+        w.projects.set("local", p);
+        w.col.suites[0].id = "s-1";
+        const other = M.project("Thermal limits");
+        M.apply(other, { type: "import", data: draft("s-1") });
+        const peer = { ...world().file(), id: same ? w.col.id : "peer", suites: [],
+            extra: backup ? M.record(other) : draft("s-1") };
+        const next = structuredClone(p);
+        if (kind === "reopened") {
+            M.apply(next, { type: "reopen", id: 1 });
+            peer.suites.push({ id: "peer-power", name: p.name, project: M.record(next) });
+        }
+        for (let i = 0; i < 2; i++) {
+            const input = { file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) };
+            const r = w.load([input]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.ok(r.changes.every((c) => !c.confirmMatch));
+            assert.equal(w.col.suites[0].id, "s-1");
+            assert.deepEqual(w.col.suites.map((s) => s.name), [p.name, backup ? other.name : "s-1"]);
+            assert.equal(w.col.suites[1].key, "s-1");
+            assert.deepEqual(w.project(p.name).events, next.events);
+            assert.deepEqual(approvedSuites(w), kind === "reopened" ? [] : [p.name]);
+        }
+    }
+});
+for (const loose of ["embedded", "standalone"])
+test("a loose manual continuation keeps a foreign draft off the signed suite · " + loose, () => {
+    for (const reverse of [false, true]) for (const backup of [false, true]) {
+        const p = signedManual("Power rails");
+        const w = world(C.attach(C.create("Rack"), new Map(), [["local", p]]));
+        w.projects.set("local", p);
+        const next = structuredClone(p);
+        M.apply(next, { type: "reopen", id: 1 });
+        const thermal = { id: w.col.suites[0].id, name: "Thermal limits" };
+        const raw = draft("thermal-limits");
+        if (backup) {
+            const other = M.project(thermal.name);
+            M.apply(other, { type: "import", data: raw });
+            thermal.project = M.record(other);
+        } else thermal.draft = raw;
+        const peer = { ...world().file(), suites: [thermal] };
+        if (loose === "embedded") peer.extra = M.record(next);
+        const inputs = [{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) }];
+        if (loose === "standalone") inputs.push(file(M.record(next), "Power rails.review.json", "backup"));
+        if (reverse) inputs.reverse();
+        for (let i = 0; i < 2; i++) {
+            const r = w.load(inputs);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.ok(r.changes.every((c) => !c.confirmMatch));
+            assert.deepEqual(w.col.suites.map((s) => s.name), [p.name, thermal.name]);
+            assert.deepEqual(w.project(p.name).events, next.events);
+            assert.deepEqual(approvedSuites(w), []);
+        }
+    }
+});
 test("renamed snapshots of one foreign suite keep one listing after an ID collision", () => {
     for (const reverse of [false, true]) {
         const w = world();
@@ -5478,6 +5543,25 @@ test("one draft and its renamed signed export share a listing across collections
         assert.deepEqual(approvedSuites(w), [w.col.suites[0].name]);
         assert.deepEqual(w.load([a, b]).without, []);
         assert.equal(w.col.suites.length, 1);
+    }
+});
+test("two unlisted exports of the same project still use one destination", () => {
+    for (const earlier of [false, true]) for (const reverse of [false, true]) {
+        const w = world();
+        const raw = draft("psu"), p = M.project("Power supply");
+        M.apply(p, { type: "import", data: raw });
+        review(p);
+        const loose = (id, extra) => ({ file: id + ".json", ...files.open(Buffer.from(JSON.stringify({
+            ...world().file(), id, suites: [], extra,
+        }))) });
+        const a = loose(earlier ? "A" : "Z", raw), b = loose("B", M.record(p));
+        const r = w.load(reverse ? [b, a] : [a, b]);
+        assert.deepEqual(r.without, []);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /newer .*on its own/);
+        assert.deepEqual(w.load([loose("B", M.record(p))]).problems, []);
+        assert.equal(w.col.suites.length, 1);
+        assert.deepEqual(approvedSuites(w), [w.col.suites[0].name]);
     }
 });
 test("shared project IDs cannot erase distinct expected suites or co-listed entries", () => {

@@ -416,7 +416,9 @@ const reviewFiles = (() => {
         for (const { placed, key, field, label, data: inner } of loose)
             if (!placed) {
                 const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
-                const id = valid && !suites.some((s) => s?.id === key) ? key : crypto.randomUUID();
+                // This is only a place to hold an unlisted entry. A project
+                // ID can be the listing ID of an unrelated saved suite.
+                const id = crypto.randomUUID();
                 const title = field === "draft" ? valid && key : inner.name;
                 // Backups allow 180 characters. Shorten only the suite label,
                 // just as when attaching a saved project or packing a file.

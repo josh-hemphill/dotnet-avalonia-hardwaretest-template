@@ -635,7 +635,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         (startsWith(q.events, p.events) || startsWith(p.events, q.events));
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     const originalListingId = Symbol("originalListingId");
-    const sourceId = (s) => s[originalListingId] ?? s.id;
+    const sourceId = (s) => s.loose ? "" : s[originalListingId] ?? s.id;
     const provisional = (s) => !s.loose && s.looseFile !== undefined &&
         s.looseFile !== s.id && packedKey(s) !== s.id;
     // An explicit dictionary key still identifies the source listing
@@ -1423,7 +1423,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // An unrelated review cannot continue this manual suite.
                 // Its real continuation can be listed under another ID.
                 if (incoming && human(incoming)) return !sameEvent(held.events[0], incoming.events[0]);
-                return histories.some((other) => other !== s && !other.loose && other.project &&
+                return histories.some((other) => other !== s && other.project &&
                     continuesManual(here, held, other, replayed(other.project)));
             }
             if (here.key === key) return false;
@@ -1461,8 +1461,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // history can be paired with an unrelated empty listing.
         if (!copying) {
             const batch = batchListings(chosen, col, loads);
-            const histories = batch.flatMap((x) => x.kind === "collection" && loads(x)
-                ? x.data.suites.filter((s) => s.project && !s.loose) : []);
+            const histories = batch.flatMap((x) => {
+                if (x.kind === "backup") return [{ name: x.data?.name, project: x.data }];
+                return x.kind === "collection" && loads(x) ? x.data.suites.filter((s) => s.project) : [];
+            });
             const context = { histories, aliases: new Map() };
             chosen = batch.map((input) => input.kind === "collection" && loads(input)
                 ? { ...input, data: separateListings(input.data, col, projects, loads, replayed, context) } : input);
@@ -1538,7 +1540,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         x.sourceFile ??= input.file;
                         if (!x.id || !x.data || !loads(x)) continue;
                         if (!next.suites.some((s) => s.id === x.id)) brought.add(x.id);
-                        if (!x.listingId || x.inferred) continue;
+                        if (!x.listingId) continue;
                         const key = x.kind === "backup" ? keyOf(replayed(x.data)) : x.data.project;
                         if (key && !reservedProjects.has(key)) reservedProjects.set(key, x.id);
                         else if (key && reservedProjects.get(key) !== x.id) reservedProjects.set(key, null);
@@ -2200,7 +2202,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A renamed export can also have a new listing ID. Reuse
             // the earlier row only when no real listing would be lost.
             const reserved = key && reservedProjects.get(key);
-            if (!known && reserved && !s.loose && !provisional(s) &&
+            if (!known && reserved && !provisional(s) &&
                 loads({ kind: s.project ? "backup" : "draft", data: packed }))
                 known = free.find((x) => x.id === reserved && !x.project);
             // A packed draft or backup can still be rejected. Its proposed

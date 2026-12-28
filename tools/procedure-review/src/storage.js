@@ -108,7 +108,7 @@ const store = (() => {
                     // Collections saved in this batch already have their own size check.
                     for (const { id, data } of request.result) {
                         if (saving.has(id) || !data.suites.some((s) => edits.has(s.project))) continue;
-                        // This request was queued before the version reads below,
+                        // This callback runs before the version callbacks below,
                         // so these member reads precede their writes. Include the
                         // originals of edited projects to detect new ID conflicts.
                         const ids = data.suites.map((s) => s.project).filter(Boolean);

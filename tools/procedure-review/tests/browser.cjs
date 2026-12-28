@@ -940,7 +940,7 @@ async function run(browser, part) {
         console.log("PASS · separate conflicting suite IDs across collections before comparing reviews");
         return ctx.close();
     }
-    if (["swappedids", "bareid", "baremanual", "manualsibling"].includes(part)) {
+    if (["swappedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const incoming = await p.evaluate(async (mode) => {
@@ -963,7 +963,7 @@ async function run(browser, part) {
                 local.suites.pop();
                 if (mode !== "manualsibling") delete peer.suites[0].project;
             }
-            if (mode === "baremanual" || mode === "manualsibling") {
+            if (["baremanual", "manualsibling", "unlistedid", "loosepower"].includes(mode)) {
                 const power = projects.get("s-1");
                 local.suites[0].project = "local";
                 await store.put("local", 0, M.record(power));
@@ -972,9 +972,18 @@ async function run(browser, part) {
             }
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
+            if (mode === "unlistedid") Object.assign(peer, { id: local.id, name: local.name, edited: local.edited });
             return C.record(peer, projects);
         }, part);
-        if (part === "manualsibling") {
+        if (part === "unlistedid") {
+            incoming.suites.shift();
+            incoming.extra = { ...example, project: "s-0" };
+        }
+        if (part === "loosepower") {
+            incoming.extra = incoming.suites.pop().project;
+            incoming.suites[0].draft = { ...example, project: "thermal-limits" };
+        }
+        if (["manualsibling", "unlistedid", "loosepower"].includes(part)) {
             for (let n = 0; n < 2; n++) {
                 await click("Import files");
                 await p.setInputFiles("[name=file]", pack(incoming));
@@ -989,11 +998,14 @@ async function run(browser, part) {
                 assert.deepEqual(await p.evaluate(() => {
                     const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                     const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
-                    return tests.slice(1).map((r) => [r[0], r.includes("Lee"), r.includes("Mel")]);
-                }), [["Power rails", false, false], ["Thermal limits", false, true]]);
+                    return [suites.map((s) => s.name), [...new Set(tests.slice(1).map((r) => r[0]))],
+                        tests.slice(1).filter((r) => r.includes("Lee") || r.includes("Mel")).map((r) => [r[0], r.includes("Lee"), r.includes("Mel")])];
+                }), [["Power rails", part === "unlistedid" ? "s-0" : "Thermal limits"],
+                    ["Power rails", part === "unlistedid" ? "s-0" : "Thermal limits"],
+                    part === "manualsibling" ? [["Thermal limits", false, true]] : []]);
             }
             assert.deepEqual(errors, []);
-            console.log("PASS · reopen only the matching manual review after a foreign ID collision");
+            console.log("PASS · reopen only the matching manual review after an ID collision · " + part);
             return ctx.close();
         }
         if (part !== "swappedids") {
@@ -3667,6 +3679,8 @@ async function run(browser, part) {
         await run(browser, "bareid");
         await run(browser, "baremanual");
         await run(browser, "manualsibling");
+        await run(browser, "unlistedid");
+        await run(browser, "loosepower");
         await run(browser, "batchids");
         await run(browser, "sameproject");
         await run(browser, "differentids");
