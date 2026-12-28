@@ -960,6 +960,73 @@ test("a foreign listing cannot hide a misfiled revision of a signed suite · " +
         }
     }
 });
+for (const placement of ["array", "direct", "filename", "id", "packed"])
+test("an unreadable foreign revision keeps its own listing for a corrected retry · " + placement, () => {
+    for (const kind of ["draft", "backup", "manual"]) {
+        const w = world();
+        w.load([file(draft("power-rails"))]);
+        const [local] = w.col.suites;
+        local.name = "Power rails";
+        review(w.project(local.name));
+        const before = w.file().suites[0];
+        const peer = world().file();
+        const manual = signedManual("Thermal limits");
+        const load = (invalid) => {
+            const slot = { id: local.id, name: "Thermal limits" };
+            const data = { ...peer, suites: [slot] };
+            const raw = draft("thermal-limits");
+            const p = M.project(slot.name);
+            M.apply(p, { type: "import", data: raw });
+            const backup = kind !== "draft";
+            const entry = backup ? structuredClone(M.record(kind === "manual" ? manual : p)) : raw;
+            if (invalid) {
+                if (backup) entry.events.push({ cmd: { type: "unknown" } });
+                else entry.tests = null;
+            }
+            if (placement === "packed") slot[backup ? "project" : "draft"] = entry;
+            else if (placement === "array") data.entries = [entry];
+            else if (placement === "direct") data.entries = entry;
+            else data.entries = { [placement === "id" ? slot.id : slot.name + ".json"]: entry };
+            return w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        for (const invalid of [true, true, false, false]) {
+            const result = load(invalid);
+            assert.equal(result.problems.length, Number(invalid), JSON.stringify(result.problems));
+            assert.deepEqual(result.without, invalid ? ["Thermal limits"] : []);
+            assert.deepEqual(w.col.suites.map((s) => s.name), ["Power rails", "Thermal limits"]);
+            assert.deepEqual(w.file().suites[0], before);
+            if (!invalid && kind === "manual") assert.deepEqual(w.project("Thermal limits").events, manual.events);
+            else if (!invalid) assert.equal(w.col.suites[1].key, "thermal-limits");
+        }
+    }
+});
+for (const placement of ["array", "direct", "filename", "id", "packed"])
+test("a faulty foreign entry leaves the original ID free for its sibling · " + placement, () => {
+    for (const reverse of [true, false]) {
+        const w = world(C.expect(C.create("Local"), ["Power rails"]));
+        const local = w.col.suites[0].id;
+        const peer = world().file();
+        for (const invalid of [true, true, false, false]) {
+            const slot = { id: local, name: "Thermal limits" };
+            const suites = [slot, { id: "peer-power", name: "Power rails", draft: draft("power-rails") }];
+            if (reverse) suites.reverse();
+            const entry = draft("thermal-limits");
+            if (invalid) entry.tests = null;
+            const data = { ...peer, suites };
+            if (placement === "packed") slot.draft = entry;
+            else if (placement === "array") data.entries = [entry];
+            else if (placement === "direct") data.entries = entry;
+            else data.entries = { [placement === "id" ? local : slot.name + ".json"]: entry };
+            const result = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+            assert.equal(result.problems.length, Number(invalid), JSON.stringify(result.problems));
+            assert.deepEqual(result.without, invalid ? [slot.name] : []);
+            assert.deepEqual(w.file().suites.map((s) => s.name), ["Power rails", slot.name]);
+            assert.equal(w.col.suites[0].id, local);
+            assert.equal(w.col.suites[0].key, "power-rails");
+            assert.equal(w.col.suites[1].key, invalid ? null : "thermal-limits");
+        }
+    }
+});
 test("foreign unknown fields stay reported on the correct missing suite", () => {
     for (const reverse of [false, true]) {
         const w = world(C.expect(C.create("Local"), ["Power rails"]));

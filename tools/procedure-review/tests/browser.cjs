@@ -658,7 +658,7 @@ async function run(browser, part) {
         console.log("PASS · a manual continuation clears the original approval after reload · " + part);
         return ctx.close();
     }
-    if (["copyclash", "copyinvalid", "copyswap", "copyids", "updateids", "foreignfile"].includes(part)) {
+    if (["copyclash", "copyinvalid", "copyswap", "copyids", "updateids", "foreignfile", "foreignarray"].includes(part)) {
         const independent = part === "copyids" || part === "updateids";
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -698,14 +698,16 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return { ...C.record({ ...data, suites }, new Map()), entries };
-        }, { example, swap: part === "copyswap", independent, foreign: part === "foreignfile" });
-        if (part === "foreignfile") {
+        }, { example, swap: part === "copyswap", independent, foreign: part.startsWith("foreign") });
+        if (part === "foreignfile" || part === "foreignarray") {
+            if (part === "foreignarray") data.drafts = [{ ...example, project: "thermal-limits", tests: null }];
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(data));
             await inDialog("Import");
             await p.waitForFunction(() => !busy);
             const report = await p.innerText("dialog");
-            assert.match(report, /file name fits “Thermal limits”.*contents fit “DC supply”/);
+            if (part === "foreignfile") assert.match(report, /file name fits “Thermal limits”.*contents fit “DC supply”/);
+            else assert.match(report, /review.tests/);
             assert.match(report, /Still without a draft\s+Thermal limits/);
             await close();
             await p.reload();
@@ -718,8 +720,21 @@ async function run(browser, part) {
                 return [suites.map((s) => s.name), summary.find((r) => r[0] === "Thermal limits"),
                     tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
             }), [["DC supply", "Thermal limits"], ["Thermal limits", "No draft yet"], ["DC supply"]]);
+            if (part === "foreignarray") {
+                data.drafts = [{ ...example, project: "thermal-limits" }];
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(data));
+                await inDialog("Import");
+                await p.waitForFunction(() => !busy);
+                assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.name, s.key])),
+                    [["DC supply", "power-supply"], ["Thermal limits", "thermal-limits"]]);
+            }
             assert.deepEqual(errors, []);
-            console.log("PASS · foreign filename clash preserves the review and missing suite");
+            console.log("PASS · preserve the review and missing suite · " + part);
             return ctx.close();
         }
         if (part === "updateids") {
@@ -3509,6 +3524,7 @@ async function run(browser, part) {
         await run(browser, "copyinvalid");
         await run(browser, "copyswap");
         await run(browser, "foreignfile");
+        await run(browser, "foreignarray");
         await run(browser, "copyids");
         await run(browser, "updateids");
         await run(browser, "manualowner");
