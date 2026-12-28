@@ -49,6 +49,27 @@ test("offline build embeds executable source with a matching CSP hash", (t) => {
     assert.doesNotMatch(html, /<script src=|<link /);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "example.review.json"))), packet());
 });
+test("the build code covers the template and stylesheet while the CSP hash covers only the script", (t) => {
+    const dir = tmp(t), read = fs.readFileSync;
+    let changed;
+    t.mock.method(fs, "readFileSync", (file, ...args) => {
+        const data = read(file, ...args);
+        return changed && file === path.join(__dirname, "../src", changed) ? data + "\n" : data;
+    });
+    const codes = (file) => {
+        changed = file;
+        build(dir);
+        const html = read(path.join(dir, "index.html"), "utf8");
+        return { build: html.match(/data-build="([a-f0-9]+)"/)[1], script: html.match(/script-src 'sha256-([^']+)'/)[1] };
+    };
+    const first = codes();
+    for (const file of ["style.css", "page.html"]) {
+        const other = codes(file);
+        assert.notEqual(other.build, first.build);
+        assert.equal(other.script, first.script);
+    }
+    assert.deepEqual(codes(), first);
+});
 test("re-extraction checks raw source bytes outside cited ranges and exact supplied text", (t) => {
     const dir = tmp(t),
         root = path.join(dir, "fixtures"),

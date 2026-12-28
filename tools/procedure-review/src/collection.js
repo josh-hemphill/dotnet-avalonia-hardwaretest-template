@@ -448,6 +448,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // not to the file whose own entries are checked for conflicts.
     const carriedProject = Symbol("carriedProject");
     const fallbackId = Symbol("fallbackId");
+    const resolvedLoose = Symbol("resolvedLoose");
     // Only a complete history prefix can identify a continuation. A
     // shared first action alone can also be a fork or a coincidence.
     const manualHistory = (p) => p?.events.length && p.events[0].cmd.type !== "import";
@@ -740,7 +741,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (copying && !s.loose && stored && col.suites.includes(stored) &&
                     (stored.id === s.id || i != null)) {
                     const { looseFile, ...resolved } = s;
-                    return resolved;
+                    // Its destination is known, but it was not an
+                    // independent packed history in the original file.
+                    return { ...resolved, [resolvedLoose]: true };
                 }
                 // A provisional match to the old name can belong to a
                 // different row. Resolve it before unpack uses its ID.
@@ -820,7 +823,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!p?.events.length || p.events[0].cmd.type === "import") continue;
                 const first = M.canonical(p.events[0]);
                 if (!groups.has(first)) groups.set(first, []);
-                const explicit = entry !== input && !entry.loose && entry.looseFile === undefined;
+                const explicit = entry !== input && !entry.loose && entry.looseFile === undefined && !entry[resolvedLoose];
                 groups.get(first).push({ input, entry, p, key: keyOf(p), explicit });
             }
         }
@@ -1042,12 +1045,27 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { ...x, data: { ...x.data, suites: protectNames(suites, refused, col, projects) } };
         });
     }
+    // Restored copies can have the same early events under different
+    // names. Compare against all local reviews, including those with no
+    // empty listing. A shared prefix alone cannot outrank a named owner.
+    function manualOwners(suites, projects, row, q) {
+        const related = [], named = [];
+        for (const s of suites) {
+            const p = projects.get(s.project);
+            if (!manualHistory(p) || !sameEvent(p.events[0], q.events[0])) continue;
+            if (s.id === row.id) return [s];
+            if (manualCopy(s, p, row, q)) continue;
+            if ([s.name, p.name].some((name) => name === row.name || name === q.name)) named.push(s);
+            else if (p.events[1] && q.events[1] && sameEvent(p.events[1], q.events[1])) related.push(s);
+        }
+        return named.length ? named : related;
+    }
     // A manifest may list the local suite empty and pack its manual
     // history on a different row. Resolve both rows before either can
     // reserve the suite or carry a second copy of its approval.
     function listedManual(input, col, projects, replayed, problems, copying) {
         const rows = input.data.suites;
-        const empty = rows.filter((s) => !s.loose && !s.project && !s.draft && !s.unread);
+        const empty = rows.filter((s) => !s.loose && !s.project && !s.draft);
         if (!empty.length || !rows.some((s) => s.project)) return input;
         const mapped = copying ? col.suites : mapListings(input.data, col, projects);
         const owners = new Map();
@@ -1063,20 +1081,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const q = replayed(row.project);
             if (!q && row.project) invalid.add(row);
             if (!manualHistory(q)) continue;
-            for (const { stored, p, matches } of owners.values()) {
-                if (!sameEvent(p.events[0], q.events[0]) || manualCopy(stored, p, row, q)) continue;
-                if (![stored.name, p.name].some((name) => name === row.name || name === q.name) &&
-                    !(p.events[1] && q.events[1] && sameEvent(p.events[1], q.events[1]))) continue;
-                matches.push({ row, q });
-                claims.set(row, (claims.get(row) ?? 0) + 1);
-            }
+            const candidates = manualOwners(col.suites, projects, row, q);
+            claims.set(row, candidates.length);
+            for (const { stored, matches } of owners.values())
+                if (candidates.includes(stored)) matches.push({ row, q });
         }
         const replacements = new Map(), omitted = new Set();
         for (const [slot, { stored, p, matches }] of owners) {
             if (!matches.length) continue;
             const [{ row, q }] = matches;
             if (matches.length > 1 || claims.get(row) > 1 || !continuesManual(stored, p, row, q)) {
-                replacements.set(slot, { ...slot, unread: [] });
+                replacements.set(slot, { ...slot, unread: slot.unread ?? [] });
                 for (const match of matches) {
                     if (omitted.has(match.row)) continue;
                     omitted.add(match.row);
@@ -1119,8 +1134,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (input.kind === "collection" && loads(input)) expected.push(...packed(input).filter((s) => !s.loose));
         const pending = new Map();
         chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt, copying });
-        if (col.suites.length) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
-            ? listedManual(input, col, projects, replayed, problems, copying) : input);
+        if (copying && col.suites.length) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
+            ? listedManual(input, col, projects, replayed, problems, true) : input);
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
     function plan(col, projects, chosen, target = null) {
@@ -1143,6 +1158,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 problems.push({ ...problem, file: problem.file || input.file });
         const { checked, expected, loads, replayed, pending, attempt } = prepareEntries(col, projects, chosen, problems);
         chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected });
+        // Discarding a superseded download can leave the stored owner's
+        // listing empty. Resolve the remaining histories against it now.
+        if (col.suites.length) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
+            ? listedManual(input, col, projects, replayed, problems, false) : input);
         // All collection files compete against the same original list. Adding a suite
         // while unpacking one file cannot change who fits an earlier expectation.
         const collections = chosen.filter((x) => x.kind === "collection");
@@ -1168,7 +1187,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed);
+                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed, loads);
                     for (const x of queued) {
                         x.sourceFile ??= input.file;
                         if (x.id && x.data && loads(x) && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
@@ -1556,7 +1575,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // Merge names, auditor and conclusions, then queue each suite as its own file.
     // The most recently edited description wins. Review work never merges here.
-    function unpack(next, data, projects, leaves, ambiguous, replayed) {
+    function unpack(next, data, projects, leaves, ambiguous, replayed, loads) {
         const source = read(data);
         const newer = source.id === next.id && source.edited > next.edited;
         if (newer) {
@@ -1584,6 +1603,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (source.id === next.id && source.edited === next.edited &&
                 owner.pendingName?.edited === source.edited && owner.pendingName.name === row.name.trim())
                 proposedNames.set(owner.id, owner.pendingName.name);
+        }
+        // A packed project can already belong to a different listing in
+        // this file. Reserve its owner before an earlier row takes that ID.
+        // A refused entry cannot displace the owner's own listing.
+        const holderOf = (key) => key && next.suites.find((x) =>
+            projects.has(x.project) && imports(projects.get(x.project)).includes(key));
+        for (const row of data.suites) {
+            const key = packedKey(row);
+            if (!key || ambiguous.has(key) || next.suites.some((x) => x.id === row.id)) continue;
+            const holder = holderOf(key);
+            if (!holder || !ids.has(holder.id) || proposedNames.has(holder.id)) continue;
+            const listing = data.suites.find((s) => s.id === holder.id);
+            if (listing.unread || packedKeys(listing).includes(key)) continue;
+            if (row.project ? replayed(row.project) : loads({ kind: "draft", data: row.draft })) used.add(holder);
         }
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.
@@ -1613,13 +1646,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
             }
             // A suite can hold several drafts, and this can be a later one of them.
-            const holder =
-                !known && key && next.suites.find((x) => projects.has(x.project) && imports(projects.get(x.project)).includes(key));
+            const holder = !known && holderOf(key);
             if (holder) {
                 // Nothing of the file is a suite of its own here. Loading it below reports a
                 // second draft for the same suite, or a backup that cannot join it.
                 const rename = proposedNames.get(holder.id);
-                if (!rename) used.add(holder);
+                if (!ids.has(holder.id)) used.add(holder);
                 queued.push({
                     file: s.name,
                     kind: s.project ? "backup" : "draft",
@@ -1682,7 +1714,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     sourceFile: s[historySource],
                     ...(rename && { rename, edited: source.edited }),
                 });
-            else if (s.unread?.length) queued.push({ file: s.name, unread: s.unread, several: s.several });
+            if (s.unread?.length) queued.push({ file: s.name, unread: s.unread, several: s.several });
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return queued;
@@ -1730,11 +1762,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Refusal can free a previously packed row. Give it the same
         // unique name match as a missing row, keeping resolved IDs.
         const resolved = mapListings(data, { ...col, suites: mapped }, projects);
-        const held = resolved.filter((s) => {
-            const p = projects.get(s.project);
-            if (!p || imports(p).some((k) => keys.has(k))) return false;
-            return !manualHistory(p) || !supplied.some(({ row, p: q }) => continuesManual(s, p, row, q));
-        });
+        const provided = new Set();
+        for (const { row, p } of supplied) {
+            const candidates = manualOwners(resolved, projects, row, p);
+            if (candidates.length !== 1) continue;
+            const [s] = candidates;
+            if (continuesManual(s, projects.get(s.project), row, p)) provided.add(s);
+        }
+        const held = resolved.filter((s) => !provided.has(s) && projects.has(s.project) &&
+            !imports(projects.get(s.project)).some((k) => keys.has(k)));
         const carried = [];
         const listings = protectNames(data.suites, invalid, { ...col, suites: resolved }, projects);
         const suites = listings.map((s) => {

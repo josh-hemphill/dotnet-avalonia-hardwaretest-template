@@ -27,12 +27,13 @@ function build(dir) {
     const body = "\n'use strict';\n" + prelude + "\n" + scripts.map(read).join("\n;\n") + "\n";
     const hash = crypto.createHash("sha256").update(body.replaceAll("\r\n", "\n")).digest();
     const digest = hash.toString("base64");
-    const html = read("src/page.html")
+    const page = read("src/page.html")
         .replace("__HASH__", digest)
-        // The same source always gives the same code, so two copies can be compared.
-        .replace("__BUILD__", hash.toString("hex").slice(0, 8))
         .replace("__STYLE__", () => read("src/style.css"))
         .replace("__SCRIPT__", () => body);
+    // Compare the entire page with the build placeholder still in place.
+    const code = crypto.createHash("sha256").update(page.replaceAll("\r\n", "\n")).digest("hex").slice(0, 8);
+    const html = page.replace("__BUILD__", code);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "index.html"), html);
     fs.writeFileSync(path.join(dir, "example.review.json"), example);
