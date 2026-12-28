@@ -100,29 +100,30 @@ const reviewFiles = (() => {
     // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
     function selectionPair(left, separator, right) {
         const end = /\d(\D*)$/u.exec(left);
-        const start = /^[\s\p{Ps}]*(?:(\p{L}+)[\s\p{Ps}\p{Pd}]*)?[+−]?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
+        const start = /^[\s\p{Ps}]*(?:(\p{L}+)[\s\p{Ps}\p{Pd}\p{Pc}]*)?[+−]?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
         if (!end || !start) return false;
+        if (start[1]) {
+            // A repeated label identifies both operands, even when their
+            // suffixes differ (CH1B & CH4C). Look past all indices in
+            // P0.1, J1-1 or AIN[1][1] to find the label on the left.
+            const label = start[1].toLowerCase();
+            const prefix = left.slice(0, end.index).match(/(\p{L}+)[\s\p{Ps}\p{Pe}\p{Pd}\p{Pc}\d.,:+−]*$/u);
+            if (prefix?.[1].toLowerCase() !== label) return false;
+            // A tight slash can join model names (RS232/RS485), so
+            // only infer common channel labels there.
+            const tight = separator === "/" && !/\s$/.test(left) && !/^\s/.test(right);
+            return !tight || /^(?:ch|channel|chan|ain|din|out|pin|gpio|adc|tp)$/u.test(label);
+        }
         // Repeated suffixes can be units, terminal letters or words
         // such as "V DC", "1B" and "2-wire". Match whole words.
         const suffix = end[1].match(/\p{L}+/gu) ?? [];
         const next = right.slice(start[0].length).match(/\p{L}+/gu) ?? [];
-        if (!suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) {
-            // A pair of different units still describes two values.
-            const isUnit = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
-                /^(?:Hz|S|siemens|hertz|C|K)$/i.test(u);
-            const [unit] = suffix;
-            if (suffix.length > 1 || (!isUnit(unit) && !isUnit(unit.replace(/^(?:mega|milli|[pnµμmkMGT])/i, ""))))
-                return false;
-        }
-        if (!start[1]) return true;
-        // Spaced slashes separate repeated labels regardless of the
-        // vocabulary used by the station. A tight slash can join model
-        // names (RS232/RS485), so only infer common channel labels there.
-        const label = start[1].toLowerCase();
-        const tight = separator === "/" && !/\s$/.test(left) && !/^\s/.test(right);
-        if (tight && !/^(?:ch|channel|chan|ain|din|out|pin|gpio|adc|tp)$/u.test(label)) return false;
-        const prefix = left.slice(0, end.index).match(/(\p{L}+)[\s\p{Ps}\p{Pd}]*\d*$/u);
-        return prefix?.[1].toLowerCase() === label;
+        if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
+        // A pair of different units still describes two values.
+        const isUnit = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
+            /^(?:Hz|S|siemens|hertz|C|K)$/i.test(u);
+        const [unit] = suffix;
+        return suffix.length === 1 && (isUnit(unit) || isUnit(unit.replace(/^(?:mega|milli|[pnµμmkMGT])/i, "")));
     }
     // Keep separate selections distinct from a range. A selection may
     // have its own label, brackets and unit. A comma directly before a
