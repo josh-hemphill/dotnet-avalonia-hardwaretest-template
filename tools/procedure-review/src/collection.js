@@ -1529,8 +1529,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!input.data || !loads(input)) return;
             const keys = input.kind === "backup" ? imports(replayed(input.data)) : [input.data.project];
             for (const key of keys) {
-                if (!reservedProjects.has(key)) reservedProjects.set(key, { id: input.id, primary: keys[0] });
-                else if (reservedProjects.get(key)?.id !== input.id) reservedProjects.set(key, null);
+                const prior = reservedProjects.get(key);
+                if (!prior) reservedProjects.set(key, { id: input.id, primary: keys[0] });
+                // A standalone duplicate brings no competing listing.
+                // With two explicit destinations, defer to the owner that
+                // actually loads instead of allocating a third empty row.
+                else if (input.id && !prior.conflict) {
+                    if (!prior.id) prior.id = input.id;
+                    else if (prior.id !== input.id) reservedProjects.set(key, { conflict: true, primary: prior.primary });
+                }
             }
         }
         let index = 0;
@@ -1656,6 +1663,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                                 "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
                         );
                 }
+                // An unassigned file cannot choose between two explicit
+                // listings for the same draft. Keep both names for review.
+                if (!s && !input.listingId && reservedProjects.get(key)?.conflict)
+                    throw Error("More than one listed suite uses the project ID " + key +
+                        ". Load the file from the suite it belongs to.");
                 // The same suite in two copies can have been given different drafts.
                 if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)) &&
                     !earlierManual(current(s), restored))
@@ -2223,8 +2235,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // the earlier row only when no real listing would be lost.
             if (!known && reserved && !provisional(s) &&
                 loads({ kind: s.project ? "backup" : "draft", data: packed })) {
-                if (!reserved.id) {
-                    // Defer to the actual owner of the standalone import.
+                if (!reserved.id && !data.suites.some((other) =>
+                    other !== s && !other.loose && packedKey(other) === key)) {
+                    // Defer to the actual owner of the earlier import.
                     // A duplicate must not create an empty suite on refusal.
                     queued.push({ file: s.name, name: s.name, kind: s.project ? "backup" : "draft",
                         data: packed, listingId: s.id, entryFile: s.looseFile });

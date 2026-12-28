@@ -5628,6 +5628,72 @@ test("a standalone file and a collection share one project across retries · " +
         }
     }
 });
+for (const standalone of ["draft", "backup", "multi"])
+test("a third file cannot erase a reserved project destination · " + standalone, () => {
+    for (const earlier of [true, false]) for (const reverse of [true, false]) for (const pos of [0, 1, 2]) {
+        const raw = draft("psu"), p = M.project("Power supply");
+        M.apply(p, { type: "import", data: raw });
+        review(p);
+        const a = file(C.pack(earlier ? "A" : "Z", [file(raw)]), "collector.json", "collection");
+        const b = manualCollection("signed", packedManual("local-power", p));
+        b.data.id = "B";
+        const copy = structuredClone(p);
+        if (standalone === "multi") M.apply(copy, { type: "import", data: draft("core") });
+        const single = standalone === "draft" ? file(raw, "psu.json") : file(M.record(copy), "Power supply.json", "backup");
+        const inputs = reverse ? [b, a] : [a, b];
+        inputs.splice(pos, 0, single);
+        const w = world();
+        const r = w.load(inputs);
+        assert.deepEqual(r.without, []);
+        assert.equal(r.problems.length, 2);
+        assert.equal(w.col.suites.length, 1);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const retry = restored.load([b]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.equal(restored.col.suites.length, 1);
+        assert.deepEqual(approvedSuites(restored), [restored.col.suites[0].name]);
+    }
+});
+test("an expected name can settle a reservation after a standalone file", () => {
+    const w = world(C.expect(C.create("Rack"), ["psu"]));
+    const raw = draft("psu"), p = M.project("Power supply");
+    M.apply(p, { type: "import", data: raw });
+    review(p);
+    const a = file(C.pack("A", [file(raw)]), "collector.json", "collection");
+    const b = manualCollection("signed", packedManual("local-power", p));
+    b.data.id = "B";
+    const r = w.load([file(raw, "psu.json"), a, b]);
+    assert.deepEqual(r.without, []);
+    assert.equal(r.problems.length, 2);
+    assert.equal(w.col.suites.length, 1);
+    assert.deepEqual(w.load([b]).problems, []);
+    assert.deepEqual(approvedSuites(w), ["psu"]);
+});
+test("an earlier standalone file cannot hide co-listed suites sharing a draft ID", () => {
+    for (const reverse of [true, false]) for (const signed of [true, false]) {
+        const raw = draft("psu");
+        const p = M.project("Supply");
+        M.apply(p, { type: "import", data: raw });
+        review(p);
+        const single = signed ? file(M.record(p), "Supply.json", "backup") : file(raw, "psu.json");
+        const pair = manualCollection("both", { id: "a", name: "Power supply", draft: raw },
+            { id: "b", name: "Thermal limits", draft: raw });
+        const w = world();
+        const r = w.load(reverse ? [pair, single] : [single, pair]);
+        assert.equal(r.problems.length, 2);
+        assert.deepEqual(r.without, ["Thermal limits"]);
+        assert.deepEqual(w.col.suites.map((s) => s.name), ["Power supply", "Thermal limits"]);
+        assert.deepEqual(approvedSuites(w), []);
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).without, ["Thermal limits"]);
+        const summary = C.sheets(restored.col, restored.file().suites.map((s, i) => ({
+            ...s, project: restored.projects.get(restored.col.suites[i].project),
+        }))).find((s) => s.name === "Summary").rows;
+        assert.deepEqual(summary.find((r) => r[0] === "Thermal limits"), ["Thermal limits", "No draft yet"]);
+    }
+});
 test("a shared secondary ID cannot authorize a backup or leave a false gap", () => {
     const { saved } = signedCollector();
     const p = M.project("Meter");

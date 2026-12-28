@@ -895,7 +895,7 @@ async function run(browser, part) {
         console.log("PASS · retry a secondary draft without a false gap or stale approval · " + part);
         return ctx.close();
     }
-    if (part === "sameproject" || part === "differentids") {
+    if (["sameproject", "differentids", "threefiles"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [draft, signed] = await p.evaluate(async (example) => {
@@ -913,15 +913,17 @@ async function run(browser, part) {
             const peer = (id, entry) => ({ ...C.record(C.create(id), new Map()), id, suites: [{ id: "psu", ...entry }] });
             return [peer("A", { name: "psu", draft: raw }), peer("B", { name: own.name, project: M.record(own) })];
         }, example);
-        if (part === "differentids") signed.suites[0].id = "local-power";
-        for (const batch of [[draft, signed], [signed]]) {
+        if (part !== "sameproject") signed.suites[0].id = "local-power";
+        const files = [draft, signed];
+        if (part === "threefiles") files.splice(1, 0, draft.suites[0].draft);
+        for (const batch of [files, [signed]]) {
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-            await p.setInputFiles("[name=file]", batch.map((data) => ({ ...pack(data), name: data.id + ".json" })));
+            await p.setInputFiles("[name=file]", batch.map((data) => ({ ...pack(data), name: (data.id ?? "psu") + ".json" })));
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
             const report = await p.innerText("dialog");
-            if (batch.length === 2) assert.match(report, /Import the newer backup on its own/);
+            if (batch.length > 1) assert.match(report, /Import the newer backup on its own/);
             else assert.doesNotMatch(report, /Not loaded/);
             assert.doesNotMatch(report, /Still without a draft/);
             await close();
@@ -3729,6 +3731,7 @@ async function run(browser, part) {
         await run(browser, "batchids");
         await run(browser, "sameproject");
         await run(browser, "differentids");
+        await run(browser, "threefiles");
         await run(browser, "secondaryid");
         await run(browser, "standaloneid");
         await run(browser, "firstdraft");
