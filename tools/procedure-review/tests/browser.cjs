@@ -735,10 +735,10 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (part === "firstdraft" || part === "firstbackup") {
+    if (["firstdraft", "firstbackup", "copyid"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async ({ example, backup }) => {
+        const incoming = await p.evaluate(async ({ example, backup, copy }) => {
             const local = M.project("Power rails");
             M.apply(local, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -750,27 +750,36 @@ async function run(browser, part) {
             await store.put("local", 0, M.record(local));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
+            if (copy) {
+                const other = { ...structuredClone(local), name: "Power rails (copy)" };
+                M.apply(other, { type: "reopen", id: 1 });
+                return { ...C.record(C.create("Peer"), new Map()), suites: [
+                    { id: data.suites[0].id, name: local.name, project: M.record(other) },
+                ] };
+            }
             const draft = { ...example, project: "thermal" };
             const peer = M.project("Thermal limits");
             M.apply(peer, { type: "import", data: draft });
             return { ...C.record(C.create("Peer"), new Map()), suites: [
                 { id: data.suites[0].id, name: peer.name, ...(backup ? { project: M.record(peer) } : { draft }) },
             ] };
-        }, { example, backup: part === "firstbackup" });
+        }, { example, backup: part === "firstbackup", copy: part === "copyid" });
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
         const load = async () => {
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(incoming));
             await inDialog("Import");
-            if (part === "firstbackup") await inDialog("Load decisions");
+            if (part !== "firstdraft") await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
         };
         for (const accept of [false, true]) {
             await load();
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             const text = await p.innerText("dialog");
-            for (const label of ["Saved suite · Thermal limits", "Expected suite · Power rails", "Draft ID · thermal"])
+            for (const label of part === "copyid"
+                ? ["Project · Power rails (copy)", "Expected suite · Power rails", "update “Power rails” with work from a separate copy"]
+                : ["Saved suite · Thermal limits", "Expected suite · Power rails", "Draft ID · thermal"])
                 assert.ok(text.includes(label), text);
             assert.deepEqual(await stored(), before);
             await inDialog(accept ? "Use these matches" : "Cancel");
@@ -785,11 +794,11 @@ async function run(browser, part) {
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return [suites[0].key, !!suites[1].project, rows.length - 1,
                 rows.filter((r) => r.includes("Mel")).map((r) => r[0])];
-        }), ["thermal", false, example.tests.length + 1, ["Power rails"]]);
+        }), part === "copyid" ? [null, false, 1, []] : ["thermal", false, example.tests.length + 1, ["Power rails"]]);
         await load();
         assert.equal(await p.innerText("#dialogTitle"), "Import results");
         assert.deepEqual(errors, []);
-        console.log("PASS · confirm first foreign draft in a signed manual project · " + part);
+        console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
     if (part === "swappedids" || part === "bareid") {
@@ -3487,6 +3496,7 @@ async function run(browser, part) {
         await run(browser, "bareid");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
+        await run(browser, "copyid");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
         await run(browser, "batchmatch");

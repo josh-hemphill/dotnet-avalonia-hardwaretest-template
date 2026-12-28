@@ -334,12 +334,13 @@ function detailChanges(before, after) {
 // Check the proposed destinations together, before writing any records.
 function confirmMatches(placements, save) {
     const matches = [];
-    for (const { expected, project, file, sourceSuite } of placements) {
+    for (const { expected, project, file, sourceSuite, priorProject } of placements) {
         const key = C.keyOf(project);
         matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
             (key && key !== project.name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
+            (priorProject ? `<small>This will update “${esc(priorProject)}” with work from a separate copy.</small>` : "") +
             (file ? `<small>File · ${esc(file)}</small>` : "") +
             `<p>Expected suite · ${esc(expected)}</p></div>`);
     }
@@ -358,7 +359,8 @@ async function load(base, chosen, target) {
     const replacements = details.filter((change) => change.saved);
     const placements = result.changes
         .filter((c) => c.confirmMatch)
-        .map((c) => ({ expected: c.confirmMatch, project: c.project, file: c.sourceFile, sourceSuite: c.sourceSuite }));
+        .map((c) => ({ expected: c.confirmMatch, project: c.project, file: c.sourceFile,
+            sourceSuite: c.sourceSuite, priorProject: c.priorProject }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();
     const show = (value) => value ? esc(value) : "<i>(empty)</i>";

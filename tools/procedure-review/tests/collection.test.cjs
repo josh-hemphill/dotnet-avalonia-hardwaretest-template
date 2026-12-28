@@ -928,6 +928,30 @@ test("a bare suite rename still belongs to the same collection", () => {
     assert.deepEqual(w.load([file(peer, "newer.json", "collection")]).without, ["Power supply"]);
     assert.equal(w.col.suites[0].id, peer.suites[0].id);
 });
+test("a manual copy with a reused suite ID checks before reopening the original", () => {
+    for (const reverse of [false, true]) for (const label of ["same", "project", "suite"]) {
+        const names = ["Power rails", "Power rails (copy)"];
+        if (reverse) names.reverse();
+        const [local, other] = names;
+        const p = signedManual(local);
+        const w = world(C.attach(C.create("Local"), new Map(), [["local", p]]));
+        w.projects.set("local", p);
+        const q = { ...structuredClone(p), name: label === "suite" ? local : other };
+        M.apply(q, { type: "reopen", id: 1 });
+        const slot = { id: w.col.suites[0].id, name: label === "same" ? local : other, project: M.record(q) };
+        const input = file({ ...world().file(), suites: [slot] }, "peer.json", "collection");
+        const planned = C.plan(w.col, w.projects, [input]);
+        assert.deepEqual(planned.problems, []);
+        assert.equal(planned.changes[0].confirmMatch, local);
+        assert.equal(planned.changes[0].priorProject, local);
+        assert.equal(planned.changes[0].sourceSuite, label === "same" ? undefined : other);
+        assert.deepEqual(approvedSuites(w), [local]);
+        assert.equal(C.plan(w.col, w.projects, [manualBackup(q)], 0).changes[0].confirmMatch, undefined);
+        w.load([input]);
+        assert.deepEqual(approvedSuites(w), []);
+        assert.equal(w.load([input]).changes[0].confirmMatch, undefined);
+    }
+});
 for (const kind of ["draft", "dictionary", "backup", "continuation"])
 test("a manual suite checks its first foreign draft unless history continues · " + kind, () => {
     for (const signed of [true, false]) for (const foreign of [true, false]) {

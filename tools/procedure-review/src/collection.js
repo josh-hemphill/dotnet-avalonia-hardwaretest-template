@@ -1638,6 +1638,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         change.reopened = lost(before, result);
                     }
                 }
+                // Restore as copy preserves the entire original history.
+                // A reused suite ID cannot authorize switching between
+                // independent projects, even when the suite labels agree.
+                if (target === null && continuesHistory && manualHistory(before) &&
+                    (before.name !== restored.name || (name && name !== s.name && name !== before.name)) &&
+                    manualCopy(s, before, { name: name ?? restored.name }, restored)) {
+                    change.confirmMatch = s.name;
+                    change.priorProject = before.name;
+                    if (name && name !== s.name) change.sourceSuite = name;
+                }
                 // Hand-built tests alone do not identify an incoming draft.
                 // Only a shared history, a bound ID or an explicit target
                 // establishes ownership before checking inferred matches.
