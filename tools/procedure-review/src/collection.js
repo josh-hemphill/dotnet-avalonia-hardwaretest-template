@@ -1448,12 +1448,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 s.key = keyOf(result);
                 held.set(s, imports(result));
                 touched.set(s, { file, key, same: same(kind, data), listingId: input.listingId });
-                if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id)) {
+                if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id))
                     renames.set(s, input.rename);
-                    // Remember a split listing locally, like a pending rename.
-                    // Its next import must not create a second empty suite.
-                    if (input.nameOwner) s.pairedRow = { id: input.pairedId, key };
-                }
+                // Only an accepted update can establish a local pairing.
+                if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
                 change.name = renames.get(s) ?? s.name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
@@ -1595,7 +1593,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         const queued = (data.clashes ?? []).map((clash) => ({ file: clash.file, clash })),
             used = new Set(),
-            ids = new Set(data.suites.map((s) => s.id)),
+            byId = new Map(data.suites.map((s) => [s.id, s])),
             names = new Set(data.suites.map((s) => s.name));
         // An independent manifest may put the local label on a bare
         // listing and its project on another row. Reserve a unique match
@@ -1604,9 +1602,28 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const external = new Set(data.suites.filter((s) => !localIds.has(s.id) && !s.loose && !looseEntry(s))
             .flatMap(packedKeys).filter((key) => key && !ambiguous.has(key)));
         const paired = new Map(), uncertain = new Set();
+        // A local rename does not undo an earlier assignment. Recognize
+        // both rows of that same file before considering name matches.
+        const remembered = new Map();
+        if (source.id === next.id) for (const owner of next.suites) {
+            const pair = owner.pairedRow;
+            if (!pair || ambiguous.has(pair.key) || !projects.has(owner.project)) continue;
+            const slot = byId.get(pair.listing), row = byId.get(pair.id);
+            if (!slot || slot.project || slot.draft || slot.loose || slot.unread || slot.name.trim() !== pair.name ||
+                !row || row.loose || looseEntry(row) || localIds.has(row.id) || packedKey(row) !== pair.key ||
+                !imports(projects.get(owner.project)).includes(pair.key)) continue;
+            if (slot.id !== owner.id && (localIds.has(slot.id) || byId.has(owner.id))) continue;
+            remembered.set(slot, remembered.has(slot) ? null : owner);
+        }
+        for (const [slot, owner] of remembered) if (owner) {
+            paired.set(slot, owner);
+            used.add(owner);
+        }
         // Do not let row order break a tie that prevented a unique
         // mapping. A failed loose entry can leave only these labels.
-        const listings = mapListings(data, next, projects, (owner, rows) => {
+        const remaining = next.suites.filter((s) => !used.has(s));
+        const unpaired = data.suites.filter((s) => !paired.has(s));
+        const listings = mapListings({ suites: unpaired }, { suites: remaining }, projects, (owner, rows) => {
             const bare = rows.filter((row) => !row.project && !row.draft);
             if (!bare.length) return;
             for (const row of bare) uncertain.add(row);
@@ -1615,9 +1632,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         });
         if (external.size) {
             for (const [i, mapped] of listings.entries()) {
-                const owner = next.suites[i];
+                const owner = remaining[i];
                 if (owner.id === mapped.id || !imports(projects.get(owner.project)).some((key) => external.has(key))) continue;
-                const slot = data.suites.find((s) => s.id === mapped.id);
+                const slot = byId.get(mapped.id);
                 if (slot.project || slot.draft) continue;
                 paired.set(slot, owner);
                 used.add(owner);
@@ -1625,12 +1642,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         // A previous entry using a stored project must not hide it from
         // later identity checks. The plan reports repeated assignments.
-        const stored = next.suites.filter((x) => !ids.has(x.id) && !used.has(x));
+        const stored = next.suites.filter((x) => !byId.has(x.id) && !used.has(x));
         // A packed entry on another row may be redirected to the listed
         // owner of any of its drafts. Hold that owner's name until the
         // entry succeeds, independent of which row comes first.
         const supplied = new Set(data.suites.flatMap(packedKeys));
         const proposedNames = new Map();
+        const labelsByOwner = new Map([...paired].map(([slot, owner]) => [owner, slot]));
         for (const row of data.suites) {
             if (row.project || row.draft || row.loose || row.unread) continue;
             const owner = paired.get(row) ?? next.suites.find((x) => x.id === row.id);
@@ -1654,13 +1672,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const holderOf = (key) => key && holders.get(key);
         for (const row of data.suites) {
             const key = packedKey(row);
-            if (!key || ambiguous.has(key) || next.suites.some((x) => x.id === row.id)) continue;
+            if (!key || ambiguous.has(key) || localIds.has(row.id)) continue;
             const holder = holderOf(key);
-            if (!holder || !ids.has(holder.id) || proposedNames.has(holder.id)) continue;
-            const listing = data.suites.find((s) => s.id === holder.id);
+            if (!holder || !byId.has(holder.id) || proposedNames.has(holder.id)) continue;
+            const listing = byId.get(holder.id);
             if (listing.unread || packedKeys(listing).includes(key)) continue;
-            if (!listing.project && !listing.draft && source.id === next.id && holder.name === listing.name.trim() &&
-                holder.pairedRow?.id === row.id && holder.pairedRow.key === key) continue;
+            if (paired.get(listing) === holder) continue;
             const readable = row.project ? replayed(row.project) : loads({ kind: "draft", data: row.draft });
             if (!readable) continue;
             used.add(holder);
@@ -1673,7 +1690,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // Each suite in the file is a separate one, however similar the names are.
             const free = next.suites.filter(
-                (x) => !used.has(x) && (x.id === s.id || !ids.has(x.id)),
+                (x) => !used.has(x) && (x.id === s.id || !byId.has(x.id)),
             );
             const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
@@ -1710,14 +1727,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Nothing of the file is a suite of its own here. Loading it below reports a
                 // second draft for the same suite, or a backup that cannot join it.
                 const rename = proposedNames.get(holder.id);
-                if (!ids.has(holder.id)) used.add(holder);
+                const slot = labelsByOwner.get(holder) ?? (rename && byId.get(holder.id));
+                const pair = slot && source.id === next.id && !s.loose && !looseEntry(s)
+                    ? { id: s.id, key, listing: slot.id, name: slot.name.trim() } : undefined;
+                if (!byId.has(holder.id)) used.add(holder);
                 queued.push({
                     file: s.name,
                     kind: s.project ? "backup" : "draft",
                     data: packed,
                     ...(s.project ? {} : { id: holder.id }),
                     replacement: displaced.get(holder.id),
-                    ...(rename && { rename, nameOwner: holder.id, pairedId: s.id, edited: source.edited }),
+                    pair,
+                    nameOwner: holder.id,
+                    ...(rename && { rename, edited: source.edited }),
                     name: s.name,
                 });
                 continue;

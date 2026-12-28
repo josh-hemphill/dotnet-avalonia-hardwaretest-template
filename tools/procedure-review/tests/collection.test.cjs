@@ -615,6 +615,19 @@ test("a refused loose record protects an independent listing until a corrected r
         assert.deepEqual(approvedSuites(restored), []);
     }
 });
+function repeatAfterRename(w, load) {
+    w.col = JSON.parse(JSON.stringify(w.col));
+    w.col.suites[0].name = "Bench supply";
+    w.col.edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+    const before = w.file();
+    const repeated = load();
+    assert.deepEqual(repeated.problems, []);
+    assert.deepEqual(repeated.without, []);
+    assert.deepEqual(w.file(), before);
+    const restored = world();
+    assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+    assert.deepEqual(restored.file().suites, before.suites);
+}
 for (const kind of ["draft", "backup", "fork"])
 test("a separate packed " + kind + " must be accepted before its owner's rename", () => {
     for (const reverse of [false, true]) {
@@ -657,6 +670,7 @@ test("a separate packed " + kind + " must be accepted before its owner's rename"
         assert.deepEqual(repeated.problems, []);
         assert.deepEqual(w.file(), accepted);
         assert.deepEqual(approvedSuites(w), []);
+        repeatAfterRename(w, () => w.load([file(open(true), "rack.json", "collection")]));
     }
 });
 for (const kind of ["draft", "backup"]) for (const damaged of [false, true])
@@ -700,6 +714,7 @@ test("independent empty and packed rows resolve together · " + kind + " damaged
             assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
             assert.deepEqual(approvedSuites(restored), []);
         }
+        repeatAfterRename(w, () => load(false));
     }
 });
 test("a separate copy keeps its signed review when a loose file has a name conflict", () => {
