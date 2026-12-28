@@ -90,10 +90,21 @@ const reviewFiles = (() => {
             .replace(/(?<=[\p{L}\p{N}\p{Pe}])\p{Pd}(?![\p{L}\p{N}\p{Pd}])/gu, "\u2212")
             .replace(/(?<=(?:^|\p{Ps})\s*)\p{Pd}|\p{Pd}(?=\s*(?:$|\p{Pe}))/gu, "\u2212")
             // Spaced dashes normally separate title segments, even after
-            // symbols or a closing quote. Operators and opening quotes
-            // introduce a value instead (Trip > - 5 V).
-            .replace(/(?<=(?:[=:;,/@&|<>≤≥≠≈\p{Pi}]|(?<=^|[\s\p{Ps}])["'])\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            // symbols or a closing quote. Math operators, arrows, range
+            // marks and opening quotes introduce a value (Trip > - 5 V).
+            // A trailing pin sign (VIN+ or VIN−) still ends a label.
+            .replace(/(?<=(?:(?![+−])\p{Sm}|\.{2,}|[:;,/@&…\p{Pi}]|(?<=^|[\s\p{Ps}])["'])\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
+    }
+    // Keep separate selections distinct from a range. A selection may
+    // have its own label, brackets and unit. A comma directly before a
+    // digit can be a decimal mark, including in a value such as ,5 V.
+    function selections(s) {
+        if (!/[&;,]/.test(s)) return s;
+        const parts = s.split(/([&;]|,(?!\d))/);
+        for (let i = 1; i < parts.length; i += 2)
+            if (/\d/.test(parts[i - 1]) && /\d/.test(parts[i + 1])) parts[i] = " and ";
+        return parts.join("");
     }
     function plain(s) {
         const units = s
@@ -104,7 +115,7 @@ const reviewFiles = (() => {
             .replace(/((?<![\p{L}\p{N}])\d+[\s._\p{Pd}\p{Ps}]+)S(?![\p{L}\p{N}])/gu, "$1siemens")
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix);
-        return polarity(units)
+        return selections(polarity(units))
             // A slash joining two signed pins (D+/D-) is a separator,
             // unlike the leading slash in /CS.
             .replace(/(?<=[+−])\s*\/\s*(?=\p{L}[\p{L}\p{N}._]*[+−])/gu, " ")
@@ -115,8 +126,6 @@ const reviewFiles = (() => {
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
-            // Two specified channels are distinct from a channel range.
-            .replace(/(?<=\d)\s*&\s*(?=\d)/gu, "and")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
             .replace(/\s|(?![%#*@.,:;/]|[!\\]\0)\p{P}|[.,:;/](?!\0)/gu, "")

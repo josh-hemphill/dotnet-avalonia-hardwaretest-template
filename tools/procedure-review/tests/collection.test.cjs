@@ -333,7 +333,10 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["AIN1-, VREF", "AIN1 -VREF"], ["D-, D+", "D -D+"],
     ...["PSU rev.", "Load 50%", "CS#", "CS*", "Angle 45°", 'Fixture "A"', "Fixture ‘A’", "Fixture “A”"].flatMap((label) =>
         [[label + " -5 V", label + " - 5 V"], [label + " — 5 V", label + " -5 V"]]),
-    ["CH 1 & 4", "CH 1–4"],
+    ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
+    ["CH1 & CH4", "CH1–CH4"], ["5 V & 12 V", "5 V–12 V"], ["CH1,CH4", "CH1–CH4"],
+    ["Sweep 0 V → - 5 V", "Sweep 0 V → 5 V"], ["Range -10 … - 5 V", "Range -10 … 5 V"],
+    ["CH (1), (4)", "CH (1–4)"], ["CH 1; 4", "CH 1-4"], ["CH 1, 4", "CH 1,4"],
     ["VIN+ -5 V", "VIN+ - 5 V"], ["VIN+ -5 V", "VIN+ — 5 V"],
     ["VIN- -5 V", "VIN- - 5 V"], ["AIN1- -5 V", "AIN1- - 5 V"],
     ...[":", ";", "/", ",", "·", "_"].flatMap((sep) =>
@@ -344,7 +347,7 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ...["Input- and Output- short", "Input- & Output+ short", "input- and output- short", "input- & output+ short",
         "Input- or Output", "Input- and Output− short"].map((s) => [s, s.replace("-", "")]),
     ['Trip (" - 5 V")', 'Trip (" 5 V")'], ['Trip (" – 5 V")', 'Trip (" 5 V")'],
-    ...[">", "<", "≥", "≤", "@", "&", "|", "=", ":", "“", '"'].flatMap((op) =>
+    ...[">", "<", "→", "⇒", "↔", "…", "...", "±", "~", "×", "≥", "≤", "@", "&", "|", "=", ":", "“", '"'].flatMap((op) =>
         ["-", "–"].map((dash) => ["Trip " + op + " " + dash + " 5 V", "Trip " + op + " 5 V"]))])
 test("pin and rail polarity survives import and export · " + negative + " vs " + positive, () => {
     const signed = M.project(negative);
@@ -372,6 +375,45 @@ test("pin and rail polarity survives import and export · " + negative + " vs " 
     }
     assert.equal(files.plain("psu-main"), files.plain("PSU main"));
 });
+test("sign-offs need confirmation when a different name fills an empty suite", () => {
+    const signed = M.project("CH 1-4");
+    M.apply(signed, { type: "import", data: draft("range") });
+    const backup = () => file(M.record(signed), "review.json", "backup");
+    const listing = () => world(C.expect(C.create("Rack"), ["CH 1–4"]));
+    const verify = (w, inputs, needed, target) => {
+        const result = w.load(inputs, target);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes.length, 1);
+        assert.equal(result.changes[0].name, "CH 1–4");
+        assert.equal(!!result.changes[0].confirmMatch, needed);
+    };
+    verify(listing(), [backup()], false);
+    review(signed);
+    verify(listing(), [backup()], true);
+    verify(listing(), [backup()], false, 0);
+    const slots = listing().file();
+    const loose = files.open(Buffer.from(JSON.stringify({ ...slots, entries: [M.record(signed)] })));
+    verify(world(), [{ file: "list.json", ...loose }], true);
+    verify(world(), [file(slots, "list.json", "collection"), backup()], true);
+    const exact = { ...M.record(signed), name: "CH 1–4" };
+    verify(listing(), [file(exact, "review.json", "backup")], false);
+    const linked = listing();
+    verify(linked, [backup()], false, 0);
+    verify(linked, [backup()], false);
+    verify(world(), [file(linked.file(), "saved.json", "collection")], false);
+});
+test("explicit channel lists retain their separators across brackets and spacing", () => {
+    const list = files.plain("ch-1-and-4"), range = files.plain("ch-1-4");
+    assert.notEqual(list, range);
+    assert.notEqual(list, files.plain("CH 1,4"));
+    for (const left of ["1", "(1)", "[1]", "{1}"])
+        for (const right of ["4", "(4)", "[4]", "{4}"])
+            for (const separator of [" & ", "&", ", ", ";", "; ", " and "]) {
+                const name = "CH " + left + separator + right;
+                assert.equal(files.plain(name), list, name);
+            }
+    assert.equal(files.plain("CH [1], [4] & [6]"), files.plain("ch-1-and-4-and-6"));
+});
 test("a numeric range inside brackets keeps its meaning across dash spacing", () => {
     for (const brackets of ["()", "[]", "{}"])
         for (const dash of ["-", "–", "—"])
@@ -390,7 +432,7 @@ test("spacing around a slash preserves signed pairs", () => {
         assert.equal(C.expect(C.create("Pair"), [name, spaced]).suites.length, 1);
     }
 });
-for (const [title, id] of [['Fixture "A" - 5 V', "fixture-a-5-v"], ["CH 1 & 4", "ch-1-and-4"], ["Power Supply - 5 V", "power-supply-5-v"], ["PSU — 5 V", "psu-5-v"],
+for (const [title, id] of [['Fixture "A" - 5 V', "fixture-a-5-v"], ["CH 1 & 4", "ch-1-and-4"], ["CH [1] & [4]", "ch-1-and-4"], ["CH 1, 4", "ch-1-and-4"], ["Power Supply - 5 V", "power-supply-5-v"], ["PSU — 5 V", "psu-5-v"],
     ["Over- and under-voltage", "over-and-under-voltage"], ["Input- or output-stage", "input-or-output-stage"],
     ["Over- and undervoltage", "over-and-undervoltage"], ["Pre- & post-test", "pre-post-test"]])
 test("title separators match the corresponding draft ID · " + title, () => {
@@ -5094,6 +5136,13 @@ test("the workbook marks a response to an earlier request", () => {
     assert.equal(said(), "Mel · Only Kim");
     w.load([file(draft("psu", (d) => (d.tests[t.id - 1].notes[at].ask = "Which build?")))]);
     assert.equal(said(), "Mel · Only Kim (given before this request)");
+    w.load([file(draft("psu", (d) => {
+        d.tests[t.id - 1].excerpts.find((e) => e.id === "capture").file = "new/capture.py";
+    }))]);
+    assert.equal(said(), undefined);
+    const sheets = C.sheets(w.col, [{ ...w.col.suites[0], project: w.project("psu") }]);
+    const evidence = sheets.find((s) => s.name === "Findings and evidence").rows;
+    assert.ok(evidence.some((row) => row.includes("Only Kim") && row.includes("Mel")));
 });
 test("the workbook never gives a suite the longer name that tells another one apart", () => {
     const names = (list) =>

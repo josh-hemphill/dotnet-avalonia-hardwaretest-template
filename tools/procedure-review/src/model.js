@@ -166,7 +166,22 @@ function createModel(validateReview, schema) {
     // no single note stays with the recorded evidence. Notes that are the same in every
     // field ask the same thing about the same lines, so one response covers them all.
     const alike = (t, identity) => t.notes.filter((n) => identify(n) === identity);
+    // Excerpt IDs and line numbers can be reused for different code. Keep
+    // references to the response-time draft during replay, never in the event.
+    // A change outside the cited lines need not detach a clarification.
+    const cited = (t, note) => note.citations.map((c) => t.refs.find((r) => r.id === c.excerpt));
+    function sameCode(t, note, original) {
+        return cited(t, note).every((ref, i) => {
+            const before = original[i];
+            if (ref === before) return true;
+            const { from, to } = note.citations[i];
+            const lines = (r) => r.text.split("\n").slice(from - r.from, to - r.from + 1).join("\n");
+            return ref.source === before.source && ref.role === before.role && ref.file === before.file &&
+                lines(ref) === lines(before);
+        });
+    }
     function answers(t, e) {
+        if (e.detached) return [];
         const same = alike(t, e.note);
         const exact = same.filter((n) => canonical(n) === e.said);
         if (exact.length) return exact;
@@ -177,6 +192,9 @@ function createModel(validateReview, schema) {
     // Once two different notes fitted a response, the one that is left may be the other one.
     function compare(t, e) {
         const same = alike(t, e.note);
+        // Notes with the same identity cite the same ranges in this draft.
+        e.detached = !same.length || !sameCode(t, same[0], e.cited);
+        if (e.detached) return e;
         if (same.length > 1) e.shared = true;
         if (new Set(same.filter((n) => n.ask === e.ask).map(canonical)).size > 1) e.twins = true;
         return e;
@@ -578,6 +596,7 @@ function createModel(validateReview, schema) {
                     const e = {
                         ...{ kind: cmd.kind, text, actor, rev: t.rev, at },
                         ...{ note: identity, about: note.title, said: canonical(note) },
+                        cited: cited(t, note),
                         ...(note.ask ? { ask: note.ask } : {}),
                     };
                     t.evidence.push(compare(t, e));

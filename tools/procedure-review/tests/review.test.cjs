@@ -386,6 +386,46 @@ test("anyone can respond to a note, and a requested clarification never blocks",
     data.tests[1].notes.find((n) => n.kind === "conflict").ask = "Why?";
     assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /leave out ask/);
 });
+test("responses follow the cited source and lines across refresh and replay", () => {
+    const data = packet();
+    const at = data.tests[1].notes.findIndex((n) => n.ask);
+    const p = sample();
+    const respond = (text) => M.apply(p, { type: "evidence", kind: "Response", id: 2, note: at, actor: "Mel", text });
+    respond("Fixture A");
+    const check = (name, expected) => {
+        const saved = JSON.parse(JSON.stringify(M.record(p)));
+        const restored = M.replay(saved);
+        assert.deepEqual(restored, p);
+        const t = restored.tests[1];
+        assert.deepEqual(M.responses(t, t.notes[at]).map((e) => e.text), expected, name);
+        assert.equal(M.unanswered(t).includes(t.notes[at]), !expected.length, name);
+        assert.equal(t.evidence[0].text, "Fixture A");
+    };
+    for (const [name, edit, matches] of [
+        ["different file", (e) => e.file = "2025/capture.py"],
+        ["different source", (e) => e.source = data.sources[1].id],
+        ["different unquoted line", (e) => e.text = e.text.replace("trigger()", "trigger(2)")],
+        ["changed quote", (e, c) => {
+            e.text = e.text.replace("station.arm", "station.armB");
+            c.quote = c.quote.replace("station.arm", "station.armB");
+        }],
+        ["uncited line", (e) => e.text = e.text.replace("capture_pair", "capture_both"), true],
+        ["comment only", (_, c) => c.comment = "Clarification", true],
+    ]) {
+        const next = structuredClone(data);
+        const test = next.tests[1];
+        edit(test.excerpts.find((e) => e.id === "capture"), test.notes[at].citations[0]);
+        M.apply(p, { type: "import", data: next });
+        check(name, matches ? ["Fixture A"] : []);
+    }
+    const other = structuredClone(data);
+    other.tests[1].excerpts.find((e) => e.id === "capture").file = "2025/capture.py";
+    M.apply(p, { type: "import", data: other });
+    respond("Fixture B");
+    check("new file", ["Fixture B"]);
+    M.apply(p, { type: "import", data });
+    check("original file", ["Fixture A"]);
+});
 test("requests that share their wording and code each need their own response", () => {
     const d = packet();
     const note = d.tests[1].notes.find((n) => n.ask);

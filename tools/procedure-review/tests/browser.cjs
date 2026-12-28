@@ -735,6 +735,68 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
+    if (part === "matches") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const backup = await p.evaluate(async () => {
+            const data = C.expect(C.create("Rack", "", "", "rack"), ["CH 1–4", "Bus <A>", "Exact"]);
+            const own = M.project("CH 1-4");
+            M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
+            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            await store.put("bus", 0, { ...M.record(own), name: "Bus <a>" });
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("rack");
+            return M.record(own);
+        });
+        const stored = () => p.evaluate(() => store.read());
+        const load = async (data) => {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(data));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+        };
+        for (const fromFile of [true, false]) {
+            const before = await stored();
+            const propose = async () => {
+                if (fromFile) await load(backup);
+                else {
+                    await click("Add suites");
+                    await p.locator("dialog summary").click();
+                    await p.check('[name=project][value="bus"]');
+                    await inDialog("Add suites");
+                }
+                await p.waitForFunction(() => !busy);
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                const text = await p.innerText("dialog");
+                for (const label of fromFile ? ["CH 1–4", "CH 1-4", "review.json"] : ["Bus <A>", "Bus <a>"])
+                    assert.ok(text.includes(label), text);
+                assert.equal(await p.evaluate(() => document.activeElement.textContent), "Cancel");
+                assert.deepEqual(await stored(), before);
+            };
+            await propose();
+            await inDialog("Cancel");
+            assert.deepEqual(await stored(), before);
+            await propose();
+            await inDialog("Use these matches");
+            if (fromFile) {
+                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                await close();
+            }
+            await p.locator("dialog").waitFor({ state: "hidden" });
+        }
+        await load({ ...backup, name: "Exact", events: backup.events.map((e, i) =>
+            ({ ...e, at: new Date(1000 * i).toISOString() })) });
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        assert.deepEqual(await p.evaluate(async () => {
+            const { data, projects } = await readCollection("rack");
+            return data.suites.map((s) => [s.name, projects.get(s.project)?.tests[0].review?.actor]);
+        }), [["CH 1–4", "Mel"], ["Bus <A>", "Mel"], ["Exact", "Mel"]]);
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "details") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -2821,6 +2883,13 @@ async function run(browser, part) {
     assert.equal(await p.locator("dialog .asks").count(), 0);
     await close();
     await back();
+    only.excerpts.find((e) => e.id === "publish").file = "product/OtherResults.cs";
+    await refresh(wide);
+    await row("Several targets");
+    await click("Mark reviewed & next");
+    assert.match(await p.innerText("dialog .asks"), /owner of capture\.py/);
+    await close();
+    await back();
     const stale = await ctx.newPage();
     await stale.goto(url);
     await click("Add tests", stale);
@@ -2901,6 +2970,7 @@ async function run(browser, part) {
         await run(browser, "skip");
         await run(browser, "renameprogress");
         await run(browser, "staleprogress");
+        await run(browser, "matches");
         await run(browser, "details");
         await run(browser, "cancel");
         await run(browser, "paired");

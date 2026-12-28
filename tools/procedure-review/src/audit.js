@@ -323,11 +323,32 @@ function detailChanges(before, after) {
         if (names.has(s.id)) compare("suite names", names.get(s.id), s.name);
     return changes;
 }
+// A normalized name can hide a distinction the reviewer cares about.
+// Check the proposed destinations together, before writing any records.
+function confirmMatches(placements, save) {
+    const matches = [];
+    for (const { suite, project, file } of placements) {
+        matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
+            (file ? `<small>File · ${esc(file)}</small>` : "") +
+            `<p>Expected suite · ${esc(suite.name)}</p></div>`);
+    }
+    if (!matches.length) return save();
+    modal(
+        "Confirm suite matches",
+        "<p>These projects have sign-offs and their names differ from the expected suites. Check each match. Cancel to leave the collection unchanged.</p>" +
+            matches.join(""),
+        "Use these matches",
+        save,
+    );
+}
 async function load(base, chosen, target) {
     const result = C.plan(base.data, base.projects, chosen.inputs, target);
     const details = base.version ? detailChanges(base.data, result.next) : [];
     const replacements = details.filter((change) => change.saved);
-    const save = () => saveImport(base, chosen, result, details);
+    const placements = result.changes
+        .filter((c) => c.confirmMatch)
+        .map((c) => ({ suite: result.next.suites[c.suite], project: c.project, file: c.sourceFile }));
+    const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();
     const show = (value) => value ? esc(value) : "<i>(empty)</i>";
     modal(
@@ -535,7 +556,7 @@ async function addSuites() {
         "Add suites",
         async ({ names }, form) => {
             const skipped = [];
-            let data = C.expect(audit.data, listNames(names), skipped);
+            const base = audit, listed = C.expect(base.data, listNames(names), skipped);
             const chosen = [],
                 added = [];
             for (const id of form.getAll("project")) {
@@ -545,11 +566,17 @@ async function addSuites() {
                 // it again, so that a tab which has it open on its own has to reopen it.
                 added.push({ id, expected: x.version, data: x.data });
             }
-            data = C.attach(data, audit.projects, chosen);
-            const projects = new Map([...audit.projects, ...chosen]);
-            await saveCollection(data, added, audit, room(data, projects, audit, added, "Nothing was added."));
-            await openCollection(data.id);
-            sayIfSkipped(skipped);
+            const data = C.attach(listed, base.projects, chosen);
+            const placements = chosen.map(([id, project]) => ({
+                suite: data.suites.find((s) => s.project === id), project,
+            })).filter(({ suite, project }) => listed.suites.some((s) => s.id === suite.id && !s.key) &&
+                suite.name !== project.name && project.tests.some((t) => t.review));
+            return confirmMatches(placements, async () => {
+                const projects = new Map([...base.projects, ...chosen]);
+                await saveCollection(data, added, base, room(data, projects, base, added, "Nothing was added."));
+                await openCollection(data.id);
+                sayIfSkipped(skipped);
+            });
         },
     );
 }

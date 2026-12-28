@@ -1588,6 +1588,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         }
                     }
                     const { reviewed, reviewers } = stats(result);
+                    // A loose backup may fill an expectation listed in
+                    // this same batch. A packed suite with its own project
+                    // already has a destination when restored as a whole.
+                    if (reviewed && target === null && s && !before && !s.key && s.name !== restored.name &&
+                        (!id || input.inferred || col.suites.some((slot) => slot.id === s.id)))
+                        change.confirmMatch = true;
                     change.reviewed = reviewed;
                     change.reviewers = reviewers;
                 } else {
@@ -2040,6 +2046,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     data: packed,
                     id: known.id,
                     listingId: s.id,
+                    inferred: !!resolved || looseEntry(s),
                     alias,
                     name: s.name,
                     sourceFile: s[historySource],
