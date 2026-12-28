@@ -112,42 +112,50 @@ const reviewFiles = (() => {
     }
     // Look at the operands next to the separator. Unrelated numbers
     // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
-    function selectionPair(left, separator, right) {
-        const end = /\d(\D*)$/u.exec(left);
+    const words = (text) => text.toLowerCase().match(/\p{L}+/gu) ?? [];
+    const channelLabel = /^(?:pins?|slots?|terminals?|ch|chan|channels?|ports?|contacts?|ain|aout|din|dout|in|out|gpio|adc|dac|tp)$/;
+    function selectionPair(prefix, ending, separator, right) {
         const start = /^([\s\p{L}\p{Ps}\p{Pd}\p{Pc}]*)(?:[+−]\s*)?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
-        if (!end || !start) return false;
-        const words = (text) => text.toLowerCase().match(/\p{L}+/gu) ?? [];
+        if (!start) return false;
         const label = words(start[1]);
+        const channel = channelLabel.test(prefix.at(-1));
         if (label.length) {
             // A repeated label identifies both operands, even when their
             // suffixes differ (CH1B & CH4C). Look past all indices in
             // P0.1, J1-1 or AIN[1][1] to find the label on the left.
-            const prefix = words(left.slice(0, end.index)).slice(-label.length);
-            if (!label.every((word, i) => word === prefix[i])) return false;
+            if (!label.every((word, i) => word === prefix.at(i - label.length))) return false;
             // A tight slash can join model names (RS232/RS485), so
             // only infer signed pins and common channel labels there.
-            const tight = separator === "/" && !/\s$/.test(left) && !/^\s/.test(right);
-            return !tight || /[+−]/.test(end[1]) || /^(?:ch|channel|chan|ain|din|out|pin|gpio|adc|tp)$/u.test(label.at(-1));
+            const tight = separator === "/" && !/\s$/.test(ending) && !/^\s/.test(right);
+            return !tight || /[+−]/.test(ending) || channel;
         }
         const tail = right.slice(start[0].length);
-        // AIN1-/3.3 V gives a measurement for one pin. A trailing
-        // sign on both numbers identifies two pins, as in CH 1- & 2-.
-        if (/[+−]/.test(end[1]))
-            return /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail);
-        // Repeated suffixes can be units, terminal letters or words
-        // such as "V DC", "1B" and "2-wire". Match whole words.
-        const suffix = end[1].match(/\p{L}+/gu) ?? [];
-        const next = tail.match(/\p{L}+/gu) ?? [];
-        if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
+        const index = /^[\s\p{Ps}]*\d+$/u.test(start[0]);
+        const terminal = /^\p{L}(?!\p{L})/u;
+        const bare = /^[\s\p{Pe}]*$/u.test(tail);
         // Two attached letters in a terminal list can themselves be
         // unit symbols. Pin 1V & 2A still names two separate pins.
-        const terminals = /^\p{L}(?!\p{L})/u.test(end[1]) && /^\p{L}(?!\p{L})/u.test(tail);
-        const channel = /^(?:pins?|slots?|terminals?|ch|channels?|ports?|contacts?)$/;
-        if (terminals && channel.test(words(left.slice(0, end.index)).at(-1))) return true;
+        if (channel && index && (bare || terminal.test(tail)) &&
+            /^\p{L}?[\s\p{Ps}\p{Pe}+−]*$/u.test(ending)) return true;
+        // An index after a signed pin can be unsigned. A measurement
+        // such as AIN1-/3.3 V describes the first pin instead.
+        if (/[+−]/.test(ending))
+            return /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail) ||
+                (index && bare);
+        // Repeated suffixes can be units, terminal letters or words
+        // such as "V DC", "1B" and "2-wire". Match whole words.
+        const suffix = ending.match(/\p{L}+/gu) ?? [];
+        const next = tail.match(/\p{L}+/gu) ?? [];
+        const second = quantity(next[0]);
+        // A comma can introduce a rating after an equipment number
+        // (PSU 2, 5 V rail). A bare list can share its last unit.
+        if (!suffix.length) return !(/[,;]/.test(separator) && prefix.length && second && !channel);
+        if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
+        const terminals = terminal.test(ending) && terminal.test(tail);
         if (suffix.length > 1 && !(suffix.length === 2 && /^(?:ac|dc|rms|pp|pk|peak)$/i.test(suffix[1]))) return false;
-        const first = quantity(suffix[0]), second = quantity(next[0]);
-        if (first && second) return first === second;
-        return !!first || terminals;
+        const first = quantity(suffix[0]);
+        if (second) return first === second;
+        return terminals || (!!first && !next.length);
     }
     // Keep separate selections distinct from a range. A selection may
     // have its own label, brackets and unit. A comma directly before a
@@ -159,8 +167,21 @@ const reviewFiles = (() => {
         // A slash directly between digits can denote a fraction.
         const marked = s.replace(/(?<=^|[\s\p{Ps}\p{Pi}:;,/@&]|(?![+−])\p{Sm}|(?<=^|[\s\p{Ps}])["'])\/(?=\p{L})/gu, "$&\0");
         const parts = marked.split(/([&;]|,(?!\d)|(?<!\d)\/(?!\0)|\/(?![\d\0]))/);
-        for (let i = 1; i < parts.length; i += 2)
-            if (selectionPair(parts[i - 1], parts[i], parts[i + 1])) parts[i] = " and ";
+        // A list can omit the label on any subsequent item. Stop
+        // inheriting it as soon as a separator ends the list.
+        let prefix = [];
+        for (let i = 1; i < parts.length; i += 2) {
+            const left = parts[i - 1];
+            const end = /\d(\D*)$/u.exec(left);
+            if (!end) {
+                prefix = [];
+                continue;
+            }
+            const label = words(left.slice(0, end.index));
+            if (label.length) prefix = label;
+            if (selectionPair(prefix, end[1], parts[i], parts[i + 1])) parts[i] = " and ";
+            else prefix = [];
+        }
         return parts.join("");
     }
     function plain(s) {

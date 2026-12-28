@@ -344,6 +344,8 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["Power Supply 1 & Power Supply 2", "Power Supply 1–Power Supply 2"],
     ["Relay K1 / Relay K2", "Relay K1–Relay K2"],
     ["Slot 1B / 2C", "Slot 1B – 2C"],
+    ["Slot 1A & 2C & 3A", "Slot 1A & 2C–3A"], ["AIN 1A / 2C", "AIN 1A – 2C"],
+    ["CH 1- & 2", "CH 1- – 2"], ["CH 1+ / 2", "CH 1+ – 2"],
     ["CH 1- & 2-", "CH 1- – 2-"], ["CH 1+ / 2+", "CH 1+ – 2+"],
     ["AIN 1- & 2-", "AIN 1- – 2-"], ["CH 1 (-) & 2 (-)", "CH 1 (-) – 2 (-)"],
     ["100 mV DC / 5 V DC", "100 mV DC – 5 V DC"], ["5 V DC / 12 V AC", "5 V DC – 12 V AC"],
@@ -576,6 +578,9 @@ test("a separate copy confirms a signed suite carried by a similar name alone", 
 for (const [title, id] of [
     ["24 V I/O Module 2", "24v-io-module-2"],
     ["24 V, 10 A PSU", "24-v-10-a-psu"],
+    ["Board 1B, 5V rail", "board-1b-5v-rail"],
+    ["24 V, 2-channel PSU", "24-v-2-channel-psu"],
+    ["PSU 2, 5 V rail", "psu-2-5-v-rail"],
     ["5 V / 2 A supply", "5-v-2-a-supply"],
     ["12V / 500mA adapter", "12v-500ma-adapter"],
     ["5 V, 10 W supply", "5-v-10-w-supply"],
@@ -614,6 +619,7 @@ for (const [first, second, id] of [
     ["Slot 1B", "1C", "slot-1b-and-1c"],
     ["Slot 1B", "2C", "slot-1b-and-2c"],
     ["Slot 1A", "2C", "slot-1a-and-2c"],
+    ["AIN 1A", "2C", "ain-1a-and-2c"],
     ["Pin 1V", "2A", "pin-1v-and-2a"],
     ["5 V DC", "12 V AC", "5-v-dc-and-12-v-ac"],
     ["10 mV DC", "1 V DC", "10-mv-dc-and-1-v-dc"],
@@ -692,6 +698,29 @@ test("a numeric range inside brackets keeps its meaning across dash spacing", ()
     assert.equal(files.plain("Load 50% - 5 V"), files.plain("Load 50% 5 V"));
     assert.equal(files.plain("AIN1-: 3.3 V"), files.plain("AIN1- 3.3 V"));
 });
+test("a shared channel label applies to every index until the list ends", () => {
+    for (const [name, id, span] of [
+        ["Slot 1A & 2C & 3A", "slot-1a-and-2c-and-3a", "slot-1a-and-2c-3a"],
+        ["AIN 1A / 2C / 3A", "ain-1a-and-2c-and-3a", "ain-1a-and-2c-3a"],
+        ["GPIO 1V, 2A, 3V", "gpio-1v-and-2a-and-3v", "gpio-1v-and-2a-3v"],
+        ["CH 1- & 2", "ch-1-_and-2", "ch-1-_2"],
+        ["CH 1- & 2 & 3-", "ch-1-_and-2-and-3-", "ch-1-_2-and-3-"],
+        ["CH 1, 2, CH 3", "ch-1-and-2-and-ch-3", "ch-1-and-2-ch-3"],
+        ["Rack 1 CH 2 & CH 3", "rack-1-ch-2-and-ch-3", "rack-1-ch-2-ch-3"],
+        ["Rack 1 Slot 1A & 2C", "rack-1-slot-1a-and-2c", "rack-1-slot-1a-2c"],
+        ["AIN 1- & 2B", "ain-1-_and-2b", "ain-1-_2b"],
+        ["CH 1B & 2", "ch-1b-and-2", "ch-1b-2"],
+    ]) for (const packed of [false, true]) {
+        const input = (key) => {
+            const item = file(draft(key), key + ".json");
+            return packed ? file(C.pack("Agent", [item]), "packed.json", "collection") : item;
+        };
+        const w = world(C.expect(C.create("Rack"), [name]));
+        assert.deepEqual(w.load([input(span)]).without, [name], name);
+        assert.deepEqual(w.load([input(id)]).without, [], name);
+        assert.equal(w.project(name).tests[0].key.split("/")[0], id);
+    }
+});
 test("signed channels can share a label without taking a range draft", () => {
     for (const first of ["CH 1-", "CH [1]-", "CH 1 (-)"]) for (const second of ["2-", "[2]-", "2 (-)"])
         for (const separator of [" / ", " & ", ", ", "; "]) {
@@ -703,6 +732,7 @@ test("signed channels can share a label without taking a range draft", () => {
     for (const end of ["2+", "2 (-)", "2 (+)", "[2]-", "2B-"])
         assert.equal(files.plain("CH 1- / " + end), files.plain("CH 1- and " + end), end);
     assert.equal(files.plain("AIN1- / -3.3 V"), files.plain("AIN1- -3.3 V"));
+    assert.equal(files.plain("CH 1- / 2 V"), files.plain("CH 1 (-) 2 V"));
 });
 test("numbered pins and signed measurements retain selection separators", () => {
     for (const [first, second] of [["5 V", "- 12 V"], ["5 V", "+ 12 V"], ["AIN1-", "AIN2-"],
