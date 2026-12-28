@@ -1591,9 +1591,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // A loose backup may fill an expectation listed in
                     // this same batch. A packed suite with its own project
                     // already has a destination when restored as a whole.
-                    if (reviewed && target === null && s && !before && !s.key && s.name !== restored.name &&
-                        (!id || input.inferred || col.suites.some((slot) => slot.id === s.id)))
-                        change.confirmMatch = true;
+                    if (reviewed && target === null && s && !before && !s.key) {
+                        if (input.carried) {
+                            if (input.carried.id !== s.id && input.carried.name !== s.name) {
+                                change.confirmMatch = true;
+                                change.sourceSuite = input.carried.name;
+                            }
+                        } else if (s.name !== restored.name &&
+                            (!id || input.inferred || col.suites.some((slot) => slot.id === s.id)))
+                            change.confirmMatch = true;
+                    }
                     change.reviewed = reviewed;
                     change.reviewers = reviewers;
                 } else {
@@ -2047,6 +2054,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     id: known.id,
                     listingId: s.id,
                     inferred: s.looseFile !== undefined && !s.referenced,
+                    carried: s[carriedProject],
                     alias,
                     name: s.name,
                     sourceFile: s[historySource],
@@ -2158,7 +2166,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             copied.add(from.project);
             const name = s.unread ? from.name : s.name;
             carried.push(name);
-            return { id: s.id, name, project: M.record(projects.get(from.project)), [carriedProject]: true };
+            // mapListings may have assigned the file’s ID by name. Keep
+            // the saved suite identity until the copy has been confirmed.
+            const original = col.suites.find((x) => x.project === from.project);
+            return { id: s.id, name, project: M.record(projects.get(from.project)),
+                [carriedProject]: { id: original.id, name: original.name } };
         });
         return { data: { ...data, suites, [copyProblems]: problems }, carried };
     }

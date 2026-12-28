@@ -405,6 +405,30 @@ test("sign-offs need confirmation when a different name fills an empty suite", (
     verify(linked, [backup()], false);
     verify(world(), [file(linked.file(), "saved.json", "collection")], false);
 });
+test("a separate copy confirms a signed suite carried by a similar name alone", () => {
+    for (const projectName of ["CH 1-4", "CH 1–4", "Previously named"]) {
+        const w = world();
+        w.load([manualBackup(signedManual(projectName))]);
+        const [owner] = w.col.suites;
+        owner.name = "CH 1-4";
+        for (const id of [owner.id, "external"]) for (const name of [owner.name, "CH 1–4"]) {
+            const data = { ...w.file(), suites: [{ id, name }] };
+            const input = files.open(Buffer.from(JSON.stringify(data))).data;
+            const filled = C.fill(input, w.col, w.projects);
+            const copy = world();
+            const result = copy.load([file(filled.data, "list.json", "collection")]);
+            assert.deepEqual(result.problems, []);
+            const inferred = id !== owner.id && name !== owner.name;
+            assert.equal(!!result.changes[0].confirmMatch, inferred);
+            if (inferred) assert.equal(result.changes[0].sourceSuite, owner.name);
+            assert.deepEqual(approvedSuites(copy), [name]);
+            const restored = world();
+            const again = restored.load([file(copy.file(), "saved.json", "collection")]);
+            assert.equal(!!again.changes[0].confirmMatch, false);
+            assert.deepEqual(approvedSuites(restored), [name]);
+        }
+    }
+});
 test("explicit channel lists retain their separators across brackets and spacing", () => {
     const list = files.plain("ch-1-and-4"), range = files.plain("ch-1-4");
     assert.notEqual(list, range);

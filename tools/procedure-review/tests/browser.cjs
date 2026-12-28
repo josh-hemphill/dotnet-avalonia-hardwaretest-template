@@ -735,6 +735,50 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
+    if (part === "copymatch") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const data = await p.evaluate(async () => {
+            const own = M.project("CH 1-4");
+            M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
+            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            const data = C.attach(C.create("Rack"), new Map(), [["local", own]]);
+            await store.put("local", 0, M.record(own));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            return { ...C.record(data, new Map()), suites: [{ id: "external", name: "CH 1–4" }] };
+        });
+        const stored = () => p.evaluate(() => store.read());
+        const before = await stored();
+        for (const accept of [false, true]) {
+            await click("Projects");
+            await inDialog("Open a file");
+            await p.setInputFiles("[name=file]", pack(data));
+            await inDialog("Open");
+            await p.selectOption("[name=into]", "copy");
+            await inDialog("Continue");
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            assert.match(await p.innerText("dialog"), /Saved suite · CH 1-4[^]*Expected suite · CH 1–4/);
+            assert.deepEqual(await stored(), before);
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            if (!accept) assert.deepEqual(await stored(), before);
+        }
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
+        }), ["CH 1–4"]);
+        assert.deepEqual(errors, []);
+        return ctx.close();
+    }
     if (part === "matches") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -2970,6 +3014,7 @@ async function run(browser, part) {
         await run(browser, "skip");
         await run(browser, "renameprogress");
         await run(browser, "staleprogress");
+        await run(browser, "copymatch");
         await run(browser, "matches");
         await run(browser, "details");
         await run(browser, "cancel");
