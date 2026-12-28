@@ -293,11 +293,24 @@ test("negative quantities preserve their sign through attachment and import · "
         }
     }
 });
+test("pin polarity is independent of the following measurement or connection", () => {
+    for (const pin of ["VIN", "D", "d0", "AIN12", "P2A8", "INPUT"])
+        for (const suffix of ["", " 1.8 V", " .5V", " 100 mA", " and output-stage", " to GND-sense"])
+            for (const sign of ["-", "–", "‑", "−", " (-)", " [ – ]"]) {
+                const marked = pin + sign + suffix;
+                assert.notEqual(files.plain(marked), files.plain(pin + suffix), marked);
+                assert.equal(files.plain(marked), files.plain(pin + "−" + suffix), marked);
+            }
+});
 for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], ["Rail -V", "Rail V"], ["D- signal", "D signal"],
     ["AIN1-", "AIN1"], ["D0- signal", "D0 signal"], ["CH2- (low)", "CH2 (low)"],
     ["–VCC rail", "VCC rail"], ["VIN–", "VIN"], ["‑VCC rail", "VCC rail"], ["AIN1‑", "AIN1"],
     ["PSU -5V", "PSU - 5V"], ["PSU - 5V", "PSU -5V"], ["0 V -5 V", "0 V - 5 V"],
-    ["Rail: - 5 V", "Rail 5 V"], ["Board (Rev 1) -5V", "Board (Rev 1) - 5V"]])
+    ["Rail: - 5 V", "Rail 5 V"], ["Board (Rev 1) -5V", "Board (Rev 1) - 5V"],
+    ["AIN1- 3.3 V", "AIN1 3.3 V"], ["D10‑ 5V", "D10 5V"], ["CH2– ,5 V", "CH2 ,5 V"],
+    ["VIN- to GND-sense resistance", "VIN to GND-sense resistance"],
+    ["VIN- and VOUT-sense", "VIN and VOUT-sense"], ["D- or D-plus", "D or D-plus"],
+    ["INPUT- or OUTPUT-stage", "INPUT or OUTPUT-stage"], ["VIN (-)", "VIN"], ["VIN [ – ]", "VIN"], ["(-)VIN", "VIN"], ["VIN -", "VIN"], ["- VIN", "VIN"]])
 test("pin and rail polarity survives import and export · " + negative, () => {
     const signed = M.project(negative);
     M.apply(signed, { type: "import", data: draft("negative") });
@@ -325,7 +338,8 @@ test("pin and rail polarity survives import and export · " + negative, () => {
     assert.equal(files.plain("psu-main"), files.plain("PSU main"));
 });
 for (const [title, id] of [["Power Supply - 5 V", "power-supply-5-v"], ["PSU — 5 V", "psu-5-v"],
-    ["Over- and under-voltage", "over-and-under-voltage"], ["Input- or output-stage", "input-or-output-stage"]])
+    ["Over- and under-voltage", "over-and-under-voltage"], ["Input- or output-stage", "input-or-output-stage"],
+    ["Over- and undervoltage", "over-and-undervoltage"], ["Pre- & post-test", "pre-post-test"]])
 test("title separators match the corresponding draft ID · " + title, () => {
     for (const [listed, incoming] of [[title, id], [id, title]]) {
         const w = world(C.expect(C.create("Audit"), [listed]));

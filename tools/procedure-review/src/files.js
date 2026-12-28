@@ -60,34 +60,55 @@ const reviewFiles = (() => {
         if (word === "mC" || word === "mK") return "milli" + unit;
         return scale === "M" && (unitSymbol.test(unit) || unitName.test(unit) || electrical.test(unit)) ? "mega" + unit : word;
     }
-    const plain = (s) =>
-        s
+    // Limit suspended hyphens to known pairs of title words. A
+    // conjunction alone says nothing about polarity (VIN- and VOUT).
+    // Keep capitalized pin labels like INPUT- distinct as well.
+    const titlePairs = new Map([["over", "under"], ["under", "over"], ["pre", "post"],
+        ["post", "pre"], ["input", "output"], ["output", "input"]]);
+    function suspended(match, word, next) {
+        const partner = titlePairs.get(word.toLowerCase());
+        return partner && word !== word.toUpperCase() && next.toLowerCase().startsWith(partner) ? word : match;
+    }
+    function polarity(s) {
+        if (!/\p{Pd}/u.test(s)) return s;
+        return s
+            .replace(/(?<![\p{L}\p{N}])(\p{L}+)\p{Pd}(?=\s+(?:and|or|&)\s+(\p{L}+))/giu, suspended)
+            // Dashes at the ends of pin names indicate polarity, including
+            // AIN1- and –VCC. Keep connecting and suspended hyphens as
+            // separators (psu-main, Over- and under-voltage), as well
+            // as numeric ranges such as CH 1- 4.
+            .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\p{L})/gu, "\u2212")
+            .replace(/(?<=\p{L})\p{Pd}(?![\p{L}\p{N}\p{Pd}])/gu, "\u2212")
+            // A standalone sign can also be spaced or bracketed.
+            .replace(/(?<=(?:^|\p{Ps})\s*)\p{Pd}|\p{Pd}(?=\s*(?:$|\p{Pe}))/gu, "\u2212")
+            // A measurement after a numbered pin (AIN1- 3.3 V)
+            // does not make the pin number the start of a range.
+            .replace(/(?<=\p{L}\p{N}+)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            .replace(/(?<=\p{N})\p{Pd}(?![\p{L}\p{N}\p{Pd}]|\s*[.,]?\d)/gu, "\u2212")
+            // A spaced dash after a word or closing bracket separates
+            // title segments. At the start or after a delimiter such as
+            // a colon it introduces a negative quantity.
+            .replace(/(?<![\p{L}\p{N}\p{Pe}]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
+    }
+    function plain(s) {
+        const units = s
             // Preserve siemens without reading the S in P.S.U as a unit.
             .replace(/(?<!\p{L})([pnµμk])S(?!\p{L})/gu, "$1siemens")
             // A bare S needs a separate quantity. I2S, 4S and Phase S
             // are ordinary hardware names, including in lowercase IDs.
             .replace(/((?<![\p{L}\p{N}])\d+[\s._\p{Pd}\p{Ps}]+)S(?![\p{L}\p{N}])/gu, "$1siemens")
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
-            .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix)
+            .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix);
+        return polarity(units)
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
-            // Dashes at the ends of pin names indicate polarity, including
-            // AIN1- and –VCC. Keep connecting and suspended hyphens as
-            // separators (psu-main, Over- and under-voltage), as well
-            // as numeric ranges such as CH 1- 4.
-            .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\p{L})/gu, "\u2212")
-            .replace(/(?<=\p{L})\p{Pd}(?![\p{L}\p{N}\p{Pd}]|\s+(?:and|or|to)\s+\p{L}+\p{Pd}\p{L})/gu, "\u2212")
-            .replace(/(?<=\p{N})\p{Pd}(?![\p{L}\p{N}\p{Pd}]|\s*[.,]?\d)/gu, "\u2212")
-            // A spaced dash after a word or closing bracket separates
-            // title segments. At the start or after a delimiter such as
-            // a colon it introduces a negative quantity.
-            .replace(/(?<![\p{L}\p{N}\p{Pe}]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
-            .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=[.,]?\d)/gu, "\u2212")
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
             .replace(/\s|(?![%#*@.,:;/]|[!\\]\0)\p{P}|[.,:;/](?!\0)/gu, "")
             .replaceAll("\0", "");
+    }
     // A project name may occupy 180 UTF-16 code units, a suite only 160.
     // Never leave half a character for the workbook to replace later.
     const shorten = (name, limit) =>
