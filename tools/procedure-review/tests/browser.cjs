@@ -937,7 +937,7 @@ async function run(browser, part) {
         console.log("PASS · retry a secondary draft without a false gap or stale approval · " + part);
         return ctx.close();
     }
-    if (["sameproject", "differentids", "threefiles", "loosearray", "damagedrow"].includes(part)) {
+    if (["sameproject", "differentids", "threefiles", "loosearray", "damagedrow", "longretry"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [draft, signed] = await p.evaluate(async (example) => {
@@ -963,6 +963,14 @@ async function run(browser, part) {
             delete row.project;
         }
         const files = [part === "loosearray" ? draft.suites[0].draft : draft, signed];
+        if (part === "longretry") {
+            const [row] = signed.suites;
+            row.project.name = "P".repeat(170);
+            row.name = row.project.name.slice(0, 160);
+            signed.entries = { [row.name + ".json"]: row.project };
+            delete row.project;
+            files[0] = draft.suites[0].draft;
+        }
         const damaged = part === "damagedrow";
         if (damaged) {
             const raw = draft.suites[0].draft;
@@ -3791,6 +3799,7 @@ async function run(browser, part) {
         await run(browser, "threefiles");
         await run(browser, "loosearray");
         await run(browser, "damagedrow");
+        await run(browser, "longretry");
         await run(browser, "secondaryid");
         await run(browser, "standaloneid");
         await run(browser, "refusedowner");

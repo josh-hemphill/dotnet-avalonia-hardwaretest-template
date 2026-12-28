@@ -938,7 +938,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // review through its external and local IDs respectively.
                 const row = mapped[col.suites.indexOf(stored)];
                 const paired = !s.loose && row?.id === s.id && stored.id !== s.id;
-                const clash = !direct && apart(similar(expected, label, picks[0]), paired ? [...meant, row] : meant);
+                const filed = similar(expected, label, picks[0]);
+                // On retry a bare draft may already be stored under its
+                // project ID. A backup filed under its own unique label
+                // agrees with that ID. A competing listing still wins.
+                const namedBackup = s.project && stored?.key && stored.key === packedKey(s) &&
+                    stored.name === stored.key && filed.length === 1 && filed[0] === s &&
+                    !s.loose && contentMatches([s], [inside]).length && row?.id === stored.id &&
+                    !data.suites.some((x) => x.id === stored.id) && !col.suites.some((x) => x.id === s.id);
+                const clash = !direct && !namedBackup && apart(filed, paired ? [...meant, row] : meant);
                 if (clash) {
                     refused.add(s);
                     clashes.push({ file: s.looseFile, ...clash });
@@ -2170,7 +2178,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 queued.push({ file: s.name, problem: ambiguous.get(key) });
                 continue;
             }
-            known ??= free.find((x) => key && x.key === key);
+            // An unreadable row next to a valid claim is a separate
+            // missing listing. Its broken ID cannot identify the owner.
+            const damaged = packedKeys(s).some((k) => firstListing.has(k)) &&
+                !loads({ kind: s.project ? "backup" : "draft", data: packed });
+            if (!damaged) known ??= free.find((x) => key && x.key === key);
             // A previous manifest can leave an empty row under this ID.
             // It cannot take a continuation from an unlisted manual review.
             let alias;
@@ -2207,11 +2219,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
             }
             // A suite can hold several drafts, and this can be a later one of them.
-            const holder = !known && !sharedListings.has(s) && holderOf(key);
+            const independent = !damaged && !sharedListings.has(s);
+            const holder = !known && independent && holderOf(key);
             // A secondary ID can prevent loading a backup, but cannot
             // choose its destination. Let plan report the conflict or
             // replay error without reserving a new suite under this ID.
-            if (!known && !holder && !sharedListings.has(s) && s.project && packedKeys(s).slice(1).some(holderOf)) {
+            if (!known && !holder && independent && s.project && packedKeys(s).slice(1).some(holderOf)) {
                 queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
                 continue;
             }
@@ -2254,7 +2267,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // intact until plan can check which earlier files succeeded.
             // As in files.arrange, a loose entry can match by its own
             // name. A filename alone cannot erase an expected suite.
-            const deferred = !known && key && !sharedListings.has(s) &&
+            const deferred = !known && key && independent &&
                 packedKeys(s).some((k) => seenProjects.has(k)) &&
                 loads({ kind: s.project ? "backup" : "draft", data: packed }) &&
                 (!provisional(s) || contentMatches([s], s.project ? [key, s.project.name] : [key]).length > 0);
