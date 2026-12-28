@@ -452,6 +452,51 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     const severalMessage = (fields) => "The file has more than one draft or backup for this suite, under: " +
         fields.join(", ") + ". None was loaded. Keep one of them in the file.";
+    // A remembered pair can hold back a listing when its payload fails,
+    // even if either side renamed the suite. Never use a rejected entry
+    // to assign a project or override an explicit local ID.
+    function refusedPairs(input, col, projects, problems, copying, attempt) {
+        const { data } = input;
+        if (data.id !== col.id || !col.suites.some((s) => s.pairedRow)) return input;
+        const rows = new Map(data.suites.map((s) => [s.id, s]));
+        const local = new Set(col.suites.map((s) => s.id));
+        const matches = new Map();
+        for (const owner of col.suites) {
+            const pair = owner.pairedRow, p = projects.get(owner.project);
+            if (!pair || !p || rows.has(owner.id) || local.has(pair.listing)) continue;
+            const slot = rows.get(pair.listing);
+            if (!slot || slot.loose || slot.unread) continue;
+            if ((slot.project || slot.draft) && !(pair.loose && looseEntry(slot))) continue;
+            const entries = pair.loose ? data.suites.filter(looseEntry) : [rows.get(pair.id)];
+            for (const row of entries) {
+                if (!row || local.has(row.id) || (!pair.loose && (row.loose || looseEntry(row)))) continue;
+                if (looseEntry(slot) && slot !== row) continue;
+                const related = (entry) => pair.key ? imports(p).includes(pair.key) && packedKeys(entry).includes(pair.key)
+                    : entry.project && manualHint(owner, p, entry.project);
+                if (!(row.rejected ?? [row]).some(related)) continue;
+                const message = row.several ? severalMessage(row.unread) :
+                    attempt(row.project ? { kind: "backup", data: row.project } : { kind: "draft", data: row.draft }).error?.message;
+                if (!message) continue;
+                if (!matches.has(slot)) matches.set(slot, new Map());
+                matches.get(slot).set(owner, { row, message });
+            }
+        }
+        if (!matches.size) return input;
+        const omitted = new Set(), replacements = new Map();
+        for (const [slot, candidates] of matches) {
+            if (candidates.size !== 1) continue;
+            const [[owner, { row, message }]] = candidates;
+            if (blockedOwners(col.suites, row.rejected ?? [row], projects).size !== 1) continue;
+            replacements.set(slot, { name: slot.name, id: copying ? slot.id : owner.id, [fallbackId]: owner.id, unread: [] });
+            // A loose file on its own row still gets its usual diagnostic.
+            if (row === slot || !looseEntry(row)) {
+                if (row !== slot) omitted.add(row);
+                problems.push({ file: row.looseFile || row.name, message });
+            }
+        }
+        const suites = data.suites.filter((s) => !omitted.has(s)).map((s) => replacements.get(s) ?? s);
+        return { ...input, data: { ...data, suites } };
+    }
     function conflictingFields(input, col, projects, problems) {
         const rows = input.data.suites;
         if (!col.suites.length || !rows.some((row) => row.several && row.rejected)) return input;
@@ -1178,6 +1223,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
+            ? refusedPairs(input, col, projects, problems, copying, attempt) : input);
+        chosen = chosen.map((input) => input.kind === "collection" && loads(input)
             ? conflictingFields(input, col, projects, problems) : input);
         chosen = chosen.map((input) => competingEntries(input, loads, replayed, problems, col, projects, copying));
         const expected = [...col.suites];
@@ -1251,6 +1298,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
         }
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
+        const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
@@ -1500,6 +1548,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 change.sourceFile = input.sourceFile ?? file;
                 change.suite = next.suites.indexOf(s);
                 if (change.action !== "unchanged") change.project = result;
+                if (input.alias) aliases.add(input.alias);
                 changes.push(change);
             } catch (err) {
                 const proposed = input.rename ?? input.onRefusal;
@@ -1518,6 +1567,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const [s, name] of renames) {
             s.name = name;
             delete s.pendingName;
+        }
+        // Retire an empty alias only after its continuation succeeded.
+        // Another file in this batch may have filled it independently.
+        if (aliases.size) {
+            const previous = next.suites;
+            next.suites = previous.filter((s) => !aliases.has(s.id) || s.project || touched.has(s));
+            for (const change of changes) change.suite = next.suites.indexOf(previous[change.suite]);
         }
         const without = next.suites.filter((s) => !touched.has(s) && !current(s)).map((s) => s.name);
         return { next, changes, problems, without };
@@ -1750,12 +1806,30 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 continue;
             }
             known ??= free.find((x) => key && x.key === key);
-            if (!known && s.project) {
+            // A previous manifest can leave an empty row under this ID.
+            // It cannot take a continuation from an unlisted manual review.
+            let alias;
+            if (!known?.project && s.project) {
                 try {
                     const backup = replayed(s.project);
                     // Unlisted backups can share history with a listed
                     // suite. A competing history must still be reported.
-                    if (backup) known = backupHolder(s.loose ? next.suites : stored, projects, backup, key, s.name);
+                    const candidates = s.loose ? next.suites : stored;
+                    if (!known && !backup && candidates.some((x) => {
+                        const p = projects.get(x.project);
+                        return manualHistory(p) && manualHint(x, p, s.project);
+                    })) {
+                        queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
+                        continue;
+                    }
+                    if (backup && (!known || manualHistory(backup))) {
+                        const holder = backupHolder(candidates, projects, backup, key, s.name);
+                        if (!known) known = holder;
+                        else if (holder && continuesManual(holder, projects.get(holder.project), s, backup)) {
+                            alias = known.id;
+                            known = holder;
+                        }
+                    }
                 } catch (err) {
                     queued.push({ file: s.name, problem: err.message });
                     continue;
@@ -1851,6 +1925,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     data: packed,
                     id: known.id,
                     listingId: s.id,
+                    alias,
                     name: s.name,
                     sourceFile: s[historySource],
                     ...(source.id === next.id && {
