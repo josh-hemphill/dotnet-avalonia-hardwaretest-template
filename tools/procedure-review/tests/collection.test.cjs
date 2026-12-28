@@ -333,6 +333,9 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["AIN1-, VREF", "AIN1 -VREF"], ["D-, D+", "D -D+"],
     ...["PSU rev.", "Load 50%", "CS#", "CS*", "Angle 45°", 'Fixture "A"', "Fixture ‘A’", "Fixture “A”"].flatMap((label) =>
         [[label + " -5 V", label + " - 5 V"], [label + " — 5 V", label + " -5 V"]]),
+    ["VIN- /CS", "VIN-/CS"], ["VIN+ /EN", "VIN+/EN"], ["D+ /D-", "D+/D-"],
+    ["AIN[1] /CS", "AIN[1]/CS"], ["PSU (5V) /EN", "PSU (5V)/EN"],
+    ["Load 50% /CS", "Load 50%/CS"], ['Fixture "A" /CS', 'Fixture "A"/CS'],
     ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
     ["CH1 & CH4", "CH1–CH4"], ["5 V & 12 V", "5 V–12 V"], ["CH1,CH4", "CH1–CH4"],
     ["Sweep 0 V → - 5 V", "Sweep 0 V → 5 V"], ["Range -10 … - 5 V", "Range -10 … 5 V"],
@@ -425,12 +428,18 @@ test("a numeric range inside brackets keeps its meaning across dash spacing", ()
     assert.equal(files.plain("AIN1-: 3.3 V"), files.plain("AIN1- 3.3 V"));
 });
 test("spacing around a slash preserves signed pairs", () => {
-    for (const pin of ["D", "VIN"]) {
-        const name = pin + "+/" + pin + "- short";
-        const spaced = pin + "+ / " + pin + "- short";
-        assert.equal(files.plain(name), files.plain(spaced));
-        assert.equal(C.expect(C.create("Pair"), [name, spaced]).suites.length, 1);
-    }
+    for (const left of ["D+", "VIN-", "AIN[1]+", "J1-2+", "VIN(+)", "VIN (-)", "AIN[1]", "Load 50%",
+        "PSU (5V)", "CS#", "Rev.", 'Fixture "A"', "Fixture ‘A’", "Fixture “A”"])
+        for (const right of ["CS", "D-", "AIN[1]-", "J1-2-", "VIN(-)"]) {
+            const name = left + "/" + right, low = left + " /" + right;
+            for (const spaced of [left + " / " + right, left + "/ " + right]) {
+                assert.equal(files.plain(name), files.plain(spaced), name);
+                assert.equal(C.expect(C.create("Pair"), [name, spaced, low]).suites.length, 2, name);
+            }
+            assert.notEqual(files.plain(name), files.plain(low), low);
+        }
+    for (const start of ["", "(", " [", " “", ' "', "Trip:", "Trip=", "Gate / ", "Gate/", "Gate → "])
+        assert.notEqual(files.plain(start + "/CS"), files.plain(start + "CS"), start);
 });
 for (const [title, id] of [['Fixture "A" - 5 V', "fixture-a-5-v"], ["CH 1 & 4", "ch-1-and-4"], ["CH [1] & [4]", "ch-1-and-4"], ["CH 1, 4", "ch-1-and-4"], ["Power Supply - 5 V", "power-supply-5-v"], ["PSU — 5 V", "psu-5-v"],
     ["Over- and under-voltage", "over-and-under-voltage"], ["Input- or output-stage", "input-or-output-stage"],

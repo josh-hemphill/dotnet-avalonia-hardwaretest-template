@@ -76,6 +76,8 @@ The app also distinguishes `ms` (milliseconds) from `mS` (millisiemens). For sie
 
 A hyphen in a number such as `1E-3` or `-,5 V` counts as a minus sign. Keep polarity marks at the edge of a word, as in `-VCC` and `VIN-`. For a signed pin, attach the sign to its name or put the sign alone in brackets. For example, `AIN1- 3.3 V` and `AIN1 (-) 3.3 V` match. Both differ from `AIN1 -3.3 V`, where the voltage is negative. Dashes pasted from a datasheet also work.
 
+Write an active-low signal with a leading slash, as in `VIN- /CS`. Keep a separating slash tight on both sides or put spaces on both sides. For example, `VIN-/CS` and `VIN- / CS` both refer to `CS`, while `VIN- /CS` refers to `/CS`.
+
 A connecting hyphen (`psu-main`), a suspended hyphen in a paired title (`Over- and under-voltage`, `Pre- & post-test` or `Input- or output-stage`) or a spaced dash between title parts (`PSU - 5 V`) separates words. The app keeps the sign on uppercase pin labels like `INPUT-` and on other unrecognized pairs. A spaced dash between title parts also separates words after a symbol or closing quote, as in `Load 50% - 5 V`. After a comparison or range marker, as in `Trip > - 5 V` or `Sweep 0 V → - 5 V`, the dash belongs to the value. For negative voltages, write `PSU -5 V` or use a minus sign (`−`).
 
 If a name like `Module 3E 2` does not match `module-3e-2`, open the intended suite and load its draft there.

@@ -2046,7 +2046,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     data: packed,
                     id: known.id,
                     listingId: s.id,
-                    inferred: !!resolved || looseEntry(s),
+                    inferred: s.looseFile !== undefined && !s.referenced,
                     alias,
                     name: s.name,
                     sourceFile: s[historySource],

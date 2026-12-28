@@ -116,16 +116,17 @@ const reviewFiles = (() => {
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix);
         return selections(polarity(units))
-            // A slash joining two signed pins (D+/D-) is a separator,
-            // unlike the leading slash in /CS.
-            .replace(/(?<=[+−])\s*\/\s*(?=\p{L}[\p{L}\p{N}._]*[+−])/gu, " ")
+            // /CS is active-low only at a token opening. Immediately
+            // after a label (including a pin sign, bracket or closing
+            // quote) the slash joins two labels, as in D+/D-.
+            .replace(/(?<=^|[\s\p{Ps}\p{Pi}:;,/@&]|(?![+−])\p{Sm}|(?<=^|[\s\p{Ps}])["'])\/(?=\p{L})/gu, "$&\0")
             // Mark a sign that ends a token before removing separators.
             // VIN-: 5 V and VIN (-) 5 V name the negative pin, while
             // VIN: -5 V and VIN (-5 V) name a negative measurement.
             .replace(/(?<=[\p{L}\p{N}\p{Pe}])[+−](?![\p{L}\p{N}]|[.,]\d)|[+−](?=\s*(?:$|\p{Pe}))/gu, "$&~")
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
-            .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
+            .replace(/(?<![\p{L}\p{N}])[!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
             .replace(/\s|(?![%#*@.,:;/]|[!\\]\0)\p{P}|[.,:;/](?!\0)/gu, "")
