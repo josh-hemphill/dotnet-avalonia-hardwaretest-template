@@ -2002,19 +2002,23 @@ test("detect manual conflicts before discarding a filename · " + shape, () => {
         }
     }
 });
-test("a competing branch downloaded under a former label still protects the signed review", () => {
+for (const shape of ["continuation", "fork", "independent"])
+test("a competing branch downloaded under a former label still protects the signed review · " + shape, () => {
     const signed = signedManual("PSU"), revised = structuredClone(signed);
     M.apply(revised, { type: "reopen", id: 1 });
-    const fork = { ...structuredClone(signed), name: "Old PSU" };
-    M.apply(fork, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Other branch" });
+    const fork = shape === "continuation" ? { ...structuredClone(signed), name: "Old PSU" } : forkManual(signed);
+    if (shape === "independent") fork.name = "PSU original";
+    if (shape === "fork") revised.name = "PSU original";
+    if (shape === "continuation") M.apply(fork, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Other branch" });
     for (const copy of [false, true]) for (const reverse of [false, true]) {
         const w = world();
         w.load([manualBackup(signed)]);
         w.col.suites[0].name = "PSU original";
         const saved = w.file(), name = "DC supply";
         const edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
-        const suites = [{ ...saved.suites[0], name, project: M.record(revised) },
-            { id: "old", name: fork.name }, { id: "meter", name: "Meter" }];
+        const id = shape === "independent" ? "independent-1" : saved.suites[0].id;
+        const suites = [{ id, name, project: M.record(revised) }, { id: "meter", name: "Meter" }];
+        if (shape !== "independent") suites.push({ id: "old", name: fork.name });
         if (reverse) suites.reverse();
         const open = (entries) => files.open(Buffer.from(JSON.stringify({ ...saved, edited, suites, entries }))).data;
         const opened = open({ "Meter.json": M.record(fork) });
@@ -2032,6 +2036,58 @@ test("a competing branch downloaded under a former label still protects the sign
             assert.deepEqual(w.project(name).events, revised.events);
             assert.deepEqual(approvedSuites(w), []);
         } else assert.deepEqual(w.file(), saved);
+    }
+});
+for (const transition of [false, true])
+test("copying a manual continuation leaves the previous approval behind · first draft " + transition, () => {
+    const w = world(), p = signedManual("Power Supply");
+    w.load([manualBackup(p)]);
+    w.col.suites[0].name = "DC supply";
+    const saved = w.file(), revised = structuredClone(p);
+    if (transition) M.apply(revised, { type: "import", data: draft("power-supply") });
+    M.apply(revised, { type: "reopen", id: 1 });
+    for (const independent of [false, true]) for (const reverse of [false, true]) {
+        const id = independent ? "ext-1" : saved.suites[0].id;
+        const suites = [{ id, name: "DC supply" }, { id: "ext-2", name: p.name, project: M.record(revised) }];
+        if (reverse) suites.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, []);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, ["DC supply"]);
+        assert.deepEqual(copy.project(p.name).events, revised.events);
+        assert.deepEqual(approvedSuites(copy), []);
+        const restored = world();
+        const again = restored.load([file(copy.file(), "copy.json", "collection")]);
+        assert.deepEqual(again.problems, []);
+        assert.deepEqual(again.without, ["DC supply"]);
+        assert.deepEqual(approvedSuites(restored), []);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("carrying a manual review ignores unreadable histories and keeps deliberate copies separate", () => {
+    const w = world(), p = signedManual("Power Supply");
+    w.load([manualBackup(p)]);
+    const saved = w.file(), { id, name } = saved.suites[0];
+    const revised = structuredClone(p);
+    M.apply(revised, { type: "reopen", id: 1 });
+    for (const damaged of [false, true]) {
+        const project = M.record(revised);
+        if (damaged) project.level = 99;
+        else project.name += " (copy)";
+        const suites = [{ id, name }, { id: "other", name: damaged ? "Damaged" : project.name, project }];
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, [name]);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(approvedSuites(copy), [name]);
+        assert.equal(result.problems.length, damaged ? 1 : 0);
+        if (damaged) assert.match(result.problems[0].message, /needs version 99/);
+        else assert.deepEqual(copy.project(project.name).events, revised.events);
+        assert.deepEqual(w.file(), saved);
     }
 });
 test("a misplaced loose continuation cannot authorize the earlier packed rename", () => {
@@ -3687,6 +3743,13 @@ test("collection files with invalid structure are rejected as a whole", () => {
         target.col.suites.map((s) => [s.name, s.project]),
         [["a", null]],
     );
+});
+test("the collect command explains newer collection versions", (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ht-collect-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const source = path.join(dir, "future.json");
+    fs.writeFileSync(source, JSON.stringify({ ...world().file(), level: 99 }));
+    assert.throws(() => require("../collect.cjs")("Audit", [source]), /needs version 99/);
 });
 test("the collect command builds one file and rebuilding it keeps the audit notes", (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ht-collect-"));

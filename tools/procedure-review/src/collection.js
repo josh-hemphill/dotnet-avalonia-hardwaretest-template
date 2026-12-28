@@ -447,6 +447,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A stored project supplied by fill belongs to the local collection,
     // not to the file whose own entries are checked for conflicts.
     const carriedProject = Symbol("carriedProject");
+    const fallbackId = Symbol("fallbackId");
+    // Only a complete history prefix can identify a continuation. A
+    // shared first action alone can also be a fork or a coincidence.
+    const manualHistory = (p) => p?.events.length && p.events[0].cmd.type !== "import";
+    const continuesManual = (s, p, row, q) => manualHistory(p) && manualHistory(q) &&
+        !copyPair(p.name, q.name) && !copyPair(s.name, row.name) &&
+        (startsWith(q.events, p.events) || startsWith(p.events, q.events));
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     // A loose entry only provisionally occupies its listed row. A copy
     // may still need the stored project if the entry fails validation.
@@ -503,11 +510,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // Unrelated projects can begin with the same action
                     // in the same millisecond. A different listed owner
                     // for the inner name needs its own filename check.
-                    if (row.project.name !== extra.project.name &&
-                        apart(contentMatches(expected, [extra.project.name]), [row]) &&
+                    if (row.project.name !== extra.project.name && row.name !== extra.project.name &&
+                        extra.name !== row.project.name && apart(contentMatches(expected, [extra.project.name]), [row]) &&
                         !col.suites.some((s) => {
-                            const prior = projects.get(s.project)?.events;
-                            return prior?.length && startsWith(x, prior) && startsWith(y, prior);
+                            const p = projects.get(s.project);
+                            if (!p?.events.length || !sameEvent(p.events[0], x[0])) return false;
+                            // A fork can predate the last approval. A stored
+                            // label or ID ties the renamed branches together.
+                            return s.id === row.id || [s.name, p.name].some((name) =>
+                                name === row.project.name || name === extra.project.name) ||
+                                (startsWith(x, p.events) && startsWith(y, p.events));
                         })) return false;
                     if (!startsWith(x, y) && !startsWith(y, x)) return true;
                     if (!extra.looseFile) return false;
@@ -534,8 +546,24 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
         }
         if (!refused.size) return input;
+        // A refused packed continuation can be the only reference to a
+        // renamed manual suite. Keep its unique owner for fallback and
+        // retry, without taking an ID explicitly listed elsewhere.
+        const claims = new Map();
+        for (const row of listings) {
+            if (!refused.has(row) || looseEntry(row) || col.suites.some((s) => s.id === row.id)) continue;
+            const q = replayed(row.project);
+            if (!manualHistory(q)) continue;
+            const matches = col.suites.filter((s) => continuesManual(s, projects.get(s.project), row, q));
+            if (matches.length !== 1 || listings.some((s) => s.id === matches[0].id)) continue;
+            const id = matches[0].id;
+            claims.set(id, claims.has(id) ? null : row);
+        }
+        const fallback = new Map([...claims].map(([id, row]) => [row, id]));
         const suites = entries.flatMap((s) => {
             if (!refused.has(s)) return s;
+            const prior = fallback.get(s);
+            if (prior) return { id: copying ? s.id : prior, [fallbackId]: prior, name: s.name, unread: [] };
             if (s.loose) return [];
             // The local review can have another ID and name. An empty
             // alias would claim the listing ID on the corrected retry.
@@ -1605,19 +1633,24 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.
         const problems = [];
-        if (data.unplaced?.length || data.suites.some(looseEntry)) {
-            const { checked } = prepareEntries({ ...col, suites: mapped }, projects, [{ kind: "collection", data }], problems, true);
-            data = checked[0].data;
-        }
+        const { checked, replayed } = prepareEntries({ ...col, suites: mapped }, projects,
+            [{ kind: "collection", data }], problems, true);
+        data = checked[0].data;
         // A project supplied elsewhere in the file cannot be copied twice.
         const keys = new Set(data.suites.flatMap(packedKeys));
-        const held = mapped.filter((s) => projects.has(s.project) && !imports(projects.get(s.project)).some((k) => keys.has(k)));
+        const supplied = data.suites.filter((s) => s.project && !s.loose && !looseEntry(s) &&
+            s.project.events?.[0]?.cmd?.type !== "import");
+        const held = mapped.filter((s) => {
+            const p = projects.get(s.project);
+            if (!p || imports(p).some((k) => keys.has(k))) return false;
+            return !manualHistory(p) || !supplied.some((row) => continuesManual(s, p, row, replayed(row.project)));
+        });
         const carried = [];
         const suites = data.suites.map((s) => {
             // A refused assignment leaves an empty unread list to hold
             // back the name. Actual unreadable fields must stay visible.
             if (s.project || s.draft || s.loose || s.unread?.length) return s;
-            const from = held.find((x) => x.id === s.id);
+            const from = held.find((x) => x.id === (s[fallbackId] ?? s.id));
             if (!from) return s;
             const name = s.unread ? from.name : s.name;
             carried.push(name);

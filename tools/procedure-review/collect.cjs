@@ -28,7 +28,7 @@ function collect(name, inputs, source, skipped = () => {}) {
         try {
             const bytes = fs.readFileSync(file);
             try {
-                return { file, ...files.open(bytes) };
+                return { file, ...files.open(bytes, M.readable) };
             } catch (err) {
                 // A plan is a draft whose code still has to be extracted.
                 if (!("plan" in err)) throw err;
