@@ -83,7 +83,7 @@ const reviewFiles = (() => {
             // A range starts with a standalone number (CH 1- 4).
             // Digits in P1.0-, AIN[1]- and GPIO_1- belong to the pin
             // even when a measurement follows it.
-            .replace(/(?<!\S)(\d+(?:[.,]\d+)?)\p{Pd}(?=\s+[.,]?\d)/gu, "$1 ")
+            .replace(/(?<=^|[\s\p{Ps}])(\d+(?:[.,]\d+)?)\p{Pd}(?=\s+[.,]?\d)/gu, "$1 ")
             // Preserve signs at pin boundaries but not joining dashes
             // such as the one in psu-main.
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\p{L})/gu, "\u2212")
@@ -92,7 +92,7 @@ const reviewFiles = (() => {
             // Spaced dashes normally separate title segments, even after
             // symbols or a closing quote. Operators and opening quotes
             // introduce a value instead (Trip > - 5 V).
-            .replace(/(?<=(?:[=:;,/@&<>≤≥≠≈\p{Pi}]|(?<!\S)["'])\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            .replace(/(?<=(?:[=:;,/@&|<>≤≥≠≈\p{Pi}]|(?<=^|[\s\p{Ps}])["'])\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
     }
     function plain(s) {

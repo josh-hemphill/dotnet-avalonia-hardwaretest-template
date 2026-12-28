@@ -329,7 +329,9 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["VIN- to GND-sense resistance", "VIN to GND-sense resistance"],
     ["VIN- and VOUT-sense", "VIN and VOUT-sense"], ["D- or D-plus", "D or D-plus"],
     ["INPUT- or OUTPUT-stage", "INPUT or OUTPUT-stage"], ["VIN (-)", "VIN"], ["VIN [ – ]", "VIN"], ["(-)VIN", "VIN"], ["VIN -", "VIN"], ["- VIN", "VIN"],
-    ...["Load 50%", "CS#", "CS*", "Angle 45°", 'Fixture "A"', "Fixture ‘A’", "Fixture “A”"].flatMap((label) =>
+    ["AIN1-: 3.3 V", "AIN1 -3.3 V"], ["AIN1-, 3.3 V", "AIN1 -3.3 V"], ["AIN1-/3.3 V", "AIN1 -3.3 V"],
+    ["AIN1-, VREF", "AIN1 -VREF"], ["D-, D+", "D -D+"],
+    ...["PSU rev.", "Load 50%", "CS#", "CS*", "Angle 45°", 'Fixture "A"', "Fixture ‘A’", "Fixture “A”"].flatMap((label) =>
         [[label + " -5 V", label + " - 5 V"], [label + " — 5 V", label + " -5 V"]]),
     ["CH 1 & 4", "CH 1–4"],
     ["VIN+ -5 V", "VIN+ - 5 V"], ["VIN+ -5 V", "VIN+ — 5 V"],
@@ -341,7 +343,8 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["VIN+ 5 V", "VIN +5 V"], ["P1.0- 3.3 V", "P1.0 3.3 V"], ["GPIO_1- 3.3 V", "GPIO_1 3.3 V"], ["AIN[1]- 3.3 V", "AIN[1] 3.3 V"],
     ...["Input- and Output- short", "Input- & Output+ short", "input- and output- short", "input- & output+ short",
         "Input- or Output", "Input- and Output− short"].map((s) => [s, s.replace("-", "")]),
-    ...[">", "<", "≥", "≤", "@", "&", "=", ":", "“", '"'].flatMap((op) =>
+    ['Trip (" - 5 V")', 'Trip (" 5 V")'], ['Trip (" – 5 V")', 'Trip (" 5 V")'],
+    ...[">", "<", "≥", "≤", "@", "&", "|", "=", ":", "“", '"'].flatMap((op) =>
         ["-", "–"].map((dash) => ["Trip " + op + " " + dash + " 5 V", "Trip " + op + " 5 V"]))])
 test("pin and rail polarity survives import and export · " + negative + " vs " + positive, () => {
     const signed = M.project(negative);
@@ -368,6 +371,16 @@ test("pin and rail polarity survives import and export · " + negative + " vs " 
         }
     }
     assert.equal(files.plain("psu-main"), files.plain("PSU main"));
+});
+test("a numeric range inside brackets keeps its meaning across dash spacing", () => {
+    for (const brackets of ["()", "[]", "{}"])
+        for (const dash of ["-", "–", "—"])
+            for (const gap of [dash, dash + " ", " " + dash + " "]) {
+                const name = "CH " + brackets[0] + "1" + gap + "4" + brackets[1];
+                assert.equal(files.plain(name), files.plain("CH 1-4"), name);
+            }
+    assert.equal(files.plain("Load 50% - 5 V"), files.plain("Load 50% 5 V"));
+    assert.equal(files.plain("AIN1-: 3.3 V"), files.plain("AIN1- 3.3 V"));
 });
 test("spacing around a slash preserves signed pairs", () => {
     for (const pin of ["D", "VIN"]) {
