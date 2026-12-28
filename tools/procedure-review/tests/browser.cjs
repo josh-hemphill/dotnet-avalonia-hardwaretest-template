@@ -735,6 +735,63 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
+    if (part === "firstdraft" || part === "firstbackup") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const incoming = await p.evaluate(async ({ example, backup }) => {
+            const local = M.project("Power rails");
+            M.apply(local, { type: "add", names: ["Meter"], group: "Own" });
+            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(local, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+            M.apply(local, { type: "review", id: 1, actor: "Mel" });
+            const rack = C.attach(C.create("Rack"), new Map(), [["local", local]]);
+            const data = C.expect(rack, ["Thermal limits"]);
+            await store.put("local", 0, M.record(local));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            const draft = { ...example, project: "thermal" };
+            const peer = M.project("Thermal limits");
+            M.apply(peer, { type: "import", data: draft });
+            return { ...C.record(C.create("Peer"), new Map()), suites: [
+                { id: data.suites[0].id, name: peer.name, ...(backup ? { project: M.record(peer) } : { draft }) },
+            ] };
+        }, { example, backup: part === "firstbackup" });
+        const stored = () => p.evaluate(() => store.read());
+        const before = await stored();
+        const load = async () => {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(incoming));
+            await inDialog("Import");
+            if (part === "firstbackup") await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+        };
+        for (const accept of [false, true]) {
+            await load();
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            const text = await p.innerText("dialog");
+            for (const label of ["Saved suite · Thermal limits", "Expected suite · Power rails", "Draft ID · thermal"])
+                assert.ok(text.includes(label), text);
+            assert.deepEqual(await stored(), before);
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            if (!accept) assert.deepEqual(await stored(), before);
+        }
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return [suites[0].key, !!suites[1].project, rows.length - 1,
+                rows.filter((r) => r.includes("Mel")).map((r) => r[0])];
+        }), ["thermal", false, example.tests.length + 1, ["Power rails"]]);
+        await load();
+        assert.equal(await p.innerText("#dialogTitle"), "Import results");
+        assert.deepEqual(errors, []);
+        console.log("PASS · confirm first foreign draft in a signed manual project · " + part);
+        return ctx.close();
+    }
     if (part === "swappedids") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3398,6 +3455,8 @@ async function run(browser, part) {
         await run(browser, "jsonid");
         await run(browser, "foreignid");
         await run(browser, "swappedids");
+        await run(browser, "firstdraft");
+        await run(browser, "firstbackup");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
         await run(browser, "batchmatch");

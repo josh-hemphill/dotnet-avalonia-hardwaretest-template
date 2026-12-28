@@ -68,7 +68,9 @@ A draft matches a suite by its project ID, then by name. The matcher usually ign
 
 For a draft assigned by name, the page also asks if the suite name contains `&`, `/`, `,` or `;`. These separators can indicate lists or equipment ratings. When only a file name identifies the suite, the page asks you to compare it with the draft ID before saving. For a named entry inside a collection, the dialog shows the collection file and the entry. A draft keyed by the exact suite ID identifies its destination in that collection, even when the ID ends in `.json`. Check all proposed matches together. Cancel to leave the collection unchanged.
 
-A blank project with no history cannot establish ownership. After confirmation, updates using the same draft ID or continuing the same history do not need another match check. Within the same collection, confirm a suite rename once under **Replace saved details**. Different collections can reuse a suite ID. When the names differ, check the saved and expected suite before accepting the first assignment. Cancel if they describe different work. The dialog shows the expected name before any proposed rename.
+A blank project with no history cannot establish ownership. After confirmation, updates using the same draft ID or continuing the same history do not need another match check. Within the same collection, confirm a suite rename once under **Replace saved details**. Different collections can reuse a suite ID. When the names differ, check the saved and expected suite before accepting the first assignment. This includes a first draft added to a hand-built project with existing tests or sign-offs.
+
+Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.
 
 #### Units and channel numbers
 

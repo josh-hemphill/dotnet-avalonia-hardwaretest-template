@@ -1532,6 +1532,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     );
                 const before = current(s);
                 const change = { file, kind, id: s?.project ?? null, action: "new", reopened: 0, absent: 0 };
+                let continuesHistory = false;
                 let result,
                     drafts = [];
                 if (restored) {
@@ -1541,7 +1542,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             change.action = "unchanged";
                             result = before;
                         }
-                        else if (startsWith(restored.events, before.events)) change.action = "updated";
+                        else if (startsWith(restored.events, before.events)) {
+                            change.action = "updated";
+                            continuesHistory = before.events.length > 0;
+                        }
                         else if (!human(restored)) {
                             // The file adds no review work. It can still hold a newer draft.
                             const found = combine(
@@ -1634,9 +1638,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         change.reopened = lost(before, result);
                     }
                 }
-                // An empty project has no history to establish ownership.
-                // Check the original destination before any deferred rename.
-                if (target === null && s && !s.key && !before?.events.length && change.action !== "unchanged") {
+                // Hand-built tests alone do not identify an incoming draft.
+                // Only a shared history, a bound ID or an explicit target
+                // establishes ownership before checking inferred matches.
+                if (target === null && s && !s.key && !continuesHistory && change.action !== "unchanged") {
                     const expected = input.matchedName ?? s.name;
                     if (input.copiedFrom) {
                         // A separate copy can inherit an unsigned history.

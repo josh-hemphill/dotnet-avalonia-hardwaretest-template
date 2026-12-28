@@ -880,6 +880,39 @@ test("check inferred punctuation matches before importing an unsigned draft", ()
         assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
     }
 });
+for (const kind of ["draft", "dictionary", "backup", "continuation"])
+test("a manual suite checks its first foreign draft unless history continues · " + kind, () => {
+    for (const signed of [true, false]) for (const foreign of [true, false]) {
+        const local = signedManual("Power rails");
+        const own = signed ? local : M.replay({ ...M.record(local), events: local.events.slice(0, -1) });
+        const w = world(C.attach(C.create("Local"), new Map(), [["local", own]]));
+        w.projects.set("local", own);
+        w.col = C.expect(w.col, ["Thermal limits"]);
+        const id = w.col.suites[0].id;
+        const slot = { id, name: "Thermal limits" };
+        const data = { ...(foreign ? world().file() : w.file()), suites: [slot] };
+        const raw = draft("thermal");
+        if (kind === "draft") slot.draft = raw;
+        else if (kind === "dictionary") data.drafts = { [id]: raw };
+        else {
+            const peer = kind === "continuation" ? structuredClone(own) : M.project(slot.name);
+            M.apply(peer, { type: "import", data: raw });
+            slot.project = M.record(peer);
+        }
+        const input = { ...files.open(Buffer.from(JSON.stringify(data))), file: "peer.json" };
+        const result = w.load([input]);
+        assert.deepEqual(result.problems, []);
+        const confirm = foreign && kind !== "continuation";
+        assert.equal(result.changes[0].confirmMatch, confirm ? "Power rails" : undefined);
+        if (confirm) assert.equal(result.changes[0].sourceSuite, slot.name);
+        assert.equal(w.col.suites[0].key, "thermal");
+        assert.equal(w.project("Power rails").tests.length, 1 + raw.tests.length);
+        assert.deepEqual(approvedSuites(w), signed ? ["Power rails"] : []);
+        const again = w.load([input]);
+        assert.deepEqual(again.problems, []);
+        assert.equal(again.changes[0].confirmMatch, undefined);
+    }
+});
 for (const kind of ["signed", "manual", "draft", "dictionary"])
 test("foreign suite IDs require confirmation before filling a different label · " + kind, () => {
     for (const reverse of [false, true]) for (const pair of [false, true]) {
