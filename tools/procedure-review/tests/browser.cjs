@@ -610,44 +610,68 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (part === "copyclash") {
+    if (["copyclash", "copyinvalid", "copyswap"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const data = await p.evaluate(async (example) => {
+        const data = await p.evaluate(async ({ example, swap }) => {
             const data = C.expect(C.create("Rack"), ["Power Supply", "Meter"]);
             const draft = { ...example, project: "power-supply" };
-            const own = M.project("Power Supply");
-            M.apply(own, { type: "import", data: draft });
-            const questions = own.tests[0].questions;
-            while (questions.some((q) => !q.answer))
-                M.apply(own, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer),
-                    actor: "Mel", answer: "CR-1" });
-            M.apply(own, { type: "review", id: 1, actor: "Mel" });
-            data.suites[0].name = "DC supply";
-            const incoming = C.record(data, new Map());
-            await store.put("psu", 0, M.record(own));
-            data.suites[0].project = "psu";
+            async function sign(index, key, name, actor) {
+                const own = M.project(data.suites[index].name);
+                M.apply(own, { type: "import", data: { ...example, project: key } });
+                const questions = own.tests[0].questions;
+                while (questions.some((q) => !q.answer))
+                    M.apply(own, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer),
+                        actor, answer: "CR-1" });
+                M.apply(own, { type: "review", id: 1, actor });
+                data.suites[index].name = name;
+                data.suites[index].project = key;
+                const backup = M.record(own);
+                await store.put(key, 0, backup);
+                return backup;
+            }
+            const supply = await sign(0, draft.project, "DC supply", "Mel");
+            const entries = swap ? { "DMM.json": supply, "DC supply.json": await sign(1, "meter", "DMM", "Lee") }
+                : { "Meter.json": draft };
+            const suites = data.suites.map(({ id, name }) => ({ id, name }));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
-            return { ...incoming, entries: { "Meter.json": draft } };
-        }, example);
+            return { ...C.record({ ...data, suites }, new Map()), entries };
+        }, { example, swap: part === "copyswap" });
+        if (part === "copyinvalid") {
+            data.suites.pop();
+            data.entries = { "DC supply.json": { ...data.entries["Meter.json"], tests: null } };
+        }
         await click("Projects");
         await inDialog("Open a file");
         await p.setInputFiles("[name=file]", pack(data));
         await inDialog("Open");
         await p.selectOption("[name=into]", "copy");
         await inDialog("Continue");
+        if (part === "copyswap") await inDialog("Load decisions");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         const result = await p.innerText("dialog");
-        assert.match(result, /DC supply. It was copied/);
-        assert.match(result, /Meter.json[^]*fits “Meter” but its contents fit “DC supply”/);
-        assert.doesNotMatch(result, /Still without a draft[^]*DC supply/);
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
-        assert.equal(await p.evaluate(() => audit.projects.get(audit.data.suites[0].project).tests[0].review.actor), "Mel");
+        if (part === "copyswap") {
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                return ["Mel", "Lee"].map((actor) => rows.filter((row) => row.includes(actor)).map((row) => row[0]));
+            }), [["DC supply"], ["DMM"]]);
+            assert.match(result, /DC supply, DMM. They were copied/);
+            assert.match(result, /fits “DMM” but its contents fit “DC supply”/);
+            assert.match(result, /fits “DC supply” but its contents fit “DMM”/);
+        } else {
+            assert.equal(await p.evaluate(() => audit.projects.get(audit.data.suites[0].project).tests[0].review.actor), "Mel");
+            assert.match(result, /DC supply. It was copied/);
+            if (part === "copyinvalid") assert.match(result, /DC supply.json[^]*tests/i);
+            else assert.match(result, /Meter.json[^]*fits “Meter” but its contents fit “DC supply”/);
+        }
+        assert.doesNotMatch(result, /Still without a draft[^]*DC supply/);
         assert.deepEqual(errors, []);
-        console.log("PASS · a separate copy preserves a renamed signed suite beside a filename conflict");
+        console.log("PASS · a separate copy preserves a renamed signed suite · " + part);
         return ctx.close();
     }
     if (part === "identity") {
@@ -2606,6 +2630,8 @@ async function run(browser, part) {
         await run(browser, "storage");
         await run(browser, "drafts");
         await run(browser, "copyclash");
+        await run(browser, "copyinvalid");
+        await run(browser, "copyswap");
         await run(browser, "identity");
         await run(browser, "cancel");
         await run(browser, "paired");

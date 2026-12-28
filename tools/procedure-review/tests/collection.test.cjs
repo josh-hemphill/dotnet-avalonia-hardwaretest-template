@@ -40,16 +40,16 @@ function world(col = C.create("Audit", "Mel", "")) {
     return w;
 }
 const actions = (r) => r.changes.map((c) => c.name + " " + c.action);
-function review(p, id = 1) {
+function review(p, id = 1, actor = "Mel") {
     while (p.tests[id - 1].questions.some((q) => !q.answer))
         M.apply(p, {
             type: "resolve",
             id,
             index: p.tests[id - 1].questions.findIndex((q) => !q.answer),
-            actor: "Mel",
+            actor,
             answer: "CR-1",
         });
-    M.apply(p, { type: "review", id, actor: "Mel" });
+    M.apply(p, { type: "review", id, actor });
 }
 test("drafts become suites, fill expected names and refresh in place", () => {
     const w = world(C.expect(C.create("Audit"), ["Power Supply", "Calibration", "power-supply"]));
@@ -590,6 +590,89 @@ test("a separate copy keeps a renamed signed owner beside a refused loose entry 
         const restored = world();
         assert.deepEqual(restored.load([file(copy.file(), "copy.json", "collection")]).problems, []);
         assert.deepEqual(approvedSuites(restored), ["DC supply"]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("swapped loose backups cannot trade reviewer credits when opening a separate copy", () => {
+    const w = world(C.expect(C.create("Rack"), ["Power Supply", "Meter"]));
+    w.load([file(draft("power-supply")), file(draft("meter"))]);
+    review(w.project("Power Supply"));
+    review(w.project("Meter"), 1, "Lee");
+    w.col.suites[0].name = "DC supply";
+    w.col.suites[1].name = "DMM";
+    const saved = w.file(), entries = { "DMM.json": saved.suites[0].project, "DC supply.json": saved.suites[1].project };
+    for (const reverse of [false, true]) for (const spare of [false, true]) {
+        const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+        if (reverse) suites.reverse();
+        const names = suites.map((s) => s.name);
+        if (spare) suites.push({ id: "spare", name: "Spare" });
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, names);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.without, spare ? ["Spare"] : []);
+        assert.deepEqual(result.problems.map((p) => p.file).sort(), ["DC supply.json", "DMM.json"]);
+        assert.deepEqual(approvedSuites(copy), ["DC supply"]);
+        assert.deepEqual(copy.file().suites.slice(0, 2), reverse ? saved.suites.toReversed() : saved.suites);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+for (const kind of ["misfiled", "redirected", "competing"])
+test("a separate copy preserves reviews on rows vacated by loose files · " + kind, () => {
+    const w = world(C.expect(C.create("Rack"), ["DC supply", "Meter"]));
+    const moved = kind === "redirected", key = moved ? "meter" : "power-supply";
+    w.load([file(draft(key))], 0);
+    w.load([file(draft("meter-2"))], 1);
+    review(w.project("DC supply"));
+    review(w.project("Meter"));
+    const saved = w.file();
+    const revision = draft(key, (d) => d.tests[0].configuration = "Revised");
+    const entries = moved ? [revision] : kind === "misfiled" ? { "Meter.json": revision }
+        : { "DC supply.json": revision, "other.json": saved.suites[0].project };
+    for (const reverse of [false, true]) {
+        const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+        if (reverse) suites.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        const expected = moved ? ["Meter"] : suites.map((s) => s.name);
+        assert.deepEqual(filled.carried, expected);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.without, []);
+        assert.equal(result.problems.length, moved ? 0 : 1);
+        if (!moved) assert.match(result.problems[0].message, kind === "misfiled" ? /fits “Meter”/ : /more than one draft/);
+        else assert.equal(copy.project("DC supply").tests[0].config, "Revised");
+        assert.deepEqual(approvedSuites(copy), expected);
+        for (const name of expected) assert.deepEqual(copy.project(name).events, w.project(name).events);
+        const restored = world();
+        assert.deepEqual(restored.load([file(copy.file(), "copy.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), expected);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+for (const kind of ["draft", "backup", "direct backup"])
+test("a separate copy restores a signed listing after rejecting its matching loose " + kind, () => {
+    for (const other of [false, true]) {
+        const w = world(C.expect(C.create("Rack"), other ? ["Supply", "Meter"] : ["Supply"]));
+        const key = kind === "direct backup" ? w.col.suites[0].id : "supply";
+        w.load([file(draft(key))], 0);
+        review(w.project("Supply"));
+        w.col.suites[0].name = "DC supply";
+        const saved = w.file();
+        const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+        const damaged = kind === "draft" ? { ...draft(key), tests: null } : { ...saved.suites[0].project, level: 99 };
+        const entries = { "DC supply.json": damaged };
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, ["DC supply"]);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.without, other ? ["Meter"] : []);
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, kind === "draft" ? /tests/i : /needs version 99/);
+        assert.deepEqual(approvedSuites(copy), ["DC supply"]);
+        assert.deepEqual(copy.file().suites, saved.suites);
         assert.deepEqual(w.file(), saved);
     }
 });
@@ -1739,17 +1822,25 @@ test("a separate copy preserves its manual review beside a divergent loose backu
     const [suite] = w.col.suites;
     suite.name = "DC supply";
     const fork = M.record(forkManual(signed));
-    for (const entries of [[fork], { "PSU.json": fork }]) {
-        const data = { ...w.file(), suites: [{ id: suite.id, name: suite.name }], entries };
+    const saved = w.file();
+    for (const other of [false, true]) for (const entries of [[fork], { "PSU.json": fork }, { "DC supply.json": fork }]) {
+        const suites = [{ id: suite.id, name: suite.name }];
+        if (other) suites.push({ id: "s2", name: "Meter" });
+        const data = { ...saved, suites, entries };
         const opened = files.open(Buffer.from(JSON.stringify(data))).data;
         const filled = C.fill(opened, w.col, w.projects);
         assert.deepEqual(filled.carried, [suite.name]);
         const copy = world({ ...C.read(opened), id: "copy" });
         const result = copy.load([file(filled.data, "rack.json", "collection")]);
-        assert.deepEqual(result.without, []);
+        assert.deepEqual(result.without, other ? ["Meter"] : []);
         assert.equal(result.problems.length, 1);
         assert.deepEqual(approvedSuites(copy), [suite.name]);
-        assert.deepEqual(copy.file().suites, w.file().suites);
+        assert.deepEqual(copy.file().suites[0], saved.suites[0]);
+        const restored = world();
+        assert.deepEqual(restored.load([file(copy.file(), "copy.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), [suite.name]);
+        assert.deepEqual(restored.project(suite.name).events, signed.events);
+        assert.deepEqual(w.file(), saved);
     }
 });
 test("a continuing manual history follows its renamed suite ahead of an empty name match", () => {

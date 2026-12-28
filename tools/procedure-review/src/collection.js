@@ -447,6 +447,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A stored project supplied by fill belongs to the local collection,
     // not to the file whose own entries are checked for conflicts.
     const carriedProject = Symbol("carriedProject");
+    const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
+    // A loose entry only provisionally occupies its listed row. A copy
+    // may still need the stored project if the entry fails validation.
+    const canFill = (s) => !s.loose && !s.unread && (looseEntry(s) || (!s.project && !s.draft));
     const copyProblems = Symbol("copyProblems");
     // Inside one manifest a loose draft and its listed review are
     // competing entries, not successive revisions. Check only readable
@@ -455,8 +459,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const entries = packed(input);
         if (input.kind !== "collection" || !loads(input)) return input;
         const { unplaced = [], clashes = [] } = input.data;
-        const loose = (s) => s.looseFile !== undefined || s.looseBackup;
-        if (!unplaced.length && !entries.some(loose)) return input;
+        if (!unplaced.length && !entries.some(looseEntry)) return input;
         const groups = new Map();
         for (const s of [...entries, ...unplaced]) {
             if (s[carriedProject]) continue;
@@ -469,7 +472,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         const refused = new Set();
         for (const [key, group] of groups) {
-            if (group.length < 2 || !group.some(loose)) continue;
+            if (group.length < 2 || !group.some(looseEntry)) continue;
             for (const s of group) refused.add(s);
             problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
                 key + ". None was loaded. Keep one entry for that project in the collection and import it again." });
@@ -522,7 +525,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const checked = chosen.map((input) => {
             if (input.kind !== "collection" || !loads(input)) return input;
             const { unplaced = [], clashes: reported = [], ...data } = input.data;
-            if (!unplaced.length && !packed(input).some((s) => s.looseFile !== undefined)) return input;
+            if (!unplaced.length && !packed(input).some(looseEntry)) return input;
             // Recover a name conflict within a single manifest only for a
             // uniquely identified, still empty listing of the stored suite.
             const refused = new Set();
@@ -593,8 +596,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
-                if (s.looseFile === undefined) return s;
+                if (!looseEntry(s)) return s;
                 if (!valid(s)) return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
+                if (s.looseBackup) return s; // A backup matched by exact project ID is already placed.
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
                 const { label, picks } = s.looseFile
@@ -1508,8 +1512,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A separate copy starts empty and cannot recover those assignments
         // from names alone. Keep the diagnostics for the import report.
         const problems = [];
-        const empty = new Set(data.suites.filter((s) => !s.project && !s.draft && !s.unread).map((s) => s.id));
-        if (data.unplaced?.length || data.suites.some((s) => s.looseFile !== undefined || s.looseBackup)) {
+        const eligible = new Set(data.suites.filter(canFill).map((s) => s.id));
+        if (data.unplaced?.length || data.suites.some(looseEntry)) {
             const { checked } = prepareEntries(col, projects, [{ kind: "collection", data }], problems);
             data = checked[0].data;
         }
@@ -1528,7 +1532,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const suites = data.suites.map((s) => {
             // A refused entry can hold back the name of an otherwise
             // empty listing. Never fill over the file's own unreadable data.
-            if (s.project || s.draft || !empty.has(s.id)) return s;
+            if (s.project || s.draft || !eligible.has(s.id)) return s;
             let from = held.find((x) => x.id === s.id);
             if (!from && added.includes(s)) {
                 const near = only(closest(col.suites, spare, [s.name]));
@@ -1832,6 +1836,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         conflict,
         opens,
         maxBytes,
+        canFill,
         fill,
         trusted,
         bare,
