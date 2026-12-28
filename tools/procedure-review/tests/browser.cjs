@@ -923,7 +923,7 @@ async function run(browser, part) {
         console.log("PASS · a damaged project ID stays missing until corrected");
         return ctx.close();
     }
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey"].includes(part)) {
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async (example) => {
@@ -944,6 +944,34 @@ async function run(browser, part) {
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
         }, example);
+        if (part === "unreadkey") {
+            const second = { ...signed.suites[0].project, name: "Supply" };
+            const suites = [{ id: "slot", name: "Supply", draft: "expected.json" }];
+            for (const broken of [true, false]) {
+                const entries = { "expected.json": broken ? "{" : { ...example, project: "expected" }, second };
+                await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                await p.setInputFiles("[name=file]", [pack({ ...signed, suites, entries })]);
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                const report = await p.innerText("dialog");
+                if (broken) {
+                    assert.match(report, /Still without a draft\s+Supply/);
+                    assert.match(report, /cannot read/);
+                } else assert.doesNotMatch(report, /Not loaded|Still without a draft/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await p.evaluate(() => {
+                    const rows = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                    const tests = C.sheets(audit.data, rows).find((s) => s.name === "Tests").rows;
+                    return [rows.map((s) => s.key), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
+                }), [[broken ? null : "expected", "core"], ["Supply [core]"]]);
+            }
+            assert.deepEqual(errors, []);
+            console.log("PASS · an unreadable reference cannot take an independent signed review");
+            return ctx.close();
+        }
         const first = part === "standaloneid" ? signed.suites[0].project : signed;
         const literal = part === "literalkey";
         const choice = part === "loosechoice" || literal;
@@ -3855,6 +3883,7 @@ async function run(browser, part) {
         await run(browser, "loosechoice");
         await run(browser, "literalkey");
         await run(browser, "reservedid");
+        await run(browser, "unreadkey");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");

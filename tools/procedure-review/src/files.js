@@ -325,6 +325,7 @@ const reviewFiles = (() => {
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
         });
+        const unreadKeys = new Set();
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([, v]) => {
@@ -333,10 +334,24 @@ const reviewFiles = (() => {
                 if (!v || typeof v !== "object") return [];
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
-                return Object.entries(v).map(([key, item]) => ({
-                    label: Array.isArray(v) ? "" : key, ...content(item)
-                })).filter((x) => x.field);
+                return Object.entries(v).flatMap(([key, item]) => {
+                    const label = Array.isArray(v) ? "" : key;
+                    const entry = content(item);
+                    if (entry) return [{ label, ...entry }];
+                    if (label) unreadKeys.add(label);
+                    return [];
+                });
             });
+        // A broken value can have lost even its format marker. A row
+        // pointing at that key must not take another review by name.
+        for (const s of suites) {
+            if (s.draft || s.project || s.several) continue;
+            if (unreadKeys.has(s.id)) {
+                s.unread ??= [s.id];
+                s.unreadReference = true;
+            } else if (s.hints?.some((hint) => unreadKeys.has(hint)) ||
+                s.unread?.some((field) => ["draft", "project", "backup"].includes(field))) s.unreadReference = true;
+        }
         const metadata = Object.fromEntries(known.map((k) => [k, data[k]]));
         return { ...metadata, ...place(suites, loose) };
     }
@@ -443,6 +458,8 @@ const reviewFiles = (() => {
             const pairs = loose
                 .filter((x) => !x.placed)
                 .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
+            if (matches === referenced)
+                for (const s of free) if (s.unreadReference) reserved.add(s);
             if (matches === byId || matches === byLabel || matches === referenced)
                 for (const x of pending) {
                     const claims = suites.filter((s) => matches(s, x));
@@ -465,7 +482,7 @@ const reviewFiles = (() => {
                     // ID. A filename with a matching stem is still a hint.
                     if ((x.field === "draft" && byLabel(s, x)) || referenced(s, x))
                         s.referenced = true;
-                    if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints };
+                    if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints, unreadReference: s.unreadReference };
                     delete s.unread;
                     x.placed = true;
                 }

@@ -893,6 +893,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const clashes = reported.filter((_, i) => !recovered.has(i) && !invalid.has(i));
             const redirected = new Map();
             const mapped = linkedListings(data, col, projects, replayed);
+            const mappedIds = new Set(mapped.map((x) => x.id));
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
@@ -981,8 +982,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // An unlisted draft can return beside a corrected file
                 // for a similarly named row. Its own ID is already held,
                 // and a row claimed by a different ID is not a candidate.
-                const claimed = (x) => s.loose && ownsKey &&
-                    (x.referenced || packedKeys(x).includes(x.id)) && !packedKeys(x).includes(packedKey(s));
+                const claimed = (x) => {
+                    if (!ownsKey) return false;
+                    // Without a target for this owner, each mapped row
+                    // already belongs to a different local suite.
+                    if (mappedIds.has(x.id)) return true;
+                    if (!s.loose) return false;
+                    const keys = packedKeys(x);
+                    // A literal dictionary ID claims the row even for a
+                    // backup whose display name requires confirmation.
+                    return (x.referenced || x.looseFile === sourceId(x) || keys.includes(sourceId(x))) &&
+                        !keys.includes(packedKey(s));
+                };
                 if (!target && similar(data.suites.filter((x) => availableRow(x) && !claimed(x)), [stored.name]).length) {
                     refused.add(s);
                     problems.push({ file: s.looseFile || s.name, message: "The file does not identify one suite for “" +

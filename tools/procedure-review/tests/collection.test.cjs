@@ -6021,6 +6021,112 @@ test("a matching suite ID precedes a competing reference to a generated filename
         assert.deepEqual(approvedSuites(w), []);
     }
 });
+test("a signed backup with two different listed references remains independent", () => {
+    const p = M.project("Bench");
+    for (const key of ["core", "psu"]) M.apply(p, { type: "import", data: draft(key) });
+    review(p);
+    for (const reverse of [false, true]) {
+        const w = world();
+        const suites = [{ id: "a", name: "Control", draft: "core" }, { id: "b", name: "Supply", draft: "psu" }];
+        if (reverse) suites.reverse();
+        const data = { ...w.file(), suites, entries: [M.record(p)] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.without.sort(), ["Control", "Supply"]);
+        assert.deepEqual(approvedSuites(w), ["Bench"]);
+    }
+});
+for (const ref of ["draft", "source", "id"])
+test("an unreadable dictionary value keeps its listing separate from a signed namesake · " + ref, () => {
+    for (const bad of [null, "{", { project: "psu", tests: null }]) for (const reverse of [true, false]) {
+        const w = world(), name = "Power supply", p = M.project(name);
+        M.apply(p, { type: "import", data: draft("power-supply") });
+        review(p);
+        const row = ref === "id" ? { id: "psu.json", name } : { id: "slot", name, [ref]: "psu.json" };
+        const peer = { ...w.file(), suites: [row] };
+        const input = (entry) => {
+            const values = [["psu.json", entry], ["second", M.record(p)]];
+            if (reverse) values.reverse();
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries: Object.fromEntries(values) }))) };
+        };
+        const r = w.load([input(bad)]);
+        assert.deepEqual(r.without, [name]);
+        assert.deepEqual(r.problems.map((x) => x.file), [name]);
+        assert.match(r.problems[0].message, /cannot read/);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, "power-supply"]);
+        assert.deepEqual(approvedSuites(w), ["Power supply [power-supply]"]);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const retry = restored.load([input(draft("psu"))]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.deepEqual(restored.col.suites.map((s) => s.key), ["psu", "power-supply"]);
+        assert.deepEqual(approvedSuites(restored), ["Power supply [power-supply]"]);
+    }
+});
+for (const name of ["Power supply", "Bench"])
+test("a loose backup under a suite ID leaves its neighbor free to update · " + name, () => {
+    for (const broken of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), p = M.project(name);
+        M.apply(p, { type: "import", data: draft("psu") });
+        review(p);
+        const peer = { ...w.file(), suites: [{ id: "slot", name: "Power supply" }] };
+        const input = (changed) => {
+            const second = draft("power-supply", (d) => { if (changed) d.tests[0].configuration = "Revised"; });
+            const slot = { ...M.record(p), ...(!changed && broken && { level: 99 }) };
+            const entries = reverse ? { second, slot } : { slot, second };
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) };
+        };
+        const first = w.load([input(false)]);
+        assert.equal(first.problems.length, broken ? 1 : 0);
+        assert.deepEqual(first.without, broken ? ["Power supply"] : []);
+        if (!broken && name === "Bench") assert.equal(first.changes[0].confirmMatch, "Power supply");
+        review(w.project("power-supply"));
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        const filled = C.fill(input(true).data, restored.col, restored.projects);
+        const copy = world({ ...C.read(filled.data), id: "copy" });
+        for (const target of [copy, restored]) {
+            const retry = target.load([target === copy ? file(filled.data, "copy.json", "collection") : input(true)]);
+            assert.deepEqual(retry.problems, []);
+            assert.deepEqual(retry.without, []);
+            assert.deepEqual(target.col.suites.map((s) => s.key), ["psu", "power-supply"]);
+            assert.deepEqual(approvedSuites(target), ["Power supply"]);
+            assert.equal(target.project("power-supply").tests[0].config, "Revised");
+        }
+    }
+});
+for (const backup of [true, false])
+test("a returning draft ID wins over a different local listing with a similar name · backup " + backup, () => {
+    for (const dictionary of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), key = "power-supply", bad = { ...draft("psu"), tests: null };
+        const data = { ...w.file(), suites: [{ id: "psu", name: "Power supply" }] };
+        const input = (stage, previous) => {
+            const d = draft(key, (d) => d.tests[0].configuration = stage);
+            const p = previous ? structuredClone(previous) : M.project(key);
+            M.apply(p, { type: "import", data: d });
+            const values = [["second", backup ? M.record(p) : d]];
+            if (stage === "first" || stage === "repeat") values.push(["bad1", bad], ["bad2", bad]);
+            if (stage === "fixed") values.push(["first", draft("psu")]);
+            if (reverse) values.reverse();
+            const entries = dictionary ? Object.fromEntries(values) : values.map(([, x]) => x);
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...data, entries }))) };
+        };
+        assert.equal(w.load([input("first")]).problems.length, 2);
+        review(w.project(key));
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        for (const stage of ["repeat", "fixed", "only"]) {
+            if (stage === "only") review(restored.project(key));
+            const r = restored.load([input(stage, restored.project(key))]);
+            assert.deepEqual(r.problems.map((x) => x.file).sort(), stage !== "repeat" ? [] :
+                dictionary ? ["bad1", "bad2"] : ["psu", "psu"]);
+            assert.deepEqual(r.without, stage === "repeat" ? ["Power supply"] : []);
+            assert.deepEqual(restored.col.suites.map((s) => s.key), [stage === "repeat" ? null : "psu", key]);
+            assert.equal(restored.project(key).tests[0].config, stage);
+            assert.deepEqual(approvedSuites(restored), []);
+        }
+    }
+});
 test("two damaged copies cannot release a listed ID to a name match", () => {
     const w = world(), broken = { ...draft("psu"), tests: null };
     const data = { ...w.file(), suites: [{ id: "psu", name: "Power supply" }] };
