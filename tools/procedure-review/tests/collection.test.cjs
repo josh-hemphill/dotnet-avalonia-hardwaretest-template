@@ -619,7 +619,7 @@ test("ambiguous inbound labels cannot rename a signed suite · " + kind, () => {
         assert.deepEqual(w.col.suites.map((s) => s.name), ["DC Supply", "Spare"]);
     }
 });
-for (const kind of ["damaged", "misfiled", "version", "competing", "manual", "fork"])
+for (const kind of ["damaged", "misfiled", "version", "competing", "manual", "fork", "named fork"])
 test("a refused loose record protects an independent listing until a corrected retry · " + kind, () => {
     for (const reverse of [false, true]) {
         const w = world();
@@ -644,7 +644,7 @@ test("a refused loose record protects an independent listing until a corrected r
             kind === "misfiled" ? { "Meter.json": draft("psu") } :
             kind === "version" ? [{ ...M.record(updated), level: 99 }] :
             kind === "competing" ? { "a.json": draft("psu"), "b.json": draft("psu") } :
-            kind === "fork" ? [{ ...M.record(forkManual(w.project(local.name))), name: "Supply" }] :
+            kind.endsWith("fork") ? [{ ...M.record(forkManual(w.project(local.name))), name: kind === "fork" ? "Supply" : name }] :
             { "PSU.json": M.record(forkManual(w.project(local.name))) });
         assert.ok(refused.problems.length);
         assert.deepEqual(approvedSuites(w), [local.name]);
@@ -4839,6 +4839,54 @@ test("an invalid name in an unplaced backup cannot block a valid sibling", () =>
         assert.doesNotMatch(r.problems[0].message, /file name fits/);
         assert.deepEqual(actions(r), ["good new"]);
         assert.ok(w.project("good"));
+    }
+});
+for (const kind of ["draft", "backup", "damaged draft", "unsupported backup"])
+test("duplicate legacy IDs cannot relabel an independent signed listing · " + kind, () => {
+    for (const reverse of [false, true]) for (const flip of [false, true]) {
+        const w = world(C.expect(C.create("Audit"), ["PSU.A", "Backup PSU"]));
+        const [owner] = w.col.suites;
+        for (const s of w.col.suites) {
+            const p = M.project(s.name);
+            M.apply(p, { type: "import", data: draft("psu") });
+            if (s === owner) review(p);
+            s.key = "psu";
+            s.project = s.name;
+            w.projects.set(s.project, p);
+        }
+        if (flip) w.col.suites.reverse();
+        const saved = w.file(), name = "PSU-A", edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const revised = structuredClone(w.project(owner.name));
+        M.apply(revised, { type: "reopen", id: 1 });
+        const load = (corrected) => {
+            const packed = kind.endsWith("draft")
+                ? { draft: draft("psu", (d) => {
+                    if (!corrected && kind === "damaged draft") d.tests = null;
+                    else d.tests[0].configuration = "Revised";
+                }) }
+                : { project: { ...M.record(revised), ...(!corrected && kind === "unsupported backup" && { level: 99 }) } };
+            const suites = [{ id: "ext-1", name }, { id: "ext-2", name: "Other", ...packed }];
+            if (reverse) suites.reverse();
+            const data = { ...saved, edited, suites };
+            return w.load([{ file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        const refused = load(false);
+        assert.equal(refused.problems.length, 1);
+        assert.match(refused.problems[0].message, /More than one suite uses the project ID psu/);
+        assert.deepEqual(approvedSuites(w), ["PSU.A"]);
+        assert.deepEqual(refused.without, []);
+        assert.deepEqual(w.file().suites, saved.suites);
+        const kept = w.col.suites.find((s) => s.id === owner.id);
+        assert.deepEqual(kept.pendingName, { name, edited });
+        w.col.suites = [kept];
+        const retry = load(true);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(actions(retry), [name + " updated"]);
+        assert.deepEqual(retry.without, []);
+        assert.deepEqual(approvedSuites(w), []);
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(restored.file().suites, w.file().suites);
     }
 });
 test("legacy owners of one ID do not compete by list order for a named loose draft", () => {

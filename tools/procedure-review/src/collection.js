@@ -1678,7 +1678,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (supplied.size) {
             for (const [i, mapped] of listings.entries()) {
                 const owner = remaining[i];
-                if (owner.id === mapped.id || !imports(projects.get(owner.project)).some((key) => supplied.has(key) && !ambiguous.has(key))) continue;
+                // Even a duplicated draft ID must hold back a proposed name.
+                // Only the empty listing is paired here. The packed entry
+                // still needs an unambiguous destination of its own.
+                if (owner.id === mapped.id || !imports(projects.get(owner.project)).some((key) => supplied.has(key))) continue;
                 const slot = byId.get(mapped.id);
                 if (slot.project || slot.draft) continue;
                 paired.set(slot, owner);
@@ -1814,9 +1817,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // do not turn this inferred label into a requested rename.
             // An exact retry already has an explicit pending name.
             const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id || retry);
-            // A redirected loose backup can fail during history comparison.
-            // Keep the matched listing for retry without applying it now.
-            const onRefusal = newer && known && s[resolvedLoose] && listings[remaining.indexOf(known)]?.id === s.id
+            // A loose backup can fail during history comparison whether
+            // placed by name or redirected. Preserve the unique listing
+            // for retry without applying an inferred label on success.
+            const onRefusal = newer && known && looseEntry(s) && listings[remaining.indexOf(known)]?.id === s.id
                 ? proposed : undefined;
             const rename = known && explicit && (newer || (retry && packed)) &&
                 !s.unread && !proposedNames.has(known.id) ? proposed : undefined;
