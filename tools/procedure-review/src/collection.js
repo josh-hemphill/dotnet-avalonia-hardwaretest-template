@@ -426,6 +426,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function manualHint(s, held, backup) {
         const first = held.events[0], start = backup.events?.[0];
         if (first?.cmd.type === "import" || start?.cmd?.type === "import") return false;
+        // The same name cannot hide an independent listing when the
+        // first recorded actions are distinct, even on an unreadable row.
+        if (first && start?.cmd?.type && start.at && !sameEvent(first, start)) return false;
         if (typeof backup.name === "string" && (copyPair(held.name, backup.name) || copyPair(s.name, backup.name)))
             return false;
         return backup.name === held.name || backup.name === s.name ||
@@ -456,7 +459,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // placement, including before a destination was found. Protect
         // their last accepted listing even after a local rename.
         const remembered = new Map();
-        if (sourceId && sourceId === col.id && col.suites.some((s) => s.pairedRow?.loose)) {
+        if (sourceId && sourceId === col.id && col.suites.some((s) => s.pairedRow)) {
             const listed = new Set(suites.map((s) => s.id));
             for (const entry of refused) {
                 if (!looseEntry(entry)) continue;
@@ -464,7 +467,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (owners.size !== 1) continue;
                 const [id] = owners;
                 const owner = col.suites.find((s) => s.id === id), pair = owner.pairedRow;
-                if (!pair?.loose || listed.has(id) || !listed.has(pair.listing)) continue;
+                if (!pair || listed.has(id) || !listed.has(pair.listing) || listed.has(pair.id)) continue;
                 if (pair.key && !packedKeys(entry).includes(pair.key)) continue;
                 if (mapped.some((s, i) => s.id === pair.listing && col.suites[i] !== owner)) continue;
                 const prior = remembered.get(pair.listing);
@@ -480,6 +483,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     const severalMessage = (fields) => "The file has more than one draft or backup for this suite, under: " +
         fields.join(", ") + ". None was loaded. Keep one of them in the file.";
+    // A peer can move the same backup between a separate row and a
+    // loose entry. Respect an explicit payload ID while it is present.
+    // A synthesized loose ID never claims a listed or stored suite.
+    function pairEntries(pair, slot, rows, local) {
+        if (slot.project || slot.draft) return looseEntry(slot) ? [slot] : [];
+        if (pair.id && rows.has(pair.id)) return [rows.get(pair.id)];
+        return [...rows.values()].filter((row) => looseEntry(row) || (pair.loose && !local.has(row.id)));
+    }
     // A remembered pair can hold back a listing when its payload fails,
     // even if either side renamed the suite. Never use a rejected entry
     // to assign a project or override an explicit local ID.
@@ -491,14 +502,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const matches = new Map();
         for (const owner of col.suites) {
             const pair = owner.pairedRow, p = projects.get(owner.project);
-            if (!pair || !p || rows.has(owner.id) || local.has(pair.listing)) continue;
+            if (!pair || !p || (rows.has(owner.id) && !rows.get(owner.id).loose) || local.has(pair.listing)) continue;
             const slot = rows.get(pair.listing);
             if (!slot || slot.loose || slot.unread) continue;
-            if ((slot.project || slot.draft) && !(pair.loose && looseEntry(slot))) continue;
-            const entries = pair.loose ? data.suites.filter(looseEntry) : [rows.get(pair.id)];
-            for (const row of entries) {
-                if (!row || local.has(row.id) || (!pair.loose && (row.loose || looseEntry(row)))) continue;
-                if (looseEntry(slot) && slot !== row) continue;
+            for (const row of pairEntries(pair, slot, rows, local)) {
+                if (!row.loose && local.has(row.id)) continue;
                 const related = (entry) => pair.key ? imports(p).includes(pair.key) && packedKeys(entry).includes(pair.key)
                     : entry.project && manualHint(owner, p, entry.project);
                 if (!(row.rejected ?? [row]).some(related)) continue;
@@ -526,8 +534,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const [[owner, { row, message }]] = candidates;
             if (blockedOwners(col.suites, row.rejected ?? [row], projects).size !== 1) continue;
             replacements.set(slot, { name: slot.name, id: copying ? slot.id : owner.id, [fallbackId]: owner.id, unread: [] });
-            // A loose file on its own row still gets its usual diagnostic.
-            if (row === slot || !looseEntry(row)) {
+            // A free-standing loose row normally gets its own diagnostic.
+            // Consume it here if its generated ID would repeat the owner's.
+            if (row === slot || !looseEntry(row) || (row.loose && row.id === owner.id)) {
                 if (row !== slot) omitted.add(row);
                 problems.push({ file: row.looseFile || row.name, message });
             }
@@ -867,7 +876,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 // A provisional match to the old name can belong to a
                 // different row. Resolve it before unpack uses its ID.
-                if (direct || !stored || stored.id === s.id || !col.suites.includes(stored)) return s;
+                // The collector and a loose array entry both use the
+                // project key as an ID. Only a listed ID is authoritative.
+                if (direct || !stored || (!s.loose && stored.id === s.id) || !col.suites.includes(stored)) return s;
                 if (paired) return { ...s, [resolvedLoose]: stored.id };
                 const target = data.suites.find((x) => !x.loose && x.id === row.id);
                 if (!target && similar(data.suites.filter(availableRow), [stored.name]).length) {
@@ -1756,8 +1767,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const remembered = new Map();
         if (source.id === next.id) for (const owner of next.suites) {
             const pair = owner.pairedRow;
-            if (!pair || pair.manual || pair.loose || ambiguous.has(pair.key) || !projects.has(owner.project)) continue;
-            const slot = byId.get(pair.listing), row = byId.get(pair.id);
+            if (!pair?.key || pair.manual || ambiguous.has(pair.key) || !projects.has(owner.project)) continue;
+            const slot = byId.get(pair.listing);
+            // A peer can move a loose record onto a separate packed row.
+            // Its project must still identify one unclaimed entry.
+            const entries = pair.loose ? data.suites.filter((s) => packedKey(s) === pair.key) : [byId.get(pair.id)];
+            if (entries.length !== 1) continue;
+            const [row] = entries;
             if (!slot || slot.project || slot.draft || slot.loose || slot.unread ||
                 !row || row.loose || looseEntry(row) || localIds.has(row.id) || packedKey(row) !== pair.key ||
                 !imports(projects.get(owner.project)).includes(pair.key)) continue;
@@ -1865,11 +1881,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const candidates = s.loose ? next.suites : stored;
                     if (!known && !backup && candidates.some((x) => {
                         const p = projects.get(x.project);
-                        if (!manualHistory(p) || !manualHint(x, p, s.project)) return false;
-                        const start = s.project.events?.[0];
-                        // A name alone cannot hide an independent listing
-                        // when the first recorded actions are distinct.
-                        return !start?.cmd?.type || !start.at || sameEvent(p.events[0], start);
+                        return manualHistory(p) && manualHint(x, p, s.project);
                     })) {
                         queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
                         continue;
@@ -1948,8 +1960,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // review that has since been renamed. Independent listing IDs
             // do not turn this inferred label into a requested rename.
             // An exact retry already has an explicit pending name.
-            const accepted = source.id === next.id && s[resolvedLoose] && known?.pairedRow?.loose &&
-                known.pairedRow.listing === s.id && known.pairedRow.key === key;
+            const accepted = source.id === next.id && s[resolvedLoose] && known?.pairedRow &&
+                known.pairedRow.listing === s.id && (known.pairedRow.key === key ||
+                    (!known.pairedRow.key && continuesManual(known, projects.get(known.project), s, replayed(s.project))));
             const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id || retry || accepted);
             // A loose backup can fail during history comparison whether
             // placed by name or redirected. Preserve the unique listing
@@ -2006,20 +2019,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function linkedListings(data, col, projects, replayed) {
         const mapped = mapListings(data, col, projects);
         if (data.id !== col.id) return mapped;
-        const slots = new Map(data.suites.filter((s) => !s.loose).map((s) => [s.id, s]));
+        const rows = new Map(data.suites.map((s) => [s.id, s]));
+        const local = new Set(col.suites.map((s) => s.id));
         return mapped.map((row, i) => {
             const stored = col.suites[i], pair = stored.pairedRow;
-            if (!pair || (!pair.manual && !pair.loose) || slots.has(stored.id)) return row;
-            const slot = slots.get(pair.listing), p = projects.get(stored.project);
-            if (!p || !slot || slot.unread || mapped.some((x) => x !== row && x.id === slot.id)) return row;
-            // A filename can put a loose record directly on the listing.
-            // In that case only its own contents can confirm the pair.
-            const attached = slot.project || slot.draft;
-            if (attached && !(pair.loose && looseEntry(slot))) return row;
-            const entries = attached ? [slot] : pair.loose ? data.suites.filter(looseEntry) :
-                data.suites.filter((entry) => entry.id === pair.id && !looseEntry(entry));
+            if (!pair || (rows.has(stored.id) && !rows.get(stored.id).loose)) return row;
+            const slot = rows.get(pair.listing), p = projects.get(stored.project);
+            if (!p || !slot || slot.loose || slot.unread || mapped.some((x) => x !== row && x.id === slot.id)) return row;
+            const entries = pairEntries(pair, slot, rows, local);
             const matches = entries.filter((entry) => {
-                if (pair.loose && pair.key) return packedKey(entry) === pair.key && imports(p).includes(pair.key);
+                if (!entry.loose && local.has(entry.id)) return false;
+                if (!pair.manual && pair.key) return packedKey(entry) === pair.key && imports(p).includes(pair.key);
                 return continuesManual(stored, p, entry, replayed(entry.project));
             });
             return matches.length === 1 ? { ...stored, id: slot.id } : row;
