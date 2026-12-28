@@ -344,6 +344,9 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["Power Supply 1 & Power Supply 2", "Power Supply 1–Power Supply 2"],
     ["Relay K1 / Relay K2", "Relay K1–Relay K2"],
     ["Slot 1B / 2C", "Slot 1B – 2C"],
+    ["CH 1A & 4 Gain", "CH 1A–4 Gain"], ["CH 1B & 2 Gain", "CH 1B–2 Gain"],
+    ["CH 1- & 2 Gain", "CH 1- – 2 Gain"], ["Relay 1A & 2B", "Relay 1A–2B"],
+    ["DC Voltage 1, 10, 100 V", "DC Voltage 1 and 10–100 V"],
     ["Slot 1A & 2C & 3A", "Slot 1A & 2C–3A"], ["AIN 1A / 2C", "AIN 1A – 2C"],
     ["I2C1 / I2C4", "I2C1–I2C4"], ["I2C 1 & I2C 4", "I2C 1 – I2C 4"],
     ["I2S1 / I2S2", "I2S1–I2S2"], ["J1A-1 & J1A-4", "J1A-1 – J1A-4"],
@@ -584,6 +587,11 @@ for (const [title, id] of [
     ["24 V I/O Module 2", "24v-io-module-2"],
     ["24 V, 10 A PSU", "24-v-10-a-psu"],
     ["Board 1B, 5V rail", "board-1b-5v-rail"],
+    ["CH 1, 10 V range", "ch-1-10-v-range"],
+    ["Slot 3, 5V rail", "slot-3-5v-rail"],
+    ["DMM 1, 4-wire ohms", "dmm-1-4-wire-ohms"],
+    ["AIN1-/5V", "ain1-_5v"],
+    ["CH 1- / 2V", "ch-1-_2v"],
     ["100 ohm, 4-wire", "100-ohm-4-wire"],
     ["5V, 2x gain", "5v-2x-gain"],
     ["100 uS, 200 ms", "100-uS-200-ms"],
@@ -628,6 +636,13 @@ for (const [first, second, id] of [
     ["Slot 1B", "1C", "slot-1b-and-1c"],
     ["Slot 1B", "2C", "slot-1b-and-2c"],
     ["Slot 1A", "2C", "slot-1a-and-2c"],
+    ["Relay 1A", "2B", "relay-1a-and-2b"],
+    ["Relay 1A", "2C", "relay-1a-and-2c"],
+    ["Connector 1A", "2B", "connector-1a-and-2b"],
+    ["Bay 1B", "2A", "bay-1b-and-2a"],
+    ["Module 1A", "2B", "module-1a-and-2b"],
+    ["CH 1A", "4 Gain", "ch-1a-and-4-gain"],
+    ["CH 1B", "2 Gain", "ch-1b-and-2-gain"],
     ["AIN 1A", "2C", "ain-1a-and-2c"],
     ["I2C1", "I2C4", "i2c1-and-i2c4"],
     ["I2C 1", "I2C 4", "i2c-1-and-i2c-4"],
@@ -731,6 +746,9 @@ test("a shared channel label applies to every index until the list ends", () => 
         ["Rack 1 Slot 1A & 2C", "rack-1-slot-1a-and-2c", "rack-1-slot-1a-2c"],
         ["AIN 1- & 2B", "ain-1-_and-2b", "ain-1-_2b"],
         ["CH 1B & 2", "ch-1b-and-2", "ch-1b-2"],
+        ["CH 1- & 2 Gain", "ch-1-_and-2-gain", "ch-1-_2-gain"],
+        ["DC Voltage 1, 10, 100 V", "dc-voltage-1-and-10-and-100-v", "dc-voltage-1-and-10-100-v"],
+        ["DC Voltage 10, 100 V", "dc-voltage-10-and-100-v", "dc-voltage-10-100-v"],
     ]) for (const packed of [false, true]) {
         const input = (key) => {
             const item = file(draft(key), key + ".json");
@@ -753,6 +771,7 @@ test("signed channels can share a label without taking a range draft", () => {
     for (const end of ["2+", "2 (-)", "2 (+)", "[2]-", "2B-"])
         assert.equal(files.plain("CH 1- / " + end), files.plain("CH 1- and " + end), end);
     assert.equal(files.plain("AIN1- / -3.3 V"), files.plain("AIN1- -3.3 V"));
+    assert.equal(files.plain("AIN1-/5V"), files.plain("AIN1- 5V"));
     assert.equal(files.plain("CH 1- / 2 V"), files.plain("CH 1 (-) 2 V"));
 });
 test("numbered pins and signed measurements retain selection separators", () => {

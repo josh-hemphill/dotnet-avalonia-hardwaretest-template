@@ -128,7 +128,7 @@ const reviewFiles = (() => {
         }
         return false;
     }
-    function selectionPair(prefix, ending, separator, right) {
+    function selectionPair(prefix, ending, separator, right, continuing) {
         const start = /^([\s\p{L}\p{Ps}\p{Pd}\p{Pc}]*)(?:[+−]\s*)?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
         if (!start) return false;
         const channel = channelLabel.test(prefix.at(-1));
@@ -145,26 +145,35 @@ const reviewFiles = (() => {
         const tail = right.slice(start[0].length);
         const index = /^[\s\p{Ps}]*\d+$/u.test(start[0]);
         const terminal = /^\p{L}(?!\p{L})/u;
-        const bare = /^[\s\p{Pe}]*$/u.test(tail);
-        // Two attached letters in a terminal list can themselves be
-        // unit symbols. Pin 1V & 2A still names two separate pins.
-        if (channel && index && (bare || terminal.test(tail)) &&
-            /^\p{L}?[\s\p{Ps}\p{Pe}+−]*$/u.test(ending)) return true;
-        // An index after a signed pin can be unsigned. A measurement
-        // such as AIN1-/3.3 V describes the first pin instead.
-        if (/[+−]/.test(ending))
-            return /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail) ||
-                (index && bare);
-        // Repeated suffixes can be units, terminal letters or words
-        // such as "V DC", "1B" and "2-wire". Match whole words.
         const suffix = ending.match(/\p{L}+/gu) ?? [];
         const next = tail.match(/\p{L}+/gu) ?? [];
         const second = quantity(next[0]);
-        // A comma can introduce a rating after an equipment number
-        // (PSU 2, 5 V rail). A bare list can share its last unit.
-        if (!suffix.length) return !(/[,;]/.test(separator) && prefix.length && second && !channel);
-        if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
+        // An index after a signed pin can be unsigned. A measurement
+        // such as AIN1-/5V describes the first pin instead.
+        if (/[+−]/.test(ending))
+            return /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail) ||
+                (index && !second && (!next.length || channel));
+        // A comma after an equipment number can introduce a rating
+        // or configuration (Slot 3, 5V rail or DMM 1, 4-wire ohms).
+        // A list in progress can share a unit on its final value.
+        const description = !continuing && prefix.length && /[,;]/.test(separator) &&
+            !/^(?:voltage|current|resistance|frequency|power|capacitance|temperature)$/.test(prefix.at(-1));
+        if (!suffix.length) {
+            if (description && (second || /^\p{Pd}\p{L}/u.test(tail)))
+                return channel && terminal.test(tail) && next.length === 1;
+            return true;
+        }
+        // A trailing test description belongs to the whole list
+        // (CH 1A & 4 Gain). Attached terminal letters can themselves
+        // be unit symbols, as in Pin 1V & 2A.
         const terminals = terminal.test(ending) && terminal.test(tail);
+        if (channel && index && terminal.test(ending) && (terminal.test(tail) || !second)) return true;
+        const rating = /^[VAW]$/i;
+        if (terminals && prefix.length && (!description || next.length === 1) &&
+            !(rating.test(suffix[0]) && rating.test(next[0]))) return true;
+        // Repeated suffixes can be units, terminal letters or words
+        // such as "V DC", "1B" and "2-wire". Match whole words.
+        if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
         if (suffix.length > 1 && !(suffix.length === 2 && /^(?:ac|dc|rms|p|pp|pk|peak)$/i.test(suffix[1]))) return false;
         const first = quantity(suffix[0]);
         if (second) return first === second;
@@ -182,17 +191,19 @@ const reviewFiles = (() => {
         const parts = marked.split(/([&;]|,(?!\d)|(?<!\d)\/(?!\0)|\/(?![\d\0]))/);
         // A list can omit the label on any subsequent item. Stop
         // inheriting it as soon as a separator ends the list.
-        let prefix = [];
+        let prefix = [], continuing = false;
         for (let i = 1; i < parts.length; i += 2) {
             const left = parts[i - 1];
             const end = /\d(\D*)$/u.exec(left);
             if (!end) {
                 prefix = [];
+                continuing = false;
                 continue;
             }
             const label = words(left.slice(0, end.index));
             if (label.length) prefix = label;
-            if (selectionPair(prefix, end[1], parts[i], parts[i + 1])) parts[i] = " and ";
+            continuing = selectionPair(prefix, end[1], parts[i], parts[i + 1], continuing);
+            if (continuing) parts[i] = " and ";
             else prefix = [];
         }
         return parts.join("");

@@ -790,6 +790,54 @@ async function run(browser, part) {
         console.log("PASS · confirm signed suite placement before saving · " + part);
         return ctx.close();
     }
+    if (part === "unsignedmatch") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const expected = "CH 1A & 4 Gain", span = "ch-1a-4-gain", list = "ch-1a-and-4-gain";
+        await p.evaluate(async ({ expected, span, list, example }) => {
+            const data = C.expect(C.create("Rack", "", "", "rack"), [expected]);
+            for (const id of [span, list]) {
+                const own = M.project(id);
+                M.apply(own, { type: "import", data: { ...example, project: id } });
+                await store.put(id, 0, M.record(own));
+            }
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+        }, { expected, span, list, example });
+        const add = async (id) => {
+            await click("Add suites");
+            await p.locator("dialog summary").click();
+            await p.check('[name=project][value="' + id + '"]');
+            await inDialog("Add suites");
+            await p.waitForFunction(() => !busy);
+        };
+        const slots = () => p.evaluate(() => audit.data.suites.map((s) => [s.name, s.key]));
+        await add(span);
+        assert.deepEqual(await slots(), [[expected, null], [span, span]]);
+        const before = await p.evaluate(() => store.read());
+        for (const accept of [false, true]) {
+            await add(list);
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            const text = await p.innerText("dialog");
+            for (const name of [list, expected]) assert.ok(text.includes(name), text);
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            await p.locator("dialog").waitFor({ state: "hidden" });
+            if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
+        }
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await slots(), [[expected, list], [span, span]]);
+        const labels = await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return [...new Set(rows.slice(1).map((r) => r[0]))];
+        });
+        assert.deepEqual(labels, [expected, span]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · distinguish a saved range from a selection and confirm the unsigned match");
+        return ctx.close();
+    }
     if (["matches", "blankmatch", "longmatch", "batchmatch", "idrename", "namerename"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3108,6 +3156,7 @@ async function run(browser, part) {
         await run(browser, "blankcopy");
         await run(browser, "unrelatedcopy");
         await run(browser, "matches");
+        await run(browser, "unsignedmatch");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
         await run(browser, "batchmatch");

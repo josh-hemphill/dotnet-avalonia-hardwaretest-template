@@ -335,7 +335,10 @@ function detailChanges(before, after) {
 function confirmMatches(placements, save) {
     const matches = [];
     for (const { expected, project, file, sourceSuite } of placements) {
+        const key = C.keyOf(project);
         matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
+            (key && key !== project.name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
+            (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
             (file ? `<small>File · ${esc(file)}</small>` : "") +
             `<p>Expected suite · ${esc(expected)}</p></div>`);
@@ -343,7 +346,7 @@ function confirmMatches(placements, save) {
     if (!matches.length) return save();
     modal(
         "Confirm suite matches",
-        "<p>These sign-offs would go to differently named suites. Check each match. Cancel to leave the collection unchanged.</p>" +
+        "<p>These projects would go to differently named suites. Check each match before saving. Cancel to leave the collection unchanged.</p>" +
             matches.join(""),
         "Use these matches",
         save,
@@ -578,8 +581,7 @@ async function addSuites() {
             const placements = [];
             for (const [id, project] of chosen) {
                 const suite = data.suites.find((s) => s.project === id);
-                if (listed.suites.some((s) => s.id === suite.id && !s.key) &&
-                    suite.name !== project.name && project.tests.some((t) => t.review))
+                if (listed.suites.some((s) => s.id === suite.id && !s.key) && suite.name !== project.name)
                     placements.push({ expected: suite.name, project });
             }
             return confirmMatches(placements, async () => {
