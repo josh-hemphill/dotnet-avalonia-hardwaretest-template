@@ -178,9 +178,10 @@ const reviewFiles = (() => {
         // (CH 1A & 4 Gain). Attached terminal letters can themselves
         // be unit symbols, as in Pin 1V & 2A.
         const terminals = terminal.test(ending) && attached;
-        // Equipment labels can introduce terminals (Relay 1A & 2C)
-        // or a mixed power rating (Relay 10A / 250V).
-        if (equipment && /^[vaw]$/.test(first) && /^[vaw]$/.test(second)) return first === second;
+        // On equipment, unlike pins, mixed quantities describe a rating.
+        // A and C can also be terminal letters in the same bank (1A & 2C).
+        if (equipment && first && second && first !== second)
+            return terminals && /^[ac]$/.test(first) && /^[ac]$/.test(second);
         if (numbered && index && terminal.test(ending) && (attached || !second)) return true;
         // Repeated suffixes can be units, terminal letters or words
         // such as "V DC", "1B" and "2-wire". Match whole words.

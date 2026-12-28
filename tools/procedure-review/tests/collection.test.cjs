@@ -405,7 +405,7 @@ test("pin and rail polarity survives import and export · " + negative + " vs " 
     }
     assert.equal(files.plain("psu-main"), files.plain("PSU main"));
 });
-test("sign-offs need confirmation when a different name fills an empty suite", () => {
+test("backups need confirmation when a different name fills an empty suite, even before sign-off", () => {
     const signed = M.project("CH 1-4");
     M.apply(signed, { type: "import", data: draft("range") });
     const backup = () => file(M.record(signed), "review.json", "backup");
@@ -417,7 +417,7 @@ test("sign-offs need confirmation when a different name fills an empty suite", (
         assert.equal(result.changes[0].name, "CH 1–4");
         assert.equal(!!result.changes[0].confirmMatch, needed);
     };
-    verify(listing(), [backup()], false);
+    verify(listing(), [backup()], true);
     review(signed);
     verify(listing(), [backup()], true);
     verify(listing(), [backup()], false, 0);
@@ -587,6 +587,45 @@ test("a separate copy confirms a signed suite carried by a similar name alone", 
         }
     }
 });
+for (const route of ["backup", "loose", "packed", "copy"])
+test("confirm inferred manual history before its first sign-off · " + route, () => {
+    const names = ["CH 1-4 V range", "CH 1, 4 V range"];
+    for (const saved of names) for (const renamed of [false, true]) {
+        const expected = names.find((name) => name !== saved);
+        const hasSuite = route === "packed" || route === "copy";
+        const signed = signedManual(renamed && hasSuite ? expected : saved);
+        const unsigned = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const origin = world();
+        origin.load([manualBackup(unsigned)]);
+        const [owner] = origin.col.suites;
+        owner.name = saved;
+        const listing = () => world(C.expect(C.create("Other"), [expected]));
+        const target = listing();
+        const input = (project) => {
+            if (route === "backup") return manualBackup(project);
+            if (route === "loose") return looseManual(project);
+            if (route === "copy" && project === unsigned) {
+                const data = { ...origin.file(), suites: target.col.suites };
+                const filled = C.fill(data, origin.col, origin.projects);
+                assert.deepEqual(filled.carried, [expected]);
+                return file(filled.data, "copy.json", "collection");
+            }
+            origin.projects.set(owner.project, project);
+            return file(origin.file(), "rack.json", "collection");
+        };
+        const first = input(unsigned);
+        const result = target.load([first]);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes[0].confirmMatch, expected);
+        if (hasSuite) assert.equal(result.changes[0].sourceSuite, saved);
+        assert.deepEqual(approvedSuites(target), []);
+        if (route === "backup") assert.equal(listing().load([first], 0).changes[0].confirmMatch, undefined);
+        const next = target.load([input(signed)]);
+        assert.deepEqual(next.problems, []);
+        assert.equal(next.changes[0].confirmMatch, undefined);
+        assert.deepEqual(approvedSuites(target), [expected]);
+    }
+});
 test("a separate copy confirms an unsigned draft carried between differently named suites", () => {
     const key = "ch-1-4-v-range";
     const names = ["CH 1-4 V range", "CH 1, 4 V range"];
@@ -622,6 +661,12 @@ test("a separate copy confirms an unsigned draft carried between differently nam
 });
 for (const [title, id] of [
     ["Relay 10A / 250V", "relay-10a-250v"],
+    ["Relay 5A, 10s", "relay-5a-10s"],
+    ["Module 5V, 85C", "module-5v-85c"],
+    ["Module 5V, 10K", "module-5v-10k"],
+    ["Connector 24V / 60C", "connector-24v-60c"],
+    ["Connector 2 A / 60 C", "connector-2-a-60-c"],
+    ["Relay 12V / 2s", "relay-12v-2s"],
     ["Relay 2, 24V", "relay-2-24v"],
     ["Connector 5A / 250V", "connector-5a-250v"],
     ["Module 24V / 2A", "module-24v-2a"],
@@ -834,6 +879,15 @@ test("check inferred punctuation matches before importing an unsigned draft", ()
         const restored = world();
         assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
     }
+});
+test("an exact project title with a different draft ID still checks an ambiguous rating", () => {
+    const title = "CH 1, 4 V range";
+    const project = M.project(title);
+    M.apply(project, { type: "import", data: draft("ch-1-4-v-range") });
+    const w = world(C.expect(C.create("Rack"), [title]));
+    const first = w.load([manualBackup(project)]);
+    assert.equal(first.changes[0].confirmMatch, title);
+    assert.equal(w.load([manualBackup(project)]).changes[0].confirmMatch, undefined);
 });
 test("a draft from a list-like suite needs confirmation when the destination looks like a range", () => {
     const name = "CH 1-4 V range", source = "CH 1, 4 V range", id = "ch-1-4-v-range";

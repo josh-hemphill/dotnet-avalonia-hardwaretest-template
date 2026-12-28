@@ -1634,20 +1634,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (target === null && s && !s.key && !before?.events.length && change.action !== "unchanged") {
                     const expected = input.matchedName ?? s.name;
                     if (input.copiedFrom) {
-                        // A separate copy can inherit a draft ID before it
-                        // inherits any sign-offs. Check the first assignment.
+                        // A separate copy can inherit an unsigned history.
+                        // Later decisions follow it, even without a draft ID.
                         const owner = input.copiedFrom;
-                        if ((change.reviewed || key) && owner.id !== s.id && owner.name !== expected) {
+                        if (owner.id !== s.id && owner.name !== expected) {
                             change.confirmMatch = expected;
                             change.sourceSuite = owner.name;
                         }
                     } else if (!id || input.matchedName || input.inferred) {
                         // A separator can mean a list, a rating or a title break.
                         const source = input.matchedName && name !== expected ? name : undefined;
-                        const different = source || restored?.name !== expected;
+                        // A packed raw draft normally uses its ID as the
+                        // label. A distinct label names a source suite.
+                        const moved = restored ? source || restored.name !== expected : source && source !== key;
                         const ambiguous = key && [expected, source, restored?.name].some(
                             (label) => label && label !== key && /[&,;/]/.test(label));
-                        if (ambiguous || (change.reviewed && different)) {
+                        if (ambiguous || moved) {
                             if (source) change.sourceSuite = source;
                             change.confirmMatch = expected;
                         }

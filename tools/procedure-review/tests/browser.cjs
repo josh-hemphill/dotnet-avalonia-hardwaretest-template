@@ -735,6 +735,73 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
+    if (["manualplacement", "manualcarry"].includes(part)) {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const expected = "CH 1, 4 V range", saved = "CH 1-4 V range", copy = part === "manualcarry";
+        const { incoming, signed } = await p.evaluate(async ({ expected, saved, copy }) => {
+            const own = M.project(expected);
+            M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
+            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+            const original = C.attach(C.create("Rack"), new Map(), [["local", own]]);
+            original.suites[0].name = saved;
+            const listing = C.expect(C.create("Other"), [expected]);
+            const local = copy ? original : listing;
+            if (copy) await store.put("local", 0, M.record(own));
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            const exportFile = () => C.record(original, new Map([["local", own]]));
+            const incoming = copy ? { ...C.record(listing, new Map()), id: original.id } : structuredClone(exportFile());
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            return { incoming, signed: exportFile() };
+        }, { expected, saved, copy });
+        const load = async (data) => {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(data));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+        };
+        const stored = () => p.evaluate(() => store.read());
+        const before = await stored();
+        for (const accept of [false, true]) {
+            if (copy) {
+                await click("Projects");
+                await inDialog("Open a file");
+                await p.setInputFiles("[name=file]", pack(incoming));
+                await inDialog("Open");
+                await p.selectOption("[name=into]", "copy");
+                await inDialog("Continue");
+            } else await load(incoming);
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            const text = await p.innerText("dialog");
+            for (const label of ["Project · " + expected, "Saved suite · " + saved, "Expected suite · " + expected])
+                assert.ok(text.includes(label), text);
+            assert.ok(!text.includes("Includes sign-offs") && !text.includes("Draft ID ·"), text);
+            assert.ok(!text.includes("differently named suites"), text);
+            assert.deepEqual(await stored(), before);
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            if (!accept) assert.deepEqual(await stored(), before);
+        }
+        for (const sign of [false, true]) {
+            if (sign) await load(signed);
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
+            }), [[expected, sign]]);
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · confirm unsigned manual history once before its signed continuation · " + part);
+        return ctx.close();
+    }
     if (["copydraft", "copymatch", "loosematch", "blankcopy", "unrelatedcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3203,6 +3270,8 @@ async function run(browser, part) {
         await run(browser, "staleprogress");
         await run(browser, "copymatch");
         await run(browser, "copydraft");
+        await run(browser, "manualplacement");
+        await run(browser, "manualcarry");
         await run(browser, "loosematch");
         await run(browser, "blankcopy");
         await run(browser, "unrelatedcopy");

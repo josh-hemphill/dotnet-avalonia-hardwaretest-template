@@ -346,7 +346,7 @@ function confirmMatches(placements, save) {
     if (!matches.length) return save();
     modal(
         "Confirm suite matches",
-        "<p>These projects would go to differently named suites. Check each match before saving. Cancel to leave the collection unchanged.</p>" +
+        "<p>Check the project, any draft ID and the expected suite before saving. Cancel to leave the collection unchanged.</p>" +
             matches.join(""),
         "Use these matches",
         save,
