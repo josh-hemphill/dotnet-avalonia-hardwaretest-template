@@ -451,7 +451,8 @@ async function renameDialog(id) {
         "Rename",
         async ({ name }) => {
             const data = { ...saved.data, name: M.project(name).name };
-            if (M.size(data) > M.maxBytes) throw Error("Project limit reached. Choose a shorter name.");
+            const marker = Object.hasOwn(data, "level") ? 0 : M.versionBytes;
+            if (M.size(data) + marker > M.maxBytes) throw Error("Project limit reached. Choose a shorter name.");
             await store.save([{ id, expected: saved.version, data, alone: true }]);
             // Load the stored copy, so an edit from another tab is never overwritten.
             if (id === projectId) await loadProject(id);

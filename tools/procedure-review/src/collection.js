@@ -5,7 +5,9 @@
 function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, outer, apart, contentMatches }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
-    const maxBytes = 200 * 1024 * 1024;
+    // An old collection gains one marker of its own and at most one
+    // per suite when exported by this version.
+    const maxBytes = 200 * 1024 * 1024 + (maxSuites + 1) * M.versionBytes;
     // The one suite with this name. Exact spelling wins over a similar one.
     function called(suites, names) {
         const near = similar(suites, names);
@@ -444,13 +446,37 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return backups.some((backup) => manualHint(s, held, backup));
         }).map((s) => s.id));
     }
-    function protectNames(suites, refused, col, projects) {
+    function protectNames(suites, refused, col, projects, sourceId, copying = false) {
         if (!refused.size) return suites;
         // A file with independent IDs can still relabel a stored suite
         // through a unique name match. Protect that listing too.
-        const blocked = blockedOwners(mapListings({ suites }, col, projects), refused, projects);
-        return suites.map((s) => blocked.has(s.id) && !s.draft && !s.project && !s.unread
-            ? { ...s, unread: [] } : s);
+        const mapped = mapListings({ suites }, col, projects);
+        const blocked = blockedOwners(mapped, refused, projects);
+        // Misfiled and competing loose entries can be rejected after
+        // placement, including before a destination was found. Protect
+        // their last accepted listing even after a local rename.
+        const remembered = new Map();
+        if (sourceId && sourceId === col.id && col.suites.some((s) => s.pairedRow?.loose)) {
+            const listed = new Set(suites.map((s) => s.id));
+            for (const entry of refused) {
+                if (!looseEntry(entry)) continue;
+                const owners = blockedOwners(col.suites, [entry], projects);
+                if (owners.size !== 1) continue;
+                const [id] = owners;
+                const owner = col.suites.find((s) => s.id === id), pair = owner.pairedRow;
+                if (!pair?.loose || listed.has(id) || !listed.has(pair.listing)) continue;
+                if (pair.key && !packedKeys(entry).includes(pair.key)) continue;
+                if (mapped.some((s, i) => s.id === pair.listing && col.suites[i] !== owner)) continue;
+                const prior = remembered.get(pair.listing);
+                remembered.set(pair.listing, prior === undefined || prior === id ? id : null);
+            }
+        }
+        return suites.map((s) => {
+            if (s.draft || s.project || s.loose || s.unread?.length) return s;
+            const prior = remembered.get(s.id);
+            if (prior) return { ...s, id: copying ? s.id : prior, [fallbackId]: prior, unread: [] };
+            return blocked.has(s.id) ? { ...s, unread: [] } : s;
+        });
     }
     const severalMessage = (fields) => "The file has more than one draft or backup for this suite, under: " +
         fields.join(", ") + ". None was loaded. Keep one of them in the file.";
@@ -524,8 +550,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const blocked = blockedOwners(mapped, row.rejected, projects);
             // Several legacy suites may share one draft ID. Rejecting
             // all fields for that ID does not choose between those suites.
-            const key = packedKey(row.rejected[0]);
-            const shared = key && row.rejected.every((entry) => packedKeys(entry).includes(key));
+            const keys = row.rejected.map((entry) => new Set(packedKeys(entry).filter(Boolean))).filter((set) => set.size);
+            const shared = keys.length && [...keys[0]].some((key) => keys.every((set) => set.has(key)));
             if ((!shared && blocked.size !== 1) || !rows.some((s) => s !== row && blocked.has(s.id) &&
                 !s.draft && !s.project && !s.loose && !s.several)) return true;
             problems.push({ file: row.name, message: severalMessage(row.unread) });
@@ -665,7 +691,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { id: s.id, name: s.name, unread: [] };
         });
         // Keep each outstanding filename clash with its original entry.
-        return { ...input, data: { ...input.data, suites: protectNames(suites, refused, col, projects),
+        return { ...input, data: { ...input.data, suites: protectNames(suites, refused, col, projects, input.data.id, copying),
             unplaced: unplaced.filter((s) => !refused.has(s)),
             clashes: clashes.filter((_, i) => !refused.has(unplaced[i])),
         } };
@@ -873,7 +899,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     ...slot, ...value, [resolvedLoose]: true, ...(!copying && { looseFile: entry.looseFile }),
                 };
             }
-            return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects), clashes } };
+            return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects, data.id, copying), clashes } };
         });
         if (!revisions.size) return checked;
         const paired = new Map(), deferred = new Set();
@@ -1140,7 +1166,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 return !s.loose && s.looseFile !== undefined ? { id: s.id, name: s.name, unread: [] } : [];
             });
             const refused = new Set(packed(x).filter((s) => rejected.has(s)));
-            return { ...x, data: { ...x.data, suites: protectNames(suites, refused, col, projects) } };
+            return { ...x, data: { ...x.data, suites: protectNames(suites, refused, col, projects, x.data.id) } };
         });
     }
     // Restored copies can have the same early events under different
@@ -1839,13 +1865,23 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const candidates = s.loose ? next.suites : stored;
                     if (!known && !backup && candidates.some((x) => {
                         const p = projects.get(x.project);
-                        return manualHistory(p) && manualHint(x, p, s.project);
+                        if (!manualHistory(p) || !manualHint(x, p, s.project)) return false;
+                        const start = s.project.events?.[0];
+                        // A name alone cannot hide an independent listing
+                        // when the first recorded actions are distinct.
+                        return !start?.cmd?.type || !start.at || sameEvent(p.events[0], start);
                     })) {
                         queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
                         continue;
                     }
                     if (backup && (!known || manualHistory(backup))) {
-                        const holder = backupHolder(candidates, projects, backup, key, s.name);
+                        // Only common history can outweigh an explicit ID.
+                        // Names can repeat across unrelated manual projects.
+                        const related = known ? candidates.filter((x) => {
+                            const p = projects.get(x.project);
+                            return manualHistory(p) && sameEvent(p.events[0], backup.events[0]);
+                        }) : candidates;
+                        const holder = backupHolder(related, projects, backup, key, s.name);
                         if (!known) known = holder;
                         else if (holder && continuesManual(holder, projects.get(holder.project), s, backup)) {
                             alias = known.id;
@@ -1912,7 +1948,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // review that has since been renamed. Independent listing IDs
             // do not turn this inferred label into a requested rename.
             // An exact retry already has an explicit pending name.
-            const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id || retry);
+            const accepted = source.id === next.id && s[resolvedLoose] && known?.pairedRow?.loose &&
+                known.pairedRow.listing === s.id && known.pairedRow.key === key;
+            const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id || retry || accepted);
             // A loose backup can fail during history comparison whether
             // placed by name or redirected. Preserve the unique listing
             // for retry without applying an inferred label on success.

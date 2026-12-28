@@ -1541,6 +1541,40 @@ async function run(browser, part) {
             return names;
         });
         assert.deepEqual(names, ["Moved", "Moved (copy)", "x".repeat(169) + " (copy)"]);
+        // Scale the pre-version history allowance to this project's exact
+        // size. Both a legacy IndexedDB record and a restored file must
+        // still be downloadable with the version and open again.
+        const legacy = await second.evaluate(async () => {
+            const own = M.project("Legacy");
+            M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
+            const { level, ...data } = M.record(own);
+            M.maxBytes = M.size(data) + (window.limit - 24 * 1024 * 1024);
+            await store.put("legacy-limit", 0, data);
+            await loadProject("legacy-limit");
+            return data;
+        });
+        const [legacyDownload] = await Promise.all([
+            second.waitForEvent("download"),
+            second.evaluate(() => download(true)),
+        ]);
+        const raw = fs.readFileSync(await legacyDownload.path(), "utf8");
+        const reopened = await second.evaluate(async ({ raw, legacy }) => {
+            const file = JSON.parse(raw);
+            if (M.size(file) > M.maxBytes) throw Error("Export exceeds the restore limit.");
+            const name = M.replay(file).name;
+            restoreDialog(legacy);
+            dialog.querySelector("form button.primary").click();
+            while (dialog.open && !dialog.querySelector(".dialogError")?.textContent)
+                await new Promise((done) => setTimeout(done, 10));
+            if (dialog.open) throw Error(dialog.querySelector(".dialogError").textContent);
+            const saved = await store.read(projectId);
+            const old = await store.read("legacy-limit");
+            await store.save([saved, old].map((x) => ({ id: x.id, expected: x.version, data: null })));
+            M.maxBytes = window.limit;
+            await loadProject("moved");
+            return [name, M.replay(saved.data).name, saved.data.events];
+        }, { raw, legacy });
+        assert.deepEqual(reopened, ["Legacy", "Legacy", legacy.events]);
         // A project that another tab deleted can still be exported. This may be its last copy.
         await second.evaluate(async () => {
             leaveCollection();

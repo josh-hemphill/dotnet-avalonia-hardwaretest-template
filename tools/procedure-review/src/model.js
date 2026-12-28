@@ -18,7 +18,11 @@ function createModel(validateReview, schema) {
                 ". Get the current index.html and open it there.",
         );
     }
-    const maxBytes = 24 * 1024 * 1024;
+    // Keep the full pre-version history allowance when an old backup
+    // gains its version marker on the next save or download.
+    const versionBytes = size({ level }) - 1;
+    const maxBytes = 24 * 1024 * 1024 + versionBytes;
+    const backupLimit = (file) => maxBytes - (Object.hasOwn(file, "level") ? 0 : versionBytes);
     const maxDraft = 4 * 1024 * 1024;
     function requireValue(ok, message) {
         if (!ok) throw Error(message);
@@ -597,7 +601,7 @@ function createModel(validateReview, schema) {
         if (file?.format === format) readable(file);
         const valid = file?.format === format && Array.isArray(file.events) && file.events.length <= 20000;
         const bytes = valid && size(file);
-        requireValue(valid && bytes <= maxBytes, "Invalid or oversized project backup.");
+        requireValue(valid && bytes <= backupLimit(file), "Invalid or oversized project backup.");
         const p = project(file.name);
         for (const event of file.events) {
             requireValue(typeof event?.at === "string", "Missing review timestamp.");
@@ -709,6 +713,7 @@ function createModel(validateReview, schema) {
         size,
         canonical,
         maxBytes,
+        versionBytes,
     };
 }
 if (typeof module !== "undefined") module.exports = createModel;

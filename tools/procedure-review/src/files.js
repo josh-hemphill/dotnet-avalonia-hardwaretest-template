@@ -16,6 +16,15 @@ const reviewFiles = (() => {
             throw Error("This file is not readable text. Save it as UTF-8 JSON and try again.");
         }
     }
+    // A newer record may identify its suite differently. Refuse the
+    // whole file before a missing record can turn into a bare rename.
+    function checkFormat(value) {
+        const format = value?.format;
+        if (typeof format === "string" && /^(procedure-review|hardwaretest-review(-collection)?)\/([2-9]|\d{2,})$/.test(format))
+            throw Error(
+                "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",
+            );
+    }
     // A draft or backup says what it is, so it can be found under any field name.
     function content(value) {
         if (typeof value === "string" && value.trim().startsWith("{"))
@@ -24,6 +33,7 @@ const reviewFiles = (() => {
             } catch {
                 return null;
             }
+        checkFormat(value);
         if (value?.format === "procedure-review/1") return { field: "draft", data: value };
         return value?.format === "hardwaretest-review/1" ? { field: "project", data: value } : null;
     }
@@ -264,10 +274,7 @@ const reviewFiles = (() => {
             readable?.(data);
             return data.format === "hardwaretest-review/1" ? { kind: "backup", data } : { kind: "collection", data: arrange(data) };
         }
-        if (/^(procedure-review|hardwaretest-review(-collection)?)\/([2-9]|\d{2,})$/.test(data?.format))
-            throw Error(
-                "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",
-            );
+        checkFormat(data);
         if (data?.format !== "procedure-review/1")
             throw Object.assign(
                 Error(
