@@ -202,6 +202,46 @@ public sealed class TimedWaitWorkflowTests
     }
 
     [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Card_that_opens_keeps_the_selected_step_in_view_unless_it_was_scrolled_away(bool inView)
+    {
+        var programs = Path.Combine(AppContext.BaseDirectory, "Programs");
+        _ = Directory.CreateDirectory(programs);
+        var program = $"timed-wait-list-{inView}".ToLowerInvariant();
+        var path = Path.Combine(programs, program + ".TapPlan");
+        var plan = new global::OpenTap.TestPlan();
+        for (var step = 1; step <= 12; step++) plan.ChildTestSteps.Add(new TimedWaitStep { Name = $"Wait {step}" });
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
+        plan.Save(path);
+        try
+        {
+            using var shown = E2EHarness.ShowMainWindow();
+            var window = shown.Window;
+            (window.Width, window.Height) = (900, 600);
+            var run = await LoadAsync(shown.Main, program);
+            var list = window.GetVisualDescendants().OfType<ListBox>().Single(item => item.Name == "StepList");
+            // The list has scrolled to the step before the card opens.
+            run.StepTree.SelectedStepListItem = run.StepTree.StepListItems.Single(item => item.DisplayName == "Wait 4");
+            await E2EHarness.PumpUiAsync();
+            if (!inView) list.ScrollIntoView(run.StepTree.StepListItems[^1]);
+            await E2EHarness.PumpUiAsync();
+            AssertStepVisible(window, inView ? "Wait 4" : "Measure");
+            var offset = list.Scroll!.Offset;
+
+            run.Interaction.IsAwaitingOperator = true;
+            run.Interaction.Apply(OperatorInteractionRequest.ForWait("The unit is soaking.", "Wait 4", 600, canSkip: true, running: true), null);
+            await E2EHarness.PumpUiAsync();
+            if (inView) AssertStepVisible(window, "Wait 4");
+            else Assert.Equal(offset, list.Scroll.Offset);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [AvaloniaTheory]
     [InlineData(900, 600)]
     [InlineData(1280, 800)]
     public async Task Double_click_on_a_wait_action_never_answers_the_next_card(int width, int height)

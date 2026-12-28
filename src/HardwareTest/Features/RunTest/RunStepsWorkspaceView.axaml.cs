@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -13,6 +14,7 @@ public partial class RunStepsWorkspaceView : UserControl
     {
         InitializeComponent();
         StepList.AddHandler(KeyDownEvent, OnStepKeyDown, RoutingStrategies.Tunnel);
+        StepList.SizeChanged += OnStepListResized;
         DiagnosticsButton.PropertyChanged += (_, change) =>
         {
             if (change.Property == IsVisibleProperty && !DiagnosticsButton.IsVisible)
@@ -48,6 +50,20 @@ public partial class RunStepsWorkspaceView : UserControl
     }
 
     private void OnRequestFocusStepSearch(object? sender, EventArgs e) => StepSearchBox?.Focus();
+
+    /// A prompt card that opens or grows takes its space from the list, often after the list scrolled to
+    /// the running step. A selected row that was in view stays in view; one scrolled away stays away.
+    private void OnStepListResized(object? sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Height >= e.PreviousSize.Height || StepList.SelectedItem is not { } selected
+            || StepList.ContainerFromItem(selected) is not { } row || row.TranslatePoint(default, StepList) is not { } top
+            || top.Y >= e.PreviousSize.Height || top.Y + row.Bounds.Height <= 0)
+        {
+            return;
+        }
+
+        OnRequestScrollToSelectedStep(sender, e);
+    }
 
     private void OnRequestScrollToSelectedStep(object? sender, EventArgs e)
     {
