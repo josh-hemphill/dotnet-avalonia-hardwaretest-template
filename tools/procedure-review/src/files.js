@@ -164,13 +164,13 @@ const reviewFiles = (() => {
         const description = !continuing && prefix.length && /[,;]/.test(separator) &&
             !/^(?:voltage|current|resistance|frequency|power|capacitance|temperature)$/.test(prefix.at(-1));
         const first = quantity(suffix[0]);
-        const equipmentIndex = !first || (channel && terminal.test(ending));
-        if (description && equipmentIndex && second && next.length > 1 && !bracketed) return false;
-        if (!suffix.length) {
-            if (description && (second || /^\p{Pd}\p{L}/u.test(tail)))
-                return channel && terminal.test(tail) && next.length === 1;
-            return true;
+        if (description && !bracketed) {
+            const equipmentIndex = !suffix.length || (channel && terminal.test(ending));
+            if (equipmentIndex && /^\p{Pd}\p{L}/u.test(tail)) return false;
+            if ((!first || equipmentIndex) && second && next.length > 1) return false;
+            if (!suffix.length && second) return channel && attached;
         }
+        if (!suffix.length) return true;
         // A trailing test description belongs to the whole list
         // (CH 1A & 4 Gain). Attached terminal letters can themselves
         // be unit symbols, as in Pin 1V & 2A.
