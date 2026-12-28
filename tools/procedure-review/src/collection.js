@@ -450,7 +450,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     // A loose entry only provisionally occupies its listed row. A copy
     // may still need the stored project if the entry fails validation.
-    const canFill = (s) => !s.loose && !s.unread && (looseEntry(s) || (!s.project && !s.draft));
+    const needsFill = (data) => data.unplaced?.length ||
+        data.suites.some((s) => looseEntry(s) || (!s.project && !s.draft && !s.unread));
     const copyProblems = Symbol("copyProblems");
     // Inside one manifest a loose draft and its listed review are
     // competing entries, not successive revisions. Check only readable
@@ -464,11 +465,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const s of [...entries, ...unplaced]) {
             if (s[carriedProject]) continue;
             const p = replayed(s.project);
-            // Compare loose manual histories before one fork is removed
-            // for a bad filename or divergence. Packed rows may represent
-            // separate suites, and are compared later in manualCopies.
+            // Include listed histories before a misplaced loose branch
+            // can disappear during filename resolution.
             const first = p?.events[0];
-            if (looseEntry(s) && first && first.cmd.type !== "import") {
+            if (first && first.cmd.type !== "import") {
                 const start = M.canonical(first);
                 if (!manual.has(start)) manual.set(start, []);
                 manual.get(start).push(s);
@@ -486,29 +486,47 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
                 key + ". None was loaded. Keep one entry for that project in the collection and import it again." });
         }
+        const listings = entries.filter((s) => !s.loose);
+        const expected = [...col.suites, ...listings];
+        const names = expected.flatMap((s) => [s.id, s.name]);
         for (const group of manual.values()) {
-            if (group.length < 2) continue;
-            // A fork can be misfiled even when the manifest omits its
-            // owner. Compare branches before removing any by filename.
-            const first = replayed(group[0].project).events[0];
-            const stored = col.suites.find((s) => {
-                const start = projects.get(s.project)?.events[0];
-                return start && sameEvent(start, first);
-            });
-            if (!stored) continue;
-            const listed = entries.some((x) => !x.loose && (x.id === stored.id || x.name === stored.name));
-            // Without a shared listing, a strict predecessor and its
-            // continuation are still ordered by history in manualCopies.
+            if (group.length < 2 || !group.some(looseEntry)) continue;
+            // A loose continuation can extend a packed review. Keep that
+            // path and the identical-download diagnostic in manualCopies.
+            // Two packed rows can be intentional, independent listings.
             const competes = (a, b) => {
                 if (a === b || copyPair(a.project.name, b.project.name)) return false;
+                if (!looseEntry(a) && !looseEntry(b)) return false;
                 const x = replayed(a.project).events, y = replayed(b.project).events;
-                return listed || x.length === y.length || !(startsWith(x, y) || startsWith(y, x));
+                if (!looseEntry(a) || !looseEntry(b)) {
+                    const [row, extra] = looseEntry(a) ? [b, a] : [a, b];
+                    // Unrelated projects can begin with the same action
+                    // in the same millisecond. A different listed owner
+                    // for the inner name needs its own filename check.
+                    if (row.project.name !== extra.project.name &&
+                        apart(contentMatches(expected, [extra.project.name]), [row])) return false;
+                    if (!startsWith(replayed(extra.project).events, replayed(row.project).events)) return true;
+                    if (!extra.looseFile) return false;
+                    const { label, picks } = outer(extra.looseFile, extra.project.name, names);
+                    return !!apart(similar(expected, label, picks[0]), [row]);
+                }
+                // Unassigned downloads can form a chain even across the
+                // first draft. A fork never has a unique continuation.
+                return listings.length > 0 || !(startsWith(x, y) || startsWith(y, x));
             };
+            const conflicts = group.filter((entry) => group.some((other) => competes(entry, other)));
+            if (!conflicts.length) continue;
             for (const entry of group) {
-                if (refused.has(entry) || !group.some((other) => competes(entry, other))) continue;
+                // Removing both branches must not resurrect a shared
+                // predecessor. Keep independent listings and restored copies.
+                if (refused.has(entry)) continue;
+                if (!conflicts.includes(entry)) {
+                    if (conflicts.every((other) => copyPair(entry.project.name, other.project.name))) continue;
+                    if (!conflicts.some((other) => startsWith(replayed(other.project).events, replayed(entry.project).events))) continue;
+                }
                 refused.add(entry);
                 problems.push({ file: entry.looseFile || input.file,
-                    message: "Several entries fit “" + stored.name + "”. Compare them and import one at a time." });
+                    message: "Several entries fit “" + entry.project.name + "”. Compare them and import one at a time." });
             }
         }
         if (!refused.size) return input;
@@ -1572,7 +1590,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.
         const problems = [];
-        const eligible = new Set(data.suites.filter(canFill).map((s) => s.id));
         if (data.unplaced?.length || data.suites.some(looseEntry)) {
             const { checked } = prepareEntries({ ...col, suites: mapped }, projects, [{ kind: "collection", data }], problems, true);
             data = checked[0].data;
@@ -1582,9 +1599,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const held = mapped.filter((s) => projects.has(s.project) && !imports(projects.get(s.project)).some((k) => keys.has(k)));
         const carried = [];
         const suites = data.suites.map((s) => {
-            // A refused entry can hold back the name of an otherwise
-            // empty listing. Never fill over the file's own unreadable data.
-            if (s.project || s.draft || !eligible.has(s.id)) return s;
+            // A refused assignment leaves an empty unread list to hold
+            // back the name. Actual unreadable fields must stay visible.
+            if (s.project || s.draft || s.loose || s.unread?.length) return s;
             const from = held.find((x) => x.id === s.id);
             if (!from) return s;
             const name = s.unread ? from.name : s.name;
@@ -1884,7 +1901,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         conflict,
         opens,
         maxBytes,
-        canFill,
+        needsFill,
         fill,
         trusted,
         bare,
