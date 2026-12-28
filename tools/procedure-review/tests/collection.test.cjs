@@ -500,8 +500,8 @@ test("an exact full manual project name cannot establish an empty suite's identi
         assert.equal(result.changes.length, 1);
         const [change] = result.changes;
         assert.equal(change.action, "updated");
-        assert.equal(change.confirmMatch, sameId ? undefined : slot.name, String(length));
-        if (!sameId) assert.equal(change.sourceSuite, "CH 1-4");
+        assert.equal(change.confirmMatch, slot.name, String(length));
+        assert.equal(change.sourceSuite, "CH 1-4");
         assert.deepEqual(approvedSuites(w), [slot.name]);
     }
 });
@@ -880,8 +880,56 @@ test("check inferred punctuation matches before importing an unsigned draft", ()
         assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
     }
 });
+for (const kind of ["signed", "manual", "draft", "dictionary"])
+test("foreign suite IDs require confirmation before filling a different label · " + kind, () => {
+    for (const reverse of [false, true]) for (const pair of [false, true]) {
+        const expected = ["Power rails", "Thermal limits"];
+        const w = world(C.expect(C.create("Rack"), expected));
+        const suites = w.col.suites.map((slot, i) => {
+            slot.id = "s-" + i;
+            return { id: slot.id, name: expected[1 - i] };
+        });
+        if (!pair) suites.pop();
+        if (reverse) suites.reverse();
+        const data = { ...world().file(), suites, drafts: {} };
+        for (const slot of suites) {
+            const raw = draft(slot.name.toLowerCase().replace(" ", "-"));
+            if (kind === "dictionary") data.drafts[slot.id] = raw;
+            if (kind === "draft") slot.draft = raw;
+            if (kind === "manual") slot.project = M.record(signedManual(slot.name));
+            if (kind === "signed") {
+                const project = M.project(slot.name);
+                M.apply(project, { type: "import", data: raw });
+                review(project);
+                slot.project = M.record(project);
+            }
+        }
+        const input = { ...files.open(Buffer.from(JSON.stringify(data))), file: "other.json" };
+        const result = w.load([input]);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes.length, suites.length);
+        for (const change of result.changes) {
+            assert.equal(change.confirmMatch, expected[change.suite]);
+            assert.equal(change.sourceSuite, expected[1 - change.suite]);
+        }
+        if (kind === "signed" || kind === "manual")
+            assert.deepEqual(approvedSuites(w).sort(), expected.slice(0, suites.length));
+        const again = w.load([input]);
+        assert.deepEqual(again.problems, []);
+        assert.ok(again.changes.every((change) => !change.confirmMatch));
+    }
+});
+test("the confirmation identifies the backup entry inside the collection file", () => {
+    const w = world(C.expect(C.create("Rack"), ["CH 1-4 V range"]));
+    const label = "CH 1, 4 V range.review.json";
+    const data = { ...w.file(), backups: { [label]: M.record(signedManual("Other Name")) } };
+    const result = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+    assert.deepEqual(result.problems, []);
+    assert.equal(result.changes[0].confirmMatch, "CH 1-4 V range");
+    assert.equal(result.changes[0].sourceFile, "rack.json · " + label);
+});
 test("an explicit suite ID in a draft dictionary needs no filename confirmation", () => {
-    for (const id of ["s-1", "100"]) for (const name of ["Power rails", "CH 1, 4 V range"]) {
+    for (const id of ["s-1", "100", "s-1.json", "100.JSON", "x.review.json"]) for (const name of ["Power rails", "CH 1, 4 V range"]) {
         const w = world(C.expect(C.create("Rack"), [name]));
         w.col.suites[0].id = id;
         const data = { ...w.file(), drafts: { [id]: draft("rails-v2") } };
@@ -6156,12 +6204,30 @@ test("an inferred listing yields to the stored review even without a distinct fi
             assert.equal(restored.project("Meter"), undefined);
         }
 });
-test("numeric dictionary keys identify suites while array indexes do not", () => {
+test("literal dictionary IDs take precedence over filename stems in draft conflicts", () => {
+    for (const id of ["s-1.json", "100.JSON", "meter.review.json"]) {
+        const suites = [{ id, name: "Power Supply" }, { id: "meter", name: "DMM" },
+            { id: "other", name: "Scope", draft: draft("scope") }];
+        const data = { ...world().file(), suites, drafts: { [id]: draft("DMM") } };
+        const w = world();
+        const result = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(result.without, ["Power Supply", "DMM"]);
+        assert.deepEqual(actions(result), ["Scope new"]);
+        assert.equal(result.problems.length, 1);
+        assert.equal(result.problems[0].file, id);
+        assert.match(result.problems[0].message, /file name fits “Power Supply” but its contents fit “DMM”/);
+        const again = world();
+        const restored = again.load([file(w.file(), "again.json", "collection")]);
+        assert.deepEqual(restored.without, result.without);
+        assert.deepEqual(approvedSuites(again), []);
+    }
+});
+test("numeric and filename-like dictionary keys identify suites while array indexes do not", () => {
     const p = signedManual("DMM");
     const other = signedManual("Scope");
     other.events[0].at = "2020-01-01T00:00:00.000Z";
     const sibling = packedManual("scope", other);
-    for (const id of ["0", "100"]) for (const embedded of [false, true]) {
+    for (const id of ["0", "100", "s-1.json", "100.JSON", "meter.review.json"]) for (const embedded of [false, true]) {
         const suites = [{ id, name: "Power Supply" }, { id: "meter", name: "DMM" }];
         for (const array of [false, true]) {
             const projects = array ? [M.record(p)] : { [id]: M.record(p) };
@@ -6178,6 +6244,9 @@ test("numeric dictionary keys identify suites while array indexes do not", () =>
                 assert.equal(r.problems[0].file, id);
                 assert.match(r.problems[0].message, /file name fits “Power Supply” but its contents fit “DMM”/);
                 assert.deepEqual(approvedSuites(w), ["Scope"]);
+                const restored = world();
+                restored.load([file(w.file(), "again.json", "collection")]);
+                assert.deepEqual(approvedSuites(restored), ["Scope"]);
             }
         }
     }

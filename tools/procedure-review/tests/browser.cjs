@@ -735,11 +735,66 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (["manualplacement", "manualcarry"].includes(part)) {
+    if (part === "swappedids") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const expected = "CH 1, 4 V range", saved = "CH 1-4 V range", copy = part === "manualcarry";
-        const { incoming, signed } = await p.evaluate(async ({ expected, saved, copy }) => {
+        const incoming = await p.evaluate(async () => {
+            const local = C.expect(C.create("Local"), ["Power rails", "Thermal limits"]);
+            const peer = C.create("Peer");
+            const projects = new Map();
+            for (const [i, name] of ["Thermal limits", "Power rails"].entries()) {
+                const id = "s-" + i;
+                local.suites[i].id = id;
+                const own = M.project(name);
+                M.apply(own, { type: "add", names: [name], group: "Bench" });
+                const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
+                M.apply(own, { type: "edit", id: 1, name, group: "Bench", intent: "Read", config: "",
+                    depends: [], legacy, target: { ...legacy, file: "Test.cs" } });
+                M.apply(own, { type: "review", id: 1, actor: i ? "Lee" : "Mel" });
+                projects.set(id, own);
+                peer.suites.push({ id, name, project: id });
+            }
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            return C.record(peer, projects);
+        });
+        const stored = () => p.evaluate(() => store.read());
+        const before = await stored();
+        for (const accept of [false, true]) {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(incoming));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            const cards = await p.locator("dialog .card").allInnerTexts();
+            assert.equal(cards.length, 2);
+            for (const [i, { name }] of incoming.suites.entries())
+                assert.ok(cards.some((text) => text.includes("Saved suite · " + name) &&
+                    text.includes("Expected suite · " + incoming.suites[1 - i].name) && text.includes("Includes sign-offs")));
+            assert.deepEqual(await stored(), before);
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            if (!accept) assert.deepEqual(await stored(), before);
+        }
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return rows.slice(1).map((r) => [r[0], r.includes("Mel"), r.includes("Lee")]);
+        }), [["Power rails", true, false], ["Thermal limits", false, true]]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · confirm both signed matches when another collection reuses suite IDs");
+        return ctx.close();
+    }
+    if (["manualplacement", "manualcarry", "foreignid"].includes(part)) {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const foreign = part === "foreignid", copy = part === "manualcarry";
+        const expected = foreign ? "Power rails" : "CH 1, 4 V range", saved = foreign ? "Thermal limits" : "CH 1-4 V range";
+        const { incoming, signed } = await p.evaluate(async ({ expected, saved, copy, foreign }) => {
             const own = M.project(expected);
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -748,6 +803,7 @@ async function run(browser, part) {
             const original = C.attach(C.create("Rack"), new Map(), [["local", own]]);
             original.suites[0].name = saved;
             const listing = C.expect(C.create("Other"), [expected]);
+            if (foreign) original.suites[0].id = listing.suites[0].id;
             const local = copy ? original : listing;
             if (copy) await store.put("local", 0, M.record(own));
             await saveCollection(local, [], { version: 0 });
@@ -756,7 +812,7 @@ async function run(browser, part) {
             const incoming = copy ? { ...C.record(listing, new Map()), id: original.id } : structuredClone(exportFile());
             M.apply(own, { type: "review", id: 1, actor: "Mel" });
             return { incoming, signed: exportFile() };
-        }, { expected, saved, copy });
+        }, { expected, saved, copy, foreign });
         const load = async (data) => {
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(data));
@@ -866,18 +922,19 @@ async function run(browser, part) {
         console.log("PASS · confirm suite placement before saving · " + part);
         return ctx.close();
     }
-    if (part === "entryid") {
+    if (part === "entryid" || part === "jsonid") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const listing = await p.evaluate(async () => {
+        const listing = await p.evaluate(async (suffix) => {
             const data = C.expect(C.create("Rack"), ["Power rails", "CH 1, 4 V range"]);
-            data.suites[0].id = "s-1";
-            data.suites[1].id = "100";
+            data.suites[0].id = "s-1" + suffix;
+            data.suites[1].id = "100" + suffix.toUpperCase();
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return C.record(data, new Map());
-        });
-        const drafts = { "s-1": { ...example, project: "rails-v2" }, "100": { ...example, project: "meter-v2" } };
+        }, part === "jsonid" ? ".json" : "");
+        const drafts = { [listing.suites[0].id]: { ...example, project: "rails-v2" },
+            [listing.suites[1].id]: { ...example, project: "meter-v2" } };
         await click("Import files");
         await p.setInputFiles("[name=file]", pack({ ...listing, drafts }));
         await inDialog("Import");
@@ -3338,6 +3395,9 @@ async function run(browser, part) {
         await run(browser, "filematch");
         await run(browser, "entrymatch");
         await run(browser, "entryid");
+        await run(browser, "jsonid");
+        await run(browser, "foreignid");
+        await run(browser, "swappedids");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
         await run(browser, "batchmatch");

@@ -662,6 +662,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const listings = entries.filter((s) => !s.loose);
         const expected = [...col.suites, ...listings];
         const names = expected.flatMap((s) => [s.id, s.name]);
+        const suiteIds = new Set(expected.map((s) => s.id));
         for (const group of manual.values()) {
             if (group.length < 2 || !group.some(looseEntry)) continue;
             // A loose continuation can extend a packed review. Keep that
@@ -690,7 +691,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         })) return false;
                     if (!startsWith(x, y) && !startsWith(y, x)) return true;
                     if (!extra.looseFile) return false;
-                    const { label, picks } = outer(extra.looseFile, extra.project.name, names);
+                    const { label, picks } = outer(extra.looseFile, extra.project.name, names, suiteIds);
                     return !!apart(similar(expected, label, picks[0]), [row]);
                 }
                 // Unassigned downloads can form a chain even across the
@@ -782,6 +783,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             });
         };
         const names = expected.flatMap((s) => [s.name, s.id]);
+        const suiteIds = new Set(expected.map((s) => s.id));
         const revisions = new Map();
         const checked = chosen.map((input) => {
             if (input.kind !== "collection" || !loads(input)) return input;
@@ -839,7 +841,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 if (owners.length !== 1) continue;
                 const [stored] = owners;
-                const { label, picks } = outer(entry.looseFile, entry.project?.name ?? "", names);
+                const { label, picks } = outer(entry.looseFile, entry.project?.name ?? "", names, suiteIds);
                 const filed = similar(data.suites, label, picks[0]);
                 const [slot] = filed;
                 if (filed.length !== 1 || slot.draft || slot.project || slot.several) continue;
@@ -864,7 +866,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
                 const { label, picks } = s.looseFile
-                    ? outer(s.looseFile, s.project ? inside : "", names) : { label: [], picks: [] };
+                    ? outer(s.looseFile, s.project ? inside : "", names, suiteIds) : { label: [], picks: [] };
                 let owners;
                 try {
                     owners = destination(s);
@@ -1039,6 +1041,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const copies = (x, y) => fromCopy(x, y) || fromCopy(y, x);
         const expectedNames = expected.map((s) => s.name);
         const references = expected.flatMap((s) => [s.name, s.id]);
+        const suiteIds = new Set(expected.map((s) => s.id));
         for (const candidates of groups.values()) {
             // A lone download goes through normal planning, which also
             // honors a reviewer's explicit choice of destination.
@@ -1052,7 +1055,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!file) continue;
                 const { label: filed, picks } = x.entry === x.input
                     ? labels(x.input, expectedNames)
-                    : outer(file, x.p.name, references);
+                    : outer(file, x.p.name, references, suiteIds);
                 if (!filed.length) continue;
                 const stored = x.entry.looseFile ? destination({ ...x, entry: {} }) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
@@ -1648,13 +1651,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         const source = input.matchedName && name !== expected ? name : undefined;
                         // A packed raw draft normally uses its ID as the
                         // label. A distinct label names a source suite.
-                        const moved = restored ? source || restored.name !== expected : source && source !== key;
+                        const moved = restored ? source || restored.name !== expected :
+                            source && (source !== key || input.listingId === id);
                         const ambiguous = key && [expected, source, restored?.name].some(
                             (label) => label && label !== key && /[&,;/]/.test(label));
                         // A loose dictionary entry can have been placed by
                         // filename before unpacking. Its outer manifest name
                         // alone does not explain the choice to the reviewer.
-                        const byEntry = input.entryFile && input.listingId !== key && plain(name) !== plain(key);
+                        const byEntry = !restored && input.entryFile && input.listingId !== key && plain(name) !== plain(key);
                         if (ambiguous || moved || byFilename || byEntry) {
                             if (source) change.sourceSuite = source;
                             change.confirmMatch = expected;
@@ -2070,7 +2074,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // Record every assignment across listing IDs before
             // allocating new rows. The full name of a manual project
             // can select a destination even before the label lookup.
-            const matchedName = known && known.id !== s.id ? known.name : undefined;
+            // Different collections can reuse a suite ID, especially
+            // ordinal IDs. A foreign label change is not a local rename.
+            const matchedName = known && (known.id !== s.id || (source.id !== next.id && known.name !== proposed))
+                ? known.name : undefined;
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
             if (!known) {
@@ -2094,7 +2101,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     listingId: s.id,
                     matchedName,
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && !s.referenced,
-                    entryFile: s.draft && s.looseFile,
+                    entryFile: s.looseFile,
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
                     alias,
                     name: s.name,

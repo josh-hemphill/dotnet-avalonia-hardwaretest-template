@@ -266,7 +266,10 @@ const reviewFiles = (() => {
     // What the file name of a backup adds to the name inside it. The name this app saved it
     // under adds nothing. One that differs only in signs or symbols can show a mix-up but never
     // picks the suite, or "+5 V rail" could land in "5 V rail".
-    function outer(file, inside, names) {
+    function outer(file, inside, names, suiteIds) {
+        // A dictionary key can be a literal suite ID, including the
+        // extension. Only interpret other keys as possible filenames.
+        if (file && suiteIds?.has(file)) return { label: [file], picks: [file] };
         const letters = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
         if (stems(file).includes(saved(inside))) return { label: [], picks: [] };
         const label = [stem(file, names)];
@@ -349,7 +352,7 @@ const reviewFiles = (() => {
                 x.key = matching.size === 1 ? [...matching][0] : keys[0];
             }
             const backup = x.field === "project" && typeof x.data.name === "string";
-            const { label, picks } = backup ? outer(x.label, x.data.name, listed) : outer(x.label, "", listed);
+            const { label, picks } = outer(x.label, backup ? x.data.name : "", listed, listedIds);
             x.file = label[0] ?? "";
             x.inside = [backup ? x.data.name : x.key].filter((n) => typeof n === "string" && n);
             x.reference = x.file && picks[0];
