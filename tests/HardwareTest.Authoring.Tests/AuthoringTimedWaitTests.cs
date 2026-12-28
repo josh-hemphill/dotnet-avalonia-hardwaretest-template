@@ -7,8 +7,14 @@ using Xunit;
 namespace HardwareTest.Authoring.Tests;
 
 [Collection("AuthoringOpenTap")]
-public sealed class AuthoringTimedWaitTests
+public sealed class AuthoringTimedWaitTests : IDisposable
 {
+    private readonly string _root = Directory.CreateTempSubdirectory("timed-wait-").FullName;
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private string Folder() => Directory.CreateDirectory(Path.Combine(_root, Path.GetRandomFileName())).FullName;
+
     [Fact]
     public void Wait_goes_into_the_selected_phase_and_loop()
     {
@@ -76,7 +82,7 @@ public sealed class AuthoringTimedWaitTests
 
         // The metric keeps its name when its loop is copied, so compile the waits alone.
         var waits = draft with { Measure = [.. draft.Measure.Select(node => node is RepeatNode loop ? loop with { Children = [loop.Children[^1]] } : node)] };
-        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-names-").FullName, "sample.TapPlan");
+        var path = Path.Combine(Folder(), "sample.TapPlan");
         new PlanCompiler().Save(waits, path);
         Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, new PlanContractOptions()).Findings, finding => finding.Code == PlanContractValidator.Codes.DuplicateLeafPath);
     }
@@ -92,7 +98,7 @@ public sealed class AuthoringTimedWaitTests
         var measured = new WaitNode(new("Soak", "Soaking", 5));
         var before = new TimedWaitSetup(new("Warm up", "Warming", 10));
         draft = draft with { Setup = inSetup ? [before] : [], Measure = inMeasure ? [measured] : [] };
-        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-setup-").FullName, draft.PlanId + ".TapPlan");
+        var path = Path.Combine(Folder(), draft.PlanId + ".TapPlan");
         for (var round = 0; round < 2; round++)
         {
             new PlanCompiler().Save(draft, path);
@@ -125,7 +131,7 @@ public sealed class AuthoringTimedWaitTests
         var source = JsonSerializer.Deserialize(json, AuthoringDocumentJsonContext.Default.AuthoringDocumentDto)!.ToDraft();
         Assert.True(AuthoringDocumentSnapshot.Capture(draft).ContentEquals(AuthoringDocumentSnapshot.Capture(source)));
 
-        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-authoring-").FullName, "sample.TapPlan");
+        var path = Path.Combine(Folder(), "sample.TapPlan");
         var compiler = new PlanCompiler();
         compiler.Save(source, path);
         var loaded = compiler.Load(path);
@@ -146,7 +152,7 @@ public sealed class AuthoringTimedWaitTests
         draft = draft with { Measure = [.. draft.Measure, node] };
         var issue = Assert.Single(AuthoringIssueService.GetIssues(draft), issue => issue.Code == AuthoringCompileCodes.WaitDuration);
         Assert.Equal((node.NodeId, nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)), (issue.NodeId, issue.Field));
-        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-invalid-").FullName, "sample.TapPlan");
+        var path = Path.Combine(Folder(), "sample.TapPlan");
         Assert.Contains(AuthoringCompileCodes.WaitDuration, Assert.Throws<AuthoringWorkspaceException>(() => new PlanCompiler().Save(draft, path)).Message, StringComparison.Ordinal);
     }
 
@@ -172,7 +178,7 @@ public sealed class AuthoringTimedWaitTests
         Assert.Contains("take 220", issue.Message, StringComparison.Ordinal);
         Assert.Contains("1800 s", issue.Message, StringComparison.Ordinal);
         Assert.Equal("Edit wait time", issue.RecoveryLabel);
-        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-total-").FullName, "sample.TapPlan");
+        var path = Path.Combine(Folder(), "sample.TapPlan");
         Assert.Contains(AuthoringCompileCodes.WaitTotal, Assert.Throws<AuthoringWorkspaceException>(() => new PlanCompiler().Save(over, path)).Message, StringComparison.Ordinal);
 
         // Authoring and the host agree on both sides of the limit, acquisitions included.
@@ -229,7 +235,7 @@ public sealed class AuthoringTimedWaitTests
     {
         // Authoring keeps a disabled step as it was, and Operator counts it when it looks for shared paths.
         var draft = Program();
-        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-disabled-").FullName, draft.PlanId + ".TapPlan");
+        var path = Path.Combine(Folder(), draft.PlanId + ".TapPlan");
         new PlanCompiler().Save(draft with { Measure = [new SectionNode("Rail", [draft.Measure[0], new WaitNode(AuthoringWaits.NewWait)])] }, path);
         var plan = TestPlan.Load(path);
         plan.ChildTestSteps.RecursivelyGetAllTestSteps(TestStepSearch.All).OfType<TimedWaitStep>().Single().Enabled = false;
@@ -248,7 +254,7 @@ public sealed class AuthoringTimedWaitTests
     public void Total_counts_what_an_imported_group_holds()
     {
         AuthoringPluginSearch.Search();
-        static RawStepNode Imported(bool enabled)
+        RawStepNode Imported(bool enabled)
         {
             // A group that Authoring cannot show keeps its original steps.
             var group = new RepeatLoopStep { Name = "Vendor", Count = 1, Enabled = enabled };
@@ -256,7 +262,7 @@ public sealed class AuthoringTimedWaitTests
             group.ChildTestSteps.Add(new AcquireVoltageStep { SampleCount = 101, IntervalMs = 1_000 });
             var plan = new TestPlan();
             plan.ChildTestSteps.Add(group);
-            var path = Path.Combine(Directory.CreateTempSubdirectory("wait-import-").FullName, "raw.TapPlan");
+            var path = Path.Combine(Folder(), "raw.TapPlan");
             plan.Save(path);
             var xml = System.Xml.Linq.XDocument.Load(path).Descendants().First(element => element.Name.LocalName == "TestStep");
             return new(group.GetType().FullName!, xml.ToString(System.Xml.Linq.SaveOptions.DisableFormatting));
@@ -290,7 +296,7 @@ public sealed class AuthoringTimedWaitTests
                         selected.NodeId, AuthoringRecipeIds.Wait, position, "", true)).Prepared!;
                 }
 
-                var vm = Opened("wait-end", demo: true);
+                var vm = Opened(demo: true);
                 vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Prompt);
                 vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Acquire);
                 vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Prompt);
@@ -314,7 +320,7 @@ public sealed class AuthoringTimedWaitTests
     [InlineData(true)]
     public void Wait_can_be_the_first_step_of_an_empty_Setup(bool otherSteps)
     {
-        var vm = Opened("wait-setup");
+        var vm = Opened();
         if (otherSteps)
         {
             vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
@@ -340,7 +346,7 @@ public sealed class AuthoringTimedWaitTests
         Assert.False(vm.HasSectionEditor);
         vm.InsertSelectedRecipe();
         Assert.Equal(2, vm.SelectedProgram!.Setup.Count);
-        var path = Path.Combine(Directory.CreateTempSubdirectory("wait-first-").FullName, "wait.TapPlan");
+        var path = Path.Combine(Folder(), "wait.TapPlan");
         new PlanCompiler().Save(vm.SelectedProgram!, path);
         Assert.Equal(2, new PlanCompiler().Load(path).Setup.OfType<TimedWaitSetup>().Count());
 
@@ -373,7 +379,7 @@ public sealed class AuthoringTimedWaitTests
     [InlineData("countdown")]
     public void Palette_finds_the_wait_by_the_words_an_author_would_use(string words)
     {
-        var vm = Opened("wait-search");
+        var vm = Opened();
         vm.RecipeSearch = words;
         Assert.Contains(vm.Recipes, recipe => recipe.Id == AuthoringRecipeIds.Wait);
     }
@@ -387,7 +393,7 @@ public sealed class AuthoringTimedWaitTests
     [InlineData(SequenceSection.Measure)]
     public void Inspector_edits_settings_and_keeps_an_incomplete_duration(SequenceSection section)
     {
-        var vm = Opened("wait-editor");
+        var vm = Opened();
         vm.SelectedRecipeId = AuthoringRecipeIds.Prompt;
         vm.InsertSelectedRecipe();
         vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
@@ -445,9 +451,9 @@ public sealed class AuthoringTimedWaitTests
         Assert.DoesNotContain(AuthoringWaits.In(vm.SelectedProgram!), _ => true);
     }
 
-    private static AuthoringWorkspaceViewModel Opened(string name, bool demo = false)
+    private AuthoringWorkspaceViewModel Opened(bool demo = false)
     {
-        var root = Directory.CreateTempSubdirectory(name + "-").FullName;
+        var root = Folder();
         File.WriteAllText(Path.Combine(root, "authoring.json"), """{"schemaVersion":2,"displayName":"Wait","plansDirectory":"."}""");
         var vm = new AuthoringWorkspaceViewModel();
         vm.Open(root);
