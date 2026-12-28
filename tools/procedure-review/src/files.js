@@ -71,7 +71,12 @@ const reviewFiles = (() => {
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix)
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
-            .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=\.?\d)/gu, "\u2212")
+            // Preserve rail and pin polarity at word boundaries, but
+            // keep a connecting hyphen in psu-main as a separator.
+            .replace(/(?<![\p{L}\p{N}\p{Pe}])-(?=\p{L})|(?<=\p{L})-(?![\p{L}\p{N}\p{Pd}])/gu, "\u2212")
+            // A spaced dash between two numbers is a range (CH 1 - 4).
+            .replace(/(?<![\p{L}\p{N}\p{Pe}])(?<!\d\s+)-(?=\s+[.,]?\d)/gu, "\u2212")
+            .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=[.,]?\d)/gu, "\u2212")
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")

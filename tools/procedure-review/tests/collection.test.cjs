@@ -266,6 +266,56 @@ test("a minus after any separator keeps a negative suite apart", () => {
             assert.equal(w.project("PSU 15V").events[0].cmd.data.project, "y");
         }
 });
+for (const value of [",5", ".5", "5", "0,5"])
+test("negative quantities preserve their sign through attachment and import · " + value, () => {
+    const positive = value + " V", negative = "-" + positive;
+    for (const name of [negative, "- " + positive, "−" + positive]) {
+        const signed = M.project(name);
+        M.apply(signed, { type: "import", data: draft("rail") });
+        review(signed);
+        for (const names of [[positive], [positive, negative], [negative, positive]]) {
+            const col = C.expect(C.create("Audit"), names);
+            assert.deepEqual(col.suites.map((s) => s.name), names);
+            const label = names.length === 1 ? name : negative;
+            const attached = world(C.attach(col, new Map(), [["signed", signed]]));
+            attached.projects.set("signed", signed);
+            assert.deepEqual(approvedSuites(attached), [label]);
+            assert.equal(attached.project(positive), undefined);
+            const loaded = world(col);
+            const result = loaded.load([manualBackup(signed)]);
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(result.without, [positive]);
+            assert.deepEqual(approvedSuites(loaded), [label]);
+            assert.equal(loaded.project(positive), undefined);
+            const restored = world();
+            assert.deepEqual(restored.load([file(attached.file(), "saved.json", "collection")]).without, [positive]);
+            assert.deepEqual(approvedSuites(restored), [label]);
+        }
+    }
+});
+for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], ["Rail -V", "Rail V"], ["D- signal", "D signal"]])
+test("pin and rail polarity survives import and export · " + negative, () => {
+    const signed = M.project(negative);
+    M.apply(signed, { type: "import", data: draft("negative") });
+    review(signed);
+    for (const names of [[positive], [positive, negative], [negative, positive]]) {
+        const expected = C.expect(C.create("Audit"), names);
+        assert.deepEqual(expected.suites.map((s) => s.name), names);
+        const w = world(expected);
+        assert.deepEqual(w.load([manualBackup(signed)]).without, [positive]);
+        assert.deepEqual(approvedSuites(w), [negative]);
+        const data = w.file();
+        for (const copy of [false, true]) {
+            const other = world();
+            const input = copy ? C.fill(data, w.col, w.projects).data : data;
+            const result = other.load([file(input, "rack.json", "collection")]);
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(result.without, [positive]);
+            assert.deepEqual(approvedSuites(other), [negative]);
+        }
+    }
+    assert.equal(files.plain("psu-main"), files.plain("PSU main"));
+});
 test("signs, decimals and number groups keep suite names apart", () => {
     const fractions = ["PSU .5V", "PSU 5V", "PSU -.5V", "PSU -5V", "PSU (.5 V)", "Rev.5"];
     const [half, , minus] = C.expect(C.create("Audit"), fractions).suites.map((s) => s.name);

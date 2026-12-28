@@ -300,8 +300,39 @@ async function confirmLoad(base, chosen, target = null) {
         () => load(base, chosen, target),
     );
 }
-async function load(base, { inputs, problems, carried = [], kept = [] }, target) {
-    const result = C.plan(base.data, base.projects, inputs, target);
+// Compare the actual plan with the saved collection. A rejected
+// rename must never appear here as a proposed replacement.
+function detailChanges(before, after) {
+    const changes = [];
+    const compare = (label, saved, incoming) => {
+        if (saved !== incoming) changes.push({ label, saved, incoming });
+    };
+    compare("collection name", before.name, after.name);
+    compare("auditor", before.auditor, after.auditor);
+    compare("scope and conclusions", before.summary, after.summary);
+    const names = new Map(before.suites.map((s) => [s.id, s.name]));
+    for (const s of after.suites)
+        if (names.has(s.id)) compare("suite names", names.get(s.id), s.name);
+    return changes;
+}
+async function load(base, chosen, target) {
+    const result = C.plan(base.data, base.projects, chosen.inputs, target);
+    const details = base.version ? detailChanges(base.data, result.next) : [];
+    const replacements = details.filter((change) => change.saved);
+    const save = () => saveImport(base, chosen, result, details);
+    if (!replacements.length) return save();
+    const show = (value) => value ? esc(value) : "<i>(empty)</i>";
+    modal(
+        "Replace saved details?",
+        "<p>The file would replace the details below. Cancel to keep this collection unchanged.</p>" +
+            replacements.map(({ label, saved, incoming }) =>
+                `<div class="card"><b>${label}</b><p>Saved here · ${show(saved)}</p><p>From file · ${show(incoming)}</p></div>`
+            ).join(""),
+        "Replace and import",
+        save,
+    );
+}
+async function saveImport(base, { inputs, problems, carried = [], kept = [] }, result, details) {
     const records = [],
         projects = new Map(base.projects),
         versions = new Map(base.versions);
@@ -343,21 +374,27 @@ async function load(base, { inputs, problems, carried = [], kept = [] }, target)
     const shown = problems.filter(({ listed, err }) =>
         !listed || !(err.unrelated || (typeof err.plan === "string" && drafts.has(err.plan))),
     );
-    const updated = [];
-    if (base.version) {
-        const previous = new Map(base.data.suites.map((s) => [s.id, s.name]));
-        if (base.data.name !== result.next.name) updated.push("collection name");
-        if (base.data.auditor !== result.next.auditor) updated.push("auditor");
-        if (base.data.summary !== result.next.summary) updated.push("scope and conclusions");
-        if (result.next.suites.some((s) => previous.has(s.id) && previous.get(s.id) !== s.name)) updated.push("suite names");
+    const updated = new Set(details.map((d) => d.label)), retained = new Set();
+    for (const { kind, data } of inputs) {
+        if (!base.version || kind !== "collection" || data?.id !== result.next.id) continue;
+        let source;
+        try {
+            source = C.read(data);
+        } catch {
+            continue; // The import already reported the invalid file.
+        }
+        if (Date.parse(source.edited) > Date.parse(base.data.edited)) continue;
+        for (const { label } of detailChanges(result.next, { ...source, suites: data.suites }))
+            if (!updated.has(label)) retained.add(label);
     }
-    report({ ...result, updated }, [...shown, ...result.problems], problems.length - shown.length, bare, carried, kept, versions);
+    report({ ...result, updated: [...updated], retained: [...retained] }, [...shown, ...result.problems],
+        problems.length - shown.length, bare, carried, kept, versions);
 }
 // Drafts from the last import that were not loaded because their suite held them before,
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
 let offered = [],
     unloaded = [];
-function report({ changes, without, updated }, problems, ignored, bare, carried, kept, versions) {
+function report({ changes, without, updated, retained }, problems, ignored, bare, carried, kept, versions) {
     offered = [...kept];
     for (const c of changes)
         if (c.offered)
@@ -397,6 +434,7 @@ function report({ changes, without, updated }, problems, ignored, bare, carried,
         "Import results",
         `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}${ignored ? " · " + plural(ignored, "other file") + " ignored" : ""}</p>
  ${updated.length ? `<p>Updated from the file · ${updated.join(", ")}.</p>` : ""}
+ ${retained.length ? `<p>Kept here · ${retained.join(", ")}. The file has different details but no newer edit.</p>` : ""}
  ${bare ? "<p><b>This collection file lists suite names only. It has no drafts inside.</b> Import the drafts here to fill it in. Next time, build the file with collect.cjs so that everything arrives together.</p>" : ""}
  ${carried.length ? `<p>The file has no draft for ${plural(carried.length, "suite")}: ${esc(carried.join(", "))}. ${carried.length === 1 ? "It was" : "They were"} copied from the collection already in this browser, with any review work.</p>` : ""}
  ${section(
@@ -617,8 +655,17 @@ async function renameCollection(id) {
             if (audit?.data.id === id) {
                 if (!project) await openCollection(id);
                 else {
-                    audit = await readCollection(id);
-                    render();
+                    const latest = await readCollection(id);
+                    // Never combine an older sign-off in this tab with
+                    // newer decisions in the rest of the collection.
+                    if (latest.projects.has(projectId)) {
+                        audit = latest;
+                        install(projectId, audit.versions.get(projectId), audit.projects.get(projectId), view);
+                    } else {
+                        // This may be the last copy of a removed project.
+                        leaveCollection();
+                        render();
+                    }
                     await projectMenu();
                 }
             } else await projectMenu();

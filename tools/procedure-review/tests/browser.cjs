@@ -735,7 +735,50 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (part === "progress" || part === "skip") {
+    if (part === "details") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const original = await p.evaluate(async () => {
+            const data = C.expect(C.create("Rack", "Mel", "Local <decision>", "rack"), ["Supply"]);
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("rack");
+            return C.record(data, new Map());
+        });
+        const open = async (data) => {
+            await click("Projects");
+            await inDialog("Open a file");
+            await p.setInputFiles("[name=file]", pack(data));
+            await inDialog("Open");
+            await inDialog("Continue");
+            await p.waitForFunction(() => !busy);
+        };
+        const stored = () => p.evaluate(() => store.read(recordId("rack")));
+        const before = await stored();
+        const peer = { ...original, summary: "", edited: new Date(Date.parse(original.edited) + 1000).toISOString(),
+            suites: [{ ...original.suites[0], name: "Lab <supply>" }] };
+        await open(peer);
+        assert.equal(await p.innerText("#dialogTitle"), "Replace saved details?");
+        const warning = await p.innerText("dialog");
+        for (const text of ["Local <decision>", "empty", "Supply", "Lab <supply>"]) assert.ok(warning.includes(text));
+        assert.deepEqual(await stored(), before);
+        await inDialog("Cancel");
+        assert.deepEqual(await stored(), before);
+        await open(peer);
+        await inDialog("Replace and import");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        assert.match(await p.innerText("dialog"), /Updated from the file.*scope and conclusions.*suite names/);
+        const accepted = await stored();
+        assert.equal(accepted.data.summary, "");
+        assert.equal(accepted.data.suites[0].name, "Lab <supply>");
+        await close();
+        await open(original);
+        assert.match(await p.innerText("dialog"), /Kept here.*scope and conclusions.*suite names/);
+        assert.deepEqual(await stored(), accepted);
+        assert.deepEqual(errors, []);
+        console.log("PASS · compare collection details before saving, cancel, accept and keep newer edits");
+        return ctx.close();
+    }
+    if (["progress", "skip", "renameprogress"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         await p.evaluate(async (complete) => {
@@ -750,16 +793,37 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection("rack");
             await loadProject("X");
-        }, part === "progress");
+        }, part !== "skip");
         const other = await ctx.newPage();
         await other.goto(url);
         await other.waitForFunction(() => projectId === "X");
         await other.evaluate(() => loadProject("Y"));
         const sign = (page) => page.evaluate(() => commit({ type: "review", id: 1, actor: "Mel" }, "advance"));
         const reopen = (page) => page.evaluate(() => commit({ type: "reopen", id: 1 }, "list"));
-        if (part === "progress") await reopen(other);
+        if (part !== "skip") await reopen(other);
         await sign(p);
         assert.match(await p.innerText(".finished"), /Next is Y/);
+        if (part === "renameprogress") {
+            await other.evaluate(() => loadProject("X"));
+            await reopen(other);
+            await other.evaluate(() => loadProject("Y"));
+            await sign(other);
+            await p.bringToFront();
+            await click("Projects");
+            await inDialog("Rename Rack");
+            await fill("name", "Renamed");
+            await inDialog("Rename");
+            await p.waitForFunction(() => !busy);
+            await close();
+            assert.equal(await p.locator(".finished").count(), 0);
+            assert.deepEqual(await p.evaluate(async () => [
+                audit.data.name, project.tests[0].review, version === (await store.read("X")).version,
+                audit.projects.get("Y").tests[0].review.actor,
+            ]), ["Renamed", null, true, "Mel"]);
+            assert.deepEqual(errors, []);
+            console.log("PASS · renaming an open collection after a decision in another tab");
+            return ctx.close();
+        }
         await sign(other);
         await p.bringToFront();
         await click("Next suite");
@@ -2794,6 +2858,8 @@ async function run(browser, part) {
         await run(browser, "identity");
         await run(browser, "progress");
         await run(browser, "skip");
+        await run(browser, "renameprogress");
+        await run(browser, "details");
         await run(browser, "cancel");
         await run(browser, "paired");
         // On its own, so its times mean something.
