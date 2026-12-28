@@ -587,7 +587,46 @@ test("a separate copy confirms a signed suite carried by a similar name alone", 
         }
     }
 });
+test("a separate copy confirms an unsigned draft carried between differently named suites", () => {
+    const key = "ch-1-4-v-range";
+    const names = ["CH 1-4 V range", "CH 1, 4 V range"];
+    for (const saved of names) {
+        const w = world(C.expect(C.create("Rack"), [saved]));
+        w.load([file(draft(key))]);
+        const [owner] = w.col.suites;
+        for (const id of [owner.id, "external"]) for (const name of names) {
+            const data = { ...w.file(), suites: [{ id, name }] };
+            const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+            const filled = C.fill(opened, w.col, w.projects);
+            const copy = world();
+            const result = copy.load([file(filled.data, "list.json", "collection")]);
+            assert.deepEqual(result.problems, []);
+            const inferred = id !== owner.id && name !== saved;
+            assert.equal(result.changes[0].confirmMatch, inferred ? name : undefined);
+            if (inferred) assert.equal(result.changes[0].sourceSuite, saved);
+            assert.deepEqual(copy.project(name).events, w.project(saved).events);
+            const restored = world();
+            const again = restored.load([file(copy.file(), "saved.json", "collection")]);
+            assert.equal(again.changes[0].confirmMatch, undefined);
+            const continuation = structuredClone(w.project(saved));
+            review(continuation);
+            const signed = restored.load([file(M.record(continuation), "review.json", "backup")]);
+            assert.deepEqual(signed.problems, []);
+            assert.equal(signed.changes[0].confirmMatch, undefined);
+            assert.deepEqual(approvedSuites(restored), [name]);
+            const update = restored.load([file(draft(key, (d) => (d.tests[0].configuration = "changed")))]);
+            assert.equal(update.changes[0].action, "updated");
+            assert.equal(update.changes[0].confirmMatch, undefined);
+        }
+    }
+});
 for (const [title, id] of [
+    ["Relay 10A / 250V", "relay-10a-250v"],
+    ["Relay 2, 24V", "relay-2-24v"],
+    ["Connector 5A / 250V", "connector-5a-250v"],
+    ["Module 24V / 2A", "module-24v-2a"],
+    ["Bay 24V / 15W", "bay-24v-15w"],
+    ["PSU 2, (5V)", "psu-2-5v"],
     ["24 V I/O Module 2", "24v-io-module-2"],
     ["24 V, 10 A PSU", "24-v-10-a-psu"],
     ["Board 1B, 5V rail", "board-1b-5v-rail"],
@@ -794,6 +833,18 @@ test("check inferred punctuation matches before importing an unsigned draft", ()
         assert.equal(listing().load([loose], 0).changes[0].confirmMatch, undefined);
         const restored = world();
         assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
+    }
+});
+test("a draft from a list-like suite needs confirmation when the destination looks like a range", () => {
+    const name = "CH 1-4 V range", source = "CH 1, 4 V range", id = "ch-1-4-v-range";
+    const w = world(C.expect(C.create("Rack"), [source]));
+    w.load([file(draft(id))]);
+    for (const input of [file(w.file(), "rack.json", "collection"), file(M.record(w.project(source)), "backup.json", "backup")]) {
+        const destination = world(C.expect(C.create("Rack"), [name]));
+        const result = destination.load([input]);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes[0].confirmMatch, name);
+        assert.equal(destination.load([input]).changes[0].confirmMatch, undefined);
     }
 });
 test("signed channels can share a label without taking a range draft", () => {

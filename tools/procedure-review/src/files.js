@@ -114,7 +114,8 @@ const reviewFiles = (() => {
     // Look at the operands next to the separator. Unrelated numbers
     // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
     const words = (text) => text.toLowerCase().match(/\p{L}+/gu) ?? [];
-    const channelLabel = /^(?:pins?|slots?|terminals?|ch|chan|channels?|ports?|contacts?|ain|aout|din|dout|in|out|gpio|adc|dac|tp|relays?|connectors?|modules?|bays?)$/;
+    const channelLabel = /^(?:pins?|slots?|terminals?|ch|chan|channels?|ports?|contacts?|ain|aout|din|dout|in|out|gpio|adc|dac|tp)$/;
+    const equipmentLabel = /^(?:relays?|connectors?|modules?|bays?)$/;
     // An index can be part of the label (I2C 4, Bank 1 CH 4).
     // Check each possible boundary so a later number in the title
     // doesn't hide the repeated label.
@@ -132,6 +133,8 @@ const reviewFiles = (() => {
         const start = /^([\s\p{L}\p{Ps}\p{Pd}\p{Pc}]*)(?:[+−]\s*)?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
         if (!start) return false;
         const channel = channelLabel.test(prefix.at(-1));
+        const equipment = equipmentLabel.test(prefix.at(-1));
+        const numbered = channel || equipment;
         if (/\p{L}/u.test(start[1])) {
             // A repeated label identifies both operands, even when their
             // suffixes differ (CH1B & CH4C). Look past all indices in
@@ -140,7 +143,7 @@ const reviewFiles = (() => {
             // A tight slash can join model names (RS232/RS485), so
             // only infer signed pins and common channel labels there.
             const tight = separator === "/" && !/\s$/.test(ending) && !/^\s/.test(right);
-            return !tight || /[+−]/.test(ending) || channel;
+            return !tight || /[+−]/.test(ending) || numbered;
         }
         const tail = right.slice(start[0].length);
         const index = /^[\s\p{Ps}]*\d+$/u.test(start[0]);
@@ -155,8 +158,8 @@ const reviewFiles = (() => {
         if (/[+−]/.test(ending)) {
             const signed = /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail);
             if (signed || bracketed) return true;
-            if (channel && index && attached && separator === "&") return true;
-            return index && !second && (!next.length || channel);
+            if (numbered && index && attached && separator === "&") return true;
+            return index && !second && (!next.length || numbered);
         }
         // A comma after an equipment number can introduce a rating
         // or configuration (Slot 3, 5V rail or DMM 1, 4-wire ohms).
@@ -164,8 +167,8 @@ const reviewFiles = (() => {
         const description = !continuing && prefix.length && /[,;]/.test(separator) &&
             !/^(?:voltage|current|resistance|frequency|power|capacitance|temperature)$/.test(prefix.at(-1));
         const first = quantity(suffix[0]);
-        if (description && !bracketed) {
-            const equipmentIndex = !suffix.length || (channel && terminal.test(ending));
+        if (description && !(bracketed && channel)) {
+            const equipmentIndex = !suffix.length || (numbered && terminal.test(ending));
             if (equipmentIndex && /^\p{Pd}\p{L}/u.test(tail)) return false;
             if ((!first || equipmentIndex) && second && next.length > 1) return false;
             if (!suffix.length && second) return channel && attached;
@@ -175,7 +178,10 @@ const reviewFiles = (() => {
         // (CH 1A & 4 Gain). Attached terminal letters can themselves
         // be unit symbols, as in Pin 1V & 2A.
         const terminals = terminal.test(ending) && attached;
-        if (channel && index && terminal.test(ending) && (attached || !second)) return true;
+        // Equipment labels can introduce terminals (Relay 1A & 2C)
+        // or a mixed power rating (Relay 10A / 250V).
+        if (equipment && /^[vaw]$/.test(first) && /^[vaw]$/.test(second)) return first === second;
+        if (numbered && index && terminal.test(ending) && (attached || !second)) return true;
         // Repeated suffixes can be units, terminal letters or words
         // such as "V DC", "1B" and "2-wire". Match whole words.
         if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;

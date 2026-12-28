@@ -735,28 +735,32 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (["copymatch", "loosematch", "blankcopy", "unrelatedcopy"].includes(part)) {
+    if (["copydraft", "copymatch", "loosematch", "blankcopy", "unrelatedcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const data = await p.evaluate(async (part) => {
+        const data = await p.evaluate(async ({ part, example }) => {
             const inferred = part === "blankcopy" || part === "unrelatedcopy";
-            const own = M.project("CH 1-4" + (inferred ? " " + "x".repeat(154) : ""));
-            M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
-            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
-            M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
-                depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
-            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            const unsigned = part === "copydraft";
+            const own = M.project(unsigned ? "CH 1-4 V range" : "CH 1-4" + (inferred ? " " + "x".repeat(154) : ""));
+            if (unsigned) M.apply(own, { type: "import", data: { ...example, project: "ch-1-4-v-range" } });
+            else {
+                M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
+                const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+                M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                    depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+                M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            }
             const local = inferred ? M.project(own.name) : own;
             if (part === "unrelatedcopy") M.apply(local, { type: "add", names: ["Board"], group: "Other" });
             const data = C.attach(C.create("Rack"), new Map(), [["local", local]]);
-            const name = own.name.slice(0, 160).replace("-", "–");
+            const name = unsigned ? "CH 1, 4 V range" : own.name.slice(0, 160).replace("-", "–");
             if (inferred) data.suites[0].name = name;
             await store.put("local", 0, M.record(local));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return { ...C.record(data, new Map()), suites: [{ id: "external", name }],
-                ...(part !== "copymatch" && { backups: [M.record(own)] }) };
-        }, part);
+                ...(!unsigned && part !== "copymatch" && { backups: [M.record(own)] }) };
+        }, { part, example });
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
         for (const accept of [false, true]) {
@@ -766,13 +770,18 @@ async function run(browser, part) {
             await inDialog("Open");
             await p.selectOption("[name=into]", "copy");
             await inDialog("Continue");
-            if (part !== "copymatch") await inDialog("Load decisions");
+            if (data.backups) await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             const text = await p.innerText("dialog");
             assert.ok(text.includes("Expected suite · " + data.suites[0].name), text);
             if (part === "blankcopy" || part === "unrelatedcopy") assert.ok(text.includes("Project · " + data.backups[0].name), text);
             else assert.ok(text.includes("Saved suite · CH 1-4"), text);
+            if (part === "copydraft") {
+                assert.ok(text.includes("Saved suite · CH 1-4 V range"), text);
+                assert.ok(text.includes("Draft ID · ch-1-4-v-range"), text);
+                assert.ok(!text.includes("Includes sign-offs"), text);
+            }
             assert.deepEqual(await stored(), before);
             await inDialog(accept ? "Use these matches" : "Cancel");
             if (!accept) assert.deepEqual(await stored(), before);
@@ -781,13 +790,13 @@ async function run(browser, part) {
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
-        assert.deepEqual(await p.evaluate(() => {
+        assert.deepEqual(await p.evaluate((unsigned) => {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
-            return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
-        }), [data.suites[0].name]);
+            return (unsigned ? rows.slice(1) : rows.filter((r) => r.includes("Mel"))).map((r) => r[0]);
+        }, part === "copydraft"), Array(part === "copydraft" ? example.tests.length : 1).fill(data.suites[0].name));
         assert.deepEqual(errors, []);
-        console.log("PASS · confirm signed suite placement before saving · " + part);
+        console.log("PASS · confirm suite placement before saving · " + part);
         return ctx.close();
     }
     if (part === "draftmatch") {
@@ -3193,6 +3202,7 @@ async function run(browser, part) {
         await run(browser, "renameprogress");
         await run(browser, "staleprogress");
         await run(browser, "copymatch");
+        await run(browser, "copydraft");
         await run(browser, "loosematch");
         await run(browser, "blankcopy");
         await run(browser, "unrelatedcopy");

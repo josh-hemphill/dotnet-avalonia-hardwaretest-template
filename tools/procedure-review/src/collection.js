@@ -1603,21 +1603,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         }
                     }
                     const { reviewed, reviewers } = stats(result);
-                    // An empty project has no history to establish ownership.
-                    // Keep the expected label from the moment of matching:
-                    // another manifest or a deferred rename can change it.
-                    if (reviewed && target === null && s && !before?.events.length && !s.key) {
-                        const expected = input.matchedName ?? s.name;
-                        if (input.copiedFrom) {
-                            if (input.copiedFrom.id !== s.id && input.copiedFrom.name !== expected) {
-                                change.confirmMatch = expected;
-                                change.sourceSuite = input.copiedFrom.name;
-                            }
-                        } else if (!id || input.matchedName || input.inferred) {
-                            if (input.matchedName && name !== expected) change.sourceSuite = name;
-                            if (change.sourceSuite || restored.name !== expected) change.confirmMatch = expected;
-                        }
-                    }
                     change.reviewed = reviewed;
                     change.reviewers = reviewers;
                 } else {
@@ -1644,13 +1629,29 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         change.reopened = lost(before, result);
                     }
                 }
-                // A separator can mean a list, a rating or a title break.
-                // Check inferred placements before binding a new draft ID,
-                // including a draft carried by an unsigned backup.
-                if (target === null && s && !s.key && !before?.events.length && key &&
-                    (!id || input.matchedName || input.inferred) && !input.copiedFrom && change.action !== "unchanged") {
+                // An empty project has no history to establish ownership.
+                // Check the original destination before any deferred rename.
+                if (target === null && s && !s.key && !before?.events.length && change.action !== "unchanged") {
                     const expected = input.matchedName ?? s.name;
-                    if (key !== expected && /[&,;/]/.test(expected)) change.confirmMatch = expected;
+                    if (input.copiedFrom) {
+                        // A separate copy can inherit a draft ID before it
+                        // inherits any sign-offs. Check the first assignment.
+                        const owner = input.copiedFrom;
+                        if ((change.reviewed || key) && owner.id !== s.id && owner.name !== expected) {
+                            change.confirmMatch = expected;
+                            change.sourceSuite = owner.name;
+                        }
+                    } else if (!id || input.matchedName || input.inferred) {
+                        // A separator can mean a list, a rating or a title break.
+                        const source = input.matchedName && name !== expected ? name : undefined;
+                        const different = source || restored?.name !== expected;
+                        const ambiguous = key && [expected, source, restored?.name].some(
+                            (label) => label && label !== key && /[&,;/]/.test(label));
+                        if (ambiguous || (change.reviewed && different)) {
+                            if (source) change.sourceSuite = source;
+                            change.confirmMatch = expected;
+                        }
+                    }
                 }
                 if (restored && !before) {
                     const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
