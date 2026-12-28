@@ -26,8 +26,10 @@ const reviewFiles = (() => {
             );
     }
     // A draft or backup says what it is, so it can be found under any field name.
-    function content(value) {
-        if (typeof value === "string" && value.trim().startsWith("{"))
+    function content(value, field) {
+        const payload = ["draft", "project", "backup"].includes(field);
+        const source = field === "source";
+        if (typeof value === "string" && (value.trim().startsWith("{") || ((payload || source) && value.trim().startsWith("["))))
             try {
                 value = JSON.parse(value);
             } catch {
@@ -40,7 +42,8 @@ const reviewFiles = (() => {
         // format marker never authorizes replay, but the entry can still
         // identify a listing by its dictionary key, draft ID or name.
         if (value && typeof value === "object" &&
-            ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
+            (payload || (source && (Array.isArray(value) || Object.hasOwn(value, "data") || Object.hasOwn(value, "format"))) ||
+                (typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
                 (typeof value.name === "string" && Object.hasOwn(value, "events")) ||
                 (typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format))))
             return { damaged: true, data: value };
@@ -320,11 +323,7 @@ const reviewFiles = (() => {
             // Names and IDs are metadata even when the label is JSON.
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
             const found = fields.flatMap((k) => {
-                const value = content(s[k]);
-                if (value?.damaged) {
-                    kept.unreadReference = true;
-                    return [];
-                }
+                const value = content(s[k], k);
                 return value ? [{ k, ...value }] : [];
             });
             // Choosing one would lose the other, which can hold somebody's decisions.
@@ -332,65 +331,78 @@ const reviewFiles = (() => {
                 ...kept, unread: found.map((x) => x.k), several: true,
                 // The rejected entries can still identify a separately
                 // listed review whose name must not change.
-                rejected: found.map(({ field, data }) => ({ [field]: data })),
+                rejected: found.filter((x) => !x.damaged).map(({ field, data }) => ({ [field]: data })),
             };
-            if (found.length) return { ...kept, [found[0].field]: found[0].data };
+            if (found[0]?.damaged) kept.unreadReference = true;
+            else if (found.length) return { ...kept, [found[0].field]: found[0].data };
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             // Keep each hint aligned with the field it came from so a
             // recognized reference cannot clear an unrelated warning.
             const hints = unread.map((k) => typeof s[k] === "string" ? s[k] : "");
             return unread.length ? { ...kept, unread, ...(hints.some(Boolean) && { hints }) } : kept;
         });
-        const unreadKeys = new Set(), damagedIds = new Set(), damagedNames = new Set();
-        const remember = (label, value) => {
-            if (label) unreadKeys.add(label);
-            if (typeof value?.project === "string") damagedIds.add(value.project);
-            if (typeof value?.name === "string") damagedNames.add(value.name);
+        // Keep the diagnostic with the damaged record. A matching listing
+        // reports it there, otherwise it still belongs in Not loaded.
+        const damage = [], damagedLabels = new Map(), damagedIds = new Map(), damagedNames = new Map();
+        const remember = (label, value, location) => {
+            const file = [label, value?.name, value?.project, location].find((s) => typeof s === "string" && s.trim());
+            const item = { label, file };
+            damage.push(item);
+            if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
+            if (typeof value?.project === "string") damagedIds.set(value.project, item);
+            if (typeof value?.name === "string") damagedNames.set(value.name, item);
             if (Array.isArray(value?.events)) for (const e of value.events)
                 if (e?.cmd?.type === "import" && typeof e.cmd.data?.project === "string")
-                    damagedIds.add(e.cmd.data.project);
+                    damagedIds.set(e.cmd.data.project, item);
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
                 const single = content(v);
-                if (single?.damaged) remember(field, single.data);
-                else if (single) return [{ label: "", ...single }];
+                if (single?.damaged) {
+                    remember(field, single.data);
+                    return [];
+                }
+                if (single) return [{ label: "", ...single }];
                 if (!v || typeof v !== "object") return [];
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
-                const empty = [];
+                const unknown = [];
                 const entries = Object.entries(v).flatMap(([key, item]) => {
                     const label = Array.isArray(v) ? "" : key;
                     const entry = content(item);
-                    if (entry?.damaged) remember(label, entry.data);
+                    if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
                     else if (entry) return [{ label, ...entry }];
-                    else if (label && item == null) empty.push(label);
+                    else if (label) unknown.push({ label, item });
                     return [];
                 });
-                // A status or notes dictionary may also be keyed by
-                // suite ID. Only an entry container implies a payload.
+                // Older manifests can use a table of paths instead of
+                // payloads. A status table can also be keyed by suite ID.
                 const container = entries.length || ["entries", "drafts", "projects", "backups", "files"].includes(field);
-                for (const key of empty)
-                    if (container || references.has(key) || stems(key).some((k) => references.has(k))) unreadKeys.add(key);
+                for (const { label, item } of unknown) {
+                    const referenced = references.has(label) || stems(label).some((k) => references.has(k));
+                    if (!container && (!referenced || field === "status" || field === "notes")) continue;
+                    if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
+                    remember(label);
+                }
                 return entries;
             });
         // A broken value can have lost even its format marker. A row
         // pointing at that key must not take another review by name.
-        const damagedLabels = new Map();
-        for (const key of unreadKeys)
-            for (const label of [key, ...stems(key)]) if (label) damagedLabels.set(label, key);
-        const damaged = (key) => damagedLabels.has(key) || damagedIds.has(key);
+        const damaged = (key) => damagedLabels.get(key) ?? damagedIds.get(key);
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
-            if (damaged(s.id) || damagedLabels.has(s.name) || damagedNames.has(s.name) || damagedIds.has(s.name)) {
-                s.unread ??= [damagedLabels.get(s.id) ?? damagedLabels.get(s.name) ?? s.id];
-                s.unreadReference = true;
-            } else if (s.hints?.some(damaged)) s.unreadReference = true;
+            const item = damaged(s.id) ?? damaged(s.name) ?? damagedNames.get(s.name) ?? s.hints?.map(damaged).find(Boolean);
+            if (!item) continue;
+            s.unread ??= [item.label || s.id];
+            s.unreadReference = true;
+            item.slot = s;
         }
         const metadata = Object.fromEntries(known.map((k) => [k, data[k]]));
-        return { ...metadata, ...place(suites, loose) };
+        const placed = place(suites, loose);
+        const unreadEntries = damage.filter((item) => !item.slot?.unread).map((item) => item.file);
+        return { ...metadata, ...placed, ...(unreadEntries.length && { unreadEntries }) };
     }
     // File parsing cannot replay a backup. If an invalid entry left a
     // tie, repeat the same matching rules for the readable candidates.

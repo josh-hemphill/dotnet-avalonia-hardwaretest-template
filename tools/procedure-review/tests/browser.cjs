@@ -927,7 +927,8 @@ async function run(browser, part) {
         console.log("PASS · a damaged listing stays missing until corrected · " + part);
         return ctx.close();
     }
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey", "unreadid", "unreadname", "localname", "splitfiles"].includes(part)) {
+    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile"];
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async ({ example, localName }) => {
@@ -948,7 +949,23 @@ async function run(browser, part) {
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
         }, { example, localName: part === "localname" });
-        if (["unreadkey", "unreadid", "unreadname", "localname", "splitfiles"].includes(part)) {
+        if (part === "unlisted") {
+            const suites = [{ id: "slot", name: "Power rails" }];
+            const entry = { ...example, project: "power-rails" };
+            delete entry.format;
+            await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+            await p.setInputFiles("[name=file]", [pack({ ...signed, suites, drafts: [entry] })]);
+            await inDialog("Import");
+            await p.waitForFunction(() => !busy);
+            const report = await p.innerText("dialog");
+            assert.doesNotMatch(report, /lists suite names only/);
+            assert.match(report, /Not loaded\s+power-rails\s+Cannot read/);
+            assert.match(report, /Still without a draft\s+Power rails/);
+            assert.deepEqual(errors, []);
+            console.log("PASS · the report identifies damaged drafts without a matching listing");
+            return ctx.close();
+        }
+        if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
             const byId = part === "unreadid";
             const byName = part === "unreadname" || part === "localname";
@@ -959,7 +976,8 @@ async function run(browser, part) {
                 const expected = { ...example, project: "expected" };
                 if (broken) delete expected.format;
                 const key = byName ? "Supply.json" : "expected.json";
-                const entries = byId ? [second, expected] : { [key]: broken ? "{" : expected, second };
+                const unreadable = part === "emptyfile" ? "" : "{";
+                const entries = byId ? [second, expected] : { [key]: broken ? unreadable : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                 const fields = split ? { files: { intended: expected }, backups: [second] } : { entries };
                 await p.setInputFiles("[name=file]", [pack({ ...signed, suites, ...fields })]);
@@ -3902,6 +3920,8 @@ async function run(browser, part) {
         await run(browser, "unreadname");
         await run(browser, "localname");
         await run(browser, "splitfiles");
+        await run(browser, "emptyfile");
+        await run(browser, "unlisted");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");

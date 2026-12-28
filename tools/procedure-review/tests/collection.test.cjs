@@ -6322,7 +6322,8 @@ test("a missing format marker leaves a project ID reserved for correction · " +
 });
 for (const ref of ["draft", "source", "id", "stem", "name", "hint"])
 test("an unreadable dictionary value keeps its listing separate from a signed namesake · " + ref, () => {
-    for (const bad of [null, "{", { project: "psu", tests: null }]) for (const reverse of [true, false]) {
+    for (const bad of [null, "", " \t", "{", false, 0, {}, [draft("psu")], { data: draft("psu") },
+        { project: "psu", tests: null }]) for (const reverse of [true, false]) {
         const w = world(), name = "Power supply", p = M.project(name);
         M.apply(p, { type: "import", data: draft("power-supply") });
         review(p);
@@ -6352,6 +6353,54 @@ test("an unreadable dictionary value keeps its listing separate from a signed na
             assert.deepEqual(restored.col.suites.map((s) => s.key), ["psu", "power-supply"]);
             assert.deepEqual(approvedSuites(restored), ["Power supply [power-supply]"]);
         }
+    }
+});
+for (const field of ["draft", "backup", "project", "source"])
+test("an unreadable inline payload reserves the listing beside a signed namesake · " + field, () => {
+    for (const bad of [[draft("psu")], { data: draft("psu") }, { format: "other/1" }, JSON.stringify([draft("psu")])]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const peer = { ...w.file(), entries: [M.record(p)] };
+        const input = (entry) => ({ file: "rack.json", ...files.open(Buffer.from(JSON.stringify({
+            ...peer, suites: [{ id: "slot", name: p.name, [field]: entry }],
+        }))) });
+        const first = w.load([input(bad)]);
+        assert.deepEqual(first.without, [p.name]);
+        assert.deepEqual(first.problems.map((x) => x.file), [p.name]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const retry = restored.load([input(draft("psu"))]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(restored.col.suites.map((s) => s.key), ["psu", "core"]);
+        assert.deepEqual(approvedSuites(restored), ["Supply [core]"]);
+    }
+});
+test("damaged entries without a listing still appear in the import report", () => {
+    const p = M.project("Meter");
+    M.apply(p, { type: "import", data: draft("dmm") });
+    review(p);
+    const backup = M.record(p), rails = draft("power-rails");
+    delete backup.format;
+    delete rails.format;
+    for (const reverse of [true, false]) {
+        const w = world();
+        const inputs = [draft("psu"), backup];
+        const input = (extra) => ({ file: "rack.json", ...files.open(Buffer.from(JSON.stringify({ ...world().file(), ...extra }))) });
+        const r = w.load([input({ entries: reverse ? inputs.reverse() : inputs })]);
+        assert.deepEqual(r.problems.map((x) => x.file), ["Meter"]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["psu"]);
+        const listing = input({ suites: [{ id: "slot", name: "Power rails" }], drafts: [rails] });
+        assert.equal(C.bare(listing), false);
+        const failed = world().load([listing]);
+        assert.deepEqual(failed.without, ["Power rails"]);
+        assert.deepEqual(failed.problems.map((x) => x.file), ["power-rails"]);
+        const entries = { draft: draft("psu"), backup };
+        const both = world().load([input({ suites: [{ id: "slot", name: p.name,
+            ...(reverse ? { backup, draft: entries.draft } : entries) }] })]);
+        assert.deepEqual(both.without, [p.name]);
+        assert.match(both.problems[0].message, /more than one draft or backup/);
     }
 });
 for (const name of ["Power supply", "Bench"])

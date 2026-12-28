@@ -1575,9 +1575,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             renames = new Map(),
             brought = new Set(),
             relatives = new Map();
-        for (const input of chosen)
+        for (const input of chosen) {
             for (const problem of input.data?.[copyProblems] ?? [])
                 problems.push({ ...problem, file: problem.file || input.file });
+            if (input.kind === "collection" && Array.isArray(input.data?.unreadEntries))
+                for (const file of input.data.unreadEntries)
+                    problems.push({ file, message: "Cannot read this draft or backup. Check its format and import the corrected file." });
+        }
         const { checked, expected, loads, replayed, pending, attempt } = prepareEntries(col, projects, chosen, problems);
         chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected });
         // Discarding a superseded download can leave the stored owner's
@@ -2547,7 +2551,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const trusted = (x) => x.kind === "backup" || packed(x).some((s) => s?.project) ||
         (x.kind === "collection" && Array.isArray(x.data?.unplaced) && x.data.unplaced.some((s) => s?.project));
     // True when a collection file only names its suites.
-    const bare = (x) => packed(x).length > 0 && !x.data.clashes?.length && packed(x).every((s) => s?.id && !s.project && !s.draft && !s.unread);
+    const bare = (x) => packed(x).length > 0 && !x.data.clashes?.length && !x.data.unreadEntries?.length &&
+        packed(x).every((s) => s?.id && !s.project && !s.draft && !s.unread);
     // Combine opened drafts and backups into one collection file. Nobody has edited
     // its names or notes, so its age never lets it replace an auditor's own.
     function pack(name, inputs, at = new Date(0).toISOString(), limit = maxBytes) {
