@@ -1603,9 +1603,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const localIds = new Set(next.suites.map((s) => s.id));
         const external = new Set(data.suites.filter((s) => !localIds.has(s.id) && !s.loose && !looseEntry(s))
             .flatMap(packedKeys).filter((key) => key && !ambiguous.has(key)));
-        const paired = new Map();
+        const paired = new Map(), uncertain = new Set();
+        // Do not let row order break a tie that prevented a unique
+        // mapping. A failed loose entry can leave only these labels.
+        const listings = mapListings(data, next, projects, (owner, rows) => {
+            const bare = rows.filter((row) => !row.project && !row.draft);
+            if (!bare.length) return;
+            for (const row of bare) uncertain.add(row);
+            queued.push({ file: owner.name, problem: "More than one suite in the file fits “" + owner.name +
+                "”: " + rows.map((row) => row.name).join(", ") + ". Give the intended suite its stored ID." });
+        });
         if (external.size) {
-            for (const [i, mapped] of mapListings(data, next, projects).entries()) {
+            for (const [i, mapped] of listings.entries()) {
                 const owner = next.suites[i];
                 if (owner.id === mapped.id || !imports(projects.get(owner.project)).some((key) => external.has(key))) continue;
                 const slot = data.suites.find((s) => s.id === mapped.id);
@@ -1658,6 +1667,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!listing.project && !listing.draft) displaced.set(holder.id, { owner: holder.id });
         }
         for (const s of data.suites) {
+            if (uncertain.has(s)) {
+                if (s.unread?.length) queued.push({ file: s.name, unread: s.unread, several: s.several });
+                continue;
+            }
             // Each suite in the file is a separate one, however similar the names are.
             const free = next.suites.filter(
                 (x) => !used.has(x) && (x.id === s.id || !ids.has(x.id)),
@@ -1774,7 +1787,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         return queued;
     }
     const availableRow = (s) => !s.loose && (looseEntry(s) || (!s.project && !s.draft));
-    function mapListings(data, col, projects) {
+    function mapListings(data, col, projects, onTie) {
         // Independently written files can use new suite IDs. Establish
         // one mapping before assigning loose entries or copying reviews.
         // Both directions must have a unique best match. An explicit ID
@@ -1787,7 +1800,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const only = (found) => (found.length === 1 ? found[0] : undefined);
         return col.suites.map((s) => {
             if (!spare.includes(s)) return s;
-            const row = only(closest(rows, added, [s.name]));
+            const choices = closest(rows, added, [s.name]);
+            if (choices.length > 1) onTie?.(s, choices);
+            const row = only(choices);
             return row && only(closest(col.suites, spare, [row.name])) === s ? { ...s, id: row.id } : s;
         });
     }

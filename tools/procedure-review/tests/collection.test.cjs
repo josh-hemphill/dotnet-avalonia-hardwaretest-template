@@ -538,6 +538,40 @@ test("a refused loose entry cannot rename its separately listed signed suite · 
     assert.deepEqual(actions(retry), [name + " updated"]);
     assert.deepEqual(approvedSuites(w), []);
 });
+for (const kind of ["bare", "damaged", "packed"])
+test("ambiguous inbound labels cannot rename a signed suite · " + kind, () => {
+    for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        review(w.project("psu"));
+        w.col.suites[0].name = "DC supply";
+        const saved = w.file();
+        const suites = [{ id: "ext-1", name: "DC Supply" }, { id: "ext-2", name: "DC-Supply" }];
+        const bad = { ...draft("psu"), tests: null };
+        if (kind === "packed") suites.push({ id: "ext-3", name: "Power", draft: bad });
+        if (reverse) suites.reverse();
+        const load = (suites, entries, offset) => {
+            const edited = new Date(Date.parse(saved.edited) + offset).toISOString();
+            const data = { ...saved, edited, suites: [...suites, { id: "spare", name: "Spare", draft: draft("spare") }], entries };
+            return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        const refused = load(suites, kind === "damaged" ? [bad] : [], 1000);
+        assert.deepEqual(approvedSuites(w), ["DC supply"]);
+        assert.deepEqual(w.file().suites[0], saved.suites[0]);
+        assert.deepEqual(actions(refused), ["Spare new"]);
+        assert.deepEqual(refused.without, []);
+        assert.ok(refused.problems.some((p) => /more than one suite/i.test(p.message)));
+        if (kind !== "bare") assert.ok(refused.problems.some((p) => /tests/i.test(p.message)));
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), ["DC supply"]);
+        const changed = draft("psu", (d) => d.tests[0].configuration = "Revised");
+        const retry = load([{ id: saved.suites[0].id, name: "DC Supply", draft: changed }], [], 2000);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(approvedSuites(w), []);
+        assert.deepEqual(w.col.suites.map((s) => s.name), ["DC Supply", "Spare"]);
+    }
+});
 for (const kind of ["damaged", "misfiled", "version", "competing", "manual"])
 test("a refused loose record protects an independent listing until a corrected retry · " + kind, () => {
     for (const reverse of [false, true]) {
