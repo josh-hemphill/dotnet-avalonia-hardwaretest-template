@@ -3464,6 +3464,23 @@ test("descriptive strings cannot redirect a signed project by ID or entry key", 
         assert.equal(r.changes[0].confirmMatch, explicit ? "Thermal" : undefined);
     }
 });
+test("empty metadata cells and a rack label leave loose drafts available on import and refresh", () => {
+    for (const field of ["comments", "owners", "paths", "annotations", "rack"]) for (const empty of ["", null, {}]) {
+        const w = world(), peer = w.file(), name = "Power Supply";
+        const suites = [{ id: field === "rack" ? "rack" : "s0", name }, { id: "s1", name: "Signals" }];
+        const metadata = field === "rack" ? "Rack 4" : { s0: empty, s1: field === "paths" ? "src/a.bas" : "Check range" };
+        for (const changed of [false, true]) {
+            const psu = draft("power-supply", (d) => { if (changed) d.tests[0].configuration = "Changed"; });
+            const data = { ...peer, suites, [field]: metadata, drafts: [psu, draft("signals")] };
+            const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", "signals"]);
+            assert.deepEqual(approvedSuites(w), []);
+            if (!changed) review(w.project(name));
+        }
+        assert.equal(w.project(name).tests[0].config, "Changed");
+    }
+});
 test("metadata tables keyed by reference leave a healthy draft available", () => {
     for (const hint of ["power-supply", "drafts/power-supply.json"]) {
         const w = world(), name = "Power Supply";
@@ -3475,6 +3492,31 @@ test("metadata tables keyed by reference leave a healthy draft available", () =>
         assert.deepEqual(r.problems, []);
         assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply"]);
     }
+});
+test("amending the name and text survives identical display strings, replay and workbook export", () => {
+    const p = M.project("Supply"), actor = "Alex · QA", text = "Checked";
+    M.apply(p, { type: "import", data: draft("core") });
+    const t = p.tests[0], index = t.questions.length;
+    M.apply(p, { type: "flag", id: 1, owner: actor, text });
+    M.apply(p, { type: "resolve", id: 1, index: 0, actor, answer: text });
+    for (const kind of ["Finding", "Response"]) M.apply(p, { type: "evidence", id: 1, kind, actor, text, note: 1 });
+    for (const [item, i] of [["question", index], ["answer", 0], ["evidence", 0], ["evidence", 1]]) {
+        const cmd = { type: "amend", id: 1, item, index: i, actor: "Lee", name: "Alex", text: "QA · Checked" };
+        assert.equal(M.apply(p, cmd), true);
+        assert.match(t.history.at(-1).message, /"Alex · QA".*"Checked".*"Alex".*"QA · Checked"/);
+        const count = p.events.length;
+        assert.equal(M.apply(p, cmd), false);
+        assert.equal(p.events.length, count);
+    }
+    const project = M.replay(JSON.parse(JSON.stringify(M.record(p))));
+    assert.deepEqual(project.tests[0], t);
+    assert.deepEqual(t.questions[0].said, { name: "Alex", answer: "QA · Checked" });
+    assert.equal(t.questions[0].answer, "Alex · QA · Checked");
+    const sheets = C.sheets(C.create("Rack"), [{ name: "Supply", project }]);
+    const rows = (name) => sheets.find((s) => s.name === name).rows.slice(1);
+    assert.deepEqual(rows("Questions")[index].slice(5, 7), ["Alex", "QA · Checked"]);
+    assert.deepEqual(rows("Findings and evidence").map((r) => r.slice(3, 6)),
+        [["Finding", "QA · Checked", "Alex"], ["Response", "QA · Checked", "Alex"]]);
 });
 test("drafts are found wherever a collection file keeps them", () => {
     const names = ["Power Supply", "Signals"];
@@ -3600,6 +3642,7 @@ test("a newer nested format cannot silently relabel an approval · " + format, (
     for (const item of [future, JSON.stringify(future)]) {
         for (const [row, entries] of [
             [slot, item], [slot, [item]], [slot, { "DC supply.json": item }],
+            [slot, { [slot.id]: [draft("psu"), future] }], [slot, { [slot.id]: { data: future } }],
             [{ ...slot, backup: item }], [{ ...slot, project: M.record(revised), other: item }],
         ]) {
             assert.throws(() => w.load([open(row, entries)]), /newer version of Procedure Review/);
@@ -6275,8 +6318,9 @@ test("a damaged exact match keeps its listing ahead of a similar name · " + kin
         }
     }
 });
-test("a damaged item keeps its key even when the healthy backup is in another dictionary", () => {
-    for (const field of ["files", "records"]) for (const kind of ["draft", "backup", "null", "truncated", "empty"])
+for (const field of ["files", "records", "batch"])
+test("a damaged item keeps its key even when the healthy backup is in another dictionary · " + field, () => {
+    for (const kind of ["draft", "backup", "null", "truncated", "empty", "wrapped", "list", "flag", "number", "events", "tests"])
     for (const reverse of [false, true]) for (const byId of [true, false]) {
         const p = M.project("Supply"), q = M.project("Intended"), w = world();
         M.apply(p, { type: "import", data: draft("core") });
@@ -6287,8 +6331,9 @@ test("a damaged item keeps its key even when the healthy backup is in another di
         const input = (broken) => {
             const value = kind === "backup" ? M.record(q) : draft("psu");
             if (broken) delete value.format;
-            const intended = broken && kind === "empty" ? {} : broken && kind === "null" ? null : broken && kind === "truncated" ? "{" :
-                reverse ? JSON.stringify(value) : value;
+            const invalid = { empty: {}, null: null, truncated: "{", wrapped: { data: draft("psu") },
+                list: [draft("psu")], flag: false, number: 0, events: { events: [] }, tests: { tests: [] } };
+            const intended = broken && Object.hasOwn(invalid, kind) ? invalid[kind] : reverse ? JSON.stringify(value) : value;
             const records = { intended }, backups = [M.record(p)];
             const extra = reverse ? { backups, [field]: records } : { [field]: records, backups };
             return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, ...extra }))) };
@@ -6296,6 +6341,7 @@ test("a damaged item keeps its key even when the healthy backup is in another di
         const r = w.load([input(true)]);
         assert.deepEqual(r.without, ["Supply"]);
         assert.match(r.problems[0].message, /cannot read/);
+        if (byId) assert.ok(r.problems[0].message.includes(field + "[intended]"));
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
         const restored = world();
         restored.load([file(w.file(), "saved.json", "collection")]);
@@ -6307,7 +6353,8 @@ test("a damaged item keeps its key even when the healthy backup is in another di
     }
 });
 test("a top-level record keeps its explicit key beside a signed namesake", () => {
-    for (const start of ["healthy", "missing format", "", null, "{}", "{", false]) for (const reverse of [true, false]) for (const id of [true, false]) {
+    for (const start of ["healthy", "missing format", "", null, "{}", "{", false, { events: [] }, { tests: [] },
+        { data: draft("psu") }, [draft("psu")]]) for (const reverse of [true, false]) for (const id of [true, false]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);

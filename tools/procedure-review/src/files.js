@@ -384,7 +384,7 @@ const reviewFiles = (() => {
         const damage = [], damagedLabels = new Map(), damagedIds = new Map(), damagedNames = new Map();
         const remember = (label, value, location) => {
             const file = [label, value?.name, value?.project, location].find((s) => typeof s === "string" && s.trim());
-            const item = { label, file, keys: damagedKeys(value) };
+            const item = { label, file, location, keys: damagedKeys(value) };
             damage.push(item);
             if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
             if (typeof value?.name === "string") {
@@ -395,8 +395,16 @@ const reviewFiles = (() => {
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
         const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
-        const empty = (value) => value == null || (typeof value === "string" && /^(?:\{\s*\}|\[\s*\])?$/.test(value.trim())) ||
-            (typeof value === "object" && !Object.keys(value).length);
+        const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
+        const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
+        const plainText = (item) => typeof item === "string" && item.trim() && !/^\s*(?:\{|\[)/.test(item);
+        // An unreadable entry can be the only item in a table. Its key
+        // still identifies the intended suite, even without a format.
+        const wrapper = (value) => {
+            const nested = Array.isArray(value) ? value : [value?.data];
+            for (const part of nested) checkFormat(part);
+            return nested.find(recordShape);
+        };
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
@@ -407,9 +415,22 @@ const reviewFiles = (() => {
                 }
                 // Top-level keys are literal references, never guessed filenames.
                 if (single) return [{ label: "", entryKey: field, ...single }];
-                const descriptive = field === "notes" || field === "status";
-                if (literalKeys.has(field) && (!descriptive || references.has(field)) &&
-                    (empty(v) || typeof v !== "object")) remember(field);
+                const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
+                if (literal && (!v || typeof v !== "object" || !Object.keys(v).length)) {
+                    // A suite ID alone does not turn a rack label into a payload.
+                    if (references.has(field) || !plainText(v)) remember(field);
+                    return [];
+                }
+                if (literal && !tables.has(field)) {
+                    // Do not reinterpret a broken single entry as a table
+                    // and assign its contents to another suite by name.
+                    const wrapped = wrapper(v);
+                    if ((wrapped && Object.keys(v).length === 1) ||
+                        Object.hasOwn(v, "events") || Object.hasOwn(v, "tests")) {
+                        remember(field, wrapped ?? v);
+                        return [];
+                    }
+                }
                 if (!v || typeof v !== "object") return [];
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
@@ -424,19 +445,26 @@ const reviewFiles = (() => {
                 });
                 // Older manifests can use a table of paths instead of
                 // payloads. A status table can also be keyed by suite ID.
-                const container = entries.length || ["entries", "drafts", "projects", "backups", "files"].includes(field);
+                const container = entries.length || tables.has(field);
+                const textTable = unknown.some(({ item }) => plainText(item)) &&
+                    unknown.every(({ item }) => item == null || typeof item === "string" ||
+                        (typeof item === "object" && !Object.keys(item).length));
+                if (literal && !container) remember(field, v);
                 for (const { label, item, location } of unknown) {
-                    const referenced = label && (references.has(label) || stems(label).some((k) => references.has(k)));
-                    if (!container && !(empty(item) && (referenced || (!descriptive && literalKeys.has(label))))) continue;
+                    const keys = label ? [label, ...stems(label)] : [];
+                    const referenced = keys.some((k) => references.has(k));
+                    const wrapped = wrapper(item);
+                    if (!container) {
+                        if (!keys.some((k) => literalKeys.has(k))) continue;
+                        if (!wrapped && (descriptions.has(field) || (!referenced && textTable))) continue;
+                    }
                     if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
-                    const wrapped = Array.isArray(item) ? item.find(recordShape) : item?.data;
                     // A files table may describe the source tree. A file
                     // digest or path alone is not a failed review import.
                     if (!referenced && field === "files" && label && item && typeof item === "object" &&
-                        !recordShape(wrapped) && !["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)) &&
+                        !wrapped && !["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)) &&
                         ["sha256", "path", "size", "revision"].some((k) => Object.hasOwn(item, k))) continue;
-                    if (recordShape(wrapped)) checkFormat(wrapped);
-                    remember(label, recordShape(wrapped) ? wrapped : undefined, location);
+                    remember(label, wrapped, location);
                 }
                 return entries;
             });
@@ -447,7 +475,7 @@ const reviewFiles = (() => {
             if (s.draft || s.project || s.several) continue;
             const item = damaged(s.id) ?? damaged(s.name) ?? damagedNames.get(s.name) ?? s.hints?.map(damaged).find(Boolean);
             if (!item) continue;
-            s.unread ??= [item.label || s.id];
+            s.unread ??= [item.location || item.label || s.id];
             s.unreadReference = true;
             if (item.label) s.unreadLabel = item.label;
             if (item.keys.length) s.unreadKeys = item.keys;

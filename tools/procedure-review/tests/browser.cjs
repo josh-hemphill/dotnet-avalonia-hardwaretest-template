@@ -975,7 +975,34 @@ async function run(browser, part) {
         console.log("PASS · a damaged listing stays missing until corrected · " + part);
         return ctx.close();
     }
-    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield"];
+    if (part === "editfields") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            const own = M.project("Supply");
+            M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+            M.apply(own, { type: "evidence", kind: "Finding", id: 1, actor: "Alex · QA", text: "Checked" });
+            await store.put("Supply", 0, M.record(own));
+            await loadProject("Supply");
+        });
+        await row("By hand");
+        await click("1 finding or evidence entry");
+        await click("Edit finding 1");
+        await fill("name", "Alex");
+        await fill("text", "QA · Checked");
+        await fill("actor", "Lee");
+        await submit("Save correction");
+        await p.reload();
+        await p.waitForFunction(() => !busy);
+        assert.deepEqual(await p.evaluate(async () => {
+            const e = M.replay((await store.read("Supply")).data).tests[0].evidence[0];
+            return [e.actor, e.text, e.corrected];
+        }), ["Alex", "QA · Checked", "Lee"]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a correction with identical display text persists both fields");
+        return ctx.close();
+    }
+    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield", "wrappedkey", "flagkey"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1047,7 +1074,8 @@ async function run(browser, part) {
             const second = { ...signed.suites[0].project, name: "Supply" };
             const byId = part === "unreadid";
             const byName = part === "unreadname" || part === "localname";
-            const split = part === "splitfiles" || part === "topfield";
+            const custom = part === "wrappedkey" || part === "flagkey";
+            const split = part === "splitfiles" || part === "topfield" || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [{ id: "slot", name: "Supply", ...hint }];
             for (const broken of [true, false]) {
@@ -1057,7 +1085,9 @@ async function run(browser, part) {
                 const unreadable = part === "emptyfile" ? "" : "{";
                 const entries = byId ? [second, expected] : { [key]: broken ? unreadable : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-                const fields = part === "topfield" ? { intended: expected, backups: [second] } :
+                const intended = !broken ? expected : part === "flagkey" ? false : { data: example };
+                const fields = custom ? { records: { intended }, backups: [second] } :
+                    part === "topfield" ? { intended: expected, backups: [second] } :
                     split ? { files: { intended: expected }, backups: [second] } : { entries };
                 await p.setInputFiles("[name=file]", [pack({ ...signed, suites, ...fields })]);
                 await inDialog("Import");
@@ -4014,6 +4044,9 @@ async function run(browser, part) {
         await run(browser, "literalpair");
         await run(browser, "notekey");
         await run(browser, "topfield");
+        await run(browser, "wrappedkey");
+        await run(browser, "flagkey");
+        await run(browser, "editfields");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");

@@ -267,24 +267,37 @@ function createModel(validateReview, schema) {
         const list = { answer: t.questions, question: t.questions, evidence: t.evidence }[cmd.item];
         const x = cmd.item === "review" ? t.review : Number.isInteger(cmd.index) && list?.[cmd.index];
         requireValue(x, "That entry no longer exists. Reopen the test and try again.");
-        let what, was, now, save;
+        let what, was, now, save, unchanged;
+        // A separator in a name can move into the text without changing
+        // the displayed line. Keep the fields distinct in that correction.
+        function compareFields(label, name, text, nextName, nextText) {
+            what = label;
+            unchanged = name === nextName && text === nextText;
+            was = name + " · " + text;
+            now = nextName + " · " + nextText;
+            if (!unchanged && was === now) {
+                was = JSON.stringify(name) + " · " + JSON.stringify(text);
+                now = JSON.stringify(nextName) + " · " + JSON.stringify(nextText);
+            }
+        }
         if (cmd.item === "review") {
             const name = single(cmd.name);
             [what, was, now] = ["sign-off", x.actor, name];
+            unchanged = x.actor === name;
             save = () => (x.actor = name);
         } else if (cmd.item === "answer") {
             requireValue(x.answer, "That question is open again. Resolve it instead.");
             const said = { name: single(cmd.name), answer: field(cmd.text, 3000) };
-            [what, was, now] = ["answer to " + concern(x), x.answer, said.name + " · " + said.answer];
+            compareFields("answer to " + concern(x), x.said.name, x.said.answer, said.name, said.answer);
             save = () => {
                 x.said = said;
-                x.answer = now;
+                x.answer = said.name + " · " + said.answer;
                 x.corrected = by;
             };
         } else if (cmd.item === "question") {
             requireValue(!x.agent && !x.answer, "Only an open question raised by a reviewer can be edited.");
             const next = { owner: single(cmd.name), text: field(cmd.text, 2000) };
-            [what, was, now] = ["question", x.owner + " · " + x.text, next.owner + " · " + next.text];
+            compareFields("question", x.owner, x.text, next.owner, next.text);
             save = () => Object.assign(x, next);
         } else {
             const signed = ["Finding", "Response"].includes(x.kind);
@@ -293,8 +306,8 @@ function createModel(validateReview, schema) {
                 "Select an evidence basis.",
             );
             const next = { text: field(cmd.text, 3000), ...(signed ? { actor: single(cmd.name) } : { kind: cmd.kind }) };
-            const line = (e) => (signed ? e.actor : e.kind) + " · " + e.text;
-            [what, was, now] = [title(x).toLowerCase(), line(x), line(next)];
+            const key = signed ? "actor" : "kind";
+            compareFields(title(x).toLowerCase(), x[key], x.text, next[key], next.text);
             save = () => Object.assign(x, next, { corrected: by });
         }
         if (cmd.withdraw) {
@@ -306,7 +319,7 @@ function createModel(validateReview, schema) {
             log(t, "Withdrawn by " + by + " · " + what + " · " + was);
             return true;
         }
-        if (was === now) return false;
+        if (unchanged) return false;
         save();
         log(t, "Corrected by " + by + " · " + what + " · was: " + was + " · now: " + now);
         return true;
