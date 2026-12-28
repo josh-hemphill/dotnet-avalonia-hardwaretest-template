@@ -336,6 +336,7 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["VIN- /CS", "VIN-/CS"], ["VIN+ /EN", "VIN+/EN"], ["D+ /D-", "D+/D-"],
     ["AIN[1] /CS", "AIN[1]/CS"], ["PSU (5V) /EN", "PSU (5V)/EN"],
     ["Load 50% /CS", "Load 50%/CS"], ['Fixture "A" /CS', 'Fixture "A"/CS'],
+    ["ADC1 / ADC4", "ADC1–ADC4"], ["TP1 / TP4", "TP1–TP4"],
     ["CH 1 / 4", "CH 1–4"], ["5 V / 12 V", "5 V–12 V"], ["5V/12V", "5V–12V"],
     ["1/4 V", "1 & 4 V"], ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
     ["CH1 & CH4", "CH1–CH4"], ["5 V & 12 V", "5 V–12 V"], ["CH1,CH4", "CH1–CH4"],
@@ -554,6 +555,51 @@ test("numbered titles keep ordinary punctuation across loose and packed drafts �
         assert.deepEqual(result.problems, []);
         assert.deepEqual(result.without, []);
         assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [[title, id]]);
+    }
+});
+for (const [first, second, id] of [
+    ["5 V DC", "12 V DC", "5-v-dc-and-12-v-dc"],
+    ["CH-1", "CH-4", "ch-1-and-ch-4"],
+    ["J1", "J4", "j1-and-j4"],
+    ["K1", "K2", "k1-and-k2"],
+    ["2-wire", "4-wire", "2-wire-and-4-wire"],
+    ["Slot 1B", "2B", "slot-1b-and-2b"],
+    ["3 dB", "6 dB", "3-db-and-6-db"],
+])
+test("selections with repeated labels or suffixes stay distinct from ranges · " + id, () => {
+    const span = id.replace("-and-", "-");
+    for (const separator of [" & ", " / ", ", ", "; "]) {
+        const name = first + separator + second, range = first + " – " + second;
+        assert.equal(files.plain(name), files.plain(id), name);
+        assert.notEqual(files.plain(name), files.plain(range), name);
+        for (const names of [[name, range], [range, name]])
+            assert.deepEqual(C.expect(C.create("Rack"), names).suites.map((s) => s.name), names);
+        const w = world(C.expect(C.create("Rack"), [name]));
+        assert.deepEqual(w.load([file(draft(span))]).without, [name]);
+        assert.deepEqual(w.load([file(draft(id))]).without, []);
+        assert.equal(w.project(name).tests[0].key.split("/")[0], id);
+    }
+});
+test("repeated numbered selections stay separate from range drafts", () => {
+    for (const label of ["ADC", "TP", "AI", "CH", "Input", "Sensor"]) {
+        const list = label + "1 / " + label + "4", range = label + "1–" + label + "4";
+        const first = label.toLowerCase() + "1", last = label.toLowerCase() + "4";
+        const selected = first + "-and-" + last, span = first + "-" + last;
+        assert.equal(files.plain(list), files.plain(selected), list);
+        for (const [name, other] of [[list, span], [range, selected]]) {
+            const item = file(draft(other), other + ".json");
+            for (const input of [item, file(C.pack("Agent", [item]), "packed.json", "collection")]) {
+                const w = world(C.expect(C.create("Rack"), [name]));
+                assert.deepEqual(w.load([input]).without, [name], name);
+            }
+        }
+        for (const names of [[list, range], [range, list]]) {
+            const w = world(C.expect(C.create("Rack"), names));
+            w.load([file(draft(span)), file(draft(selected))]);
+            assert.deepEqual(w.col.suites.map((s) => s.name), names);
+            assert.equal(w.project(list).tests[0].key.split("/")[0], selected);
+            assert.equal(w.project(range).tests[0].key.split("/")[0], span);
+        }
     }
 });
 test("explicit channel lists retain their separators across brackets and spacing", () => {

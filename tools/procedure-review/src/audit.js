@@ -10,7 +10,7 @@ const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
 const day = (at) => (at ? new Date(at).toLocaleDateString() : "");
 const suiteName = () => audit?.data.suites.find((s) => s.project === projectId)?.name ?? project.name;
 
-async function readCollection(id, optional = false) {
+async function readCollection(id, optional = false, { allowDamaged = false } = {}) {
     // One snapshot, so another tab can never save half way through the reading.
     const { saved, members } = await store.group(recordId(id));
     if (!saved && optional) return;
@@ -22,7 +22,14 @@ async function readCollection(id, optional = false) {
         if (!found) continue;
         // Replaying is the slow part. Reuse it while the stored version is unchanged.
         const known = audit?.versions.get(s.project) === found.version && audit.projects.get(s.project);
-        projects.set(s.project, known || M.replay(found.data));
+        try {
+            projects.set(s.project, known || M.replay(found.data));
+        } catch (error) {
+            // A stored collection with a damaged history can still be
+            // renamed from Projects. Storage errors must always propagate.
+            if (allowDamaged) return;
+            throw error;
+        }
         versions.set(s.project, found.version);
         // A draft can be imported while the suite is open, so ask the project itself.
         s.key = C.keyOf(projects.get(s.project));
@@ -696,9 +703,8 @@ async function renameCollection(id) {
         "Rename",
         async ({ name }) => {
             const data = C.stamp({ ...saved.data, name: C.details(name).name }, saved.data);
-            // One that cannot be opened cannot be exported either, so its size does not matter.
             const longer = M.size(data.name) > M.size(saved.data.name);
-            const opened = longer && (await readCollection(id).catch(() => null));
+            const opened = longer && await readCollection(id, false, { allowDamaged: true });
             await saveCollection(data, [], saved, opened ? roomFor(data.name, saved.data.name, data, opened) : undefined);
             if (audit?.data.id === id) {
                 if (!project) await openCollection(id);

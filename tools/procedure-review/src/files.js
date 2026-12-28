@@ -99,21 +99,29 @@ const reviewFiles = (() => {
     // Look at the operands next to the separator. Unrelated numbers
     // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
     function selectionPair(left, separator, right) {
-        const end = /\d[\s\p{Pe}%°]*(?:(\p{L}+)[\s\p{Pe}]*)?$/u.exec(left);
-        if (!end) return false;
-        if (end[1]) {
+        const end = /\d(\D*)$/u.exec(left);
+        const start = /^[\s\p{Ps}]*(?:(\p{L}+)[\s\p{Ps}\p{Pd}]*)?[+−]?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
+        if (!end || !start) return false;
+        // Repeated suffixes can be units, terminal letters or words
+        // such as "V DC", "1B" and "2-wire". Match whole words.
+        const suffix = end[1].match(/\p{L}+/gu) ?? [];
+        const next = right.slice(start[0].length).match(/\p{L}+/gu) ?? [];
+        if (!suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) {
+            // A pair of different units still describes two values.
             const isUnit = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
                 /^(?:Hz|S|siemens|hertz|C|K)$/i.test(u);
-            if (!isUnit(end[1]) && !isUnit(end[1].replace(/^(?:mega|milli|[pnµμmkMGT])/i, ""))) return false;
+            const [unit] = suffix;
+            if (suffix.length > 1 || (!isUnit(unit) && !isUnit(unit.replace(/^(?:mega|milli|[pnµμmkMGT])/i, ""))))
+                return false;
         }
-        const start = /^[\s\p{Ps}]*(?:(\p{L}+)[\s\p{Ps}]*)?[+−]?[.,]?\d/u.exec(right);
-        if (!start) return false;
         if (!start[1]) return true;
-        // A repeated channel label introduces another selection. A slash
-        // between model names such as RS232/RS485 is title punctuation.
+        // Spaced slashes separate repeated labels regardless of the
+        // vocabulary used by the station. A tight slash can join model
+        // names (RS232/RS485), so only infer common channel labels there.
         const label = start[1].toLowerCase();
-        if (separator === "/" && !/^(?:ch|channel|chan|ain|din|out|pin|gpio)$/u.test(label)) return false;
-        const prefix = left.slice(0, end.index).match(/(\p{L}+)[\s\p{Ps}]*\d*$/u);
+        const tight = separator === "/" && !/\s$/.test(left) && !/^\s/.test(right);
+        if (tight && !/^(?:ch|channel|chan|ain|din|out|pin|gpio|adc|tp)$/u.test(label)) return false;
+        const prefix = left.slice(0, end.index).match(/(\p{L}+)[\s\p{Ps}\p{Pd}]*\d*$/u);
         return prefix?.[1].toLowerCase() === label;
     }
     // Keep separate selections distinct from a range. A selection may

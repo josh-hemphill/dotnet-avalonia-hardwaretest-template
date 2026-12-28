@@ -1357,6 +1357,26 @@ async function run(browser, part) {
         await inDialog("Save");
         await p.locator(".dialogError", { hasText: "Nothing was saved." }).waitFor();
         await close();
+        // A transient failure to read the members cannot waive the
+        // export-size limit. Retry the same rename after storage recovers.
+        await p.evaluate(() => renameCollection("Rack-5"));
+        await fill("name", "n".repeat(150));
+        await p.evaluate(() => {
+            const group = store.group;
+            store.group = async () => {
+                store.group = group;
+                throw new DOMException("Collection read interrupted", "AbortError");
+            };
+        });
+        await inDialog("Rename");
+        await p.waitForFunction(() => !busy);
+        assert.equal(await stored(), small);
+        assert.match(await p.innerText(".dialogError"), /Collection read interrupted/);
+        await inDialog("Rename");
+        await p.locator(".dialogError", { hasText: "Nothing was renamed." }).waitFor();
+        assert.equal(await stored(), small);
+        await close();
+        console.log("PASS · a failed collection read cannot bypass the rename size check");
         for (const rename of ["suiteAction('suiterename', 0)", "renameCollection('Rack-5')"]) {
             await p.evaluate(rename);
             await fill("name", "n".repeat(150));
