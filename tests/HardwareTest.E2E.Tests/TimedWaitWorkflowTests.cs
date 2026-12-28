@@ -204,7 +204,7 @@ public sealed class TimedWaitWorkflowTests
     [AvaloniaTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Card_that_opens_keeps_the_selected_step_in_view_unless_it_was_scrolled_away(bool inView)
+    public async Task List_keeps_the_selected_step_in_view_unless_it_was_scrolled_away(bool inView)
     {
         var programs = Path.Combine(AppContext.BaseDirectory, "Programs");
         _ = Directory.CreateDirectory(programs);
@@ -231,6 +231,13 @@ public sealed class TimedWaitWorkflowTests
 
             run.Interaction.IsAwaitingOperator = true;
             run.Interaction.Apply(OperatorInteractionRequest.ForWait("The unit is soaking.", "Wait 4", 600, canSkip: true, running: true), null);
+            await E2EHarness.PumpUiAsync();
+            if (inView) AssertStepVisible(window, "Wait 4");
+            else Assert.Equal(offset, list.Scroll.Offset);
+
+            // A finished step above gains a second line.
+            run.StepTree.FullHierarchy[0].KeyValue = "Waited 30 of 30 s";
+            run.StepTree.FullHierarchy[1].KeyValue = "Waited 30 of 30 s";
             await E2EHarness.PumpUiAsync();
             if (inView) AssertStepVisible(window, "Wait 4");
             else Assert.Equal(offset, list.Scroll.Offset);

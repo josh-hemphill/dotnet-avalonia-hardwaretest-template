@@ -103,7 +103,7 @@ public sealed class SelectedStepFormTests
     }
 
     [AvaloniaFact]
-    public void Timed_wait_form_edits_a_wait_between_test_steps()
+    public async Task Timed_wait_form_edits_a_wait_between_test_steps()
     {
         using var fixture = Open();
         var vm = fixture.ViewModel;
@@ -118,6 +118,7 @@ public sealed class SelectedStepFormTests
         fixture.Type(fixture.Control<TextBox>("Wait time (seconds)"), "0");
         Assert.Contains("greater than 0", vm.WaitDurationError);
         // The finding names the field in plain words and opens it.
+        await fixture.WaitForReadinessAsync();
         Assert.StartsWith("Wait time: ", vm.SelectedStepErrors, StringComparison.Ordinal);
         var finding = Assert.Single(vm.EditingIssues, issue => issue.Code == AuthoringCompileCodes.WaitDuration);
         Assert.True(fixture.Window!.GetVisualDescendants().OfType<SelectedStepInspectorView>().Single().FocusFinding(vm.NavigateEditingIssue(finding)!));

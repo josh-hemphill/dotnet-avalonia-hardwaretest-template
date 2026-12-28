@@ -9,12 +9,14 @@ namespace HardwareTest.Features.RunTest;
 public partial class RunStepsWorkspaceView : UserControl
 {
     private RunTestViewModel? _subscribed;
+    private bool _followSelectedStep;
 
     public RunStepsWorkspaceView()
     {
         InitializeComponent();
         StepList.AddHandler(KeyDownEvent, OnStepKeyDown, RoutingStrategies.Tunnel);
-        StepList.SizeChanged += OnStepListResized;
+        StepList.SelectionChanged += (_, _) => _followSelectedStep = true;
+        StepList.AddHandler(ScrollViewer.ScrollChangedEvent, OnStepListScrolled);
         DiagnosticsButton.PropertyChanged += (_, change) =>
         {
             if (change.Property == IsVisibleProperty && !DiagnosticsButton.IsVisible)
@@ -51,18 +53,19 @@ public partial class RunStepsWorkspaceView : UserControl
 
     private void OnRequestFocusStepSearch(object? sender, EventArgs e) => StepSearchBox?.Focus();
 
-    /// A prompt card that opens or grows takes its space from the list, often after the list scrolled to
-    /// the running step. A selected row that was in view stays in view; one scrolled away stays away.
-    private void OnStepListResized(object? sender, SizeChangedEventArgs e)
+    /// The list scrolls to a step when it starts. After that, a prompt card can take the list's space and a
+    /// finished step above can gain a result line. The selected row stays in view until someone scrolls it away.
+    private void OnStepListScrolled(object? sender, ScrollChangedEventArgs e)
     {
-        if (e.NewSize.Height >= e.PreviousSize.Height || StepList.SelectedItem is not { } selected
-            || StepList.ContainerFromItem(selected) is not { } row || row.TranslatePoint(default, StepList) is not { } top
-            || top.Y >= e.PreviousSize.Height || top.Y + row.Bounds.Height <= 0)
+        if (e.OffsetDelta.Y != 0)
         {
-            return;
+            _followSelectedStep = StepList.SelectedItem is { } selected && StepList.ContainerFromItem(selected) is { } row
+                && row.TranslatePoint(default, StepList) is { } top && top.Y < StepList.Bounds.Height && top.Y + row.Bounds.Height > 0;
         }
-
-        OnRequestScrollToSelectedStep(sender, e);
+        else if (_followSelectedStep && (e.ExtentDelta.Y != 0 || e.ViewportDelta.Y < 0))
+        {
+            OnRequestScrollToSelectedStep(sender, e);
+        }
     }
 
     private void OnRequestScrollToSelectedStep(object? sender, EventArgs e)
