@@ -1,5 +1,5 @@
 """Generate explicit request constructors from the pinned public SDK source, never runtime reflection.
-Usage: python3 tools/instruments/generate-requests.py /path/to/instrument-components-v0.4.0-alpha.4
+Usage: python3 tools/instruments/generate-requests.py /path/to/instrument-components-v0.4.0-alpha.5
 """
 import argparse
 import json

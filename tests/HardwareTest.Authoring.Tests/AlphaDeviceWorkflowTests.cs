@@ -91,7 +91,12 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
     [Fact]
     public void Published_alpha_catalog_includes_every_vendor_and_shared_multifunction_capabilities_without_IO()
     {
-        Assert.Equal("0.4.0-alpha.4", PublishedInstrumentComponents.Version);
+        Assert.Equal("0.4.0-alpha.5", PublishedInstrumentComponents.Version);
+        Assert.Equal(PublishedInstrumentComponents.Version, DeviceDriverCatalog.Version);
+        var scope = DeviceDriverCatalog.Find("tektronix.tds1002");
+        Assert.DoesNotContain(nameof(CatalogOperation.OscilloscopePollSingle), scope.Operations);
+        Assert.DoesNotContain(nameof(CatalogOperation.OscilloscopeAbortAcquisition), scope.Operations);
+        Assert.DoesNotContain(nameof(CatalogOperation.OscilloscopeConfigurePulseWidthTrigger), scope.Operations);
         var home = Home();
         var adapters = AuthoringInstrumentCatalog.Discover(home);
         Assert.True(adapters.Count > 0, AuthoringInstrumentCatalog.LibraryReadiness(home).Reason);
