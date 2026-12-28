@@ -5671,15 +5671,69 @@ test("an expected name can settle a reservation after a standalone file", () => 
     assert.deepEqual(w.load([b]).problems, []);
     assert.deepEqual(approvedSuites(w), ["psu"]);
 });
-test("an earlier standalone file cannot hide co-listed suites sharing a draft ID", () => {
+for (const kind of ["draft", "backup"])
+test("a matching entry in a loose array can retry beside a standalone file · " + kind, () => {
+    for (const reverse of [true, false]) for (const dict of [true, false]) for (const packed of [false, true]) {
+        const raw = draft("psu"), p = M.project("psu");
+        M.apply(p, { type: "import", data: raw });
+        review(p);
+        const single = kind === "draft" ? file(raw, "psu.json") : file(M.record(p), "psu.review.json", "backup");
+        const other = kind === "draft" ? M.record(p) : raw;
+        const first = packed ? file(C.pack("A", [single]), "a.json", "collection") : single;
+        const peer = { ...world().file(), id: packed && reverse ? "0" : "B", suites: [{ id: "s1", name: "psu" }],
+            entries: dict ? { "psu.json": other } : [other] };
+        const input = () => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) });
+        const w = world();
+        const r = w.load(reverse ? [input(), first] : [first, input()]);
+        // A packed review and one named loose revision are deliberately paired.
+        const paired = packed && dict && kind === "backup";
+        assert.equal(r.problems.length, paired ? 0 : 1);
+        assert.deepEqual(approvedSuites(w), paired || (reverse === (kind === "draft")) ? ["psu"] : []);
+        assert.deepEqual(r.without, []);
+        assert.equal(w.col.suites.length, 1);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const retry = restored.load([input()]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.equal(restored.col.suites.length, 1);
+        if (kind === "backup" && reverse && !paired)
+            assert.deepEqual(restored.load([first]).problems, []);
+        assert.deepEqual(approvedSuites(restored), ["psu"]);
+    }
+});
+test("a normalized internal name can agree with a loose listing but a filename alone cannot", () => {
+    for (const name of ["PSU", "Other"]) {
+        const raw = draft("psu"), p = M.project("psu");
+        M.apply(p, { type: "import", data: raw });
+        review(p);
+        const peer = { ...world().file(), suites: [{ id: "s1", name }],
+            entries: { [name + ".json"]: M.record(p) } };
+        const input = () => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) });
+        const w = world();
+        const r = w.load([file(raw, "psu.json"), input()]);
+        assert.equal(r.problems.length, 1);
+        assert.deepEqual(r.without, name === "Other" ? ["Other"] : []);
+        assert.deepEqual(approvedSuites(w), []);
+        const retry = w.load([input()]);
+        assert.deepEqual(retry.without, r.without);
+        assert.deepEqual(approvedSuites(w), name === "Other" ? [] : ["psu"]);
+    }
+});
+for (const secondary of [false, true])
+test("an earlier standalone file cannot hide co-listed suites sharing a draft ID · secondary " + secondary, () => {
     for (const reverse of [true, false]) for (const signed of [true, false]) {
         const raw = draft("psu");
         const p = M.project("Supply");
         M.apply(p, { type: "import", data: raw });
         review(p);
         const single = signed ? file(M.record(p), "Supply.json", "backup") : file(raw, "psu.json");
+        const thermal = M.project("Thermal limits");
+        M.apply(thermal, { type: "import", data: draft("thermal") });
+        M.apply(thermal, { type: "import", data: raw });
+        review(thermal);
         const pair = manualCollection("both", { id: "a", name: "Power supply", draft: raw },
-            { id: "b", name: "Thermal limits", draft: raw });
+            secondary ? packedManual("b", thermal) : { id: "b", name: thermal.name, draft: raw });
         const w = world();
         const r = w.load(reverse ? [pair, single] : [single, pair]);
         assert.equal(r.problems.length, 2);
@@ -5688,10 +5742,46 @@ test("an earlier standalone file cannot hide co-listed suites sharing a draft ID
         assert.deepEqual(approvedSuites(w), []);
         const restored = world();
         assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).without, ["Thermal limits"]);
+        assert.deepEqual(restored.load([pair]).without, ["Thermal limits"]);
         const summary = C.sheets(restored.col, restored.file().suites.map((s, i) => ({
             ...s, project: restored.projects.get(restored.col.suites[i].project),
         }))).find((s) => s.name === "Summary").rows;
         assert.deepEqual(summary.find((r) => r[0] === "Thermal limits"), ["Thermal limits", "No draft yet"]);
+    }
+});
+for (const kind of ["draft", "multi", "collection"])
+test("co-listed reviews retain their labels when a secondary ID overlaps · " + kind, () => {
+    for (const reverse of [false, true]) for (const both of [false, true]) {
+        const raw = draft("core");
+        const signed = (name, key) => {
+            const p = M.project(name);
+            M.apply(p, { type: "import", data: draft(key) });
+            M.apply(p, { type: "import", data: raw });
+            review(p);
+            return p;
+        };
+        const power = packedManual("a", signed("Power supply", "psu"));
+        const thermal = both ? packedManual("b", signed("Thermal limits", "meter"))
+            : { id: "b", name: "Thermal limits", draft: raw };
+        const pair = manualCollection("both", power, thermal);
+        const listed = kind === "collection";
+        const single = listed ? manualCollection("single", { id: "c", name: "core", draft: raw })
+            : kind === "multi" ? file(M.record(signed("Supply", "supply")), "Supply.json", "backup")
+            : file(raw, "core.json");
+        const w = world();
+        const r = w.load(reverse ? [pair, single] : [single, pair]);
+        assert.equal(r.problems.length, 2);
+        if (!listed && !reverse) assert.match(r.problems[0].message, /More than one listed suite uses the project ID core/);
+        // A smaller collection brings its own explicit suite, unlike an unassigned file.
+        const labels = ["Power supply", "Thermal limits"];
+        const missing = listed ? labels : ["Thermal limits"];
+        assert.deepEqual(r.without, missing);
+        assert.deepEqual(w.col.suites.map((s) => s.name), listed ? ["core", ...labels] : labels);
+        assert.deepEqual(approvedSuites(w), listed ? [] : ["Power supply"]);
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).without, missing);
+        assert.deepEqual(restored.load([pair]).without, missing);
+        assert.deepEqual(approvedSuites(restored), listed ? [] : ["Power supply"]);
     }
 });
 for (const conflict of ["misfiled", "secondary", "primary"])

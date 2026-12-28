@@ -1662,8 +1662,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 // An unassigned file cannot choose between two explicit
                 // listings for the same draft. Keep both names for review.
-                if (!s && !input.listingId && seenProjects.get(key)?.size > 1)
-                    throw Error("More than one listed suite uses the project ID " + key +
+                const incoming = restored ? imports(restored) : [key];
+                const disputed = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.size > 1);
+                if (disputed)
+                    throw Error("More than one listed suite uses the project ID " + disputed +
                         ". Load the file from the suite it belongs to.");
                 // The same suite in two copies can have been given different drafts.
                 if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)) &&
@@ -1678,7 +1680,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             " in the file. The one here was kept. Open the other as a separate project to compare them.",
                     );
                 // Every draft the file brings along has to be free, not only its first.
-                const added = (restored ? imports(restored) : [key]).filter((k) => !held.get(s)?.includes(k));
+                const added = incoming.filter((k) => !held.get(s)?.includes(k));
                 for (const x of next.suites) {
                     const shared = x !== s && added.find((k) => held.get(x)?.includes(k));
                     if (shared) {
@@ -2033,7 +2035,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const localIds = new Set(next.suites.map((s) => s.id));
         // Even a loose file or a row listed under another local suite
         // can conflict with the review through a secondary draft ID.
-        const supplied = new Set(data.suites.flatMap(packedKeys).filter(Boolean));
+        const supplied = new Set(), firstListing = new Map(), sharedListings = new Set();
+        for (const row of data.suites) for (const key of packedKeys(row)) {
+            if (!key) continue;
+            supplied.add(key);
+            // A secondary import can link two distinct legacy listings.
+            // Repetition within one history is still only one claim.
+            if (row.loose) continue;
+            const other = firstListing.get(key);
+            if (other && other !== row) {
+                sharedListings.add(other);
+                sharedListings.add(row);
+            } else firstListing.set(key, row);
+        }
         const paired = new Map(), uncertain = new Set();
         // A local rename does not undo an earlier assignment. Recognize
         // both rows of that same file before considering name matches.
@@ -2182,11 +2196,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
             }
             // A suite can hold several drafts, and this can be a later one of them.
-            const holder = !known && holderOf(key);
+            const holder = !known && !sharedListings.has(s) && holderOf(key);
             // A secondary ID can prevent loading a backup, but cannot
             // choose its destination. Let plan report the conflict or
             // replay error without reserving a new suite under this ID.
-            if (!known && !holder && s.project && packedKeys(s).slice(1).some(holderOf)) {
+            if (!known && !holder && !sharedListings.has(s) && s.project && packedKeys(s).slice(1).some(holderOf)) {
                 queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
                 continue;
             }
@@ -2227,10 +2241,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // Only defer a new, independent listing. Keep its metadata
             // intact until plan can check which earlier files succeeded.
-            const deferred = !known && key && !provisional(s) &&
+            // As in files.arrange, a loose entry can match by its own
+            // name. A filename alone cannot erase an expected suite.
+            const deferred = !known && key && !sharedListings.has(s) &&
                 packedKeys(s).some((k) => seenProjects.has(k)) &&
-                !data.suites.some((other) => other !== s && !other.loose && packedKey(other) === key) &&
-                loads({ kind: s.project ? "backup" : "draft", data: packed });
+                loads({ kind: s.project ? "backup" : "draft", data: packed }) &&
+                (!provisional(s) || plain(s.name) === plain(key) ||
+                    (s.project && plain(s.name) === plain(s.project.name)));
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
             const proposed = line(s.name, "a suite name");

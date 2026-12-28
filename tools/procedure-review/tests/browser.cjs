@@ -937,7 +937,7 @@ async function run(browser, part) {
         console.log("PASS · retry a secondary draft without a false gap or stale approval · " + part);
         return ctx.close();
     }
-    if (["sameproject", "differentids", "threefiles"].includes(part)) {
+    if (["sameproject", "differentids", "threefiles", "loosearray"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [draft, signed] = await p.evaluate(async (example) => {
@@ -956,7 +956,13 @@ async function run(browser, part) {
             return [peer("A", { name: "psu", draft: raw }), peer("B", { name: own.name, project: M.record(own) })];
         }, example);
         if (part !== "sameproject") signed.suites[0].id = "local-power";
-        const files = [draft, signed];
+        if (part === "loosearray") {
+            const [row] = signed.suites;
+            row.name = "psu";
+            signed.entries = [{ ...row.project, name: "psu" }];
+            delete row.project;
+        }
+        const files = [part === "loosearray" ? draft.suites[0].draft : draft, signed];
         if (part === "threefiles") files.splice(1, 0, draft.suites[0].draft);
         for (const batch of [files, [signed]]) {
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
@@ -3774,6 +3780,7 @@ async function run(browser, part) {
         await run(browser, "sameproject");
         await run(browser, "differentids");
         await run(browser, "threefiles");
+        await run(browser, "loosearray");
         await run(browser, "secondaryid");
         await run(browser, "standaloneid");
         await run(browser, "refusedowner");
