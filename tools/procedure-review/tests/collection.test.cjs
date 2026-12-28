@@ -5362,6 +5362,57 @@ test("a duplicate with a stored suite ID wins over a newer alias that cannot loa
         }
     }
 });
+test("equal-time renamed manual exports break ties by source instead of temporary IDs", (t) => {
+    const p = signedManual("DMM");
+    const a = manualCollection("first", packedManual("s1", p));
+    const b = manualCollection("second", { ...packedManual("s1", p), name: "Load meter" });
+    b.data.edited = a.data.edited;
+    for (const inputs of [[a, b], [b, a]]) for (const reverse of [false, true]) {
+        const w = world();
+        let n = 0;
+        const ids = t.mock.method(crypto, "randomUUID", () => "slot-" + (reverse ? 100 - ++n : ++n));
+        const r = w.load(structuredClone(inputs));
+        ids.mock.restore();
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /identical review.*first.json/);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(approvedSuites(w), ["DMM"]);
+        for (const input of inputs) {
+            const restored = world();
+            restored.load([file(w.file(), "saved.json", "collection")]);
+            assert.deepEqual(approvedSuites(restored), ["DMM"]);
+            const next = structuredClone(p);
+            M.apply(next, { type: "reopen", id: 1 });
+            const updated = structuredClone(input);
+            updated.data.suites[0].project = M.record(next);
+            assert.deepEqual(actions(restored.load([updated])), ["DMM updated"]);
+            assert.deepEqual(approvedSuites(restored), []);
+            assert.equal(restored.col.suites.length, 1);
+        }
+    }
+});
+test("one draft and its renamed signed export share a listing across collections", () => {
+    for (const id of ["psu", "s1"]) for (const name of ["Power supply", "PSU"])
+    for (const earlier of [false, true]) for (const reverse of [false, true]) {
+        const w = world();
+        const signed = M.project(name);
+        const raw = draft("psu");
+        M.apply(signed, { type: "import", data: raw });
+        review(signed);
+        const a = manualCollection("draft", { id, name: "psu", draft: raw });
+        const b = manualCollection("signed", packedManual(id, signed));
+        a.data.id = earlier ? "A" : "Z";
+        b.data.id = "B";
+        const r = w.load(reverse ? [b, a] : [a, b]);
+        assert.deepEqual(r.without, []);
+        assert.equal(w.col.suites.length, 1);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /newer .*on its own/);
+        assert.deepEqual(w.load([b]).problems, []);
+        assert.equal(w.col.suites.length, 1);
+        assert.deepEqual(approvedSuites(w), [w.col.suites[0].name]);
+    }
+});
 test("two exports of the same drafted suite suggest retrying the newer file", () => {
     const w = world();
     w.load([file(draft("DMM"))]);

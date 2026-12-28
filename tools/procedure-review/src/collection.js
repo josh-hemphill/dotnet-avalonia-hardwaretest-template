@@ -635,6 +635,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         (startsWith(q.events, p.events) || startsWith(p.events, q.events));
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     const originalListingId = Symbol("originalListingId");
+    const sourceId = (s) => s[originalListingId] ?? s.id;
     const provisional = (s) => !s.loose && s.looseFile !== undefined &&
         s.looseFile !== s.id && packedKey(s) !== s.id;
     // An explicit dictionary key still identifies the source listing
@@ -1132,7 +1133,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 rank(b) - rank(a) ||
                 Number(b.input.data.id === col.id) - Number(a.input.data.id === col.id) ||
                 Date.parse(b.input.data.edited) - Date.parse(a.input.data.edited) ||
-                a.entry.id.localeCompare(b.entry.id) || a.input.file.localeCompare(b.input.file));
+                sourceId(a.entry).localeCompare(sourceId(b.entry)) ||
+                a.input.file.localeCompare(b.input.file) || a.input.data.id.localeCompare(b.input.data.id) ||
+                a.entry.name.localeCompare(b.entry.name));
             const owners = [];
             for (const x of preferred) {
                 if (together.get(x.input).length === 1 && repeated.some((entries) =>
@@ -1210,7 +1213,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (later.explicit || rejected.has(later.entry)) continue;
             const prior = ancestors.get(later.entry);
             if (!prior || s.project.events.length > prior.project.events.length ||
-                (s.project.events.length === prior.project.events.length && s.id < prior.id))
+                (s.project.events.length === prior.project.events.length && sourceId(s) < sourceId(prior)))
                 ancestors.set(later.entry, s);
         }
         const manifests = chosen.filter((x) => x.kind === "collection" && loads(x))
@@ -1347,23 +1350,50 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const manifests = chosen.filter((x) => x.kind === "collection" && loads(x));
         if (manifests.length < 2) return chosen;
         const groups = new Map();
+        const local = new Map(col.suites.map((s) => [s.id, s]));
         for (const { data } of manifests) for (const row of data.suites) {
             if (row.loose) continue;
             if (!groups.has(row.id)) groups.set(row.id, { labels: new Set(), sources: new Map() });
             const group = groups.get(row.id);
             group.labels.add(row.name.trim());
-            group.sources.set(data.id, null);
+            if (!group.sources.has(data.id)) group.sources.set(data.id, { keys: new Set() });
+            const source = group.sources.get(data.id);
+            if (data.id === col.id || local.get(row.id)?.name === row.name.trim()) source.id = row.id;
+            const key = !provisional(row) && packedKey(row);
+            if (key && loads(row.project ? { kind: "backup", data: row.project } : { kind: "draft", data: row.draft }))
+                source.keys.add(key);
         }
-        const local = new Map(col.suites.map((s) => [s.id, s.name]));
+        // Collector output and separate copies can name one draft
+        // differently. A shared, validated project ID identifies the
+        // same work even when a third collection reuses the listing ID.
+        for (const [id, group] of groups) {
+            if (group.sources.size < 2 || group.labels.size < 2) continue;
+            const here = local.get(id);
+            const byProject = new Map();
+            for (const source of group.sources.values()) {
+                if (source.keys.size !== 1) continue;
+                const [key] = source.keys;
+                if (source.id || here?.key === key || (!here && !group.sources.has(col.id) && key === id))
+                    byProject.set(key, id);
+            }
+            for (const source of group.sources.values()) {
+                if (source.id) continue;
+                if (source.keys.size !== 1) source.id = crypto.randomUUID();
+                else {
+                    const [key] = source.keys;
+                    if (!byProject.has(key)) byProject.set(key, crypto.randomUUID());
+                    source.id = byProject.get(key);
+                }
+            }
+        }
         return chosen.map((input) => {
             if (input.kind !== "collection" || !loads(input) || input.data.id === col.id) return input;
             const { data } = input;
             const suites = data.suites.map((s) => {
                 const group = groups.get(s.id);
-                if (s.loose || group.sources.size < 2 || group.labels.size < 2 ||
-                    local.get(s.id) === s.name.trim()) return s;
-                if (!group.sources.get(data.id)) group.sources.set(data.id, crypto.randomUUID());
-                return { ...s, [originalListingId]: s.id, id: group.sources.get(data.id) };
+                if (s.loose) return s;
+                const id = group.sources.get(data.id).id;
+                return !id || id === s.id ? s : { ...s, [originalListingId]: s.id, id };
             });
             return { ...input, data: { ...data, suites } };
         });
@@ -1463,7 +1493,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // of the order in which a browser returned the files. Keep loose files in place.
         const manifest = (x) => {
             if (!loads(x)) return "";
-            const names = packed(x).map((s) => [s[originalListingId] ?? s.id, s.name, packedKey(s)]);
+            const names = packed(x).map((s) => [sourceId(s), s.name, packedKey(s)]);
             return JSON.stringify([x.data.id, x.data.edited, names, x.file]);
         };
         const order = collections

@@ -850,6 +850,48 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
+    if (part === "sameproject") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const [draft, signed] = await p.evaluate(async (example) => {
+            const local = C.create("Rack");
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            const raw = { ...example, project: "psu" };
+            const own = M.project("Power supply");
+            M.apply(own, { type: "import", data: raw });
+            const questions = own.tests[0].questions;
+            while (questions.some((q) => !q.answer))
+                M.apply(own, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer),
+                    actor: "Mel", answer: "CR-1" });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            const peer = (id, entry) => ({ ...C.record(C.create(id), new Map()), id, suites: [{ id: "psu", ...entry }] });
+            return [peer("A", { name: "psu", draft: raw }), peer("B", { name: own.name, project: M.record(own) })];
+        }, example);
+        for (const batch of [[draft, signed], [signed]]) {
+            await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+            await p.setInputFiles("[name=file]", batch.map((data) => ({ ...pack(data), name: data.id + ".json" })));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            const report = await p.innerText("dialog");
+            if (batch.length === 2) assert.match(report, /Import the newer backup on its own/);
+            else assert.doesNotMatch(report, /Not loaded/);
+            assert.doesNotMatch(report, /Still without a draft/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.equal(await p.evaluate(() => audit.data.suites.length), 1);
+        }
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
+        }), ["psu"]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · one signed suite after retrying a renamed export of the same draft");
+        return ctx.close();
+    }
     if (part === "batchids") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3602,6 +3644,7 @@ async function run(browser, part) {
         await run(browser, "bareid");
         await run(browser, "baremanual");
         await run(browser, "batchids");
+        await run(browser, "sameproject");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");
