@@ -158,7 +158,7 @@ async function newProject(p) {
             "This tab cannot autosave. Leave this project and discard changes? Export a backup first to keep them.",
         )
     )
-        return;
+        return false;
     const id = crypto.randomUUID();
     const data = M.record(p);
     if (C.projectSize(p) > M.maxBytes) throw Error("Backup too large to restore.");
@@ -172,6 +172,7 @@ async function newProject(p) {
         notice("Local save failed. Use Export before leaving. " + err.message);
     }
     install(id, v, p);
+    return true;
 }
 async function loadProject(id) {
     const saved = await store.read(id);

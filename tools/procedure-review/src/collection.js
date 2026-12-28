@@ -466,6 +466,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 problems.push({ file, message: error.message });
                 return false;
             };
+            // A colleague's suite may have a different ID and name. Link
+            // it by the unique project ID unless another local suite owns
+            // the listing or its name. A filename alone cannot do this.
+            function pairedOwner(s, stored, label, reference) {
+                if (!s.draft || !stored) return;
+                const listed = listedFor(s.draft.project);
+                const [owner] = listed;
+                if (listed.length !== 1 || data.suites.includes(owner)) return;
+                if (!s.loose && s.id !== owner.id && s.name !== owner.name) return;
+                if (!similar(expected, label, reference).includes(owner)) return;
+                if (owner !== stored && col.suites.some((x) => x !== stored &&
+                    (x.id === owner.id || (!s.loose && x.id === s.id) || x.name === owner.name))) return;
+                return owner;
+            }
             const slots = new Map(), invalid = new Set();
             for (const [i, entry] of unplaced.entries()) {
                 if (!valid(entry)) {
@@ -486,8 +500,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (filed.length !== 1 || slot.draft || slot.project || slot.several) continue;
                 // An independently written manifest can use new IDs, but
                 // a reference to an existing, different suite still wins.
-                if (slot.id !== stored.id && (slot.name !== stored.name ||
-                    data.suites.some((x) => x.id === stored.id) || col.suites.some((x) => x.id === slot.id))) continue;
+                if (slot.id !== stored.id && (data.suites.some((x) => x.id === stored.id) ||
+                    col.suites.some((x) => x.id === slot.id) ||
+                    (slot.name !== stored.name && !pairedOwner({ ...slot, ...entry }, stored, label, picks[0])))) continue;
                 slots.set(slot, slots.has(slot) ? null : i);
             }
             const recovered = new Set(slots.values());
@@ -518,31 +533,29 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const stored = owners.length === 1 ? owners[0] : undefined;
                 if (!stored && first && first.cmd.type !== "import") return s;
                 const meant = owners.length ? owners : contentMatches(expected, [inside.trim()]);
-                const clash = apart(similar(expected, label, picks[0]), meant);
+                // A listed suite with the actual draft ID takes precedence
+                // over filename hints. A synthetic ID carries no such proof.
+                const direct = !s.loose && s.draft?.project === s.id;
+                // A single named revision can accompany its packed review
+                // in another manifest. Keep the backup as the source of
+                // history and apply the draft to it after acceptance.
+                const owner = pairedOwner(s, stored, label, picks[0]);
+                if (owner) {
+                    // Do not create a second, empty suite for a local review
+                    // that already holds this project under a different name.
+                    const omit = s.loose || (col.suites.includes(stored) && stored.id !== s.id && stored.name !== s.name);
+                    revisions.set(owner, revisions.has(owner) ? null : { entry: s, file: input.file, omit });
+                    return s;
+                }
+                const clash = !direct && apart(similar(expected, label, picks[0]), meant);
                 if (clash) {
                     clashes.push({ file: s.looseFile, ...clash });
                     return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 }
-                // A single named revision can accompany its packed review
-                // in another manifest. Keep the backup as the source of
-                // history and apply the draft to it after acceptance.
-                if (s.draft && stored) {
-                    const listed = listedFor(s.draft.project);
-                    const [owner] = listed;
-                    // A stored review can also be in this batch. Resolve the
-                    // backup independently so reimport follows the same path.
-                    if (listed.length === 1 && !data.suites.includes(owner) &&
-                        (owner.id === stored.id || (owner.name === stored.name && !col.suites.some((x) => x.id === owner.id))) &&
-                        (s.loose || s.id === owner.id || s.name === owner.name) &&
-                        similar(incoming, label, picks[0]).includes(owner)) {
-                        revisions.set(owner, revisions.has(owner) ? null : { entry: s, file: input.file });
-                        return s;
-                    }
-                }
                 // A name may have attached this entry to an empty listing
                 // for the old label. Resolve that guess before unpack treats
                 // the listing ID as an explicit assignment.
-                if (!stored || stored.id === s.id || !col.suites.includes(stored)) return s;
+                if (direct || !stored || stored.id === s.id || !col.suites.includes(stored)) return s;
                 const target = data.suites.find((x) => x.id === stored.id);
                 // Compare a packed predecessor with its loose continuation
                 // in manualCopies before either one takes the slot.
@@ -567,16 +580,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { ...input, data: { ...data, suites, clashes } };
         });
         if (!revisions.size) return checked;
-        const paired = new Set();
+        const paired = new Map();
         for (const [owner, revision] of revisions) {
             if (!revision) continue;
-            paired.add(revision.entry);
+            paired.set(revision.entry, revision.omit);
             pending.set(owner.project, revision);
         }
         return checked.map((input) => {
             if (!packed(input).some((s) => paired.has(s))) return input;
             const suites = packed(input).flatMap((s) =>
-                !paired.has(s) ? s : s.loose ? [] : { id: s.id, name: s.name });
+                !paired.has(s) ? s : paired.get(s) ? [] : { id: s.id, name: s.name });
             return { ...input, data: { ...input.data, suites } };
         });
     }
@@ -1079,6 +1092,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                                 drafts.push(draft);
                             }
                             change.revisionFile = file;
+                            change.revisionName = draft.project;
                         } catch (error) {
                             problems.push({ file: entry.looseFile, message: error.message });
                         }
@@ -1087,6 +1101,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     change.reviewed = reviewed;
                     change.reviewers = reviewers;
                 } else {
+                    // Keep the source on the report after the reviewer
+                    // chooses a draft previously offered with a backup.
+                    if (input.revisionFile) {
+                        change.revisionFile = input.revisionFile;
+                        change.revisionName = data.project;
+                    }
                     drafts = [data];
                     result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
                     if (!M.apply(result, { type: "import", data })) change.action = "unchanged";

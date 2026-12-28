@@ -323,9 +323,13 @@ async function load(base, { inputs, problems, carried = [], kept = [] }, target)
     auditFilter = "";
     await openCollection(result.next.id);
     const bare = inputs.some((x) => C.bare(x));
-    // Ignore a folder's plan only when its draft passed validation and
-    // loaded. Missing IDs must never suppress errors from unrelated files.
-    const drafts = new Set(result.changes.filter((c) => c.kind === "draft").map((c) => c.sourceName));
+    // Ignore a plan when its matching draft passed validation and was
+    // loaded or offered for the reviewer to choose.
+    const drafts = new Set();
+    for (const c of result.changes) {
+        const id = c.kind === "draft" ? c.sourceName : c.revisionName;
+        if (id) drafts.add(id);
+    }
     const shown = problems.filter(({ listed, err }) =>
         !listed || !(err.unrelated || (typeof err.plan === "string" && drafts.has(err.plan))),
     );
@@ -342,6 +346,7 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
             offered.push({
                 file: c.name, name: c.name, kind: "draft", data: c.offered,
                 sourceFile: c.revisionFile ?? c.sourceFile, sourceName: c.offered.project,
+                revisionFile: c.revisionFile, revisionName: c.revisionName,
                 owner: c.id, version: versions.get(c.id),
             });
     unloaded = problems;
@@ -349,10 +354,12 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
     const use = (index) => button("usedrafts", "Use the file’s draft", "link", index);
     const of = (action) => changes.filter((c) => c.action === action);
     const source = (c) => c.sourceName !== c.name && "From “" + c.sourceName + "” · " + c.sourceFile;
+    const revision = (c) => c.revisionFile && "Draft from " + c.revisionFile +
+        (c.revisionName !== c.name ? " · “" + c.revisionName + "”" : "");
     const describe = (c) =>
         [
-            source(c),
-            c.revisionFile && "Draft from " + c.revisionFile,
+            (c.kind === "backup" || !c.revisionFile) && source(c),
+            revision(c),
             c.related && "This copy shares review history with " + c.related.map((n) => "“" + n + "”").join(", ") +
                 ". It was kept separate. To update the original, load the backup from that suite.",
             c.added && plural(c.added, "test") + " added",
@@ -379,9 +386,9 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
  )}${section("Updated", of("updated").map(row))}${section("New", of("new").map(row))}${section(
      "Unchanged, with something to know",
      [
-         ...kept.map((x, index) => [x.file, [source(x), older].filter(Boolean).join(" · "), use(index)]),
+         ...kept.map((x, index) => [x.file, [revision(x) || source(x), older].filter(Boolean).join(" · "), use(index)]),
          ...of("unchanged")
-             .filter((c) => c.absent || c.offered || c.sourceName !== c.name)
+             .filter((c) => c.absent || c.offered || c.revisionFile || c.sourceName !== c.name)
              .map(row),
      ],
  )}${offered.length > 1 ? `<div class="actions">${button("usedrafts", "Use all " + offered.length + " drafts from the file")}</div>` : ""}${section(

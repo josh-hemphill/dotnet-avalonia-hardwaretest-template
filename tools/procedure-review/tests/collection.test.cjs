@@ -3433,15 +3433,15 @@ test("a draft paired with a backup never silently restores an earlier version", 
         assert.deepEqual(approvedSuites(conflict), []);
     }
 });
-test("a named revision paired with an already stored backup is independent of manifest order", () => {
+for (const suiteId of ["s1", "psu"]) test("a named revision paired with a stored backup is independent of manifest order for suite ID " + suiteId, () => {
     const first = draft("psu");
     const p = M.project("psu");
     M.apply(p, { type: "import", data: first });
     M.apply(p, { type: "import", data: draft("psu", (d) => d.tests[0].configuration = "Current") });
     review(p);
     const newer = draft("psu", (d) => d.tests[0].configuration = "New");
-    const suite = { id: "s1", name: "PSU rev B" }, empty = { id: "s2", name: "PSU" };
-    for (const stored of [false, true]) for (const reverse of [false, true])
+    const suite = { id: suiteId, name: "PSU rev B" }, empty = { id: "s2", name: "PSU" };
+    for (const stored of [false, true, "renamed"]) for (const reverse of [false, true])
         for (const [a, b] of [["a", "z"], ["z", "a"]]) for (const revised of [first, newer])
             for (const suites of [[], [suite, empty], [{ ...suite, id: "fresh" }, { ...empty, id: "old" }]]) {
                 const continued = structuredClone(p);
@@ -3451,7 +3451,8 @@ test("a named revision paired with an already stored backup is independent of ma
                 const data = { ...world().file(), id: b, suites, drafts: { "PSU rev B.json": revised } };
                 const entry = { file: "next.json", ...files.open(Buffer.from(JSON.stringify(data))) };
                 const w = world();
-                if (stored) w.load([manualCollection("stored", { ...suite, project: M.record(p) }, empty)]);
+                const local = stored === "renamed" ? { id: "local", name: "Power Supply" } : suite;
+                if (stored) w.load([manualCollection("stored", { ...local, project: M.record(p) }, empty)]);
                 const r = w.load(structuredClone(reverse ? [entry, rack] : [rack, entry]));
                 assert.deepEqual(r.problems, []);
                 assert.deepEqual(r.without, ["PSU"]);
@@ -3459,15 +3460,15 @@ test("a named revision paired with an already stored backup is independent of ma
                 assert.equal(r.changes[0].revisionFile, "next.json");
                 assert.deepEqual(r.changes[0].offered, revised === first ? first : undefined);
                 assert.equal(r.changes[0].reopened, revised === first ? 0 : 1);
-                const approvals = revised === first ? ["PSU rev B"] : [];
+                const approvals = revised === first ? [local.name] : [];
                 assert.deepEqual(approvedSuites(w), approvals);
                 const restored = world();
                 assert.deepEqual(restored.load([file(w.file(), "again.json", "collection")]).problems, []);
                 assert.deepEqual(approvedSuites(restored), approvals);
-                const history = restored.project("PSU rev B").events;
+                const history = restored.project(local.name).events;
                 assert.deepEqual(history.slice(0, continued.events.length), continued.events);
                 assert.equal(history.length, continued.events.length + Number(revised === newer));
-                assert.equal(restored.project("PSU rev B").tests[0].config, revised === newer ? "New" : "Current");
+                assert.equal(restored.project(local.name).tests[0].config, revised === newer ? "New" : "Current");
             }
 });
 test("invalid loose backups report the validation error before any filename clash", () => {

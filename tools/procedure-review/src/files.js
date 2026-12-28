@@ -202,10 +202,9 @@ const reviewFiles = (() => {
             for (const { s, x } of pairs)
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
-                    // Only the actual project ID settles a filename conflict.
-                    // The receiving collection can have more expected names.
-                    // Keep the inference even for generated and absent names.
-                    if (s.id !== x.key) s.looseFile = x.label;
+                    // Keep the source of a draft even when its ID settles
+                    // the destination. Another manifest can hold its review.
+                    if (x.field === "draft" || s.id !== x.key) s.looseFile = x.label;
                     delete s.unread;
                     x.placed = true;
                 }

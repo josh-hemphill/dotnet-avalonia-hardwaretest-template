@@ -331,8 +331,7 @@ async function readChosen(file) {
 async function openDraft(data, name = "") {
     const p = M.project(name.trim() || data.project || "Imported draft");
     M.apply(p, { type: "import", data });
-    await newProject(p);
-    toast("Opened as a new project");
+    if (await newProject(p)) toast("Opened as a new project");
 }
 function openDialog() {
     modal(

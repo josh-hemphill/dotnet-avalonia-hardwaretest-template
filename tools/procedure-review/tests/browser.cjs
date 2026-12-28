@@ -610,27 +610,62 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "cancel") {
+        await p.addInitScript(() => {
+            indexedDB.open = () => { throw Error("Storage unavailable"); };
+        });
+        await p.goto(url);
+        await p.getByRole("button", { name: "Explore the example" }).click();
+        await p.waitForSelector(".row");
+        await p.evaluate(() => commit({ type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Unsaved" }));
+        const state = () => p.evaluate(() => [projectId, dirty, M.record(project)]);
+        const before = await state();
+        assert.equal(before[1], true);
+        for (const accept of [false, true]) {
+            await click("Import agent draft");
+            await p.selectOption("[name=into]", "new");
+            await p.setInputFiles("[name=file]", pack(example));
+            let message;
+            p.once("dialog", async (d) => {
+                message = d.message();
+                await (accept ? d.accept() : d.dismiss());
+            });
+            await click("Import draft");
+            await p.waitForFunction(() => !busy);
+            assert.match(message, /discard changes/);
+            assert.equal((await p.textContent("#toast")) === "Opened as a new project", accept);
+            if (accept) assert.notEqual((await state())[0], before[0]);
+            else {
+                assert.deepEqual(await state(), before);
+                await close();
+            }
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · opening a draft with unsaved edits respects cancellation");
+        return ctx.close();
+    }
     if (part === "paired") {
         await p.goto(url);
         await p.locator("[data-action=newcollection]").click();
         await fill("name", "Paired reviews");
         await submit("Create collection");
-        const pair = async (ids, finding = false) => {
-            const [rack, revisions] = await p.evaluate(({ ids, example, finding }) => {
+        const pair = async (ids, mode = "new") => {
+            const [rack, revisions] = await p.evaluate(({ ids, example, mode }) => {
                 const rack = C.record(C.create("Reviews"), new Map());
                 const revisions = C.record(C.create("Drafts"), new Map());
                 revisions.drafts = {};
                 for (const id of ids) {
-                    const name = "Suite " + id;
+                    const name = id === "same" ? id : "Suite " + id;
                     const old = { ...example, project: id };
                     old.tests[0].configuration = "Earlier";
                     const current = structuredClone(old);
                     current.tests[0].configuration = "Current";
                     let project = M.project(name);
-                    if (finding) {
+                    if (mode !== "new") {
                         const suite = audit.data.suites.find((s) => s.id === id);
                         project = structuredClone(audit.projects.get(suite.project));
-                        M.apply(project, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Follow up" });
+                        if (mode === "finding")
+                            M.apply(project, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Follow up" });
                     } else {
                         for (const data of [old, current]) M.apply(project, { type: "import", data });
                         const questions = project.tests[0].questions;
@@ -640,18 +675,31 @@ async function run(browser, part) {
                         M.apply(project, { type: "review", id: 1, actor: "Mel" });
                     }
                     rack.suites.push({ id, name, project: M.record(project) });
-                    revisions.drafts[name + ".json"] = old;
+                    if (mode === "revised") current.tests[0].configuration = "Revised";
+                    revisions.drafts[name + ".json"] = mode === "repeat" || mode === "revised" ? current : old;
                 }
                 return [rack, revisions];
-            }, { ids, example, finding });
+            }, { ids, example, mode });
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
             await p.setInputFiles("[name=file]", [{ ...pack(rack), name: "rack.json" },
                 { ...pack(revisions), name: "revisions.json" }]);
-            await inDialog("Import");
-            await inDialog("Load decisions");
-            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-            assert.match(await p.innerText("dialog"), /Draft from revisions.json/);
-            assert.equal(await p.locator("dialog .card [data-action=usedrafts]").count(), ids.length);
+            const folder = fs.mkdtempSync(path.join(output, "paired-"));
+            try {
+                const plan = { format: "procedure-review/1", project: ids[0], tests: [{ excerpts: [{}] }] };
+                fs.writeFileSync(path.join(folder, "source.plan.json"), JSON.stringify(plan));
+                await p.setInputFiles("[name=folder]", folder);
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            } finally {
+                fs.rmSync(folder, { recursive: true, force: true });
+            }
+            const text = await p.innerText("dialog");
+            assert.ok(text.includes("Draft from revisions.json · “" + ids[0] + "”"), text);
+            const offered = mode === "new" || mode === "finding";
+            assert.doesNotMatch(text, /source\.plan\.json/);
+            assert.match(text, /1 other file ignored/);
+            assert.equal(await p.locator("dialog .card [data-action=usedrafts]").count(), offered ? ids.length : 0);
         };
         const approved = () => p.evaluate(() => {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
@@ -672,9 +720,28 @@ async function run(browser, part) {
         assert.deepEqual(await approved(), []);
         assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) =>
             audit.projects.get(s.project).tests[0].config)), ["Earlier", "Earlier", "Earlier"]);
+        await pair(["choose", "same"]);
+        await p.locator("dialog .card", { hasText: "Suite choose" }).locator("[data-action=usedrafts]").click();
+        await p.locator("dialog", { hasText: "1 review reopened" }).waitFor();
+        const kept = p.locator("dialog .card", { hasText: "same" });
+        assert.match(await kept.innerText(), /Draft from revisions\.json/);
+        await kept.locator("[data-action=usedrafts]").click();
+        await p.locator("dialog", { hasText: "1 review reopened" }).waitFor();
+        assert.match(await p.innerText("dialog"), /Draft from revisions\.json/);
+        await close();
+        await pair(["amended"]);
+        await close();
+        await pair(["amended"], "revised");
+        assert.match(await p.innerText("dialog"), /1 review reopened/);
+        assert.deepEqual(await approved(), []);
+        await close();
         await pair(["shared"]);
         await close();
-        await pair(["shared"], true);
+        await pair(["shared"], "repeat");
+        assert.match(await p.innerText("dialog"), /1 unchanged/);
+        assert.deepEqual(await approved(), ["Suite shared"]);
+        await close();
+        await pair(["shared"], "finding");
         assert.match(await p.innerText("dialog"), /1 updated/);
         const other = await ctx.newPage();
         await other.goto(url);
@@ -2451,6 +2518,7 @@ async function run(browser, part) {
         await run(browser, "reports");
         await run(browser, "storage");
         await run(browser, "drafts");
+        await run(browser, "cancel");
         await run(browser, "paired");
         // On its own, so its times mean something.
         await run(browser, "large");
