@@ -101,11 +101,12 @@ const reviewFiles = (() => {
     function quantity(word) {
         if (!word) return;
         const known = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
-            /^(?:Hz|S|siemens|hertz|C|K)$/i.test(u);
+            /^(?:Hz|S|siemens|hertz|C|K|[VAW]p)$/i.test(u);
         const unit = known(word) ? word : word.replace(/^(?:mega|milli|[pnuµμmkMGT])/i, "");
         if (!known(unit)) return;
         if (/^volts?$/i.test(unit)) return "v";
-        if (/^[VAW](?:ac|dc|rms|pp|pk|peak)$/i.test(unit)) return unit[0].toLowerCase();
+        if (unit === "S") return "siemens";
+        if (/^[VAW](?:ac|dc|rms|p|pp|pk|peak)$/i.test(unit)) return unit[0].toLowerCase();
         if (/^ohms?$/i.test(unit)) return "ω";
         if (/^hertz$/i.test(unit)) return "hz";
         return unit.toLowerCase();
@@ -114,16 +115,28 @@ const reviewFiles = (() => {
     // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
     const words = (text) => text.toLowerCase().match(/\p{L}+/gu) ?? [];
     const channelLabel = /^(?:pins?|slots?|terminals?|ch|chan|channels?|ports?|contacts?|ain|aout|din|dout|in|out|gpio|adc|dac|tp)$/;
+    // An index can be part of the label (I2C 4, Bank 1 CH 4).
+    // Check each possible boundary so a later number in the title
+    // doesn't hide the repeated label.
+    function repeatsLabel(prefix, right) {
+        const label = [];
+        for (const [token] of right.toLowerCase().matchAll(/\p{L}+|\d+/gu)) {
+            if (/\p{L}/u.test(token)) {
+                label.push(token);
+                if (label.length > prefix.length) break;
+            } else if (label.every((word, i) => word === prefix.at(i - label.length))) return true;
+        }
+        return false;
+    }
     function selectionPair(prefix, ending, separator, right) {
         const start = /^([\s\p{L}\p{Ps}\p{Pd}\p{Pc}]*)(?:[+−]\s*)?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
         if (!start) return false;
-        const label = words(start[1]);
         const channel = channelLabel.test(prefix.at(-1));
-        if (label.length) {
+        if (/\p{L}/u.test(start[1])) {
             // A repeated label identifies both operands, even when their
             // suffixes differ (CH1B & CH4C). Look past all indices in
             // P0.1, J1-1 or AIN[1][1] to find the label on the left.
-            if (!label.every((word, i) => word === prefix.at(i - label.length))) return false;
+            if (!repeatsLabel(prefix, right)) return false;
             // A tight slash can join model names (RS232/RS485), so
             // only infer signed pins and common channel labels there.
             const tight = separator === "/" && !/\s$/.test(ending) && !/^\s/.test(right);
@@ -152,10 +165,10 @@ const reviewFiles = (() => {
         if (!suffix.length) return !(/[,;]/.test(separator) && prefix.length && second && !channel);
         if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
         const terminals = terminal.test(ending) && terminal.test(tail);
-        if (suffix.length > 1 && !(suffix.length === 2 && /^(?:ac|dc|rms|pp|pk|peak)$/i.test(suffix[1]))) return false;
+        if (suffix.length > 1 && !(suffix.length === 2 && /^(?:ac|dc|rms|p|pp|pk|peak)$/i.test(suffix[1]))) return false;
         const first = quantity(suffix[0]);
         if (second) return first === second;
-        return terminals || (!!first && !next.length);
+        return first ? !next.length : terminals;
     }
     // Keep separate selections distinct from a range. A selection may
     // have its own label, brackets and unit. A comma directly before a
@@ -187,7 +200,7 @@ const reviewFiles = (() => {
     function plain(s) {
         const units = s
             // Preserve siemens without reading the S in P.S.U as a unit.
-            .replace(/(?<!\p{L})([pnµμk])S(?!\p{L})/gu, "$1siemens")
+            .replace(/(?<!\p{L})([pnuµμk])S(?!\p{L})/gu, "$1siemens")
             // A bare S needs a separate quantity. I2S, 4S and Phase S
             // are ordinary hardware names, including in lowercase IDs.
             .replace(/((?<![\p{L}\p{N}])\d+[\s._\p{Pd}\p{Ps}]+)S(?![\p{L}\p{N}])/gu, "$1siemens")

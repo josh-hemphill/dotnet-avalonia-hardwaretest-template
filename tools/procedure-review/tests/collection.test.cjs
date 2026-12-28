@@ -345,6 +345,11 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["Relay K1 / Relay K2", "Relay K1–Relay K2"],
     ["Slot 1B / 2C", "Slot 1B – 2C"],
     ["Slot 1A & 2C & 3A", "Slot 1A & 2C–3A"], ["AIN 1A / 2C", "AIN 1A – 2C"],
+    ["I2C1 / I2C4", "I2C1–I2C4"], ["I2C 1 & I2C 4", "I2C 1 – I2C 4"],
+    ["I2S1 / I2S2", "I2S1–I2S2"], ["J1A-1 & J1A-4", "J1A-1 – J1A-4"],
+    ["Bank 1 CH 1 / Bank 1 CH 4", "Bank 1 CH 1 – Bank 1 CH 4"],
+    ["100 uS", "100 us"], ["100 uS / 200 mS", "100 uS – 200 mS"],
+    ["100 mVp / 2 V", "100 mVp – 2 V"], ["100 mVp / 2 Vpp", "100 mVp – 2 Vpp"],
     ["CH 1- & 2", "CH 1- – 2"], ["CH 1+ / 2", "CH 1+ – 2"],
     ["CH 1- & 2-", "CH 1- – 2-"], ["CH 1+ / 2+", "CH 1+ – 2+"],
     ["AIN 1- & 2-", "AIN 1- – 2-"], ["CH 1 (-) & 2 (-)", "CH 1 (-) – 2 (-)"],
@@ -579,6 +584,10 @@ for (const [title, id] of [
     ["24 V I/O Module 2", "24v-io-module-2"],
     ["24 V, 10 A PSU", "24-v-10-a-psu"],
     ["Board 1B, 5V rail", "board-1b-5v-rail"],
+    ["100 ohm, 4-wire", "100-ohm-4-wire"],
+    ["5V, 2x gain", "5v-2x-gain"],
+    ["100 uS, 200 ms", "100-uS-200-ms"],
+    ["US adapter", "us-adapter"],
     ["24 V, 2-channel PSU", "24-v-2-channel-psu"],
     ["PSU 2, 5 V rail", "psu-2-5-v-rail"],
     ["5 V / 2 A supply", "5-v-2-a-supply"],
@@ -620,6 +629,18 @@ for (const [first, second, id] of [
     ["Slot 1B", "2C", "slot-1b-and-2c"],
     ["Slot 1A", "2C", "slot-1a-and-2c"],
     ["AIN 1A", "2C", "ain-1a-and-2c"],
+    ["I2C1", "I2C4", "i2c1-and-i2c4"],
+    ["I2C 1", "I2C 4", "i2c-1-and-i2c-4"],
+    ["I2S1", "I2S2", "i2s1-and-i2s2"],
+    ["J1A-1", "J1A-4", "j1a-1-and-j1a-4"],
+    ["Bank 1 CH 1", "Bank 1 CH 4", "bank-1-ch-1-and-bank-1-ch-4"],
+    ["100 uS", "200 mS", "100-uS-and-200-mS"],
+    ["100 uS", "200 S", "100-uS-and-200-S"],
+    ["100 nS", "200 uS", "100-nS-and-200-uS"],
+    ["100 mVp", "2 V", "100-mvp-and-2-v"],
+    ["100 mVp", "2 Vpp", "100-mvp-and-2-vpp"],
+    ["100 mAp", "2 A", "100-map-and-2-a"],
+    ["100 mWp", "2 Wpk", "100-mwp-and-2-wpk"],
     ["Pin 1V", "2A", "pin-1v-and-2a"],
     ["5 V DC", "12 V AC", "5-v-dc-and-12-v-ac"],
     ["10 mV DC", "1 V DC", "10-mv-dc-and-1-v-dc"],
@@ -2853,7 +2874,7 @@ test("compound units preserve prefix case through sign-off and export", () => {
         ["m" + unit + " range", "M" + unit + " range"],
     ]);
     pairs.push(["10 mRad dose", "10 MRad dose"], ["mPa", "MPA"], ["mBar", "MBar"], ["mVolt", "MVolt"], ["mTorr", "MTorr"]);
-    for (const scale of ["", "n", "µ", "μ", "k", "p"])
+    for (const scale of ["", "n", "u", "µ", "μ", "k", "p"])
         pairs.push(["100 " + scale + "S range", "100 " + scale + "s range"]);
     pairs.push(["10 mS", "10 ms"], ["10 MS", "10 Ms"], ["mS range", "ms range"], ["MS range", "Ms range"]);
     pairs.push(["DMM mΩ range", "DMM MΩ range"], ["DMM mΩ range", "DMM MΩ range"]);
