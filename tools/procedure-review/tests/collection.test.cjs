@@ -2169,7 +2169,8 @@ test("remembered pairs protect a peer rename with competing fields · manual " +
     }
 });
 for (const kind of ["clash", "broken", "truncated", "missing format"])
-for (const ref of ["clash", "broken"].includes(kind) ? ["key"] : ["key", "collector", "filename", "batch"])
+for (const ref of ["clash", "broken"].includes(kind) ? ["key"] :
+    ["key", "collector", "filename", "batch", ...(kind === "missing format" ? ["inline"] : [])])
 test("a refused filename keeps a referenced pairing on copy and corrected retry · " + kind + " · " + ref, () => {
     for (const reverse of [true, false]) {
         const w = world();
@@ -2194,6 +2195,11 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
             if (reverse) suites.reverse();
             const psu = draft("psu", (d) => d.tests[0].configuration = "Changed");
             const meter = draft("meter");
+            if (ref === "inline") {
+                if (!fixed) delete psu.format;
+                suites.find((x) => x.id === listing.id).draft = psu;
+                return open(suites, [meter], edited);
+            }
             if (filename) {
                 if (!fixed && kind === "missing format") delete psu.format;
                 return open(suites, { [filename]: !fixed && kind === "truncated" ? "{" : psu, "meter.json": meter }, edited);
@@ -6439,7 +6445,9 @@ test("an unreadable dictionary value keeps its listing separate from a signed na
 });
 for (const field of ["draft", "backup", "project", "source"])
 test("an unreadable inline payload reserves the listing beside a signed namesake · " + field, () => {
-    for (const bad of [[draft("psu")], { data: draft("psu") }, { format: "other/1" }, JSON.stringify([draft("psu")])]) {
+    const invalid = [[draft("psu")], { data: draft("psu") }, { format: "other/1" }, JSON.stringify([draft("psu")])];
+    if (field !== "source") invalid.push(false, 0, " \t");
+    for (const bad of invalid) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
@@ -6458,6 +6466,37 @@ test("an unreadable inline payload reserves the listing beside a signed namesake
         assert.deepEqual(restored.col.suites.map((s) => s.key), ["psu", "core"]);
         assert.deepEqual(approvedSuites(restored), ["Supply [core]"]);
     }
+});
+test("a scalar in a backup field reports that field without discarding a readable draft", () => {
+    for (const backup of [false, 0, " \t"]) {
+        const row = { id: "slot", name: "Supply", draft: draft("psu"), backup };
+        const data = { ...world().file(), suites: [row] };
+        const r = world().load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(r.problems.map((x) => x.file), ["Supply · backup"]);
+        assert.equal(r.changes.length, 1);
+    }
+});
+test("unreadable array elements are reported beside healthy siblings and never look like an empty collection", () => {
+    const open = (extra) => ({ file: "rack.json", ...files.open(Buffer.from(JSON.stringify({ ...world().file(), ...extra }))) });
+    const suites = [{ id: "slot", name: "Power rails" }];
+    for (const field of ["entries", "drafts", "projects", "backups", "files"]) {
+        for (const bad of ["", " \t", null, {}, { format: "other/1" }, { data: draft("psu") }, [draft("psu")]]) {
+            const input = open({ suites, [field]: [bad] });
+            assert.equal(C.bare(input), false);
+            const r = world().load([input]);
+            assert.deepEqual(r.without, ["Power rails"]);
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /Cannot read/);
+            for (const entries of [[bad, draft("meter")], [draft("meter"), bad]]) {
+                const w = world(), mixed = w.load([open({ [field]: entries })]);
+                assert.equal(mixed.problems.length, 1);
+                assert.deepEqual(w.col.suites.map((s) => s.key), ["meter"]);
+            }
+        }
+    }
+    const invalid = world().load([open({ edited: "invalid", entries: [null] }), file(draft("meter"))]);
+    assert.deepEqual(invalid.problems.map((x) => x.file), ["rack.json"]);
 });
 test("damaged entries without a listing still appear in the import report", () => {
     const p = M.project("Meter");

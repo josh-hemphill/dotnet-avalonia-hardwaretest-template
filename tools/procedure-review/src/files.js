@@ -39,6 +39,9 @@ const reviewFiles = (() => {
     function content(value, field) {
         const payload = ["draft", "project", "backup"].includes(field);
         const source = field === "source";
+        if (payload && value != null && value !== "" &&
+            (typeof value === "number" || typeof value === "boolean" || (typeof value === "string" && !value.trim())))
+            return { reserve: true, unsupported: true };
         if (typeof value === "string" && (value.trim().startsWith("{") || ((payload || source) && value.trim().startsWith("["))))
             try {
                 value = JSON.parse(value);
@@ -334,14 +337,17 @@ const reviewFiles = (() => {
         if (!Array.isArray(data.suites) || data.suites.some((s) => !s || typeof s !== "object" || Array.isArray(s)))
             return data;
         const known = ["format", "level", "id", "edited", "name", "auditor", "summary", "suites"];
+        const unsupported = [];
         const suites = data.suites.map((s) => {
             const kept = { id: s.id, name: s.name };
             // Names and IDs are metadata even when the label is JSON.
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
+            const skipped = [];
             const found = fields.flatMap((k) => {
                 const value = content(s[k], k);
                 if (value?.reserve) {
                     kept.unreadReference = true;
+                    if (value.unsupported) skipped.push(k);
                     return [];
                 }
                 return value ? [{ k, ...value }] : [];
@@ -356,7 +362,12 @@ const reviewFiles = (() => {
             if (found[0]?.damaged) {
                 kept.unreadReference = true;
                 kept.unreadKeys = damagedKeys(found[0].data);
-            } else if (found.length) return { id: s.id, name: s.name, [found[0].field]: found[0].data };
+            } else if (found.length) {
+                // A scalar flag is not a second draft. Report the field
+                // while keeping the one readable record available.
+                for (const k of skipped) if (typeof s.name === "string") unsupported.push(s.name + " · " + k);
+                return { id: s.id, name: s.name, [found[0].field]: found[0].data };
+            }
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             // Keep each hint aligned with the field it came from so a
             // recognized reference cannot clear an unrelated warning.
@@ -400,17 +411,19 @@ const reviewFiles = (() => {
                     const entry = content(item);
                     if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
                     else if (entry) return [{ label, ...entry }];
-                    else if (label) unknown.push({ label, item });
+                    else unknown.push({ label, item, location: field + "[" + key + "]" });
                     return [];
                 });
                 // Older manifests can use a table of paths instead of
                 // payloads. A status table can also be keyed by suite ID.
                 const container = entries.length || ["entries", "drafts", "projects", "backups", "files"].includes(field);
-                for (const { label, item } of unknown) {
-                    const referenced = references.has(label) || stems(label).some((k) => references.has(k));
+                for (const { label, item, location } of unknown) {
+                    const referenced = label && (references.has(label) || stems(label).some((k) => references.has(k)));
                     if (!container && !(referenced && empty(item))) continue;
                     if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
-                    remember(label);
+                    const wrapped = Array.isArray(item) ? item.find(recordShape) : item?.data;
+                    if (recordShape(wrapped)) checkFormat(wrapped);
+                    remember(label, recordShape(wrapped) ? wrapped : undefined, location);
                 }
                 return entries;
             });
@@ -429,6 +442,7 @@ const reviewFiles = (() => {
         const metadata = Object.fromEntries(known.map((k) => [k, data[k]]));
         const placed = place(suites, loose);
         const unreadEntries = damage.filter((item) => !item.slot?.unread).map((item) => item.file);
+        for (const field of unsupported) unreadEntries.push(field);
         return { ...metadata, ...placed, ...(unreadEntries.length && { unreadEntries }) };
     }
     // File parsing cannot replay a backup. If an invalid entry left a

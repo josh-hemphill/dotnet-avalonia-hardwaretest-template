@@ -1587,14 +1587,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             renames = new Map(),
             brought = new Set(),
             relatives = new Map();
-        for (const input of chosen) {
+        for (const input of chosen)
             for (const problem of input.data?.[copyProblems] ?? [])
                 problems.push({ ...problem, file: problem.file || input.file });
-            if (input.kind === "collection" && Array.isArray(input.data?.unreadEntries))
-                for (const file of input.data.unreadEntries)
-                    problems.push({ file, message: "Cannot read this draft or backup. Check its format and import the corrected file." });
-        }
         const { checked, expected, loads, replayed, pending, attempt } = prepareEntries(col, projects, chosen, problems);
+        for (const input of chosen)
+            if (input.kind === "collection" && loads(input) && Array.isArray(input.data.unreadEntries))
+                for (const file of input.data.unreadEntries)
+                    problems.push({ file, message: "Cannot read this entry as a draft or backup. Check its format and import the corrected file." });
         chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected });
         // Discarding a superseded download can leave the stored owner's
         // listing empty. Resolve the remaining histories against it now.

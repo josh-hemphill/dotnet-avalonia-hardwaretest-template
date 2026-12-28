@@ -1002,12 +1002,13 @@ async function run(browser, part) {
             const entry = { ...example, project: "power-rails" };
             delete entry.format;
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-            await p.setInputFiles("[name=file]", [pack({ ...signed, suites, drafts: [entry] })]);
+            await p.setInputFiles("[name=file]", [pack({ ...signed, suites, drafts: [entry, null] })]);
             await inDialog("Import");
             await p.waitForFunction(() => !busy);
             const report = await p.innerText("dialog");
             assert.doesNotMatch(report, /lists suite names only/);
             assert.match(report, /Not loaded\s+power-rails\s+Cannot read/);
+            assert.match(report, /drafts\[1\]\s+Cannot read/);
             assert.match(report, /Still without a draft\s+Power rails/);
             assert.deepEqual(errors, []);
             console.log("PASS · the report identifies damaged drafts without a matching listing");
