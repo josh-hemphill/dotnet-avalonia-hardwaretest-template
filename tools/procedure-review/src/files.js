@@ -364,11 +364,14 @@ const reviewFiles = (() => {
             });
         // A broken value can have lost even its format marker. A row
         // pointing at that key must not take another review by name.
-        const damaged = (key) => unreadKeys.has(key) || damagedIds.has(key);
+        const damagedLabels = new Map();
+        for (const key of unreadKeys)
+            for (const label of [key, ...stems(key)]) if (label) damagedLabels.set(label, key);
+        const damaged = (key) => damagedLabels.has(key) || damagedIds.has(key);
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
-            if (damaged(s.id)) {
-                s.unread ??= [s.id];
+            if (damaged(s.id) || damagedLabels.has(s.name)) {
+                s.unread ??= [damagedLabels.get(s.id) ?? damagedLabels.get(s.name) ?? s.id];
                 s.unreadReference = true;
             } else if (s.hints?.some(damaged)) s.unreadReference = true;
         }
@@ -446,22 +449,15 @@ const reviewFiles = (() => {
         const conflict = (among, x) => x.file && apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
         const byId = (s, x) => typeof x.key === "string" && s.id === x.key;
         const byLabel = (s, x) => x.label && x.label === s.id;
-        const same = [
-            byId,
-            byLabel,
-            referenced,
-            exact,
-            // Not when the exact name is taken, as in `closest`.
-            (s, x) =>
-                !suites.some((o) => exact(o, x)) &&
-                typeof s.name === "string" && x.names.map(plain).includes(plain(s.name)),
-        ];
+        // Not when the exact name is taken, as in `closest`.
+        const bySimilarity = (s, x) => !suites.some((o) => exact(o, x)) &&
+            typeof s.name === "string" && x.names.map(plain).includes(plain(s.name));
         // A damaged entry can lose a tie to a readable one. Do not
         // release its ID or reference to a weaker name match, though.
         const reserved = new Set();
         const pending = new Set(invalid);
         const clashes = [], unplaced = [];
-        for (const matches of same) {
+        for (const matches of [byId, byLabel, referenced, exact, bySimilarity]) {
             const free = suites.filter((s) => !s.draft && !s.project && !s.several && !reserved.has(s));
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
@@ -480,7 +476,7 @@ const reviewFiles = (() => {
                 .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);
-            if (matches === byId || matches === byLabel || matches === referenced || matches === exact)
+            if (matches !== bySimilarity)
                 for (const x of pending) {
                     if (matches === exact && conflict(suites, x)) continue;
                     const claims = suites.filter((s) => matches(s, x));
@@ -490,6 +486,7 @@ const reviewFiles = (() => {
             for (const { s, x } of pairs)
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
+                    if (matches !== bySimilarity) s.exactPlacement = true;
                     // Keep the source of a draft even when its ID settles
                     // the destination. Another manifest can hold its review.
                     if (x.field === "draft" || s.id !== x.key) s.looseFile = x.label;
