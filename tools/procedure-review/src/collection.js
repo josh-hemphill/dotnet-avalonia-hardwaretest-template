@@ -1591,7 +1591,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // A loose backup may fill an expectation listed in
                     // this same batch. A packed suite with its own project
                     // already has a destination when restored as a whole.
-                    if (reviewed && target === null && s && !before && !s.key) {
+                    // A blank project has no shared history to prove a match.
+                    if (reviewed && target === null && s && !before?.events.length && !s.key) {
                         if (input.carried) {
                             if (input.carried.id !== s.id && input.carried.name !== s.name) {
                                 change.confirmMatch = true;

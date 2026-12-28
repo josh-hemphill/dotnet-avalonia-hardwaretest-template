@@ -336,7 +336,8 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["VIN- /CS", "VIN-/CS"], ["VIN+ /EN", "VIN+/EN"], ["D+ /D-", "D+/D-"],
     ["AIN[1] /CS", "AIN[1]/CS"], ["PSU (5V) /EN", "PSU (5V)/EN"],
     ["Load 50% /CS", "Load 50%/CS"], ['Fixture "A" /CS', 'Fixture "A"/CS'],
-    ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
+    ["CH 1 / 4", "CH 1–4"], ["5 V / 12 V", "5 V–12 V"], ["5V/12V", "5V–12V"],
+    ["1/4 V", "1 & 4 V"], ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
     ["CH1 & CH4", "CH1–CH4"], ["5 V & 12 V", "5 V–12 V"], ["CH1,CH4", "CH1–CH4"],
     ["Sweep 0 V → - 5 V", "Sweep 0 V → 5 V"], ["Range -10 … - 5 V", "Range -10 … 5 V"],
     ["CH (1), (4)", "CH (1–4)"], ["CH 1; 4", "CH 1-4"], ["CH 1, 4", "CH 1,4"],
@@ -405,6 +406,21 @@ test("sign-offs need confirmation when a different name fills an empty suite", (
     verify(linked, [backup()], false);
     verify(world(), [file(linked.file(), "saved.json", "collection")], false);
 });
+test("a blank manual project cannot prove who owns a signed backup", () => {
+    const signed = signedManual("CH 1-4");
+    for (const name of ["CH 1–4", signed.name]) for (const target of [0, null]) {
+        const blank = M.project(name);
+        const w = world(C.attach(C.create("Rack"), new Map(), [["blank", blank]]));
+        w.projects.set("blank", blank);
+        const result = w.load([manualBackup(signed)], target);
+        assert.deepEqual(result.problems, []);
+        const [change] = result.changes;
+        assert.equal(change.action, "updated");
+        assert.equal(!!change.confirmMatch, target === null && name !== signed.name);
+        assert.deepEqual(approvedSuites(w), [name]);
+        assert.equal(!!w.load([manualBackup(signed)]).changes[0].confirmMatch, false);
+    }
+});
 test("a separate copy confirms a signed suite carried by a similar name alone", () => {
     for (const projectName of ["CH 1-4", "CH 1–4", "Previously named"]) {
         const w = world();
@@ -435,7 +451,7 @@ test("explicit channel lists retain their separators across brackets and spacing
     assert.notEqual(list, files.plain("CH 1,4"));
     for (const left of ["1", "(1)", "[1]", "{1}"])
         for (const right of ["4", "(4)", "[4]", "{4}"])
-            for (const separator of [" & ", "&", ", ", ";", "; ", " and "]) {
+            for (const separator of [" & ", "&", ", ", ";", "; ", " and ", " / "]) {
                 const name = "CH " + left + separator + right;
                 assert.equal(files.plain(name), list, name);
             }

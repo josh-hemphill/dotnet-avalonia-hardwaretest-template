@@ -100,8 +100,12 @@ const reviewFiles = (() => {
     // have its own label, brackets and unit. A comma directly before a
     // digit can be a decimal mark, including in a value such as ,5 V.
     function selections(s) {
-        if (!/[&;,]/.test(s)) return s;
-        const parts = s.split(/([&;]|,(?!\d))/);
+        if (!/[&;,/]/.test(s)) return s;
+        // Mark active-low prefixes before looking for numeric lists.
+        // A slash immediately after a label joins two labels (D+/D-).
+        // A slash directly between digits can denote a fraction.
+        const marked = s.replace(/(?<=^|[\s\p{Ps}\p{Pi}:;,/@&]|(?![+−])\p{Sm}|(?<=^|[\s\p{Ps}])["'])\/(?=\p{L})/gu, "$&\0");
+        const parts = marked.split(/([&;]|,(?!\d)|(?<!\d)\/(?!\0)|\/(?![\d\0]))/);
         for (let i = 1; i < parts.length; i += 2)
             if (/\d/.test(parts[i - 1]) && /\d/.test(parts[i + 1])) parts[i] = " and ";
         return parts.join("");
@@ -116,10 +120,6 @@ const reviewFiles = (() => {
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix);
         return selections(polarity(units))
-            // /CS is active-low only at a token opening. Immediately
-            // after a label (including a pin sign, bracket or closing
-            // quote) the slash joins two labels, as in D+/D-.
-            .replace(/(?<=^|[\s\p{Ps}\p{Pi}:;,/@&]|(?![+−])\p{Sm}|(?<=^|[\s\p{Ps}])["'])\/(?=\p{L})/gu, "$&\0")
             // Mark a sign that ends a token before removing separators.
             // VIN-: 5 V and VIN (-) 5 V name the negative pin, while
             // VIN: -5 V and VIN (-5 V) name a negative measurement.

@@ -68,7 +68,7 @@ A draft matches a suite by its project ID, then by name. The matcher usually ign
 
 Use `mHz` for millihertz. The shorthand `mhz` matches `MHz`. Keep the exact case of unit symbols in names and IDs, even at the start of a name. The app distinguishes milli from mega for common symbols such as `Ω` (also `Ω`), `V`, `A`, `W`, `H`, `F`, `J`, `bar` and `Wh`. For example, `MW Link` and `mw-link` are different suites, as are `10 mWh` and `10 MWh`. Ordinary titles like `MAP Sensor` and `5 MP Camera` match their lowercase IDs. For other units, spell out the prefix and unit if case alone would distinguish suites.
 
-For separate channels, `CH 1 & 4`, `CH [1] & [4]` and `CH 1, 4` match `ch-1-and-4`. A comma immediately before a digit can be a decimal mark, as in `1,4 V`. Repeated labels work too. For example, `CH1 & CH4` matches `ch1-and-ch4`. For a range, `CH 1–4` matches `ch-1-4`.
+For separate channels, `CH 1 & 4`, `CH [1] & [4]` and `CH 1, 4` match `ch-1-and-4`. A comma immediately before a digit can be a decimal mark, as in `1,4 V`. Repeated labels work too. For example, `CH1 & CH4` matches `ch1-and-ch4`. A spaced slash also separates selections, as in `CH 1 / 4` or `5 V / 12 V`. Keep fractions tight. The app preserves the slash between digits in `1/4 V`. For a range, `CH 1–4` matches `ch-1-4`.
 
 The app also distinguishes `ms` (milliseconds) from `mS` (millisiemens). For siemens without a prefix, separate the quantity from the unit, as in `100 S` or `100-S`. A joined label like `4S` or `I2S` and a title like `Phase S` match their lowercase forms.
 
@@ -76,7 +76,7 @@ The app also distinguishes `ms` (milliseconds) from `mS` (millisiemens). For sie
 
 A hyphen in a number such as `1E-3` or `-,5 V` counts as a minus sign. Keep polarity marks at the edge of a word, as in `-VCC` and `VIN-`. For a signed pin, attach the sign to its name or put the sign alone in brackets. For example, `AIN1- 3.3 V` and `AIN1 (-) 3.3 V` match. Both differ from `AIN1 -3.3 V`, where the voltage is negative. Dashes pasted from a datasheet also work.
 
-Write an active-low signal with a leading slash, as in `VIN- /CS`. Keep a separating slash tight on both sides or put spaces on both sides. For example, `VIN-/CS` and `VIN- / CS` both refer to `CS`, while `VIN- /CS` refers to `/CS`.
+Write an active-low signal with a leading slash, as in `VIN- /CS`. Between pin labels, keep a separating slash tight on both sides or put spaces on both sides. For example, `VIN-/CS` and `VIN- / CS` both refer to `CS`, while `VIN- /CS` refers to `/CS`.
 
 A connecting hyphen (`psu-main`), a suspended hyphen in a paired title (`Over- and under-voltage`, `Pre- & post-test` or `Input- or output-stage`) or a spaced dash between title parts (`PSU - 5 V`) separates words. The app keeps the sign on uppercase pin labels like `INPUT-` and on other unrecognized pairs. A spaced dash between title parts also separates words after a symbol or closing quote, as in `Load 50% - 5 V`. After a comparison or range marker, as in `Trip > - 5 V` or `Sweep 0 V → - 5 V`, the dash belongs to the value. For negative voltages, write `PSU -5 V` or use a minus sign (`−`).
 

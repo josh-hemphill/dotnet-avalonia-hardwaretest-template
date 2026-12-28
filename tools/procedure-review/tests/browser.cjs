@@ -777,13 +777,18 @@ async function run(browser, part) {
             return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
         }), ["CH 1–4"]);
         assert.deepEqual(errors, []);
+        console.log("PASS · confirm signed suite placement before saving · " + part);
         return ctx.close();
     }
-    if (part === "matches") {
+    if (part === "matches" || part === "blankmatch") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const backup = await p.evaluate(async () => {
+        const backup = await p.evaluate(async (part) => {
             const data = C.expect(C.create("Rack", "", "", "rack"), ["CH 1–4", "Bus <A>", "Exact"]);
+            if (part === "blankmatch") {
+                data.suites[0].project = "empty";
+                await store.put("empty", 0, M.record(M.project("CH 1–4")));
+            }
             const own = M.project("CH 1-4");
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -794,7 +799,7 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection("rack");
             return M.record(own);
-        });
+        }, part);
         const stored = () => p.evaluate(() => store.read());
         const load = async (data) => {
             await click("Import files");
@@ -839,6 +844,7 @@ async function run(browser, part) {
             return data.suites.map((s) => [s.name, projects.get(s.project)?.tests[0].review?.actor]);
         }), [["CH 1–4", "Mel"], ["Bus <A>", "Mel"], ["Exact", "Mel"]]);
         assert.deepEqual(errors, []);
+        console.log("PASS · confirm signed suite placement before saving · " + part);
         return ctx.close();
     }
     if (part === "details") {
@@ -3016,6 +3022,7 @@ async function run(browser, part) {
         await run(browser, "staleprogress");
         await run(browser, "copymatch");
         await run(browser, "matches");
+        await run(browser, "blankmatch");
         await run(browser, "details");
         await run(browser, "cancel");
         await run(browser, "paired");
