@@ -952,6 +952,95 @@ test("a peer can rename a paired listing while retaining both IDs", () => {
         assert.deepEqual(w.file().suites, [{ ...saved.suites[0], name: "DC supply" }]);
     }
 });
+for (const kind of ["valid", "invalid", "packed"])
+test("a collector collision cannot lose diagnostics or a healthy sibling · " + kind, () => {
+    for (const collected of [true, false]) for (const reverse of [false, true]) {
+        const w = world(), initial = file(draft("psu"));
+        w.load([collected ? file(C.pack("Rack", [initial]), "rack.json", "collection") : initial]);
+        review(w.project("psu"));
+        w.col.suites[0].name = "DC supply";
+        w.load([file(draft("meter"))]);
+        const saved = w.file(), signed = w.project("DC supply");
+        const revised = structuredClone(signed);
+        M.apply(revised, { type: "reopen", id: 1 });
+        const changed = (key) => draft(key, (d) => d.tests[0].configuration = "Revised");
+        const load = (first, bad) => {
+            const suites = [{ id: "ext-1", name: first ? "DC Supply" : "Lab supply" }];
+            const packed = kind === "packed";
+            const invalid = { ...M.record(revised), level: 99 };
+            const item = first ? M.record(signed) : bad ? invalid : M.record(revised);
+            if (packed) suites.push({ id: "ext-2", name: "psu", project: item });
+            const entries = packed ? [] : [item];
+            if (bad) {
+                entries.push(kind === "invalid" ? { ...changed("psu"), tests: null } : changed("psu"));
+                suites.push({ id: saved.suites[1].id, name: "meter", draft: changed("meter") });
+            }
+            if (reverse) entries.reverse();
+            const edited = first ? saved.edited : new Date(Date.parse(saved.edited) + 2000).toISOString();
+            const data = { ...saved, edited, suites, entries };
+            return w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        assert.deepEqual(load(true, false).problems, []);
+        w.col.suites[0].name = "Bench supply";
+        w.col.edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const result = load(false, true);
+        assert.ok(result.problems.some((p) => /needs version 99/.test(p.message)), JSON.stringify(result.problems));
+        assert.deepEqual(result.without, []);
+        assert.equal(w.project("meter").tests[0].config, "Revised");
+        assert.deepEqual(approvedSuites(w), ["Bench supply"]);
+        assert.equal(w.col.suites[0].pendingName.name, "Lab supply");
+        const retry = load(false, false);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(actions(retry), ["Lab supply updated"]);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+for (const kind of ["named", "array", "packed"])
+test("a manual listing follows later revisions after its first paired draft · " + kind, () => {
+    for (const refused of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), signed = signedManual("Power Supply");
+        w.load([manualBackup(signed)]);
+        const saved = w.file(), joined = structuredClone(signed);
+        M.apply(joined, { type: "import", data: draft("psu") });
+        review(joined, 2);
+        const initial = [{ id: "ext-1", name: signed.name }, { id: "ext-2", name: "psu", project: M.record(joined) }];
+        if (reverse) initial.reverse();
+        const input = (data) => file(data, "peer.json", "collection");
+        assert.deepEqual(w.load([input({ ...saved, suites: initial })]).problems, []);
+        w.col.suites[0].name = "Bench supply";
+        w.col.edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const before = w.file();
+        const open = (bad) => {
+            const suites = [{ id: "ext-1", name: "Lab supply" }];
+            const changed = draft("psu", (d) => bad ? d.tests = null : d.tests[0].configuration = "Revised");
+            if (kind === "packed") suites.push({ id: "ext-2", name: "psu", draft: changed });
+            if (reverse) suites.reverse();
+            const entries = kind === "packed" ? [] : kind === "array" ? [changed] : { "Lab supply.json": changed };
+            const edited = new Date(Date.parse(saved.edited) + 2000).toISOString();
+            return files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries, edited }))).data;
+        };
+        if (refused) {
+            const bad = w.load([input(open(true))]);
+            assert.equal(bad.problems.length, 1);
+            assert.deepEqual(bad.without, []);
+            assert.deepEqual(w.file().suites, before.suites);
+        }
+        if (kind !== "packed") {
+            const copy = world();
+            const result = copy.load([input(C.fill(open(false), w.col, w.projects).data)]);
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(result.without, []);
+            assert.equal(copy.project("Lab supply").tests[0].config, "Revised");
+            assert.deepEqual(approvedSuites(copy), []);
+        }
+        const result = w.load([input(open(false))]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, []);
+        assert.deepEqual(actions(result), ["Lab supply updated"]);
+        assert.equal(w.project("Lab supply").tests[1].config, "Revised");
+        assert.deepEqual(approvedSuites(w), ["Lab supply"]);
+    }
+});
 for (const backup of [false, true])
 test("a collector listing with a damaged first entry can be retried · backup " + backup, () => {
     const w = world();

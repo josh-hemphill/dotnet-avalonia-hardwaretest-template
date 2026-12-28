@@ -539,6 +539,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const [[owner, { row, message }]] = candidates;
             if (blockedOwners(col.suites, row.rejected ?? [row], projects).size !== 1) continue;
             replacements.set(slot, { name: slot.name, id: copying ? slot.id : owner.id, [fallbackId]: owner.id, unread: [] });
+            // A different loose file may already have been assigned
+            // this ID. Free the synthetic ID before restoring the listing.
+            const clash = rows.get(owner.id);
+            if (!copying && clash?.loose && clash !== row)
+                replacements.set(clash, { ...clash, id: crypto.randomUUID() });
             // A free-standing loose row normally gets its own diagnostic.
             // Consume it here if its generated ID would repeat the owner's.
             if (row === slot || !looseEntry(row) || (row.loose && row.id === owner.id)) {
@@ -1786,13 +1791,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const remembered = new Map();
         if (source.id === next.id) for (const owner of next.suites) {
             const pair = owner.pairedRow;
-            if (!pair?.key || pair.manual || ambiguous.has(pair.key) || !projects.has(owner.project)) continue;
+            if (!pair?.key || ambiguous.has(pair.key) || !projects.has(owner.project)) continue;
             const slot = byId.get(pair.listing);
             // A peer can move a loose record onto a separate packed row.
             // Its project must still identify one unclaimed entry.
             const entries = pair.loose ? data.suites.filter((s) => packedKey(s) === pair.key) : [byId.get(pair.id)];
             if (entries.length !== 1) continue;
             const [row] = entries;
+            // A manual backup still has to prove continuity. Once the
+            // first draft is accepted its revisions can use the draft ID.
+            if (pair.manual && !row?.draft) continue;
             if (!slot || slot.project || slot.draft || slot.loose || slot.unread ||
                 !row || row.loose || looseEntry(row) || localIds.has(row.id) || packedKey(row) !== pair.key ||
                 !imports(projects.get(owner.project)).includes(pair.key)) continue;
@@ -2053,7 +2061,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const entries = pairEntries(pair, slot, rows, local);
             const matches = entries.filter((entry) => {
                 if (!entry.loose && local.has(entry.id)) return false;
-                if (!pair.manual && pair.key) return packedKey(entry) === pair.key && imports(p).includes(pair.key);
+                if (pair.key && (!pair.manual || entry.draft)) return packedKey(entry) === pair.key && imports(p).includes(pair.key);
                 return continuesManual(stored, p, entry, replayed(entry.project));
             });
             return matches.length === 1 ? { ...stored, id: slot.id } : row;
