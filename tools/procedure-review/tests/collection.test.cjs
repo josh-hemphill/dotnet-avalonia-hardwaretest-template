@@ -3375,17 +3375,19 @@ test("one collection file creates and later updates the whole collection", () =>
     assert.equal(other.col.summary, "Two suites accepted");
     assert.equal(C.stats(other.project("Bench B")).reviewed, 1);
 });
-for (const shape of ["filename", "path", "description", "status"])
+for (const shape of ["filename", "path", "description", "status", "source", "path map", "json metadata"])
 test("healthy legacy drafts still match by name through refresh · " + shape, () => {
     const w = world(), peer = w.file(), name = "Power Supply";
     const extra = { filename: { draft: "power-supply.json" }, path: { draft: "drafts/power-supply.json" },
-        description: { project: "Rack 4 port" }, status: {} }[shape];
+        description: { project: "Rack 4 port" }, status: {}, source: { source: { path: "tests/psu.py", revision: "r4" } },
+        "json metadata": { source: JSON.stringify({ path: "tests/psu.py" }) } }[shape];
     const suites = [{ id: "s0", name, ...extra }, { id: "s1", name: "Signals" }];
     const input = (changed) => {
         const psu = draft("power-supply", (d) => { if (changed) d.tests[0].configuration = "Changed"; });
         const drafts = shape === "path" ? { "power-supply.json": psu, "signals.json": draft("signals") } : [psu, draft("signals")];
         const status = shape === "status" ? { s0: "ready" } : {};
-        return { file: "rack.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, suites, drafts, status }))) };
+        const fields = shape === "path map" ? { drafts: { s0: "power-supply.json" }, files: drafts } : { drafts };
+        return { file: "rack.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, suites, ...fields, status }))) };
     };
     for (const changed of [false, true]) {
         const r = w.load([input(changed)]);
@@ -6194,6 +6196,53 @@ test("a damaged exact match keeps its listing ahead of a similar name · " + kin
             assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "power-supply"]);
             assert.deepEqual(approvedSuites(w), broken || kind === "name" ? [] : [p.name]);
         }
+    }
+});
+test("a damaged item keeps its key even when the healthy backup is in another dictionary", () => {
+    for (const field of ["files", "records"]) for (const kind of ["draft", "backup", "null", "truncated"])
+    for (const reverse of [false, true]) {
+        const p = M.project("Supply"), q = M.project("Intended"), w = world();
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        M.apply(q, { type: "import", data: draft("psu") });
+        const suites = [{ id: "slot", name: p.name, source: "intended" }];
+        const peer = { ...w.file(), suites };
+        const input = (broken) => {
+            const value = kind === "backup" ? M.record(q) : draft("psu");
+            if (broken) delete value.format;
+            const intended = broken && kind === "null" ? null : broken && kind === "truncated" ? "{" :
+                reverse ? JSON.stringify(value) : value;
+            const records = { intended }, backups = [M.record(p)];
+            const extra = reverse ? { backups, [field]: records } : { [field]: records, backups };
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, ...extra }))) };
+        };
+        const r = w.load([input(true)]);
+        assert.deepEqual(r.without, ["Supply"]);
+        assert.match(r.problems[0].message, /cannot read/);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const retry = restored.load([input(false)]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.deepEqual(restored.col.suites.map((s) => s.key), ["psu", "core"]);
+        assert.deepEqual(approvedSuites(restored), ["Supply [core]"]);
+    }
+});
+test("a backup missing its format still protects its exact name against a similar draft", () => {
+    const w = world(), p = M.project("Power supply");
+    M.apply(p, { type: "import", data: draft("psu") });
+    review(p);
+    const peer = { ...w.file(), suites: [{ id: "slot", name: p.name }] };
+    for (const broken of [true, false]) {
+        const backup = M.record(p);
+        if (broken) delete backup.format;
+        const data = { ...peer, entries: [backup, draft("power-supply")] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.without, broken ? [p.name] : []);
+        assert.equal(r.problems.length, Number(broken));
+        assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "power-supply"]);
+        assert.deepEqual(approvedSuites(w), broken ? [] : [p.name]);
     }
 });
 for (const ref of ["source", "draft", "id"])

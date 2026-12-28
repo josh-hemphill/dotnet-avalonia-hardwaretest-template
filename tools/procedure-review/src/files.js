@@ -26,24 +26,24 @@ const reviewFiles = (() => {
             );
     }
     // A draft or backup says what it is, so it can be found under any field name.
-    function content(value, damagedIds) {
+    function content(value) {
         if (typeof value === "string" && value.trim().startsWith("{"))
             try {
                 value = JSON.parse(value);
             } catch {
-                return null;
+                return { damaged: true };
             }
         checkFormat(value);
         if (value?.format === "procedure-review/1") return { field: "draft", data: value };
         if (value?.format === "hardwaretest-review/1") return { field: "project", data: value };
-        // A missing format marker is never permission to load a draft.
-        // Its ID can still protect a listing from a weaker name match.
-        if (damagedIds && value && typeof value === "object") {
-            if (typeof value.project === "string" && Object.hasOwn(value, "tests")) damagedIds.add(value.project);
-            if (Array.isArray(value.events)) for (const e of value.events)
-                if (e?.cmd?.type === "import" && typeof e.cmd.data?.project === "string")
-                    damagedIds.add(e.cmd.data.project);
-        }
+        // Separate damaged payloads from ordinary metadata. A missing
+        // format marker never authorizes replay, but the entry can still
+        // identify a listing by its dictionary key, draft ID or name.
+        if (value && typeof value === "object" &&
+            ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
+                (typeof value.name === "string" && Object.hasOwn(value, "events")) ||
+                (typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format))))
+            return { damaged: true, data: value };
         return null;
     }
     // Match names however they are spaced or punctuated. A hyphen before a number is a
@@ -321,6 +321,10 @@ const reviewFiles = (() => {
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
             const found = fields.flatMap((k) => {
                 const value = content(s[k]);
+                if (value?.damaged) {
+                    kept.unreadReference = true;
+                    return [];
+                }
                 return value ? [{ k, ...value }] : [];
             });
             // Choosing one would lose the other, which can hold somebody's decisions.
@@ -335,31 +339,41 @@ const reviewFiles = (() => {
             // Keep each hint aligned with the field it came from so a
             // recognized reference cannot clear an unrelated warning.
             const hints = unread.map((k) => typeof s[k] === "string" ? s[k] : "");
-            if (unread.some((k) => ["draft", "project", "backup", "source"].includes(k) &&
-                (typeof s[k] === "object" || /^\s*\{/.test(String(s[k]))))) kept.unreadReference = true;
             return unread.length ? { ...kept, unread, ...(hints.some(Boolean) && { hints }) } : kept;
         });
-        const unreadKeys = new Set(), damagedIds = new Set();
+        const unreadKeys = new Set(), damagedIds = new Set(), damagedNames = new Set();
+        const remember = (label, value) => {
+            if (label) unreadKeys.add(label);
+            if (typeof value?.project === "string") damagedIds.add(value.project);
+            if (typeof value?.name === "string") damagedNames.add(value.name);
+            if (Array.isArray(value?.events)) for (const e of value.events)
+                if (e?.cmd?.type === "import" && typeof e.cmd.data?.project === "string")
+                    damagedIds.add(e.cmd.data.project);
+        };
+        const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
-                const single = content(v, damagedIds);
-                if (single) return [{ label: "", ...single }];
+                const single = content(v);
+                if (single?.damaged) remember(field, single.data);
+                else if (single) return [{ label: "", ...single }];
                 if (!v || typeof v !== "object") return [];
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
-                const unknown = [];
+                const empty = [];
                 const entries = Object.entries(v).flatMap(([key, item]) => {
                     const label = Array.isArray(v) ? "" : key;
-                    const entry = content(item, damagedIds);
-                    if (entry) return [{ label, ...entry }];
-                    if (label) unknown.push(label);
+                    const entry = content(item);
+                    if (entry?.damaged) remember(label, entry.data);
+                    else if (entry) return [{ label, ...entry }];
+                    else if (label && item == null) empty.push(label);
                     return [];
                 });
                 // A status or notes dictionary may also be keyed by
                 // suite ID. Only an entry container implies a payload.
-                if (entries.length || ["entries", "drafts", "projects", "backups"].includes(field))
-                    for (const key of unknown) unreadKeys.add(key);
+                const container = entries.length || ["entries", "drafts", "projects", "backups", "files"].includes(field);
+                for (const key of empty)
+                    if (container || references.has(key) || stems(key).some((k) => references.has(k))) unreadKeys.add(key);
                 return entries;
             });
         // A broken value can have lost even its format marker. A row
@@ -370,7 +384,7 @@ const reviewFiles = (() => {
         const damaged = (key) => damagedLabels.has(key) || damagedIds.has(key);
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
-            if (damaged(s.id) || damagedLabels.has(s.name)) {
+            if (damaged(s.id) || damagedLabels.has(s.name) || damagedNames.has(s.name) || damagedIds.has(s.name)) {
                 s.unread ??= [damagedLabels.get(s.id) ?? damagedLabels.get(s.name) ?? s.id];
                 s.unreadReference = true;
             } else if (s.hints?.some(damaged)) s.unreadReference = true;

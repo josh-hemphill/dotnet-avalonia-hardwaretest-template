@@ -927,7 +927,7 @@ async function run(browser, part) {
         console.log("PASS · a damaged listing stays missing until corrected · " + part);
         return ctx.close();
     }
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey", "unreadid", "unreadname"].includes(part)) {
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey", "unreadid", "unreadname", "splitfiles"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async (example) => {
@@ -948,11 +948,12 @@ async function run(browser, part) {
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
         }, example);
-        if (["unreadkey", "unreadid", "unreadname"].includes(part)) {
+        if (["unreadkey", "unreadid", "unreadname", "splitfiles"].includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
             const byId = part === "unreadid";
             const byName = part === "unreadname";
-            const hint = byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
+            const split = part === "splitfiles";
+            const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [{ id: "slot", name: "Supply", ...hint }];
             for (const broken of [true, false]) {
                 const expected = { ...example, project: "expected" };
@@ -960,7 +961,8 @@ async function run(browser, part) {
                 const key = byName ? "Supply.json" : "expected.json";
                 const entries = byId ? [second, expected] : { [key]: broken ? "{" : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-                await p.setInputFiles("[name=file]", [pack({ ...signed, suites, entries })]);
+                const fields = split ? { files: { intended: expected }, backups: [second] } : { entries };
+                await p.setInputFiles("[name=file]", [pack({ ...signed, suites, ...fields })]);
                 await inDialog("Import");
                 await inDialog("Load decisions");
                 if (byName && !broken) await inDialog("Use these matches");
@@ -3898,6 +3900,7 @@ async function run(browser, part) {
         await run(browser, "unreadkey");
         await run(browser, "unreadid");
         await run(browser, "unreadname");
+        await run(browser, "splitfiles");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");

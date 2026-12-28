@@ -1030,8 +1030,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const slot = suites[index] ?? { id: stored.id, name: stored.name };
                 if (entries.length > 1 || slot.project || slot.draft || slot.unread) {
                     for (const entry of entries) refused.add(entry);
-                    for (const entry of entries) problems.push({ file: entry.looseFile || input.file,
-                        message: "Several entries fit “" + stored.name + "”. Compare them and import one at a time." });
+                    const message = entries.length === 1 && slot.unread?.length
+                        ? "The listing for “" + stored.name + "” has unreadable data. Correct the file or load this entry from the suite menu."
+                        : "Several entries fit “" + stored.name + "”. Compare them and import one at a time.";
+                    for (const entry of entries) problems.push({ file: entry.looseFile || input.file, message });
                     continue;
                 }
                 const [entry] = entries;
