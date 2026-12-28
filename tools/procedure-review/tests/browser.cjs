@@ -850,6 +850,53 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
+    if (part === "batchids") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const records = await p.evaluate(async () => {
+            const local = C.create("Rack");
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            const own = M.project("Power rails");
+            M.apply(own, { type: "add", names: ["Meter"], group: "Bench" });
+            const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Test.cs" } });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            const peer = (id, name) => ({ ...C.record(C.create(name), new Map()), id, suites: [{ id: "s-1", name }] });
+            const thermal = peer("A", "Thermal limits"), power = peer("B", own.name);
+            power.suites[0].project = structuredClone(M.record(own));
+            M.apply(own, { type: "reopen", id: 1 });
+            thermal.entries = { "Thermal limits.json": M.record(own) };
+            return [thermal, power];
+        });
+        const inputs = records.map((record) => ({ ...pack(record), name: record.id + ".json" }));
+        for (const batch of [inputs, [...inputs].reverse()]) {
+            await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+            await p.setInputFiles("[name=file]", batch);
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            const report = await p.innerText("dialog");
+            assert.match(report, /file name fits “Thermal limits”.*contents fit “Power rails”/);
+            assert.match(report, /Still without a draft\s+Thermal limits/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const sheets = C.sheets(audit.data, suites);
+                const summary = sheets.find((s) => s.name === "Summary").rows;
+                const tests = sheets.find((s) => s.name === "Tests").rows;
+                return [suites.length, summary.find((r) => r[0] === "Thermal limits"),
+                    tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
+            }), [2, ["Thermal limits", "No draft yet"], ["Power rails"]]);
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · separate conflicting suite IDs across collections before comparing reviews");
+        return ctx.close();
+    }
     if (["swappedids", "bareid", "baremanual"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3554,6 +3601,7 @@ async function run(browser, part) {
         await run(browser, "swappedids");
         await run(browser, "bareid");
         await run(browser, "baremanual");
+        await run(browser, "batchids");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");

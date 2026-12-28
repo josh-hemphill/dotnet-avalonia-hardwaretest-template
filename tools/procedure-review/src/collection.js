@@ -635,6 +635,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         (startsWith(q.events, p.events) || startsWith(p.events, q.events));
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     const originalListingId = Symbol("originalListingId");
+    const provisional = (s) => !s.loose && s.looseFile !== undefined &&
+        s.looseFile !== s.id && packedKey(s) !== s.id;
     // An explicit dictionary key still identifies the source listing
     // after separating its ID from a differently named local suite.
     function entryLabels(s, inside, names, suiteIds) {
@@ -756,7 +758,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (s.loose) return [];
             // The local review can have another ID and name. An empty
             // alias would claim the listing ID on the corrected retry.
-            if (!copying && !s[originalListingId] && !col.suites.some((x) => x.id === s.id) &&
+            // A provisional filename match does not turn a separate
+            // expected suite into an alias of the rejected draft.
+            if (!copying && !s[originalListingId] && !provisional(s) && !col.suites.some((x) => x.id === s.id) &&
                 owner(col.suites, projects, packedKeys(s))) return [];
             return { id: s.id, name: s.name, unread: [] };
         });
@@ -1336,6 +1340,34 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const suites = protectNames(kept, invalid, { suites: mapped.filter((s) => manualHistory(projects.get(s.project))) }, projects);
         return { ...input, data: { ...input.data, suites } };
     }
+    // Two collections in a batch can use the same suite ID for unrelated
+    // work. Scope conflicting IDs to their source before any lookup by
+    // filename, history or row order. Exports of one source stay linked.
+    function batchListings(chosen, col, loads) {
+        const manifests = chosen.filter((x) => x.kind === "collection" && loads(x));
+        if (manifests.length < 2) return chosen;
+        const groups = new Map();
+        for (const { data } of manifests) for (const row of data.suites) {
+            if (row.loose) continue;
+            if (!groups.has(row.id)) groups.set(row.id, { labels: new Set(), sources: new Map() });
+            const group = groups.get(row.id);
+            group.labels.add(row.name.trim());
+            group.sources.set(data.id, null);
+        }
+        const local = new Map(col.suites.map((s) => [s.id, s.name]));
+        return chosen.map((input) => {
+            if (input.kind !== "collection" || !loads(input) || input.data.id === col.id) return input;
+            const { data } = input;
+            const suites = data.suites.map((s) => {
+                const group = groups.get(s.id);
+                if (s.loose || group.sources.size < 2 || group.labels.size < 2 ||
+                    local.get(s.id) === s.name.trim()) return s;
+                if (!group.sources.get(data.id)) group.sources.set(data.id, crypto.randomUUID());
+                return { ...s, [originalListingId]: s.id, id: group.sources.get(data.id) };
+            });
+            return { ...input, data: { ...data, suites } };
+        });
+    }
     // A foreign listing with no contents cannot confirm a rename.
     // Release a conflicting ID before reserving destinations so a
     // sibling can still take its exact name, in either row order.
@@ -1352,7 +1384,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // entries. A literal ID or packed row still needs readable
             // contents and cannot replace a different bound project.
             const key = packedKey(s);
-            if (s.looseFile !== undefined && s.looseFile !== s.id && key !== s.id) return true;
+            if (provisional(s)) return true;
             if (!loads(s.project ? { kind: "backup", data: s.project } : { kind: "draft", data: s.draft })) return true;
             const held = projects.get(here.project);
             if (!here.key || here.key === key) return false;
@@ -1382,7 +1414,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
-        if (!copying) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
+        if (!copying) chosen = batchListings(chosen, col, loads).map((input) => input.kind === "collection" && loads(input)
             ? { ...input, data: separateListings(input.data, col, projects, loads) } : input);
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
             ? refusedPairs(input, col, projects, problems, copying, attempt) : input);

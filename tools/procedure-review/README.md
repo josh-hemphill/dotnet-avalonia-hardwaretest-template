@@ -72,6 +72,8 @@ A blank project with no history cannot establish ownership. After confirmation, 
 
 When another collection lists a suite without a draft or project, a reused ID alone cannot replace a different name. The page looks for the listed name and adds it to the missing suites if it finds no match.
 
+If you import several collections together, two different collections can use the same suite ID for different names. The page keeps those listings separate while checking file names and review histories. If a draft fails validation, check **Still without a draft** and import the corrected file to fill the gap.
+
 Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.
 
 #### Units and channel numbers

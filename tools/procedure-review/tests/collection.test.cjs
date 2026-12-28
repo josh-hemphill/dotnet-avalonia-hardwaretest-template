@@ -916,9 +916,50 @@ test("foreign listing order follows the file identities before ID collisions are
     for (const pair of [inputs, [...inputs].reverse()])
         assert.deepEqual(world(local).load(pair).without, ["Power rails", "Motor", "Signals"]);
 });
+for (const kind of ["bare", "manual conflict", "draft conflict", "packed", "named", "explicit"])
+test("suite IDs from separate files cannot combine unrelated work in one batch · " + kind, () => {
+    for (const reverse of [false, true]) for (const earlier of [false, true]) {
+        const w = world();
+        const power = { id: "s-1", name: "Power rails" };
+        const thermal = { id: "s-1", name: "Thermal limits" };
+        const a = { ...world().file(), id: earlier ? "A" : "Z", suites: [thermal] };
+        const b = { ...world().file(), id: "B", suites: [power] };
+        const manual = kind === "manual conflict";
+        const signed = manual ? signedManual(power.name) : M.project(power.name);
+        if (!manual) {
+            M.apply(signed, { type: "import", data: draft("power-rails") });
+            review(signed);
+        }
+        power.project = M.record(signed);
+        const conflict = kind.endsWith("conflict");
+        if (manual) {
+            const other = structuredClone(signed);
+            M.apply(other, { type: "reopen", id: 1 });
+            a.entries = { "Thermal limits.json": M.record(other) };
+        } else if (conflict) a.entries = { "Thermal limits.json":
+            draft("power-rails", (d) => d.tests[0].configuration = "Revised") };
+        else if (kind === "packed") thermal.draft = draft("thermal-limits");
+        else if (kind !== "bare")
+            a.entries = { [kind === "explicit" ? thermal.id : "Thermal limits.json"]: draft("thermal-limits") };
+        const inputs = [a, b].map((data) => ({ file: data.id + ".json", ...files.open(Buffer.from(JSON.stringify(data))) }));
+        if (reverse) inputs.reverse();
+        const missing = conflict || kind === "bare";
+        for (let n = 0; n < 2; n++) {
+            const result = w.load(inputs);
+            assert.equal(result.problems.length, Number(conflict), JSON.stringify(result.problems));
+            if (conflict) assert.match(result.problems[0].message, /file name fits “Thermal limits”.*contents fit “Power rails”/);
+            assert.ok(result.changes.every((c) => !c.confirmMatch));
+            assert.deepEqual(result.without, missing ? [thermal.name] : []);
+            assert.deepEqual(w.file().suites.map((s) => s.name).sort(), [power.name, thermal.name]);
+            assert.deepEqual(approvedSuites(w), [power.name]);
+            assert.deepEqual(w.project(power.name).events, signed.events);
+            if (!missing) assert.equal(w.col.suites.find((s) => s.name === thermal.name).key, "thermal-limits");
+        }
+    }
+});
 for (const kind of ["draft", "backup", "invalid", "competing", "several"])
 test("a foreign listing cannot hide a misfiled revision of a signed suite · " + kind, () => {
-    for (const placement of ["misfiled", "hint", "correct"]) {
+    for (const shared of [true, false]) for (const placement of ["misfiled", "hint", "correct"]) {
         const misfiled = placement !== "correct";
         const w = world();
         w.load([file(draft("power-rails"))]);
@@ -930,7 +971,7 @@ test("a foreign listing cannot hide a misfiled revision of a signed suite · " +
         const revised = draft("power-rails", (d) => d.tests[0].configuration = "Revised");
         const backup = structuredClone(own);
         M.apply(backup, { type: "import", data: revised });
-        const slot = { id: local.id, name: "Thermal limits" };
+        const slot = { id: shared ? local.id : "peer-thermal", name: "Thermal limits" };
         const label = (misfiled ? slot.name : local.name) + ".json";
         if (placement === "hint") slot.source = label;
         const data = { ...world().file(), suites: [slot] };
