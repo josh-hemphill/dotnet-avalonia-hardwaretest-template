@@ -3470,6 +3470,42 @@ test("a named revision paired with an already stored backup is independent of ma
                 assert.equal(restored.project("PSU rev B").tests[0].config, revised === newer ? "New" : "Current");
             }
 });
+test("invalid loose backups report the validation error before any filename clash", () => {
+    const supply = { id: "s1", name: "Power Supply" }, meter = { id: "s2", name: "DMM" };
+    const key = "Power Supply.review.json";
+    for (const suites of [[supply], [supply, meter], []])
+        for (const [bad, reason] of [[{ level: 99 }, /needs version 99/], [{ events: {} }, /Invalid or oversized/]]) {
+            const backup = { ...M.record(signedManual("DMM")), ...bad };
+            const data = { ...world().file(), suites, entries: { [key]: backup } };
+            const input = { file: "batch.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+            const w = world();
+            w.load([manualCollection("names", supply, meter)]);
+            const r = w.load([input, file(draft("good"))]);
+            assert.equal(r.problems.length, 1);
+            assert.equal(r.problems[0].file, key);
+            assert.match(r.problems[0].message, reason);
+            assert.deepEqual(actions(r), ["good new"]);
+            assert.deepEqual(r.without, ["Power Supply", "DMM"]);
+        }
+});
+test("the backup report only credits reviewers whose approvals survived a paired draft", () => {
+    const p = M.project("psu");
+    M.apply(p, { type: "import", data: draft("psu") });
+    review(p);
+    const rack = manualCollection("rack", { ...packedManual("s1", p), name: "Power Supply" });
+    for (const changed of [true, false]) {
+        const revision = draft("psu");
+        if (changed) revision.tests[0].configuration = "Changed";
+        const data = { ...world().file(), drafts: { "Power Supply.json": revision } };
+        const input = { file: "next.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+        const w = world();
+        const r = w.load([structuredClone(rack), input]);
+        assert.deepEqual(r.problems, []);
+        assert.equal(r.changes[0].reviewed, changed ? 0 : 1);
+        assert.deepEqual(r.changes[0].reviewers, changed ? [] : ["Mel"]);
+        assert.deepEqual(approvedSuites(w), changed ? [] : ["Power Supply"]);
+    }
+});
 test("a loose draft whose file name and contents fit different suites goes to neither", () => {
     const build = (label, id, suites) => {
         const data = { ...world().file(), suites, drafts: { [label]: draft(id) } };

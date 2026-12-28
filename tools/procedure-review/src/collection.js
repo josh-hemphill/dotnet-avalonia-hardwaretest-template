@@ -455,13 +455,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!unplaced.length && !packed(input).some((s) => s.looseFile !== undefined)) return input;
             // Recover a name conflict within a single manifest only for a
             // uniquely identified, still empty listing of the stored suite.
-            const slots = new Map(), invalid = new Set();
-            for (const [i, entry] of unplaced.entries()) {
+            const valid = (entry) => {
                 const { error } = entry.project ? attempt({ kind: "backup", data: entry.project }) :
                     attempt({ kind: "draft", data: entry.draft });
-                if (error) {
+                if (!error) return true;
+                // Keep a matching project label's spelling, but identify a
+                // distinct filename when that is how the entry was filed.
+                const file = entry.loose && entry.name.toLowerCase() === entry.looseFile.toLowerCase()
+                    ? entry.name : entry.looseFile || entry.name || input.file;
+                problems.push({ file, message: error.message });
+                return false;
+            };
+            const slots = new Map(), invalid = new Set();
+            for (const [i, entry] of unplaced.entries()) {
+                if (!valid(entry)) {
                     invalid.add(i);
-                    problems.push({ file: entry.looseFile, message: error.message });
                     continue;
                 }
                 let owners;
@@ -489,6 +497,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
                 if (s.looseFile === undefined) return s;
+                if (!valid(s)) return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
                 const { label, picks } = s.looseFile
@@ -517,7 +526,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A single named revision can accompany its packed review
                 // in another manifest. Keep the backup as the source of
                 // history and apply the draft to it after acceptance.
-                if (s.draft && stored && loads({ kind: "draft", data: s.draft })) {
+                if (s.draft && stored) {
                     const listed = listedFor(s.draft.project);
                     const [owner] = listed;
                     // A stored review can also be in this batch. Resolve the
@@ -1074,8 +1083,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             problems.push({ file: entry.looseFile, message: error.message });
                         }
                     }
-                    change.reviewed = result.tests.filter((t) => t.review).length;
-                    change.reviewers = stats(restored).reviewers;
+                    const { reviewed, reviewers } = stats(result);
+                    change.reviewed = reviewed;
+                    change.reviewers = reviewers;
                 } else {
                     drafts = [data];
                     result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
