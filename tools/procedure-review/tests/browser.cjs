@@ -892,7 +892,38 @@ async function run(browser, part) {
         console.log("PASS · a refused draft cannot redirect a packed sign-off");
         return ctx.close();
     }
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice"].includes(part)) {
+    if (part === "reservedid") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const peer = await p.evaluate(async () => {
+            const local = C.create("Rack");
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            return { ...C.record(C.create("Peer"), new Map()), suites: [{ id: "psu", name: "Power supply" }] };
+        });
+        for (const broken of [true, false]) {
+            const entries = [{ ...example, project: "psu", ...(broken && { tests: null }) },
+                { ...example, project: "power-supply" }];
+            await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+            await p.setInputFiles("[name=file]", [pack({ ...peer, entries })]);
+            await inDialog("Import");
+            await p.waitForFunction(() => !busy);
+            const report = await p.innerText("dialog");
+            if (broken) {
+                assert.match(report, /Still without a draft\s+Power supply/);
+                assert.match(report, /psu.*review\.tests/s);
+            } else assert.doesNotMatch(report, /Not loaded|Still without a draft/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.name, s.key])),
+                [["Power supply", broken ? null : "psu"], ["power-supply", "power-supply"]]);
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · a damaged project ID stays missing until corrected");
+        return ctx.close();
+    }
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async (example) => {
@@ -914,7 +945,8 @@ async function run(browser, part) {
             return [a, b];
         }, example);
         const first = part === "standaloneid" ? signed.suites[0].project : signed;
-        const choice = part === "loosechoice";
+        const literal = part === "literalkey";
+        const choice = part === "loosechoice" || literal;
         const fresh = part === "freshloose" || choice;
         if (fresh) {
             first.entries = [{ ...first.suites[0].project, name: "Supply" }, { ...example, project: "psu", tests: null }];
@@ -922,6 +954,12 @@ async function run(browser, part) {
             if (choice) first.suites.push({ id: "aux", name: "Supply" });
             update.entries = [update.suites[0].draft];
             update.suites = first.suites;
+            if (literal) {
+                first.entries = { "Supply.project.json": first.entries[0], "bad.json": first.entries[1] };
+                first.suites[0] = { id: "slot", name: "Bench", draft: "Supply.project.json" };
+                update.entries = { "Bench.draft.json": update.entries[0] };
+                update.suites = [{ id: "slot", name: "Bench", draft: "Bench.draft.json" }, first.suites[1]];
+            }
         }
         for (const batch of [fresh ? [first] : [first, update], [update]]) {
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
@@ -3815,6 +3853,8 @@ async function run(browser, part) {
         await run(browser, "standaloneid");
         await run(browser, "freshloose");
         await run(browser, "loosechoice");
+        await run(browser, "literalkey");
+        await run(browser, "reservedid");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");

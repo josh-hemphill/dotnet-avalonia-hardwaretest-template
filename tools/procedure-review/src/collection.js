@@ -834,8 +834,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 refused.add(entry);
                 // Keep a matching project label's spelling, but identify a
                 // distinct filename when that is how the entry was filed.
+                const ownId = !entry.loose && packedKeys(entry).includes(entry.id) && entry.id;
                 const file = entry.loose && entry.name.toLowerCase() === entry.looseFile.toLowerCase()
-                    ? entry.name : entry.looseFile || entry.name || input.file;
+                    ? entry.name : entry.looseFile || entry.backupFile || ownId || entry.name || input.file;
                 problems.push({ file, message: error.message });
                 return false;
             };
@@ -947,7 +948,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // An entry filed under its own unique label can belong
                 // to a renamed local suite with the same project ID.
                 // A competing listing still wins.
-                const namedEntry = stored?.key && stored.key === packedKey(s) &&
+                // For a raw draft, destination also checks every imported
+                // ID. A backup needs its primary ID to agree.
+                const ownsKey = stored && (s.draft ? col.suites.includes(stored) :
+                    stored.key && stored.key === packedKey(s));
+                const namedEntry = ownsKey &&
                     filed.length === 1 && filed[0] === s &&
                     !s.loose && contentMatches([s], [inside]).length && row?.id === stored.id &&
                     !data.suites.some((x) => x.id === stored.id) && !col.suites.some((x) => x.id === s.id);
@@ -973,7 +978,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (direct || !stored || (!s.loose && stored.id === s.id) || !col.suites.includes(stored)) return s;
                 if (paired) return { ...s, [resolvedLoose]: stored.id };
                 const target = data.suites.find((x) => !x.loose && (x.id === row.id || x[fallbackId] === row.id));
-                if (!target && similar(data.suites.filter(availableRow), [stored.name]).length) {
+                // An unlisted draft can return beside a corrected file
+                // for a similarly named row. Its own ID is already held,
+                // and a row claimed by a different ID is not a candidate.
+                const claimed = (x) => s.loose && ownsKey &&
+                    (x.referenced || packedKeys(x).includes(x.id)) && !packedKeys(x).includes(packedKey(s));
+                if (!target && similar(data.suites.filter((x) => availableRow(x) && !claimed(x)), [stored.name]).length) {
                     refused.add(s);
                     problems.push({ file: s.looseFile || s.name, message: "The file does not identify one suite for “" +
                         stored.name + "”. Load the backup or draft from the intended suite." });

@@ -358,35 +358,39 @@ const reviewFiles = (() => {
             if (slot) suites.push(slot);
             const field = s.project ? "project" : "draft";
             const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
-            if (readable) valid.push({ field, data: s[field], label: s.looseFile ?? s.backupFile ?? "" });
-            else invalid.push({ s, slot, index: i - data.suites.length });
+            const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "" };
+            if (readable) valid.push(entry);
+            else invalid.push({ s, slot, entry, index: i - data.suites.length });
         }
         if (!valid.length || !invalid.length) return data;
-        const { clashes = [], unplaced = [] } = place(suites, valid);
+        const { clashes = [], unplaced = [] } = place(suites, valid, invalid.map((x) => x.entry));
         for (const { s, slot, index } of invalid) {
             if (index >= 0) {
                 unplaced.push(s);
                 clashes.push(data.clashes[index]);
             } else if (s.loose) suites.push(s);
-            else if (!slot.draft && !slot.project) Object.assign(slot, s);
+            // Restore the original row without carrying temporary unread
+            // flags into the checks for a previously accepted pairing.
+            else if (!slot.draft && !slot.project) suites[suites.indexOf(slot)] = s;
             else suites.push({ ...s, id: crypto.randomUUID(), loose: true, looseFile: s.looseFile ?? s.backupFile ?? "" });
         }
         return { ...data, suites, clashes, unplaced };
     }
-    function place(suites, loose) {
+    function place(suites, loose, invalid = []) {
         // IDs identify projects and explicit references. They are never
         // alternate spellings of a suite name (e.g. 5-V-rail for +5 V rail).
         const listed = suites.flatMap((s) => [s.id, s.name].filter((n) => typeof n === "string"));
         const listedIds = new Set(suites.map((s) => s.id));
-        for (const x of loose) {
+        for (const x of [...loose, ...invalid]) {
             x.key = x.data.project;
             if (x.field === "project") {
                 const keys = Array.isArray(x.data.events) ? x.data.events
                     .filter((e) => e?.cmd?.type === "import").map((e) => e.cmd.data?.project) : [];
                 // A collector may list a backup by a later draft ID.
                 // Keep its primary key unless just one listed ID fits.
-                const matching = new Set(keys.filter((k) => typeof k === "string" && listedIds.has(k)));
-                x.key = matching.size === 1 ? [...matching][0] : keys[0];
+                x.keys = new Set(keys.filter((k) => typeof k === "string"));
+                const matching = [...x.keys].filter((k) => listedIds.has(k));
+                x.key = matching.length === 1 ? matching[0] : keys[0];
             }
             const backup = x.field === "project" && typeof x.data.name === "string";
             const { label, picks } = outer(x.label, backup ? x.data.name : "", listed, listedIds);
@@ -398,23 +402,34 @@ const reviewFiles = (() => {
         // Settle every exact match before a similar name can take its suite. When a
         // draft could belong to several suites, or several drafts to one, list the
         // draft on its own instead of guessing.
+        // A generated filename is not evidence of a suite name, but
+        // its literal dictionary key can still be explicitly referenced.
+        const referenced = (s, x) => s.hints?.some((hint) =>
+            hint === x.key || x.keys?.has(hint) || (x.label && hint === x.label));
         const exact = (s, x) =>
-            x.names.includes(s.name) || (x.reference && s.id === x.reference) ||
-            s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label));
+            x.names.includes(s.name) || (x.reference && s.id === x.reference) || referenced(s, x);
+        const byId = (s, x) => typeof x.key === "string" && s.id === x.key;
+        const byLabel = (s, x) => x.label && x.label === s.id;
         const same = [
-            (s, x) => typeof x.key === "string" && s.id === x.key,
+            byId,
+            byLabel,
+            referenced,
             exact,
             // Not when the exact name is taken, as in `closest`.
             (s, x) =>
                 !suites.some((o) => exact(o, x)) &&
                 typeof s.name === "string" && x.names.map(plain).includes(plain(s.name)),
         ];
+        // A damaged entry can lose a tie to a readable one. Do not
+        // release its ID or reference to a weaker name match, though.
+        const reserved = new Set();
+        const pending = new Set(invalid);
         const clashes = [], unplaced = [];
         for (const matches of same) {
-            const free = suites.filter((s) => !s.draft && !s.project && !s.several);
+            const free = suites.filter((s) => !s.draft && !s.project && !s.several && !reserved.has(s));
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
-            for (const x of matches === same[0] ? [] : loose.filter((x) => !x.placed && x.file)) {
+            for (const x of matches === byId ? [] : loose.filter((x) => !x.placed && x.file)) {
                 const conflict = (among) => apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
                 // A suite that already has its draft can be the one the contents fit.
                 const clash = conflict(free) ?? conflict(suites);
@@ -428,6 +443,12 @@ const reviewFiles = (() => {
             const pairs = loose
                 .filter((x) => !x.placed)
                 .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
+            if (matches === byId || matches === byLabel || matches === referenced)
+                for (const x of pending) {
+                    const claims = suites.filter((s) => matches(s, x));
+                    if (claims.length) pending.delete(x);
+                    for (const s of claims) reserved.add(s);
+                }
             for (const { s, x } of pairs)
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
@@ -442,8 +463,7 @@ const reviewFiles = (() => {
                     }
                     // A literal draft dictionary key can name the suite by
                     // ID. A filename with a matching stem is still a hint.
-                    if ((x.field === "draft" && x.label && x.label === s.id) ||
-                        s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label)))
+                    if ((x.field === "draft" && byLabel(s, x)) || referenced(s, x))
                         s.referenced = true;
                     if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints };
                     delete s.unread;
