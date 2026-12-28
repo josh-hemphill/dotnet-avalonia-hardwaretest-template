@@ -556,6 +556,33 @@ public sealed class MainWindowViewModelTests
         openTap.Abort();
     }
 
+    [Theory]
+    [InlineData(OperatorPromptSeverity.Normal, "Continue")]
+    [InlineData(OperatorPromptSeverity.Safety, "Review prompt")]
+    public async Task PauseResume_resumes_a_paused_reading_before_the_prompt_can_continue(OperatorPromptSeverity severity, string label)
+    {
+        var openTap = new FakeOpenTapSession();
+        var runControl = new FakeRunControl();
+        var runTest = new RunTestViewModel(openTap, openTap, openTap, new OperatorSession(), runControl,
+            new FakeReportService(), new FakeRunStore(), new AppSettings());
+        var vm = CreateMain(new FakeSettingsStore(), openTap, runControl, runTest: runTest);
+        using var cts = new CancellationTokenSource();
+        runControl.AttachRun(cts);
+        vm.NavigateToPageId("RunTest");
+        openTap.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 60, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown));
+        await vm.PauseResumeCommand.ExecuteAsync();
+        var guarded = OperatorInteractionRequest.ConfirmOnly("Adjust") with { Severity = severity, Readout = new("Meter", "V") { LimitLow = 1, RequireInRange = true } };
+        openTap.BeginInteraction(guarded);
+
+        Assert.Equal(("Resume", "Resume the run", "Paused", "Paused"), (vm.PauseResumeLabel, vm.PauseResumeTip, vm.ControlStatus, vm.CompactControlStatus));
+        Assert.Equal((true, false, FluentAvalonia.UI.Controls.FASymbol.PlayFilled), (vm.ShowResumeIcon, vm.ShowContinueIcon, vm.PauseResumeSymbol));
+        await vm.PauseResumeCommand.ExecuteAsync();
+        Assert.False(runControl.IsPaused);
+        Assert.Equal(guarded.Id, openTap.PendingInteraction?.Id);
+        Assert.Equal((label, "Adjust"), (vm.PauseResumeLabel, vm.ControlStatus));
+        openTap.Abort();
+    }
+
     [Fact]
     public async Task PauseResume_when_awaiting_without_a_run_requires_review_then_continue()
     {

@@ -2207,6 +2207,125 @@ public sealed class RunTestViewModelTests
         session.Abort();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Countdown_that_returns_before_the_reply_shows_the_pause_that_the_host_has(bool pausedAgain)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        vm.IsRunning = true;
+        var soak = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown);
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        session.BeginInteraction(soak);
+        vm.RevealWaitingOperatorRequest();
+        await vm.PauseWaitCommand.ExecuteAsync();
+        session.BeginInteraction(door);
+        vm.RevealWaitingOperatorRequest();
+        session.AcknowledgeOperatorResponse = async response =>
+        {
+            session.Resume(response);
+            vm.IngestProgress(new OpenTapProgress { Message = soak.Message, AwaitingOperator = true, InteractionRequest = soak });
+            for (var tries = 0; vm.Interaction.RequestId != soak.Id && tries < 200; tries++) await Task.Delay(10);
+            Assert.Equal(soak.Id, vm.Interaction.RequestId);
+            if (!pausedAgain) return true;
+            // The card still shows the old pause, so the operator resumes and pauses again before the reply arrives.
+            await vm.PauseWaitCommand.ExecuteAsync();
+            await vm.PauseWaitCommand.ExecuteAsync();
+            return true;
+        };
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+
+        Assert.Equal((soak.Id, pausedAgain), (vm.Interaction.RequestId, control.IsPaused));
+        Assert.Equal(pausedAgain, vm.Interaction.IsWaitFrozen);
+        Assert.True(vm.Interaction.IsWaitRunning);
+        session.Abort();
+    }
+
+    [Fact]
+    public async Task Paused_reading_says_so_and_the_card_can_resume_it()
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        vm.IsRunning = true;
+        var request = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { Target = 1, LimitLow = 0.995, LimitHigh = 1.005, Format = "F3", RequireInRange = true },
+        };
+        void Publish(long sequence)
+        {
+            Assert.True(session.UpdateReadout(request with { ReadoutSequence = sequence, Readout = request.Readout with { Value = 1 } }));
+            vm.RevealWaitingOperatorRequest();
+        }
+
+        session.BeginInteraction(request);
+        Publish(1);
+        Assert.True(vm.Interaction.ReadoutReady);
+        Assert.Equal((false, null), (vm.Interaction.CanPauseWait, vm.Interaction.ReadoutNote));
+        control.Pause();
+        session.Pause();
+        Assert.Equal((true, "Resume"), (vm.Interaction.CanPauseWait, vm.Interaction.PauseWaitLabel));
+        Assert.Contains("Select Resume", vm.Interaction.ReadoutNote, StringComparison.Ordinal);
+        Assert.Equal((false, "Meter · Readings paused"), (vm.Interaction.ReadoutReady, vm.Interaction.ReadoutText));
+        Publish(2); // A reading that was already on its way does not count.
+        Assert.Equal((false, "Meter · Readings paused"), (vm.Interaction.ReadoutReady, vm.Interaction.ReadoutText));
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.Null(session.LastInteractionResponse);
+        Assert.Equal(vm.Interaction.ReadoutNote, vm.Interaction.InteractionValidationError);
+
+        await vm.PauseWaitCommand.ExecuteAsync();
+        Assert.False(control.IsPaused);
+        Assert.Equal((false, null), (vm.Interaction.CanPauseWait, vm.Interaction.ReadoutNote));
+        Assert.Equal((false, "Meter · Waiting for a new reading"), (vm.Interaction.ReadoutReady, vm.Interaction.ReadoutText));
+        Publish(3);
+        Assert.True(vm.Interaction.ReadoutReady);
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.Equal(3, session.LastInteractionResponse!.ReadoutSequence);
+    }
+
+    [Theory]
+    [InlineData(OperatorPromptSeverity.Normal, "FIX-42")]
+    [InlineData(OperatorPromptSeverity.Safety, "")]
+    public async Task Prompt_that_returns_keeps_its_entries_unless_it_is_a_Safety_instruction(OperatorPromptSeverity severity, string kept)
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        static OperatorInteractionRequest Ask(string message)
+        {
+            return OperatorInteractionRequest.ConfirmOnly(message) with { Fields = [new() { Id = "fixture", Label = "Fixture" }] };
+        }
+
+        OperatorInteractionRequest first = Ask("Fit the fixture") with { Severity = severity }, second = Ask("Scan the cable");
+        session.BeginInteraction(first);
+        vm.RevealWaitingOperatorRequest();
+        vm.Interaction.InteractionFields[0].Value = "FIX-42";
+        session.BeginInteraction(second);
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal((second.Id, ""), (vm.Interaction.RequestId, vm.Interaction.InteractionFields[0].Value));
+        vm.Interaction.InteractionFields[0].Value = "CABLE-7";
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Equal("CABLE-7", session.LastInteractionResponse!.Values["fixture"]);
+        Assert.Equal((first.Id, kept), (vm.Interaction.RequestId, vm.Interaction.InteractionFields[0].Value));
+
+        // The answered prompt is gone. A later one with the same ID starts empty.
+        session.BeginInteraction(second);
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal((second.Id, ""), (vm.Interaction.RequestId, vm.Interaction.InteractionFields[0].Value));
+        session.Abort();
+    }
+
     [Fact]
     public async Task Continue_requests_scroll_to_current_step_after_prompt()
     {

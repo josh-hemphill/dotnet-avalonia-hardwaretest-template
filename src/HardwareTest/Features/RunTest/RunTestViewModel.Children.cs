@@ -123,6 +123,7 @@ public partial class RunTestViewModel
             }
             else if (args.PropertyName is nameof(IRunControl.IsPaused))
             {
+                _ = Interlocked.Increment(ref _pauseChanges);
                 PostToUi(RefreshPauseState);
             }
         };

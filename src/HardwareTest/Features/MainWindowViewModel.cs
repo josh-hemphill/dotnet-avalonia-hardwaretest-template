@@ -165,8 +165,10 @@ public partial class MainWindowViewModel : ReactiveObject
         ? wait.Pause == WaitPausePolicy.Never && IsPaused ? WaitPausePolicy.AfterWait : wait.Pause : null;
     /// The countdown runs by itself and the author allows no pause, so the button can only show it.
     private bool IsUnpausableWait => RunningWait == WaitPausePolicy.Never;
-    /// A prompt takes over the transport button unless it is a wait that the author made pausable.
-    private bool PromptOwnsTransport => IsAwaitingOperator && RunningWait is null or WaitPausePolicy.Never;
+    /// A pause also stops the live reading that a prompt needs before it can continue.
+    private bool IsReadingPaused => IsPaused && IsAwaitingOperator && _openTap.PendingInteraction?.Readout is { RequireInRange: true };
+    /// A prompt takes over the transport button unless it is a wait that the author made pausable or it needs the run to resume.
+    private bool PromptOwnsTransport => IsAwaitingOperator && !IsReadingPaused && RunningWait is null or WaitPausePolicy.Never;
 
     /// Footer Pause/Continue stays available during a prompt; both stay off while Stop is in progress.
     public bool CanPauseResume => !IsSafetyStopping && (IsAwaitingOperator
@@ -268,6 +270,7 @@ public partial class MainWindowViewModel : ReactiveObject
 
         if (IsAwaitingOperator)
         {
+            if (IsReadingPaused) return "Paused";
             if (IsPaused && !PromptOwnsTransport) return RunningWait == WaitPausePolicy.AfterWait ? "Pausing after wait" : "Countdown paused";
             if (includePrompt && !string.IsNullOrWhiteSpace(_openTap.OperatorPromptMessage))
             {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
@@ -39,7 +40,7 @@ public sealed class TimedWaitTests
         Assert.Equal([shown!.Id], closed);
         var step = Assert.Single(run.Steps);
         Assert.Equal("Pass", step.OutcomeLabel);
-        Assert.True(step.CompletedAt - step.StartedAt >= TimeSpan.FromSeconds(1.2));
+        Assert.True(_test.Elapsed >= TimeSpan.FromSeconds(1.2));
         AssertRecorded(step, 1.2, TimedWaitResult.Completed, minimum: 1.2);
         AssertNoMeasurements(run);
     }
@@ -530,6 +531,101 @@ public sealed class TimedWaitTests
             Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(Plan(repeat), physical: true)).Message, StringComparison.Ordinal);
     }
 
+    private static ITestStep EngineRepeat(string action, uint count, uint? most, params ITestStep[] children)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var repeat = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.RepeatStep").CreateInstance();
+        repeat.Name = "Engine repeat";
+        void Set(string name, object value)
+        {
+            repeat.GetType().GetProperty(name)!.SetValue(repeat, value);
+        }
+
+        Set("Action", Enum.Parse(repeat.GetType().GetProperty("Action")!.PropertyType, action));
+        Set("Count", count);
+        Set("MaxCount", new Enabled<uint> { IsEnabled = most is not null, Value = most ?? 1 });
+        foreach (var child in children) repeat.ChildTestSteps.Add(child);
+        if (action != "Fixed_Count") Set("TargetStep", children[0]);
+        return repeat;
+    }
+
+    [Theory]
+    [InlineData("Fixed_Count", 2, null)]
+    [InlineData("While", 9, 2)]
+    [InlineData("Until", 9, 2)]
+    public async Task Preflight_counts_a_wait_as_often_as_the_engine_repeats_it(string action, int count, int? most)
+    {
+        ITestStep Repeat(ITestStep child)
+        {
+            return EngineRepeat(action, (uint)count, (uint?)most, child);
+        }
+
+        PlanExecutionBudget.Validate(Plan(Repeat(new TimedWaitStep { DurationSeconds = 900 })));
+        Assert.Contains("scheduled dwell", Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(
+            Plan(Repeat(new TimedWaitStep { DurationSeconds = 1000 })))).Message, StringComparison.Ordinal);
+
+        // The engine itself says how often it repeats a step that never reaches the target verdict or never leaves it.
+        var times = 0;
+        var repeat = Repeat(new QuietStep { Name = "Child", Act = () => times++ });
+        var verdict = repeat.GetType().GetProperty("TargetVerdict")!;
+        verdict.SetValue(repeat, action == "While" ? Verdict.NotSet : Verdict.Error);
+        _ = await RunPlanAsync(Plan(repeat), (_, _) => { });
+        Assert.Equal(2, times);
+    }
+
+    [Theory]
+    [InlineData("Within_Run", 2)]
+    [InlineData("Across_Runs", 1)]
+    public async Task Preflight_counts_the_rows_that_a_sweep_runs(string behaviour, int rows)
+    {
+        // One swept setting with three rows, one of them switched off.
+        ITestStep Sweep(ITestStep child)
+        {
+            OpenTapPluginSearch.SearchSerialized();
+            var sweep = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.SweepLoop").CreateInstance();
+            sweep.ChildTestSteps.Add(child);
+            object? Property(string name, object? value = null)
+            {
+                var property = sweep.GetType().GetProperty(name)!;
+                if (value is not null) property.SetValue(sweep, value);
+                return property.GetValue(sweep);
+            }
+
+            var parameters = (System.Collections.IList)Property("SweepParameters")!;
+            _ = parameters.Add(Activator.CreateInstance(parameters.GetType().GetGenericArguments()[0],
+                [new[] { TypeData.GetTypeData(child).GetMember("Name") }, new object[] { "One", "Two", "Three" }]));
+            _ = Property("SweepParameters", parameters);
+            _ = Property("EnabledRows", new[] { true, false, true });
+            _ = Property("CrossPlan", Enum.Parse(sweep.GetType().GetProperty("CrossPlan")!.PropertyType, behaviour));
+            return sweep;
+        }
+
+        PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 900 })));
+        PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 1800d / rows })));
+        Assert.Equal(rows == 2, Record.Exception(() => PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 1000 })))) is InvalidDataException);
+        var times = 0;
+        _ = await RunPlanAsync(Plan(Sweep(new QuietStep { Name = "Child", Act = () => times++ })), (_, _) => { });
+        Assert.Equal(rows, times);
+    }
+
+    [Fact]
+    public void Preflight_refuses_a_wait_in_a_repeat_without_a_limit_and_leaves_other_repeats_alone()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(
+            Plan(EngineRepeat("Until", 2, null, new TimedWaitStep { DurationSeconds = 1 }))));
+        Assert.Contains("'Engine repeat' repeats a timed wait without a limit", error.Message, StringComparison.Ordinal);
+        PlanExecutionBudget.Validate(Plan(EngineRepeat("Until", 2, null, new TimedWaitStep { DurationSeconds = 1, Enabled = false })));
+        PlanExecutionBudget.Validate(Plan(EngineRepeat("Until", 2, null, new QuietStep())));
+
+        var sweep = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.SweepLoopRange").CreateInstance();
+        sweep.ChildTestSteps.Add(new TimedWaitStep { DurationSeconds = 600 });
+        var points = sweep.GetType().GetProperty("SweepPoints")!;
+        points.SetValue(sweep, Convert.ChangeType(3, points.PropertyType, null));
+        PlanExecutionBudget.Validate(Plan(sweep));
+        points.SetValue(sweep, Convert.ChangeType(4, points.PropertyType, null));
+        _ = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(Plan(sweep)));
+    }
+
     [Fact]
     public async Task Worker_client_closes_an_elapsed_wait_and_forwards_a_skip()
     {
@@ -600,11 +696,47 @@ public sealed class TimedWaitTests
         Assert.Null(worker.PendingInteraction);
     }
 
-    private static void AssertRecorded(StepResultRecord step, double planned, string outcome, double minimum = 0)
+    [Fact]
+    public void A_late_control_reply_cannot_bring_back_a_wait_that_ended_behind_another_prompt()
+    {
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true });
+        var wait = OperatorInteractionRequest.ForWait("Soak", "Soak", 5, canSkip: false, running: true);
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        void Show(OperatorInteractionRequest request)
+        {
+            worker.ApplyFromProgress(new() { Message = request.Message, AwaitingOperator = true, OperatorPromptMessage = request.Message, InteractionRequest = request });
+        }
+
+        WorkerSnapshot Reply()
+        {
+            return new() { IsExecuting = true, IsAwaitingOperator = true, OperatorPromptMessage = wait.Message, PendingInteraction = wait };
+        }
+
+        // The answer to the door prompt and the end of the covered wait cross each other.
+        Show(door);
+        var asked = worker.InteractionVersion;
+        worker.ApplyFromProgress(new() { Message = "", ClosedInteractionId = wait.Id });
+        Assert.Equal(door.Id, worker.PendingInteraction?.Id);
+        worker.ApplySnapshot(Reply(), asked);
+        Assert.Null(worker.PendingInteraction);
+        Assert.False(worker.IsAwaitingOperator);
+        Assert.Null(worker.OperatorPromptMessage);
+
+        // The same reply shows a covered wait that is still running.
+        var running = wait with { Id = "still-running" };
+        Show(door);
+        worker.ApplySnapshot(new() { IsExecuting = true, IsAwaitingOperator = true, PendingInteraction = running }, worker.InteractionVersion);
+        Assert.Equal(running.Id, worker.PendingInteraction?.Id);
+    }
+
+    // The step's own times come from the listener, which can lag behind the plan. This clock covers the whole test.
+    private readonly Stopwatch _test = Stopwatch.StartNew();
+
+    private void AssertRecorded(StepResultRecord step, double planned, string outcome, double minimum = 0)
     {
         var wait = Assert.IsType<TimedWaitResult>(step.TimedWait);
         Assert.Equal((planned, outcome), (wait.PlannedSeconds, wait.Outcome));
-        Assert.InRange(wait.WaitedSeconds, minimum, (step.CompletedAt - step.StartedAt).TotalSeconds + 0.1);
+        Assert.InRange(wait.WaitedSeconds, minimum, _test.Elapsed.TotalSeconds);
         Assert.Equal(wait.Describe(), step.OutcomeDetail);
     }
 

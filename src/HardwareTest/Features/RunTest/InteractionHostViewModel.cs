@@ -36,6 +36,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     [Reactive] private string? _readoutText;
     [Reactive] private LimitReadout? _readoutGauge;
     [Reactive] private bool _readoutReady = true;
+    /// Set while a pause stops the live reading that the prompt needs.
+    [Reactive] private string? _readoutNote;
+    private OperatorPromptReadout? _requiredReadout;
     private InteractionFieldViewModel? _invalidChoice;
 
     /// Longer than the slowest usual double-click setting.
@@ -65,6 +68,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     /// Set by the view, which knows the size of the text.
     [Reactive] private bool _isMessageCut;
 
+    // Entries of a prompt that another one covered, by request. A Safety prompt starts over when it returns.
+    private readonly Dictionary<string, InteractionFieldViewModel[]> _coveredFields = new(StringComparer.Ordinal);
+
     internal string? RequestId { get; private set; }
     internal Guid? ProducerStepId { get; private set; }
     internal string? ProducerStepName { get; private set; }
@@ -88,6 +94,8 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             return;
         }
 
+        if (request is not null && RequestId is { } covered && InteractionFields.Count > 0 && !RequiresDeliberateConfirmation)
+            _coveredFields[covered] = [.. InteractionFields];
         SettleActions(request);
         _severity = request?.Severity ?? OperatorPromptSeverity.Normal;
         RequiresDeliberateConfirmation = request?.RequiresDeliberateConfirmation == true;
@@ -101,11 +109,12 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         _waitPause = IsWaitRunning ? request!.Wait!.Pause : WaitPausePolicy.Never;
         _freezesOnceStarted = request?.Wait is { Running: false, Pause: WaitPausePolicy.FreezeCountdown };
         _canSkipLater = request?.Wait?.CanSkipLater == true;
-        RefreshWaitPause();
+        ResetReadout();
+        _requiredReadout = request?.Readout is { RequireInRange: true } required ? required : null;
+        RefreshPause();
         WaitRemainingText = null;
         WaitPercent = 0;
         RequestId = request?.Id;
-        ResetReadout();
         if (request is not null) ApplyReadout(request);
         ContinueOnly = request?.ContinueOnly == true;
         if (!IsWaitRunning) PromptBorder = request?.Severity == OperatorPromptSeverity.Safety ? SafetyBrush : NormalBrush;
@@ -131,9 +140,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         ClearFields();
         if (request?.Fields is { Count: > 0 })
         {
-            foreach (var field in request.Fields)
+            if (!_coveredFields.Remove(request.Id, out var editors)) editors = [.. request.Fields.Select(field => new InteractionFieldViewModel(field))];
+            foreach (var editor in editors)
             {
-                var editor = new InteractionFieldViewModel(field);
                 if (editor.IsChoice)
                     editor.PropertyChanged += OnChoiceChanged;
                 InteractionFields.Add(editor);
@@ -144,8 +153,12 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         RequestFocusFirstField?.Invoke(this, EventArgs.Empty);
     }
 
+    /// An answered prompt does not return, so its entries must not fill a later one with the same ID.
+    internal void Forget(string requestId) => _ = _coveredFields.Remove(requestId);
+
     public void Clear()
     {
+        _coveredFields.Clear();
         SettleActions(null);
         RequestId = null;
         _severity = OperatorPromptSeverity.Normal;
@@ -157,7 +170,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         IsWaitRunning = false;
         CanSkipWait = false;
         _waitPause = WaitPausePolicy.Never;
-        RefreshWaitPause();
+        RefreshPause();
         WaitRemainingText = null;
         WaitPercent = 0;
         ContinueOnly = false;
@@ -181,6 +194,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         ReadoutText = null;
         ReadoutGauge = null;
         ReadoutReady = true;
+        _requiredReadout = null;
     }
 
     private void ApplyReadout(OperatorInteractionRequest request)
@@ -188,6 +202,13 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         if (request.ReadoutSequence <= _readoutSequence || request.Readout is not { } readout) return;
         readout.Validate();
         _readoutSequence = request.ReadoutSequence;
+        // The host stops reading during a pause and refuses the last value.
+        if (ReadoutNote is not null)
+        {
+            RetireReading(readout);
+            return;
+        }
+
         ReadoutReady = request.CanContinueWithReadout();
         if (request.Wait is { } wait)
         {
@@ -222,8 +243,13 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             return;
         }
 
+        RetireReading(readout);
+    }
+
+    private void RetireReading(OperatorPromptReadout readout)
+    {
         ReadoutReady = false;
-        ReadoutText = $"{readout.Label} · Waiting for a new reading";
+        ReadoutText = $"{readout.Label} · {(ReadoutNote is null ? "Waiting for a new reading" : "Readings paused")}";
         ReadoutGauge = null;
     }
 
@@ -254,13 +280,17 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         _ = delay.ContinueWith(_ => (post ?? (action => action()))(Ready), TaskScheduler.Default);
     }
 
-    /// Matches the pause button and note to the run's current pause state.
-    internal void RefreshWaitPause()
+    /// Matches the pause button, the notes and a required reading to the run's current pause state.
+    internal void RefreshPause()
     {
         var paused = isPaused?.Invoke() == true;
+        var readingPaused = paused && _requiredReadout is not null;
+        var readingChanged = readingPaused != (ReadoutNote is not null);
+        ReadoutNote = readingPaused ? "The run is paused, so there is no new reading. Select Resume before you continue." : null;
+        if (readingChanged && _requiredReadout is { } readout) RetireReading(readout);
         // A pause that was already on its way holds the program after any wait, also one that offers none.
         var pause = paused && IsWait && _waitPause == WaitPausePolicy.Never ? WaitPausePolicy.AfterWait : _waitPause;
-        CanPauseWait = pause != WaitPausePolicy.Never;
+        CanPauseWait = pause != WaitPausePolicy.Never || readingPaused;
         var offered = "The program stops here until you start or skip this wait. "
             + (_canSkipLater ? "You can still skip it after it starts." : "Once started, it cannot be skipped.");
         const string Automatic = "The program continues by itself when the time is up.";
@@ -273,7 +303,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             (WaitPausePolicy.FreezeCountdown, true) => ("Resume countdown", CanSkipWait
                 ? "Countdown paused. Skipping the wait does not resume the program."
                 : "Countdown paused. The program stops here until you resume it."),
-            _ => (string.Empty, IsWaitRunning ? Automatic : IsWait ? offered : null),
+            _ => (readingPaused ? "Resume" : string.Empty, IsWaitRunning ? Automatic : IsWait ? offered : null),
         };
         // An open pausable countdown that is frozen, as opposed to a pause that has not begun yet.
         IsWaitFrozen = paused && _waitPause == WaitPausePolicy.FreezeCountdown;
@@ -310,7 +340,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             && (!ReadoutReady || _readoutSequence != request.ReadoutSequence || !request.CanContinueWithReadout()))
         {
             ApplyReadout(request);
-            InteractionValidationError = "Review the latest in-range reading before continuing.";
+            InteractionValidationError = ReadoutNote ?? "Review the latest in-range reading before continuing.";
             return false;
         }
 

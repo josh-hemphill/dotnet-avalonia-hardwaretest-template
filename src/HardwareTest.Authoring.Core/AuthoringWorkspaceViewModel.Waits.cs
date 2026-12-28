@@ -17,8 +17,9 @@ public sealed partial class AuthoringWorkspaceViewModel
     public bool HasWaitEditor => SelectedWait is not null;
 
     /// Labels come from the step so Authoring and the OpenTAP editor use the same words.
-    public IReadOnlyList<string> WaitSkipOptions { get; } = Labels<WaitSkipPolicy>();
-    public IReadOnlyList<string> WaitPauseOptions { get; } = Labels<WaitPausePolicy>();
+    public IReadOnlyList<string> WaitSkipOptions => SkipLabels;
+    public IReadOnlyList<string> WaitPauseOptions => PauseLabels;
+    private static readonly string[] SkipLabels = Labels<WaitSkipPolicy>(), PauseLabels = Labels<WaitPausePolicy>();
 
     public string WaitMessage
     {

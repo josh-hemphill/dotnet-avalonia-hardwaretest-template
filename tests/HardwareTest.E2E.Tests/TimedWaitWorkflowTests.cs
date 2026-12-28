@@ -545,6 +545,47 @@ public sealed class TimedWaitWorkflowTests
     [AvaloniaTheory]
     [InlineData(900, 600)]
     [InlineData(1280, 800)]
+    public async Task Paused_reading_shows_how_to_resume(int width, int height)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        (window.Width, window.Height) = (width, height);
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        using var cancellation = new CancellationTokenSource();
+        shown.Main.RunControl.AttachRun(cancellation);
+        shown.Main.RunControl.Pause();
+        card.IsAwaitingOperator = true;
+        card.Apply(OperatorInteractionRequest.ConfirmOnly("Adjust the fixture to 1.000 V.") with
+        {
+            Readout = new("Alignment", "V", 1) { Target = 1, LimitLow = 0.995, LimitHigh = 1.005, Format = "F3", RequireInRange = true },
+        }, null);
+        await E2EHarness.WaitUntilAsync(() => card.ActionsReady);
+        await E2EHarness.PumpUiAsync();
+        var host = window.GetVisualDescendants().OfType<InteractionHostView>().Single(view => view.IsEffectivelyVisible);
+        var border = host.FindControl<Border>("PromptCard")!;
+        Button resume = host.FindControl<Button>("PauseWaitButton")!, confirm = host.FindControl<Button>("ContinueButton")!;
+        foreach (var control in new Control[] { host.FindControl<TextBlock>("ReadoutNote")!, resume, confirm })
+        {
+            Assert.True(control.IsEffectivelyVisible, control.Name);
+            Assert.InRange(control.TranslatePoint(default, border)!.Value.Y, 0, border.Bounds.Height - control.Bounds.Height);
+        }
+
+        Assert.Equal((true, false), (resume.IsEffectivelyEnabled, confirm.IsEffectivelyEnabled));
+        Assert.Equal("Resume", AutomationProperties.GetName(resume));
+        Capture(window, $"reading-paused-{width}");
+        shown.Main.RunControl.Resume();
+        await E2EHarness.PumpUiAsync();
+        Assert.False(resume.IsVisible || host.FindControl<TextBlock>("ReadoutNote")!.IsVisible);
+        Assert.False(confirm.IsEffectivelyEnabled); // It still needs a reading from after the pause.
+        card.Clear();
+        card.IsAwaitingOperator = false;
+        shown.Main.RunControl.DetachRun();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(900, 600)]
+    [InlineData(1280, 800)]
     public async Task Long_message_leaves_the_countdown_and_actions_in_view(int width, int height)
     {
         using var shown = E2EHarness.ShowMainWindow();

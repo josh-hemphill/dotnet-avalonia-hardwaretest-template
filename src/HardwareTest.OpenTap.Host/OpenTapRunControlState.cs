@@ -195,38 +195,41 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
-            if (transportOnly && PendingInteraction is { } open)
+            var pending = PendingInteraction;
+            if (transportOnly && pending is not null)
             {
-                if (open.Wait is null) return false;
-                // Withdraw the operator's pause. The wait itself stays open.
+                if (pending.Wait is null && !_manualPause) return false;
+                // Withdraw the operator's pause. The request itself stays open. A pause stops live readings, so a
+                // prompt that needs one could otherwise never be answered. It must be read again after the pause.
                 _manualPause = false;
+                _readoutTimestamp = null;
                 foreach (var clock in _waitClocks.Values) clock.Resume();
                 return true;
             }
 
-            if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return false;
+            if (response is null && pending?.RequiresDeliberateConfirmation == true) return false;
             // A delayed or duplicate response must not complete a newer request.
-            if (response is not null && (PendingInteraction is null || response.RequestId != PendingInteraction.Id)) return false;
-            if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return false;
+            if (response is not null && (pending is null || response.RequestId != pending.Id)) return false;
+            if (response is { Cancelled: true } && pending is { ContinueOnly: true }) return false;
             // Skipping is an answer to a wait that offers it, never to an ordinary or Safety prompt.
             // A wait whose time is already up has elapsed, even if the plan thread has not noticed yet.
             if (response is { Skipped: true })
             {
-                if (PendingInteraction is not { Wait.CanSkip: true } skipped
-                    || (_waitClocks.TryGetValue(skipped.Id, out var clock) && !clock.End()))
+                if (pending is not { Wait.CanSkip: true }
+                    || (_waitClocks.TryGetValue(pending.Id, out var clock) && !clock.End()))
                 {
                     return false;
                 }
             }
             // Otherwise only the host clock can end a running wait.
-            else if (PendingInteraction?.Wait is { Running: true })
+            else if (pending?.Wait is { Running: true })
             {
                 return false;
             }
 
             // Answering a wait must not discard a pause the operator asked for, also one that arrived as it opened.
-            var keepPause = _manualPause && PendingInteraction?.Wait is not null;
-            if (PendingInteraction is { } pending)
+            var keepPause = _manualPause && pending?.Wait is not null;
+            if (pending is not null)
             {
                 if (response?.Cancelled != true && pending.Readout is { RequireInRange: true }
                     && (_manualPause || _cts?.IsCancellationRequested == true

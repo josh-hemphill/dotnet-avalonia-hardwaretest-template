@@ -98,6 +98,53 @@ public sealed class ParallelInteractionTests
         Assert.True(control.TryResume(Reply(2), transportOnly: false));
     }
 
+    [Fact]
+    public async Task Paused_countdown_behind_a_guarded_reading_can_be_resumed_without_answering_it()
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        control.BeginRun(CancellationToken.None);
+        var soak = OperatorInteractionRequest.ForWait("Soak", "Soak", 60, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown);
+        var guarded = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { Target = 1, LimitLow = 0.9, LimitHigh = 1.1, RequireInRange = true },
+        };
+        bool Publish(long sequence)
+        {
+            return control.UpdatePendingReadout(guarded with { Readout = guarded.Readout! with { Value = 1 }, ReadoutSequence = sequence });
+        }
+
+        bool Continue(long sequence)
+        {
+            return control.TryResume(OperatorInteractionResponse.Continue(guarded.Id, null, sequence), transportOnly: false);
+        }
+
+        control.BeginPendingInteraction(soak);
+        var counting = Task.Run(() => control.WaitForElapsed(soak.Id, TimeSpan.FromSeconds(60), _ => { }, freezes: true));
+        await time.Counting.WaitAsync(Limit);
+        time.Advance(20);
+        control.Pause();
+        control.BeginPendingInteraction(guarded);
+        Assert.True(Publish(1));
+        Assert.Null(control.ReadPending(guarded.Id, _ => throw new InvalidOperationException("Reading while paused.")));
+        Assert.False(Continue(1));
+        time.Advance(300); // Nothing counts during the pause.
+
+        Assert.True(control.TryResume(null, transportOnly: true));
+        Assert.Equal(guarded.Id, control.PendingInteraction?.Id);
+        Assert.False(control.WaitPauseGate(0));
+        Assert.False(Continue(1)); // The reading is from before the pause ended.
+        Assert.Equal(1, control.ReadPending(guarded.Id, _ => 1));
+        Assert.True(Publish(2));
+        Assert.True(Continue(2));
+        Assert.Equal(soak.Id, control.PendingInteraction?.Id);
+        time.Advance(40);
+        var answer = await counting.WaitAsync(Limit);
+        Assert.True(answer.WaitElapsed);
+        Assert.Equal(60, answer.WaitedSeconds);
+        Assert.True(control.WaitPauseGate(0));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

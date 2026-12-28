@@ -53,7 +53,7 @@ internal static class PlanExecutionBudget
                 SaturatingAdd(left.DwellMilliseconds, right.DwellMilliseconds));
         }
 
-        public Cost Multiply(int factor)
+        public Cost Multiply(long factor)
             => new(
                 SaturatingMultiply(HardwareOperations, factor),
                 SaturatingMultiply(SafetyCleanupOperations, factor),
@@ -69,6 +69,12 @@ internal static class PlanExecutionBudget
         limits ??= ExecutionResourceLimits.Default;
         limits.Validate();
         ArgumentOutOfRangeException.ThrowIfNegative(ownerShutdownOperations);
+        if (plan.ChildTestSteps.Select(UnlimitedWait).FirstOrDefault(step => step is not null) is { } endless)
+        {
+            throw new InvalidDataException(
+                $"Plan step '{endless.Name}' repeats a timed wait without a limit. Use a fixed count or set a maximum count.");
+        }
+
         var cost = EstimateChildren(plan, physical) + SafetyCleanup(ownerShutdownOperations);
         if (cost.HardwareOperations > limits.MaximumHardwareOperations)
         {
@@ -102,7 +108,16 @@ internal static class PlanExecutionBudget
     }
 
     /// The dwell that a run would count for one step and everything in it. Authoring uses the same number.
-    internal static long DwellMilliseconds(ITestStep step) => Estimate(step, physical: false).DwellMilliseconds;
+    /// It is infinite when a repeat without a limit contains a timed wait.
+    internal static double DwellMilliseconds(ITestStep step)
+        => UnlimitedWait(step) is not null ? double.PositiveInfinity : Estimate(step, physical: false).DwellMilliseconds;
+
+    /// The dwell of one timed acquisition, or null when its settings are outside the limits.
+    internal static long? AcquisitionDwellMilliseconds(int count, int intervalMilliseconds)
+    {
+        try { return Acquisition(count, intervalMilliseconds).DwellMilliseconds; }
+        catch (ArgumentException) { return null; }
+    }
 
     private static Cost EstimateChildren(ITestStepParent parent, bool physical)
     {
@@ -131,6 +146,10 @@ internal static class PlanExecutionBudget
                 BasicExecutionLimits.ValidateRepeatCount(repeat.Count, nameof(repeat.Count));
                 children = children.Multiply(repeat.Count);
             }
+            else
+            {
+                children = children.Multiply(LoopIterations(step));
+            }
 
             return own + children;
         }
@@ -141,6 +160,33 @@ internal static class PlanExecutionBudget
                 error);
         }
     }
+
+    /// How often a loop from the engine or a library runs its children. Sweeps count their enabled rows or points.
+    /// The children of a repeat without a limit count once here. A timed wait in one is refused before this.
+    private static long LoopIterations(ITestStep step)
+        => !OpenTapStepKinds.IsGrouping(step) || !OpenTapLoopProgress.IsLoopStep(step) ? 1
+            : IsEngineRepeat(step) ? EngineRepeatLimit(step) ?? 1
+            : Setting(step, "CrossPlan")?.ToString() == "Across_Runs" ? 1 // This sweep takes one row in each run.
+            : OpenTapLoopProgress.TryGetLoopTotal(step) ?? 1;
+
+    private static bool IsEngineRepeat(ITestStep step)
+        => OpenTapStepKinds.IsGrouping(step) && step.GetType().Name == "RepeatStep";
+
+    /// Null when only a verdict ends the repeat. Its Count applies to a fixed count and its maximum to the others.
+    private static long? EngineRepeatLimit(ITestStep repeat)
+        => Setting(repeat, "Action")?.ToString() == "Fixed_Count" ? Setting(repeat, "Count") as uint?
+            : Setting(repeat, "MaxCount") is Enabled<uint> { IsEnabled: true } most ? most.Value : null;
+
+    private static object? Setting(ITestStep step, string name) => step.GetType().GetProperty(name)?.GetValue(step);
+
+    internal static bool HasWait(ITestStep step)
+        => step.Enabled && (step is TimedWaitStep || step.ChildTestSteps.Any(HasWait));
+
+    /// The repeat, if any, that can run a timed wait without end. No time budget covers it.
+    private static ITestStep? UnlimitedWait(ITestStep step)
+        => !HasWait(step) ? null
+            : IsEngineRepeat(step) && EngineRepeatLimit(step) is null ? step
+            : step.ChildTestSteps.Select(UnlimitedWait).FirstOrDefault(found => found is not null);
 
     private static Cost StepCost(ITestStep step, bool physical)
         => step switch

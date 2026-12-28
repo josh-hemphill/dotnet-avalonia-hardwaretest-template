@@ -94,6 +94,12 @@ public static class AuthoringWaits
         var total = parts.Sum(part => part.Milliseconds);
         const long Limit = BasicExecutionLimits.MaximumPlannedDwellMilliseconds;
         if (!(total > Limit) || !parts.Any(part => part.IsWait)) return null;
+        if (double.IsPositiveInfinity(total))
+        {
+            return (parts.First(part => double.IsPositiveInfinity(part.Milliseconds)).NodeId,
+                "An imported repeat contains a timed wait but has no limit. Operator refuses to run it. Give the repeat a fixed count or a maximum count.");
+        }
+
         static string Seconds(double milliseconds)
         {
             return (milliseconds / 1_000).ToString("0.###", CultureInfo.InvariantCulture);
@@ -120,33 +126,54 @@ public static class AuthoringWaits
     /// program but share the step's XML text, so the text finds the first estimate again.
     internal static readonly ConditionalWeakTable<string, StepDwell> ImportedDwell = [];
 
-    /// Every edit adds up the whole program, but an unchanged measurement keeps its source object.
-    internal static readonly ConditionalWeakTable<MeasureSource, StepDwell> MeasuredDwell = [];
+    private static readonly Lazy<(int Count, int IntervalMs)> AcquireDefaults = new(static () => new AcquireVoltageStep() is var step ? (step.SampleCount, step.IntervalMs) : default);
+    private static readonly Lazy<(int Count, int IntervalMs)> SweepDefaults = new(static () => new BitSweepAcquireStep() is var step ? (step.BitCount, step.IntervalMs) : default);
 
     /// Asks the host's own budget about a measurement or an imported step, with everything inside it.
     private static StepDwell? Estimate(MeasureNode node)
         => node switch
         {
             RawStepNode raw => ImportedDwell.GetValue(raw.XmlFragment, _ => Of(() => PlanCompiler.PreviewRawStep(raw))),
-            MetricNode { Metric.Source: MeasureSource source } metric => MeasuredDwell.GetValue(source, _ => Of(() => PlanCompiler.PreviewStep(metric.Metric))),
-            _ => null,
+            MetricNode { Metric.Source: MeasureSource { FunctionId: AuthoringFunctionIds.BasicAcquireVoltage } source }
+                => Timed(source, nameof(AcquireVoltageStep.SampleCount), AcquireDefaults.Value),
+            MetricNode { Metric.Source: MeasureSource { FunctionId: AuthoringFunctionIds.BasicBitSweepAcquire } source }
+                => Timed(source, nameof(BitSweepAcquireStep.BitCount), SweepDefaults.Value),
+            _ => null, // No other function takes time that the host counts.
         };
+
+    /// Every edit adds up the whole program, so this reads the settings that take time and builds no step.
+    /// Null for a setting that cannot be used, which is reported by its own check.
+    private static StepDwell? Timed(MeasureSource source, string countName, (int Count, int IntervalMs) defaults)
+    {
+        // The compiler applies the settings in order and ignores the case of their names.
+        string? Setting(string name)
+        {
+            return source.Settings.LastOrDefault(pair => pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+        }
+
+        bool Number(string name, int fallback, out int value)
+        {
+            value = fallback;
+            return Setting(name) is not { } text || int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        if (Setting(nameof(ITestStep.Enabled)) is { } enabled && !(bool.TryParse(enabled, out var on) && on)) return null;
+        return Number(countName, defaults.Count, out var count) && Number(nameof(AcquireVoltageStep.IntervalMs), defaults.IntervalMs, out var interval)
+            && PlanExecutionBudget.AcquisitionDwellMilliseconds(count, interval) is { } dwell ? new(false, dwell) : null;
+    }
 
     private static StepDwell Of(Func<ITestStep> preview)
     {
         try
         {
             var step = preview();
-            return new(HasWait(step), PlanExecutionBudget.DwellMilliseconds(step));
+            return new(PlanExecutionBudget.HasWait(step), PlanExecutionBudget.DwellMilliseconds(step));
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
         {
             return new(false, 0); // A step that cannot be built or estimated is reported by its own checks.
         }
     }
-
-    private static bool HasWait(ITestStep step)
-        => step.Enabled && (step is TimedWaitStep || step.ChildTestSteps.Any(HasWait));
 
     private static bool HasImportedWait(IEnumerable<MeasureNode> nodes)
         => nodes.Any(node => node switch

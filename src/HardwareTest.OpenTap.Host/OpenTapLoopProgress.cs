@@ -116,7 +116,7 @@ public static class OpenTapLoopProgress
     private static bool TryReadEnabledRowCount(object target, out int count)
     {
         count = 0;
-        foreach (var name in new[] { "SweepValues", "SweepRows", "Rows", "SweepParameters" })
+        foreach (var name in new[] { "EnabledRows", "SweepValues", "SweepRows", "Rows", "SweepParameters" })
         {
             var prop = target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
             if (prop?.GetValue(target) is not IEnumerable enumerable)
@@ -129,7 +129,7 @@ public static class OpenTapLoopProgress
             foreach (var row in enumerable)
             {
                 any++;
-                if (row is null)
+                if (row is null or false)
                 {
                     continue;
                 }

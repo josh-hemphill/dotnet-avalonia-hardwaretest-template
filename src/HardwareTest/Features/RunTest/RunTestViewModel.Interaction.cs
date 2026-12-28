@@ -6,6 +6,7 @@ namespace HardwareTest.Features.RunTest;
 public partial class RunTestViewModel
 {
     private bool _submittingOperatorResponse;
+    private int _pauseChanges;
 
     /// Starts Continue from desktop automation that lets the UI process the acknowledgement.
     public void ContinueOperatorAttention() => _ = ContinueOperatorAttentionAsync();
@@ -74,7 +75,7 @@ public partial class RunTestViewModel
     /// Pause and Resume can come from the wait card, the transport bar or the host.
     private void RefreshPauseState()
     {
-        Interaction.RefreshWaitPause();
+        Interaction.RefreshPause();
         if (OpenWaitStatus() is { } waiting) Status = waiting;
         if (_runSession.PendingInteraction is { Wait: { Running: true, Pause: WaitPausePolicy.FreezeCountdown }, ProducerStepId: { } step })
         {
@@ -95,7 +96,7 @@ public partial class RunTestViewModel
     {
         if (!Interaction.ActionsReady) return;
         // The wait can end just before its card closes. The program still runs then, so the click counts.
-        var open = _runSession.PendingInteraction is { } pending ? pending.Wait is not null
+        var open = _runSession.PendingInteraction is { } pending ? pending.Wait is not null || Interaction.ReadoutNote is not null
             : _runSession.IsExecuting && !_runControl.IsSafetyStopping;
         if (!Interaction.CanPauseWait || !open) return;
         Session.TouchActivity();
@@ -155,6 +156,7 @@ public partial class RunTestViewModel
         }
 
         var acknowledged = false;
+        var pauseChanges = Volatile.Read(ref _pauseChanges);
         _submittingOperatorResponse = true;
         try
         {
@@ -168,13 +170,29 @@ public partial class RunTestViewModel
             await RunOnUiAsync(() =>
             {
                 _submittingOperatorResponse = false;
-                if (!Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id) return;
+                // An answered prompt ends a pause, as it does in the host. The host keeps a pause requested during
+                // a wait, or after the answer.
+                void EndPause()
+                {
+                    if (request.Wait is null && pauseChanges == Volatile.Read(ref _pauseChanges)) _runControl.Resume();
+                }
+
+                if (!Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id)
+                {
+                    // The program moved on before the reply arrived, for example back to a covered countdown.
+                    if (!acknowledged) return;
+                    EndPause();
+                    Interaction.Forget(request.Id);
+                    return;
+                }
+
                 var pending = _runSession.PendingInteraction;
                 if (pending is not null && pending.Id != request.Id)
                 {
-                    // Another request came or came back. An answered prompt still ends a pause, as it does in the host.
-                    if (acknowledged && request.Wait is null) _runControl.Resume();
+                    // Another request came or came back.
+                    if (acknowledged) EndPause();
                     RevealWaitingOperatorRequest();
+                    if (acknowledged) Interaction.Forget(request.Id);
                     return;
                 }
                 if (!acknowledged && pending?.Id == request.Id)
@@ -191,8 +209,7 @@ public partial class RunTestViewModel
                     return;
                 }
 
-                // The host keeps a pause requested during the wait, so the shell must too.
-                if (request.Wait is null) _runControl.Resume();
+                EndPause();
                 CompleteOperatorResponse(request.Id);
                 ReportPauseAfterWait();
             }).ConfigureAwait(false);

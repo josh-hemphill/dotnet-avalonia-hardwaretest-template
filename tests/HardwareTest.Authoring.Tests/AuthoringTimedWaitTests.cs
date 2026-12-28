@@ -240,9 +240,18 @@ public sealed class AuthoringTimedWaitTests : IDisposable
             var draft = Program() with { Setup = [], Measure = [new MetricNode(metric), new WaitNode(new("Soak", "Soaking", seconds - 900)), new WaitNode(new("Rest", "Resting", 900))] };
             Assert.Equal(over == 1, AuthoringWaits.TotalIssue(draft) is not null);
         }
+    }
 
-        // The form adds up the program after each key. It must not build the measurement again for that.
-        Assert.True(AuthoringWaits.MeasuredDwell.TryGetValue((MeasureSource)metric.Source, out _));
+    [Theory]
+    [InlineData("SampleCount", "")]
+    [InlineData("SampleCount", "10001")]
+    [InlineData("IntervalMs", "-1")]
+    [InlineData("Enabled", "maybe")]
+    public void Total_leaves_an_unusable_acquisition_to_its_own_check(string setting, string value)
+    {
+        var settings = new Dictionary<string, string> { ["SampleCount"] = "10", ["IntervalMs"] = "1000", [setting] = value };
+        var metric = new MetricDraft("Acquire", "VDC", "Series", "V", null, null, new MeasureSource("DMM", AuthoringFunctionIds.BasicAcquireVoltage, settings));
+        Assert.Null(AuthoringWaits.TotalIssue(Program() with { Setup = [], Measure = [new MetricNode(metric), new WaitNode(new("Soak", "Soaking", 1800))] }));
     }
 
     [Fact]
@@ -263,6 +272,29 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         new PlanCompiler().Save(draft with { Measure = [section with { Children = [.. section.Children, new WaitNode(added)] }] }, path);
         Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, new PlanContractOptions()).Findings, finding => finding.Code == PlanContractValidator.Codes.DuplicateLeafPath);
         Assert.DoesNotContain("<TestStep", AuthoringWaits.StepNames(draft with { Measure = [new RawStepNode("Vendor.Step", "<TestStep")] }));
+    }
+
+    [Theory]
+    [InlineData("Fixed_Count", 900, null)]
+    [InlineData("Fixed_Count", 1000, "take 2000 s")]
+    [InlineData("Until", 1, "has no limit")]
+    public void Total_counts_an_imported_engine_repeat(string action, double seconds, string? expected)
+    {
+        AuthoringPluginSearch.Search();
+        var repeat = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.RepeatStep").CreateInstance();
+        var kind = repeat.GetType().GetProperty("Action")!;
+        kind.SetValue(repeat, Enum.Parse(kind.PropertyType, action));
+        repeat.GetType().GetProperty("Count")!.SetValue(repeat, 2u);
+        repeat.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", DurationSeconds = seconds });
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(repeat);
+        var path = Path.Combine(Folder(), "raw.TapPlan");
+        plan.Save(path);
+        var xml = System.Xml.Linq.XDocument.Load(path).Descendants().First(element => element.Name.LocalName == "TestStep");
+        var imported = new RawStepNode(repeat.GetType().FullName!, xml.ToString(System.Xml.Linq.SaveOptions.DisableFormatting));
+        var issue = AuthoringWaits.TotalIssue(Program() with { Setup = [], Measure = [imported] });
+        Assert.Equal(expected is null ? null : imported.NodeId, issue?.NodeId);
+        if (expected is not null) Assert.Contains(expected, issue!.Value.Message, StringComparison.Ordinal);
     }
 
     [Fact]
