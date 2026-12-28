@@ -1815,6 +1815,74 @@ test("a former name beside a renamed suite cannot displace a resolved copy entry
         assert.deepEqual(w.file(), saved);
     }
 });
+for (const kind of ["draft", "backup", "manual"])
+test("an independent row cannot change the stored label on update · " + kind, () => {
+    const former = "Power Supply", name = "DC supply";
+    const p = kind === "manual" ? signedManual(former) : M.project(former);
+    if (kind !== "manual") {
+        M.apply(p, { type: "import", data: draft("power-supply") });
+        review(p);
+    }
+    for (const reverse of [false, true]) for (const array of [true, false]) for (const omit of [false, true]) {
+        const w = world();
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = name;
+        w.col = C.expect(w.col, [former]);
+        const before = w.file();
+        const suites = before.suites.map(({ name }, i) => ({ id: "external-" + i, name }));
+        if (omit) suites.shift();
+        if (reverse) suites.reverse();
+        const value = kind === "draft" ? draft("power-supply") : M.record(p);
+        const entries = array ? [value] : { "other.json": value };
+        const edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+        const data = { ...before, suites, entries, edited, summary: "Updated notes" };
+        const result = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(approvedSuites(w), [name]);
+        assert.deepEqual(result.without, [former]);
+        assert.equal(w.col.summary, data.summary);
+        assert.deepEqual(w.file().suites, before.suites);
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), [name]);
+    }
+});
+test("an unrelated packed namesake leaves the loose review available on both routes", () => {
+    for (const copy of [true, false]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        w.col.suites[0].name = "PSU";
+        review(w.project("PSU"));
+        const saved = w.file();
+        const suites = [{ id: "external", name: "PSU", draft: draft("psu-v2") }];
+        const data = { ...saved, suites, entries: [saved.suites[0].project] };
+        const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+        const dest = copy ? world({ ...C.read(opened), id: "copy" }) : w;
+        const input = copy ? C.fill(opened, w.col, w.projects).data : opened;
+        const result = dest.load([file(input, "rack.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(dest.col.suites.map((s) => s.key).sort(), ["psu", "psu-v2"]);
+        const reviewed = dest.col.suites.filter((s) => dest.projects.get(s.project).tests[0].review);
+        assert.deepEqual(reviewed.map((s) => s.key), ["psu"]);
+    }
+});
+test("an older loose ancestor cannot block a packed reopening", () => {
+    const signed = signedManual("PSU"), revised = structuredClone(signed);
+    M.apply(revised, { type: "reopen", id: 1 });
+    for (const stored of [true, false]) for (const reverse of [true, false]) {
+        const w = world();
+        if (stored) w.load([manualBackup(signed)]);
+        const id = w.col.suites[0]?.id ?? "s1";
+        const suites = [{ id, name: "PSU", project: M.record(revised) }, { id: "s2", name: "Meter" }];
+        if (reverse) suites.reverse();
+        const data = { ...w.file(), suites, entries: [M.record(signed)] };
+        const result = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, /predates/);
+        assert.deepEqual(w.project("PSU").events, revised.events);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
 test("a copy follows two manual histories when the labels trade places", () => {
     const supply = signedManual("Power Supply", "2026-01-01T00:00:00.000Z"), meter = signedManual("Meter");
     const w = world();
@@ -1932,6 +2000,38 @@ test("detect manual conflicts before discarding a filename · " + shape, () => {
             assert.deepEqual(w.project(name).events, revised.events);
             assert.deepEqual(approvedSuites(w), []);
         }
+    }
+});
+test("a competing branch downloaded under a former label still protects the signed review", () => {
+    const signed = signedManual("PSU"), revised = structuredClone(signed);
+    M.apply(revised, { type: "reopen", id: 1 });
+    const fork = { ...structuredClone(signed), name: "Old PSU" };
+    M.apply(fork, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Other branch" });
+    for (const copy of [false, true]) for (const reverse of [false, true]) {
+        const w = world();
+        w.load([manualBackup(signed)]);
+        w.col.suites[0].name = "PSU original";
+        const saved = w.file(), name = "DC supply";
+        const edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+        const suites = [{ ...saved.suites[0], name, project: M.record(revised) },
+            { id: "old", name: fork.name }, { id: "meter", name: "Meter" }];
+        if (reverse) suites.reverse();
+        const open = (entries) => files.open(Buffer.from(JSON.stringify({ ...saved, edited, suites, entries }))).data;
+        const opened = open({ "Meter.json": M.record(fork) });
+        const target = copy ? world({ ...C.read(opened), id: "copy" }) : w;
+        const data = copy ? C.fill(opened, w.col, w.projects).data : opened;
+        const result = target.load([file(data, "rack.json", "collection")]);
+        assert.deepEqual(approvedSuites(target), ["PSU original"]);
+        assert.equal(result.problems.length, 2);
+        assert.deepEqual(target.project("PSU original").events, signed.events);
+        assert.deepEqual(w.file().suites[0], saved.suites[0]);
+        if (!copy) {
+            assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+            const retry = w.load([file(open({}), "rack.json", "collection")]);
+            assert.deepEqual(retry.problems, []);
+            assert.deepEqual(w.project(name).events, revised.events);
+            assert.deepEqual(approvedSuites(w), []);
+        } else assert.deepEqual(w.file(), saved);
     }
 });
 test("a misplaced loose continuation cannot authorize the earlier packed rename", () => {

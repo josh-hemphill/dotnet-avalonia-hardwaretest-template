@@ -610,7 +610,8 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (["copyclash", "copyinvalid", "copyswap", "copyids"].includes(part)) {
+    if (["copyclash", "copyinvalid", "copyswap", "copyids", "updateids"].includes(part)) {
+        const independent = part === "copyids" || part === "updateids";
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async ({ example, swap, independent }) => {
@@ -638,7 +639,11 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return { ...C.record({ ...data, suites }, new Map()), entries };
-        }, { example, swap: part === "copyswap", independent: part === "copyids" });
+        }, { example, swap: part === "copyswap", independent });
+        if (part === "updateids") {
+            data.edited = new Date(Date.parse(data.edited) + 1000).toISOString();
+            data.summary = "Updated notes";
+        }
         if (part === "copyinvalid") {
             data.suites.pop();
             data.entries = { "DC supply.json": { ...data.entries["Meter.json"], tests: null } };
@@ -647,21 +652,21 @@ async function run(browser, part) {
         await inDialog("Open a file");
         await p.setInputFiles("[name=file]", pack(data));
         await inDialog("Open");
-        await p.selectOption("[name=into]", "copy");
+        await p.selectOption("[name=into]", part === "updateids" ? "update" : "copy");
         await inDialog("Continue");
-        if (part === "copyswap" || part === "copyids") await inDialog("Load decisions");
+        if (part === "copyswap" || independent) await inDialog("Load decisions");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         const result = await p.innerText("dialog");
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
-        if (part === "copyswap" || part === "copyids") {
+        if (part === "copyswap" || independent) {
             assert.deepEqual(await p.evaluate(() => {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return ["Mel", "Lee"].map((actor) => rows.filter((row) => row.includes(actor)).map((row) => row[0]));
-            }), part === "copyids" ? [["Meter"], ["Power Supply"]] : [["DC supply"], ["DMM"]]);
-            if (part === "copyids") assert.doesNotMatch(result, /Still without a draft|Not loaded|were copied/);
+            }), independent ? [["Meter"], ["Power Supply"]] : [["DC supply"], ["DMM"]]);
+            if (independent) assert.doesNotMatch(result, /Still without a draft|Not loaded|were copied/);
             else {
                 assert.match(result, /DC supply, DMM. They were copied/);
                 assert.match(result, /fits “DMM” but its contents fit “DC supply”/);
@@ -674,8 +679,9 @@ async function run(browser, part) {
             else assert.match(result, /Meter.json[^]*fits “Meter” but its contents fit “DC supply”/);
         }
         assert.doesNotMatch(result, /Still without a draft[^]*DC supply/);
+        if (part === "updateids") assert.equal(await p.evaluate(() => audit.data.summary), "Updated notes");
         assert.deepEqual(errors, []);
-        console.log("PASS · a separate copy preserves a renamed signed suite · " + part);
+        console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
     if (part === "identity") {
@@ -2637,6 +2643,7 @@ async function run(browser, part) {
         await run(browser, "copyinvalid");
         await run(browser, "copyswap");
         await run(browser, "copyids");
+        await run(browser, "updateids");
         await run(browser, "identity");
         await run(browser, "cancel");
         await run(browser, "paired");

@@ -504,8 +504,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // in the same millisecond. A different listed owner
                     // for the inner name needs its own filename check.
                     if (row.project.name !== extra.project.name &&
-                        apart(contentMatches(expected, [extra.project.name]), [row])) return false;
-                    if (!startsWith(replayed(extra.project).events, replayed(row.project).events)) return true;
+                        apart(contentMatches(expected, [extra.project.name]), [row]) &&
+                        !col.suites.some((s) => {
+                            const prior = projects.get(s.project)?.events;
+                            return prior?.length && startsWith(x, prior) && startsWith(y, prior);
+                        })) return false;
+                    if (!startsWith(x, y) && !startsWith(y, x)) return true;
                     if (!extra.looseFile) return false;
                     const { label, picks } = outer(extra.looseFile, extra.project.name, names);
                     return !!apart(similar(expected, label, picks[0]), [row]);
@@ -645,6 +649,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             for (const [i, entry] of unplaced.entries()) if (!recovered.has(i)) refused.add(entry);
             const clashes = reported.filter((_, i) => !recovered.has(i) && !invalid.has(i));
             const redirected = new Map();
+            const mapped = copying ? col.suites : mapListings(data, col, projects);
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
@@ -709,8 +714,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A provisional match to the old name can belong to a
                 // different row. Resolve it before unpack uses its ID.
                 if (direct || !stored || stored.id === s.id || !col.suites.includes(stored)) return s;
-                const target = data.suites.find((x) => !x.loose && x.id === stored.id);
-                if (copying && !target && similar(data.suites.filter((x) => !x.loose), [stored.name]).length) {
+                const row = mapped[col.suites.indexOf(stored)];
+                if (row.id === s.id && !s.loose) return s;
+                const target = data.suites.find((x) => !x.loose && x.id === row.id);
+                if (!target && similar(data.suites.filter(availableRow), [stored.name]).length) {
                     refused.add(s);
                     problems.push({ file: s.looseFile || s.name, message: "The file does not identify one suite for “" +
                         stored.name + "”. Load the backup or draft from the intended suite." });
@@ -720,8 +727,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // in manualCopies before either one takes the slot.
                 if (target?.project && !looseEntry(target) && first && first.cmd.type !== "import") return s;
                 if (!target && (s.loose || !col.suites.some((x) => x.id === s.id))) return s;
-                if (!redirected.has(stored)) redirected.set(stored, []);
-                redirected.get(stored).push(s);
+                if (!redirected.has(row)) redirected.set(row, []);
+                redirected.get(row).push(s);
                 return s.loose ? [] : { id: s.id, name: s.name };
             });
             for (const [stored, entries] of redirected) {
@@ -1538,7 +1545,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // accepted. Let that same edit retry its name with a valid draft.
             const retry = source.id === next.id && source.edited === next.edited &&
                 known?.pendingName?.edited === source.edited && known.pendingName.name === proposed;
-            const rename = known && !s.loose && (newer || (retry && packed)) && !s.unread ? proposed : undefined;
+            // A loose file placed by its internal name may refer to a
+            // review that has since been renamed. Independent listing IDs
+            // do not turn this inferred label into a requested rename.
+            const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id);
+            const rename = known && explicit && (newer || (retry && packed)) && !s.unread ? proposed : undefined;
             if (known && newer && s.unread && known.name !== proposed)
                 known.pendingName = { name: proposed, edited: source.edited };
             if (rename && !packed) {
@@ -1569,9 +1580,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
         return queued;
     }
-    // A separate copy of a file that omits some drafts takes them from the collection
-    // already stored here, with the review work done on them.
-    function fill(data, col, projects) {
+    const availableRow = (s) => !s.loose && (looseEntry(s) || (!s.project && !s.draft));
+    function mapListings(data, col, projects) {
         // Independently written files can use new suite IDs. Establish
         // one mapping before assigning loose entries or copying reviews.
         // Both directions must have a unique best match. An explicit ID
@@ -1580,13 +1590,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const listed = new Set(rows.map((s) => s.id));
         const stored = new Set(col.suites.map((s) => s.id));
         const spare = col.suites.filter((s) => projects.has(s.project) && !listed.has(s.id));
-        const added = rows.filter((s) => !stored.has(s.id));
+        const added = rows.filter((s) => !stored.has(s.id) && availableRow(s));
         const only = (found) => (found.length === 1 ? found[0] : undefined);
-        const mapped = col.suites.map((s) => {
+        return col.suites.map((s) => {
             if (!spare.includes(s)) return s;
             const row = only(closest(rows, added, [s.name]));
             return row && only(closest(col.suites, spare, [row.name])) === s ? { ...s, id: row.id } : s;
         });
+    }
+    // A separate copy of a file that omits some drafts takes them from the collection
+    // already stored here, with the review work done on them.
+    function fill(data, col, projects) {
+        const mapped = mapListings(data, col, projects);
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.
         const problems = [];
