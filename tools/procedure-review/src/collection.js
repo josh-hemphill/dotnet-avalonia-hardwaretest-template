@@ -1522,22 +1522,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const order = collections
             .map((x) => ({ x, key: manifest(x), filled: packed(x).filter((s) => s?.draft || s?.project).length }))
             .sort((a, b) => a.filled - b.filled || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-        // Remember every validated draft ID between files. An earlier
-        // standalone file has no listing until its project is applied.
-        const reservedProjects = new Map();
-        function reserve(input) {
+        // A readable file can still be refused. Earlier occurrences only
+        // delay creating a duplicate row. They never choose its owner.
+        const seenProjects = new Map();
+        function remember(input) {
             if (!input.data || !loads(input)) return;
             const keys = input.kind === "backup" ? imports(replayed(input.data)) : [input.data.project];
             for (const key of keys) {
-                const prior = reservedProjects.get(key);
-                if (!prior) reservedProjects.set(key, { id: input.id, primary: keys[0] });
-                // A standalone duplicate brings no competing listing.
-                // With two explicit destinations, defer to the owner that
-                // actually loads instead of allocating a third empty row.
-                else if (input.id && !prior.conflict) {
-                    if (!prior.id) prior.id = input.id;
-                    else if (prior.id !== input.id) reservedProjects.set(key, { conflict: true, primary: prior.primary });
-                }
+                if (!seenProjects.has(key)) seenProjects.set(key, new Set());
+                if (input.id && !input.deferred) seenProjects.get(key).add(input.id);
             }
         }
         let index = 0;
@@ -1545,7 +1538,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const input = picked.kind === "collection" ? order[index++].x : picked;
             if (input.kind !== "collection") {
                 inputs.push(input);
-                reserve(input);
+                remember(input);
             }
             else if (target !== null)
                 throw Error("This file holds a whole collection. Use Import on the collection page instead.");
@@ -1553,12 +1546,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed, loads, reservedProjects);
+                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed, loads, seenProjects);
                     for (const x of queued) {
                         x.sourceFile ??= input.file;
                         if (!x.id || !x.data || !loads(x)) continue;
-                        if (!next.suites.some((s) => s.id === x.id)) brought.add(x.id);
-                        if (x.listingId) reserve(x);
+                        if (!x.deferred && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
+                        if (x.listingId) remember(x);
                     }
                     inputs.push(...queued);
                     next = candidate;
@@ -1594,7 +1587,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A backup ID can find the suite holding that draft, but it can
                 // lose signs and units that the project name keeps.
                 const own = [name, restored ? restored.name : key].filter(Boolean);
-                let s = next.suites.find((x) => (id && x.id === id) || (input.owner && x.project === input.owner));
+                let s = input.deferred ? undefined :
+                    next.suites.find((x) => (id && x.id === id) || (input.owner && x.project === input.owner));
                 if (ambiguous.has(key)) {
                     if (target !== null) s = next.suites[target];
                     if (!held.get(s)?.includes(key)) throw Error(ambiguous.get(key));
@@ -1619,6 +1613,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         );
                     s = wanted;
                 }
+                // When no earlier file established ownership, use the
+                // packed listing, including its usual confirmation checks.
+                s ??= input.deferred;
                 if (!s && restored) {
                     s = backupHolder(listed, projects, restored, key);
                     if (s) {
@@ -1665,7 +1662,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 // An unassigned file cannot choose between two explicit
                 // listings for the same draft. Keep both names for review.
-                if (!s && !input.listingId && reservedProjects.get(key)?.conflict)
+                if (!s && !input.listingId && seenProjects.get(key)?.size > 1)
                     throw Error("More than one listed suite uses the project ID " + key +
                         ". Load the file from the suite it belongs to.");
                 // The same suite in two copies can have been given different drafts.
@@ -1856,8 +1853,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (related.length) change.related = [...new Set(related)];
                 }
                 change.absent = absent(result, drafts);
-                if (!s) {
-                    s = suite(name ?? suiteLabel(restored?.name ?? data.project), id);
+                if (!s || s === input.deferred) {
+                    if (!s) s = suite(name ?? suiteLabel(restored?.name ?? data.project), id);
+                    else if (next.suites.some((x) => x.id === id)) s = suite(s.name);
                     next.suites.push(s);
                     if (next.suites.length > maxSuites)
                         throw (next.suites.pop(), Error("Split collections larger than 200 suites."));
@@ -2016,7 +2014,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // Merge names, auditor and conclusions, then queue each suite as its own file.
     // The most recently edited description wins. Review work never merges here.
-    function unpack(next, data, projects, leaves, ambiguous, replayed, loads, reservedProjects) {
+    function unpack(next, data, projects, leaves, ambiguous, replayed, loads, seenProjects) {
         const source = read(data);
         // Earlier files in this batch may have introduced more IDs.
         data = separateListings(data, next, projects, loads, replayed);
@@ -2188,11 +2186,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A secondary ID can prevent loading a backup, but cannot
             // choose its destination. Let plan report the conflict or
             // replay error without reserving a new suite under this ID.
-            const reserved = key && reservedProjects.get(key);
-            if (!known && !holder && s.project && (
-                (reserved && reserved.primary !== key) ||
-                packedKeys(s).slice(1).some((k) => holderOf(k) || (!reserved && reservedProjects.get(k)))
-            )) {
+            if (!known && !holder && s.project && packedKeys(s).slice(1).some(holderOf)) {
                 queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
                 continue;
             }
@@ -2231,20 +2225,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 known = near[0];
             }
-            // A renamed export can also have a new listing ID. Reuse
-            // the earlier row only when no real listing would be lost.
-            if (!known && reserved && !provisional(s) &&
-                loads({ kind: s.project ? "backup" : "draft", data: packed })) {
-                if (!reserved.id && !data.suites.some((other) =>
-                    other !== s && !other.loose && packedKey(other) === key)) {
-                    // Defer to the actual owner of the earlier import.
-                    // A duplicate must not create an empty suite on refusal.
-                    queued.push({ file: s.name, name: s.name, kind: s.project ? "backup" : "draft",
-                        data: packed, listingId: s.id, entryFile: s.looseFile });
-                    continue;
-                }
-                known = free.find((x) => x.id === reserved.id && !x.project);
-            }
+            // Only defer a new, independent listing. Keep its metadata
+            // intact until plan can check which earlier files succeeded.
+            const deferred = !known && key && !provisional(s) &&
+                packedKeys(s).some((k) => seenProjects.has(k)) &&
+                !data.suites.some((other) => other !== s && !other.loose && packedKey(other) === key) &&
+                loads({ kind: s.project ? "backup" : "draft", data: packed });
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
             const proposed = line(s.name, "a suite name");
@@ -2296,7 +2282,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 // The stored suite with this ID can hold the draft of another suite in the file.
                 const taken = next.suites.some((x) => x.id === s.id);
-                next.suites.push((known = taken ? suite(s.name) : suite(s.name, s.id)));
+                known = taken ? suite(s.name) : suite(s.name, s.id);
+                if (!deferred) next.suites.push(known);
             }
             used.add(known);
             if (packed)
@@ -2305,6 +2292,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     kind: s.project ? "backup" : "draft",
                     data: packed,
                     id: known.id,
+                    deferred: deferred ? known : undefined,
                     listingId: s.id,
                     matchedName,
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && !s.referenced,

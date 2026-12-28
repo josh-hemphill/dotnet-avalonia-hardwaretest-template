@@ -850,6 +850,48 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
+    if (part === "refusedowner") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const [bad, signed] = await p.evaluate(async (example) => {
+            const local = C.expect(C.create("Rack"), ["Meter", "PSU"]);
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            const raw = { ...example, project: "psu" };
+            const own = M.project("PSU");
+            M.apply(own, { type: "import", data: raw });
+            const test = own.tests[0];
+            while (test.questions.some((q) => !q.answer))
+                M.apply(own, { type: "resolve", id: test.id, index: test.questions.findIndex((q) => !q.answer),
+                    actor: "Mel", answer: "CR-1" });
+            M.apply(own, { type: "review", id: test.id, actor: "Mel" });
+            const peer = C.record(C.create("Peer"), new Map());
+            peer.suites.push({ id: "bench", name: "Bench", project: M.record(own) });
+            return [raw, peer];
+        }, example);
+        await click("Import files");
+        await p.setInputFiles("[name=file]", [
+            { ...pack(bad), name: "Meter.json" }, { ...pack(signed), name: "audit.json" },
+        ]);
+        await inDialog("Import");
+        await inDialog("Load decisions");
+        await p.waitForFunction(() => !busy);
+        const report = await p.innerText("dialog");
+        assert.match(report, /Not loaded\s+Meter.json/);
+        assert.match(report, /Still without a draft\s+Meter\s+PSU/);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return [suites.map((s) => s.name), suites.find((s) => s.project)?.id,
+                tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
+        }), [["Meter", "PSU", "Bench"], "bench", ["Bench"]]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a refused draft cannot redirect a packed sign-off");
+        return ctx.close();
+    }
     if (part === "secondaryid" || part === "standaloneid") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3734,6 +3776,7 @@ async function run(browser, part) {
         await run(browser, "threefiles");
         await run(browser, "secondaryid");
         await run(browser, "standaloneid");
+        await run(browser, "refusedowner");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");

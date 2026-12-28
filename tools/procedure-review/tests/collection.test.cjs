@@ -5694,6 +5694,58 @@ test("an earlier standalone file cannot hide co-listed suites sharing a draft ID
         assert.deepEqual(summary.find((r) => r[0] === "Thermal limits"), ["Thermal limits", "No draft yet"]);
     }
 });
+for (const conflict of ["misfiled", "secondary", "primary"])
+test("a refused earlier file cannot redirect a signed listing · " + conflict, () => {
+    for (const reverse of [false, true]) {
+        const multi = conflict !== "misfiled";
+        const name = multi ? "Other" : "PSU";
+        const key = conflict === "secondary" ? "core" : "psu";
+        const p = M.project(name);
+        M.apply(p, { type: "import", data: draft(key) });
+        review(p);
+        const w = world(C.expect(C.create("Rack"), ["Meter", name]));
+        const suite = { id: "bench", name: "Bench", project: M.record(p) };
+        const collection = manualCollection("signed", suite);
+        const inputs = [file(draft("psu"), "Meter.json")];
+        if (multi) {
+            const both = M.project("Both");
+            for (const id of ["core", "psu"]) M.apply(both, { type: "import", data: draft(id) });
+            inputs[0] = file(draft(key === "psu" ? "core" : "psu"), "first.json");
+            inputs.push(file(M.record(both), "both.json", "backup"));
+        }
+        inputs.splice(reverse ? 0 : inputs.length, 0, collection);
+        const result = w.load(inputs);
+        assert.equal(result.problems.length, 1);
+        assert.deepEqual(result.without, ["Meter", name]);
+        assert.deepEqual(approvedSuites(w), ["Bench"]);
+        assert.deepEqual(w.file().suites.find((s) => s.id === "bench"), suite);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        assert.deepEqual(approvedSuites(restored), ["Bench"]);
+    }
+});
+test("a refused backup cannot reserve an empty expected suite for a collector draft", () => {
+    for (const earlier of [true, false]) for (const reverse of [true, false]) {
+        const w = world();
+        w.load([file(draft("core"))]);
+        w.col.suites[0].name = "Core";
+        review(w.project("Core"));
+        w.col = C.expect(w.col, ["Power supply"]);
+        w.col.id = "A";
+        w.col.suites[1].id = "empty-slot";
+        const p = M.project("Power supply");
+        for (const id of ["psu", "core"]) M.apply(p, { type: "import", data: draft(id) });
+        const refused = file({ ...w.file(), suites: [packedManual("empty-slot", p)] }, "a.json", "collection");
+        const collector = file({ ...C.pack("B", [file(draft("psu"))]), id: earlier ? "Z" : "0" }, "b.json", "collection");
+        const r = w.load(reverse ? [collector, refused] : [refused, collector]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /Core.*Power supply.*still empty/);
+        assert.deepEqual(r.without, ["Power supply"]);
+        assert.deepEqual(approvedSuites(w), ["Core"]);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Core", "core"], ["Power supply", null], ["psu", "psu"]]);
+        assert.equal(w.col.suites[2].id, "psu");
+    }
+});
 test("a shared secondary ID cannot authorize a backup or leave a false gap", () => {
     const { saved } = signedCollector();
     const p = M.project("Meter");
