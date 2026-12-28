@@ -309,6 +309,12 @@ test("pin polarity and measurement sign stay attached to different tokens", () =
                 const signedPin = pin + sign + " " + value;
                 const signedValue = pin + " " + sign + value;
                 assert.notEqual(files.plain(signedPin), files.plain(signedValue), signedPin);
+                for (const separator of [":", ";", ",", "/", "·", "_", "|", "=", "→", "@"]) {
+                    const before = pin + sign + separator + " " + value;
+                    const after = pin + separator + " " + sign + value;
+                    assert.notEqual(files.plain(before), files.plain(after), before);
+                    assert.equal(files.plain(before), files.plain(pin + " (" + sign + ")" + separator + " " + value), before);
+                }
                 assert.equal(files.plain(pin + sign + "(" + value + ")"), files.plain(signedPin));
                 assert.equal(files.plain(pin + " (" + sign + ") " + value), files.plain(signedPin));
                 assert.equal(files.plain(pin + " (" + sign + value + ")"), files.plain(signedValue));
@@ -323,8 +329,13 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["VIN- to GND-sense resistance", "VIN to GND-sense resistance"],
     ["VIN- and VOUT-sense", "VIN and VOUT-sense"], ["D- or D-plus", "D or D-plus"],
     ["INPUT- or OUTPUT-stage", "INPUT or OUTPUT-stage"], ["VIN (-)", "VIN"], ["VIN [ – ]", "VIN"], ["(-)VIN", "VIN"], ["VIN -", "VIN"], ["- VIN", "VIN"],
+    ...["Load 50%", "CS#", "CS*", "Angle 45°", 'Fixture "A"', "Fixture ‘A’", "Fixture “A”"].flatMap((label) =>
+        [[label + " -5 V", label + " - 5 V"], [label + " — 5 V", label + " -5 V"]]),
+    ["CH 1 & 4", "CH 1–4"],
     ["VIN+ -5 V", "VIN+ - 5 V"], ["VIN+ -5 V", "VIN+ — 5 V"],
     ["VIN- -5 V", "VIN- - 5 V"], ["AIN1- -5 V", "AIN1- - 5 V"],
+    ...[":", ";", "/", ",", "·", "_"].flatMap((sep) =>
+        ["-", "+"].map((sign) => ["VIN" + sign + sep + " 5 V", "VIN" + sep + " " + sign + "5 V"])),
     ["AIN1- 3.3 V", "AIN1 -3.3 V"], ["VIN (-) 5 V", "VIN (-5 V)"], ["VIN (+) 5 V", "VIN (+5 V)"],
     ...["AIN_1", "J1-2", "P0.1"].map((pin) => [pin + "- 3.3 V", pin + " 3.3 V"]),
     ["VIN+ 5 V", "VIN +5 V"], ["P1.0- 3.3 V", "P1.0 3.3 V"], ["GPIO_1- 3.3 V", "GPIO_1 3.3 V"], ["AIN[1]- 3.3 V", "AIN[1] 3.3 V"],
@@ -358,7 +369,15 @@ test("pin and rail polarity survives import and export · " + negative + " vs " 
     }
     assert.equal(files.plain("psu-main"), files.plain("PSU main"));
 });
-for (const [title, id] of [["Power Supply - 5 V", "power-supply-5-v"], ["PSU — 5 V", "psu-5-v"],
+test("spacing around a slash preserves signed pairs", () => {
+    for (const pin of ["D", "VIN"]) {
+        const name = pin + "+/" + pin + "- short";
+        const spaced = pin + "+ / " + pin + "- short";
+        assert.equal(files.plain(name), files.plain(spaced));
+        assert.equal(C.expect(C.create("Pair"), [name, spaced]).suites.length, 1);
+    }
+});
+for (const [title, id] of [['Fixture "A" - 5 V', "fixture-a-5-v"], ["CH 1 & 4", "ch-1-and-4"], ["Power Supply - 5 V", "power-supply-5-v"], ["PSU — 5 V", "psu-5-v"],
     ["Over- and under-voltage", "over-and-under-voltage"], ["Input- or output-stage", "input-or-output-stage"],
     ["Over- and undervoltage", "over-and-undervoltage"], ["Pre- & post-test", "pre-post-test"]])
 test("title separators match the corresponding draft ID · " + title, () => {

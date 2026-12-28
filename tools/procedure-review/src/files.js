@@ -89,10 +89,10 @@ const reviewFiles = (() => {
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\p{L})/gu, "\u2212")
             .replace(/(?<=[\p{L}\p{N}\p{Pe}])\p{Pd}(?![\p{L}\p{N}\p{Pd}])/gu, "\u2212")
             .replace(/(?<=(?:^|\p{Ps})\s*)\p{Pd}|\p{Pd}(?=\s*(?:$|\p{Pe}))/gu, "\u2212")
-            // A spaced dash following a title or signed pin separates
-            // title segments. After an operator or delimiter it belongs
-            // to the value (Trip > - 5 V).
-            .replace(/(?<![\p{L}\p{N}\p{Pe}+\u2212]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            // Spaced dashes normally separate title segments, even after
+            // symbols or a closing quote. Operators and opening quotes
+            // introduce a value instead (Trip > - 5 V).
+            .replace(/(?<=(?:[=:;,/@&<>≤≥≠≈\p{Pi}]|(?<!\S)["'])\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
     }
     function plain(s) {
@@ -105,13 +105,18 @@ const reviewFiles = (() => {
             .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix);
         return polarity(units)
-            // Retain the word boundary after a pin sign before removing
-            // spaces and brackets. VIN- 5 V and VIN (-) 5 V name the
-            // negative pin, while VIN -5 V and VIN (-5 V) do not.
-            .replace(/(?<=[\p{L}\p{N}\p{Pe}])[+−](?=\s|\p{Ps})|[+−](?=\s*(?:$|\p{Pe}))/gu, "$&~")
+            // A slash joining two signed pins (D+/D-) is a separator,
+            // unlike the leading slash in /CS.
+            .replace(/(?<=[+−])\s*\/\s*(?=\p{L}[\p{L}\p{N}._]*[+−])/gu, " ")
+            // Mark a sign that ends a token before removing separators.
+            // VIN-: 5 V and VIN (-) 5 V name the negative pin, while
+            // VIN: -5 V and VIN (-5 V) name a negative measurement.
+            .replace(/(?<=[\p{L}\p{N}\p{Pe}])[+−](?![\p{L}\p{N}]|[.,]\d)|[+−](?=\s*(?:$|\p{Pe}))/gu, "$&~")
             .toLowerCase()
             .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
+            // Two specified channels are distinct from a channel range.
+            .replace(/(?<=\d)\s*&\s*(?=\d)/gu, "and")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
             .replace(/\s|(?![%#*@.,:;/]|[!\\]\0)\p{P}|[.,:;/](?!\0)/gu, "")
