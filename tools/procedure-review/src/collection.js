@@ -460,10 +460,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (input.kind !== "collection" || !loads(input)) return input;
         const { unplaced = [], clashes = [] } = input.data;
         if (!unplaced.length && !entries.some(looseEntry)) return input;
-        const groups = new Map();
+        const groups = new Map(), manual = new Map();
         for (const s of [...entries, ...unplaced]) {
             if (s[carriedProject]) continue;
             const p = replayed(s.project);
+            // Compare loose manual histories before one fork is removed
+            // for a bad filename or divergence. Packed rows may represent
+            // separate suites, and are compared later in manualCopies.
+            const first = p?.events[0];
+            if (looseEntry(s) && first && first.cmd.type !== "import") {
+                const start = M.canonical(first);
+                if (!manual.has(start)) manual.set(start, []);
+                manual.get(start).push(s);
+            }
             const keys = p ? imports(p) : s.draft && loads({ kind: "draft", data: s.draft }) ? [s.draft.project] : [];
             for (const key of new Set(keys)) {
                 if (!groups.has(key)) groups.set(key, []);
@@ -476,6 +485,25 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             for (const s of group) refused.add(s);
             problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
                 key + ". None was loaded. Keep one entry for that project in the collection and import it again." });
+        }
+        for (const group of manual.values()) {
+            if (group.length < 2) continue;
+            // Protect the listed owner. A folder of unassigned backups
+            // can still supply a predecessor and its first drafted version.
+            const first = replayed(group[0].project).events[0];
+            const stored = col.suites.find((s) => {
+                const start = projects.get(s.project)?.events[0];
+                return start && sameEvent(start, first) &&
+                    entries.some((x) => !x.loose && (x.id === s.id || x.name === s.name));
+            });
+            if (!stored) continue;
+            for (const entry of group) {
+                if (refused.has(entry) || !group.some((other) => other !== entry &&
+                    !copyPair(entry.project.name, other.project.name))) continue;
+                refused.add(entry);
+                problems.push({ file: entry.looseFile || input.file,
+                    message: "Several entries fit “" + stored.name + "”. Compare them and import one at a time." });
+            }
         }
         if (!refused.size) return input;
         const suites = entries.flatMap((s) => {
@@ -494,7 +522,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // A filename in a collection can match an expected suite which the
     // file itself omits. Check before the entry competes for any suite.
-    function checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt }) {
+    function checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt, copying }) {
         // Only review content can establish a destination independently
         // of a filename. Never choose the first of several legacy owners.
         const incoming = expected.slice(col.suites.length).filter((s) =>
@@ -647,9 +675,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     clashes.push({ file: s.looseFile, ...clash });
                     return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
                 }
-                // A name may have attached this entry to an empty listing
-                // for the old label. Resolve that guess before unpack treats
-                // the listing ID as an explicit assignment.
+                // The new copy has no stored owners. Preserve an assignment
+                // proved here instead of guessing again from the old label.
+                if (copying && !s.loose && stored && col.suites.includes(stored) &&
+                    (stored.id === s.id || i != null)) {
+                    const { looseFile, ...resolved } = s;
+                    return resolved;
+                }
+                // A provisional match to the old name can belong to a
+                // different row. Resolve it before unpack uses its ID.
                 if (direct || !stored || stored.id === s.id || !col.suites.includes(stored)) return s;
                 const target = data.suites.find((x) => x.id === stored.id);
                 // Compare a packed predecessor with its loose continuation
@@ -671,7 +705,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 const [entry] = entries;
                 const value = entry.project ? { project: entry.project } : { draft: entry.draft };
-                suites[index < 0 ? suites.length : index] = { ...slot, ...value, looseFile: entry.looseFile };
+                suites[index < 0 ? suites.length : index] = { ...slot, ...value, ...(!copying && { looseFile: entry.looseFile }) };
             }
             return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects), clashes } };
         });
@@ -940,7 +974,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { ...x, data: { ...x.data, suites: protectNames(suites, refused, col, projects) } };
         });
     }
-    function prepareEntries(col, projects, chosen, problems) {
+    function prepareEntries(col, projects, chosen, problems, copying = false) {
         const tried = new Map();
         // Every backup is replayed once. A draft is tried on a project of its own.
         const attempt = ({ kind, data }) => {
@@ -961,7 +995,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const input of chosen)
             if (input.kind === "collection" && loads(input)) expected.push(...packed(input).filter((s) => !s.loose));
         const pending = new Map();
-        chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt });
+        chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt, copying });
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
     function plan(col, projects, chosen, target = null) {
@@ -1514,7 +1548,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const problems = [];
         const eligible = new Set(data.suites.filter(canFill).map((s) => s.id));
         if (data.unplaced?.length || data.suites.some(looseEntry)) {
-            const { checked } = prepareEntries(col, projects, [{ kind: "collection", data }], problems);
+            const { checked } = prepareEntries(col, projects, [{ kind: "collection", data }], problems, true);
             data = checked[0].data;
         }
         // Each stored suite is used once. One the file lists by ID is never taken for

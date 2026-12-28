@@ -1770,6 +1770,78 @@ function forkManual(signed) {
     M.apply(fork, { type: "review", id: 1, actor: "Lee" });
     return fork;
 }
+for (const kind of ["draft", "backup", "manual"])
+test("a former name beside a renamed suite cannot displace a resolved copy entry · " + kind, () => {
+    const w = world();
+    const former = kind === "manual" ? "PSU" : "Power Supply";
+    const p = kind === "manual" ? signedManual(former) : M.project(former);
+    if (kind !== "manual") {
+        M.apply(p, { type: "import", data: draft("power-supply") });
+        review(p);
+    }
+    w.load([manualBackup(p)]);
+    const [local] = w.col.suites;
+    local.name = "DC supply";
+    w.col = C.expect(w.col, [former]);
+    const saved = w.file();
+    const revised = structuredClone(p);
+    M.apply(revised, { type: "reopen", id: 1 });
+    const value = kind === "draft" ? draft("power-supply", (d) => d.tests[0].configuration = "Revised") : M.record(revised);
+    for (const reverse of [false, true]) for (const newIds of [false, true]) {
+        const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+        if (newIds) suites.forEach((s, i) => s.id = "independent-" + i);
+        if (reverse) suites.reverse();
+        const data = { ...saved, suites, entries: { "DC supply.json": value } };
+        const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, [former]);
+        assert.deepEqual(filled.carried, []);
+        assert.deepEqual(approvedSuites(copy), []);
+        if (kind === "draft") assert.equal(copy.project(local.name).tests[0].config, "Revised");
+        else assert.deepEqual(copy.project(local.name).events, revised.events);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+for (const kind of ["fork", "misfiled", "array"]) for (const separate of [false, true])
+test("competing manual files cannot displace a signed review · " + kind + (separate ? " copy" : " update"), () => {
+    const signed = signedManual("PSU"), revised = structuredClone(signed);
+    M.apply(revised, { type: "reopen", id: 1 });
+    const other = M.record(kind === "misfiled" ? signed : forkManual(signed));
+    for (const reverse of [false, true]) for (const newId of separate ? [false, true] : [false]) {
+        const w = world();
+        w.load([manualBackup(signed)]);
+        const [suite] = w.col.suites;
+        suite.name = separate ? "DC supply" : "PSU original";
+        const saved = w.file(), name = "DC supply";
+        const edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+        const id = newId ? "independent" : suite.id;
+        const suites = [{ id, name }, { id: "s2", name: "Meter" }];
+        const pair = [["one.json", M.record(revised)], [kind === "misfiled" ? "Meter.json" : "two.json", other]];
+        if (reverse) pair.reverse();
+        const open = (entries) => files.open(Buffer.from(JSON.stringify({ ...saved, edited, suites, entries }))).data;
+        const opened = open(kind === "array" ? pair.map(([, value]) => value) : Object.fromEntries(pair));
+        const filled = separate && C.fill(opened, w.col, w.projects);
+        const target = separate ? world({ ...C.read(opened), id: "copy" }) : w;
+        const result = target.load([file(separate ? filled.data : opened, "rack.json", "collection")]);
+        assert.deepEqual(approvedSuites(target), [suite.name]);
+        assert.deepEqual(result.without, ["Meter"]);
+        assert.deepEqual(target.file().suites[0], { ...saved.suites[0], id });
+        assert.equal(result.problems.length, 2);
+        if (separate) {
+            assert.deepEqual(filled.carried, [suite.name]);
+            assert.deepEqual(w.file(), saved);
+        } else {
+            assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+            const retry = w.load([file(open([M.record(revised)]), "rack.json", "collection")]);
+            assert.deepEqual(retry.problems, []);
+            assert.deepEqual(w.project(name).events, revised.events);
+            assert.deepEqual(approvedSuites(w), []);
+        }
+    }
+});
 for (const reason of ["misfiled", "unreadable", "diverged", "competing"])
 test("protect a manual review from a refused rename · " + reason, () => {
     const signed = signedManual("PSU");
