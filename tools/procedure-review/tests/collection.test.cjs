@@ -2170,7 +2170,7 @@ test("remembered pairs protect a peer rename with competing fields · manual " +
 });
 for (const kind of ["clash", "broken", "truncated", "missing format"])
 for (const ref of ["clash", "broken"].includes(kind) ? ["key"] :
-    ["key", "collector", "filename", "batch", ...(kind === "missing format" ? ["inline"] : [])])
+    ["key", "collector", "filename", "batch", "literal", "sources", ...(kind === "missing format" ? ["inline"] : [])])
 test("a refused filename keeps a referenced pairing on copy and corrected retry · " + kind + " · " + ref, () => {
     for (const reverse of [true, false]) {
         const w = world();
@@ -2182,16 +2182,20 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
             ...saved, suites, entries, edited: date,
         }))).data;
         const input = (data) => file(data, "rack.json", "collection");
-        const filename = ref === "batch" ? "batch-a.json" : ref === "filename" ? "psu.json" : null;
-        const listing = ref === "collector" ? { id: "psu" } : { id: "r1", draft: filename ?? "psu" };
+        const filename = { batch: "batch-a.json", filename: "psu.json", literal: "r1", sources: "batch-a.json" }[ref];
+        const listing = ref === "collector" ? { id: "psu" } : ref === "literal" ? { id: "r1" } :
+            { id: "r1", draft: filename ?? "psu", ...(ref === "sources" && { source: ["a.bas", "b.c"] }) };
         const first = open([{ ...listing, name: "Supply" }],
             filename ? { [filename]: draft("psu") } : [draft("psu")], saved.edited);
         assert.deepEqual(w.load([input(first)]).problems, []);
         assert.equal(w.col.suites[0].pairedRow.listing, listing.id);
         w.col.suites[0].name = "Local PSU";
+        // A literal key for r1 and contents naming another row would
+        // independently trigger the conflicting-filename check.
+        const spare = ref === "literal" ? "Scope" : "PSU";
         const next = (fixed) => {
             const suites = [{ ...listing, name: "Peer Bench" },
-                { id: "r2", name: "Meter", draft: "meter" }, { id: "r3", name: "PSU" }];
+                { id: "r2", name: "Meter", draft: "meter" }, { id: "r3", name: spare }];
             if (reverse) suites.reverse();
             const psu = draft("psu", (d) => d.tests[0].configuration = "Changed");
             const meter = draft("meter");
@@ -2218,7 +2222,7 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
         const copy = world({ ...C.read(filled.data), id: "copy" });
         for (const target of [copy, w]) {
             const refused = target.load([input(target === copy ? filled.data : next(false))]);
-            assert.deepEqual(refused.without, ["PSU"]);
+            assert.deepEqual(refused.without, [spare]);
             assert.equal(refused.problems.length, 1);
             assert.deepEqual(approvedSuites(target), ["Local PSU"]);
         }
@@ -2226,7 +2230,7 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
         w.col = JSON.parse(JSON.stringify(w.col));
         const retry = w.load([input(next(true))]);
         assert.deepEqual(retry.problems, []);
-        assert.deepEqual(retry.without, ["PSU"]);
+        assert.deepEqual(retry.without, [spare]);
         assert.equal(w.col.suites[0].name, "Peer Bench");
         assert.equal(w.project("Peer Bench").tests[0].config, "Changed");
         assert.deepEqual(approvedSuites(w), []);
@@ -3444,12 +3448,28 @@ test("legacy source paths and descriptive fields do not compete with healthy wor
         assert.equal(w.project(p.name).tests[0].config, "New");
     }
 });
+test("descriptive strings cannot redirect a signed project by ID or entry key", () => {
+    const p = M.project("Supply");
+    M.apply(p, { type: "import", data: draft("psu") });
+    review(p);
+    for (const field of ["notes", "description", "status", "custom", "draft", "source"])
+    for (const key of ["psu", "batch-a.json"]) for (const reverse of [true, false]) {
+        const w = world(), first = { id: "t", name: "Thermal", [field]: key }, second = { id: "s", name: "Supply" };
+        const data = { ...w.file(), suites: reverse ? [first, second] : [second, first], entries: { "batch-a.json": M.record(p) } };
+        const r = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        const explicit = field === "draft" || field === "source";
+        assert.deepEqual(approvedSuites(w), [explicit ? "Thermal" : "Supply"]);
+        assert.deepEqual(r.without, [explicit ? "Supply" : "Thermal"]);
+        assert.equal(r.changes[0].confirmMatch, explicit ? "Thermal" : undefined);
+    }
+});
 test("metadata tables keyed by reference leave a healthy draft available", () => {
     for (const hint of ["power-supply", "drafts/power-supply.json"]) {
         const w = world(), name = "Power Supply";
         const tables = hint === "power-supply" ? { paths: { [hint]: "drafts/psu.json" } } :
             { checksums: { [hint]: "ab12" }, lengths: { [hint]: 84 }, status: { [hint]: { ready: true } } };
-        const data = { ...w.file(), suites: [{ id: "s0", name, draft: hint }], ...tables, drafts: [draft("power-supply")] };
+        const data = { ...w.file(), suites: [{ id: "s0", name, draft: hint }], ...tables, drafts: [draft("power-supply")],
+            description: "{TBD} Rack audit", files: { "Power Supply.json": { sha256: "abc" } } };
         const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
         assert.deepEqual(r.problems, []);
         assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply"]);
@@ -6286,15 +6306,15 @@ test("a damaged item keeps its key even when the healthy backup is in another di
     }
 });
 test("a top-level record keeps its explicit key beside a signed namesake", () => {
-    for (const first of [true, false]) for (const reverse of [true, false]) for (const id of [true, false]) {
+    for (const start of ["healthy", "missing format", "", null, "{}", "{", false]) for (const reverse of [true, false]) for (const id of [true, false]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
         const row = id ? { id: "intended", name: p.name } : { id: "slot", name: p.name, source: "intended" };
         const peer = { ...w.file(), suites: [row] };
-        for (const bad of first ? [false] : [true, false]) {
-            const intended = draft("psu"), backups = [M.record(p)];
-            if (bad) delete intended.format;
+        for (const bad of start === "healthy" ? [false] : [true, false]) {
+            const intended = bad && start !== "missing format" ? start : draft("psu"), backups = [M.record(p)];
+            if (bad && start === "missing format") delete intended.format;
             const fields = reverse ? { intended, backups } : { backups, intended };
             const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, ...fields }))) }]);
             assert.deepEqual(r.without, bad ? [p.name] : []);
@@ -6467,9 +6487,9 @@ test("an unreadable inline payload reserves the listing beside a signed namesake
         assert.deepEqual(approvedSuites(restored), ["Supply [core]"]);
     }
 });
-test("a scalar in a backup field reports that field without discarding a readable draft", () => {
-    for (const backup of [false, 0, " \t"]) {
-        const row = { id: "slot", name: "Supply", draft: draft("psu"), backup };
+test("a malformed backup field is reported without discarding a readable draft", () => {
+    for (const backup of [false, 0, " \t", "{", { events: [] }]) for (const reverse of [true, false]) {
+        const row = { id: "slot", name: "Supply", ...(reverse ? { backup, draft: draft("psu") } : { draft: draft("psu"), backup }) };
         const data = { ...world().file(), suites: [row] };
         const r = world().load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
         assert.deepEqual(r.without, []);

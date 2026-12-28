@@ -555,6 +555,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // that is lost, only reuse the accepted reference or the ID itself.
     function sameReference(slot, pair) {
         if (slot.unreadKeys?.length) return slot.unreadKeys.includes(pair.key);
+        if (slot.unreadLabel) return slot.unreadLabel === pair.reference ||
+            slot.unreadLabel === pair.key || stems(slot.unreadLabel).includes(pair.key);
         if (!slot.hints?.length) return slot.id === pair.key;
         return slot.hints.every((hint) => hint && (hint === pair.reference || hint === pair.key || stems(hint).includes(pair.key)));
     }
@@ -2426,7 +2428,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     shared: sharedListings.get(s),
                     listingId: s.id,
                     matchedName,
-                    inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && !s.referenced,
+                    inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && (!s.referenced || !!s.project),
                     entryFile: s.looseFile ?? s[copiedFile],
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
                     alias,

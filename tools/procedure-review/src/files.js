@@ -47,7 +47,7 @@ const reviewFiles = (() => {
                 value = JSON.parse(value);
             } catch {
                 if (field === undefined || /"(format|project|events|tests)"\s*:/.test(value)) return { damaged: true };
-                return payload || (source && value.trim() === "{") ? { reserve: true } : null;
+                return payload || (source && value.trim() === "{") ? { reserve: true, unsupported: true } : null;
             }
         checkFormat(value);
         if (value?.format === "procedure-review/1") return { field: "draft", data: value };
@@ -64,7 +64,8 @@ const reviewFiles = (() => {
             }
             // An unknown object can hold a place without competing with
             // a readable inline record. Lists of source paths are metadata.
-            if (payload || (source && value.format && !value.path)) return { reserve: true };
+            if (payload || (source && value.format && !value.path))
+                return { reserve: true, unsupported: Object.hasOwn(value, "events") || Object.hasOwn(value, "tests") };
         }
         return null;
     }
@@ -337,6 +338,10 @@ const reviewFiles = (() => {
         if (!Array.isArray(data.suites) || data.suites.some((s) => !s || typeof s !== "object" || Array.isArray(s)))
             return data;
         const known = ["format", "level", "id", "edited", "name", "auditor", "summary", "suites"];
+        // An embedded review identifies itself by format in any field.
+        // Only fields that identify an entry can redirect it by string.
+        const referenceFields = new Set(["draft", "project", "backup", "source", "file", "entry", "reference", "ref",
+            "draftId", "projectId", "draftFile", "backupFile", "projectFile"]);
         const unsupported = [];
         const suites = data.suites.map((s) => {
             const kept = { id: s.id, name: s.name };
@@ -371,7 +376,7 @@ const reviewFiles = (() => {
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             // Keep each hint aligned with the field it came from so a
             // recognized reference cannot clear an unrelated warning.
-            const hints = unread.map((k) => typeof s[k] === "string" ? s[k] : "");
+            const hints = unread.map((k) => referenceFields.has(k) && typeof s[k] === "string" ? s[k] : "");
             return unread.length ? { ...kept, unread, ...(hints.some(Boolean) && { hints }) } : kept;
         });
         // Keep the diagnostic with the damaged record. A matching listing
@@ -389,19 +394,20 @@ const reviewFiles = (() => {
             for (const key of item.keys) damagedIds.set(key, item);
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
+        const literalKeys = new Set([...references, ...suites.map((s) => s.id)]);
         const empty = (value) => value == null || (typeof value === "string" && /^(?:\{\s*\}|\[\s*\])?$/.test(value.trim())) ||
             (typeof value === "object" && !Object.keys(value).length);
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
-                const single = content(v);
+                const single = content(v, literalKeys.has(field) ? undefined : "");
                 if (single?.damaged) {
                     remember(field, single.data);
                     return [];
                 }
                 // Top-level keys are literal references, never guessed filenames.
                 if (single) return [{ label: "", entryKey: field, ...single }];
-                if (references.has(field) && empty(v)) remember(field);
+                if (literalKeys.has(field) && (empty(v) || typeof v !== "object")) remember(field);
                 if (!v || typeof v !== "object") return [];
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
@@ -422,6 +428,11 @@ const reviewFiles = (() => {
                     if (!container && !(referenced && empty(item))) continue;
                     if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
                     const wrapped = Array.isArray(item) ? item.find(recordShape) : item?.data;
+                    // A files table may describe the source tree. A file
+                    // digest or path alone is not a failed review import.
+                    if (!referenced && field === "files" && label && item && typeof item === "object" &&
+                        !recordShape(wrapped) && !["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)) &&
+                        ["sha256", "path", "size", "revision"].some((k) => Object.hasOwn(item, k))) continue;
                     if (recordShape(wrapped)) checkFormat(wrapped);
                     remember(label, recordShape(wrapped) ? wrapped : undefined, location);
                 }
@@ -436,6 +447,7 @@ const reviewFiles = (() => {
             if (!item) continue;
             s.unread ??= [item.label || s.id];
             s.unreadReference = true;
+            if (item.label) s.unreadLabel = item.label;
             if (item.keys.length) s.unreadKeys = item.keys;
             item.slot = s;
         }
@@ -570,7 +582,7 @@ const reviewFiles = (() => {
                     if ((x.field === "draft" && byLabel(s, x)) || referenced(s, x))
                         s.referenced = true;
                     if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints,
-                        unreadReference: s.unreadReference, unreadKeys: s.unreadKeys };
+                        unreadReference: s.unreadReference, unreadKeys: s.unreadKeys, unreadLabel: s.unreadLabel };
                     delete s.unread;
                     x.placed = true;
                 }
