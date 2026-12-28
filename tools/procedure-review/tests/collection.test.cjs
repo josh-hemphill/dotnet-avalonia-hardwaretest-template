@@ -560,6 +560,60 @@ test("a separate copy keeps its signed review when a loose file has a name confl
         assert.match(result.problems[0].message, /fits “signals” but its contents fit “Power Supply”/);
     }
 });
+for (const kind of ["draft", "backup", "invalid", "competing"])
+test("a separate copy keeps a renamed signed owner beside a refused loose entry · " + kind, () => {
+    const w = world(C.expect(C.create("Rack"), ["Power Supply", "Meter"]));
+    const revision = draft("power-supply");
+    w.load([file(revision)]);
+    review(w.project("Power Supply"));
+    w.col.suites[0].name = "DC supply";
+    const saved = w.file(), backup = saved.suites[0].project;
+    const entries = kind === "invalid" ? { "other.json": { ...revision, tests: null } }
+        : kind === "competing" ? [revision, backup] : { "Meter.json": kind === "backup" ? backup : revision };
+    for (const reverse of [false, true]) for (const proposed of ["DC supply", "New label"]) {
+        const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+        suites[0].name = proposed;
+        if (reverse) suites.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, ["DC supply"]);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.without, ["Meter"]);
+        assert.deepEqual(approvedSuites(copy), ["DC supply"]);
+        assert.deepEqual(copy.project("DC supply").events, w.project("DC supply").events);
+        assert.equal(result.problems.length, 1);
+        const [problem] = result.problems;
+        assert.equal(problem.file, kind === "invalid" ? "other.json" : kind === "competing" ? "rack.json" : "Meter.json");
+        assert.match(problem.message, kind === "invalid" ? /tests/i : kind === "competing" ? /more than one draft/
+            : /fits “Meter” but its contents fit “DC supply”/);
+        const restored = world();
+        assert.deepEqual(restored.load([file(copy.file(), "copy.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), ["DC supply"]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("a separate copy uses a valid loose draft for its listed owner after a rename", () => {
+    const w = world(C.expect(C.create("Rack"), ["Power Supply", "Meter"]));
+    w.load([file(draft("power-supply"))]);
+    review(w.project("Power Supply"));
+    w.col.suites[0].name = "DC supply";
+    const saved = w.file();
+    const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+    const revision = draft("power-supply", (d) => d.tests[0].configuration = "Revised");
+    for (const entries of [[revision], { "other.json": revision }, { "DC supply.json": revision }]) {
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, []);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, ["Meter"]);
+        assert.deepEqual(approvedSuites(copy), []);
+        assert.equal(copy.project("DC supply").tests[0].config, "Revised");
+        assert.deepEqual(w.file(), saved);
+    }
+});
 test("JSON in a suite name survives export and reopening as text", () => {
     for (const format of ["procedure-review/1", "hardwaretest-review/1"]) {
         const w = world();
@@ -690,6 +744,38 @@ for (const [id, peerId, name] of [
         assert.deepEqual(accepted.problems, []);
         assert.equal(accepted.changes[0].name, renamed.name);
         check(renamed.name, changed ? [] : [renamed.name]);
+        assert.equal(w.col.suites[0].pendingName, undefined);
+    }
+});
+test("competing paired revisions defer a separate local rename in every file order", () => {
+    const signed = M.project("psu");
+    M.apply(signed, { type: "import", data: draft("psu") });
+    review(signed);
+    const findings = (p, text) => {
+        const copy = structuredClone(p);
+        M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text });
+        return copy;
+    };
+    const local = findings(signed, "Local");
+    const peer = (p) => manualCollection("peer", { id: "peer-s1", name: "PSU", project: M.record(p) });
+    const original = "PSU original", name = "DC supply";
+    for (const order of ["012", "021", "102", "120", "201", "210"]) {
+        const w = world();
+        w.load([manualCollection("original", { id: "s1", name: original, project: M.record(local) })]);
+        const edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+        const manifest = (file, data, suites) => ({ file, ...files.open(Buffer.from(JSON.stringify({
+            ...data, edited, suites, entries: { "PSU.json": draft("psu") },
+        }))) });
+        const entry = manifest("local.json", w.file(), [{ id: "s1", name }]);
+        const inputs = [peer(findings(signed, "Divergent")), entry, manifest("extra.json", world().file(), [])];
+        const rejected = w.load([...order].map((i) => inputs[i]));
+        assert.ok(rejected.problems.some((x) => /Same suite/.test(x.message)));
+        assert.deepEqual(approvedSuites(w), [original]);
+        assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+        assert.deepEqual(w.project(original).events, local.events);
+        const accepted = w.load([entry, peer(findings(local, "Continuation"))]);
+        assert.deepEqual(accepted.problems, []);
+        assert.deepEqual(approvedSuites(w), [name]);
         assert.equal(w.col.suites[0].pendingName, undefined);
     }
 });
@@ -1601,7 +1687,7 @@ function forkManual(signed) {
     M.apply(fork, { type: "review", id: 1, actor: "Lee" });
     return fork;
 }
-for (const reason of ["misfiled", "unreadable", "diverged"])
+for (const reason of ["misfiled", "unreadable", "diverged", "competing"])
 test("protect a manual review from a refused rename · " + reason, () => {
     const signed = signedManual("PSU");
     const revised = structuredClone(signed);
@@ -1621,10 +1707,12 @@ test("protect a manual review from a refused rename · " + reason, () => {
             const data = { ...w.file(), edited, suites, entries };
             return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
         };
-        const result = load(named ? { [reason === "misfiled" ? "Meter.json" : "PSU.json"]: rejected } : [rejected]);
-        assert.equal(result.problems.length, 1);
+        const result = load(reason === "competing" ? (named
+            ? { "one.json": M.record(signed), "two.json": rejected } : [M.record(signed), rejected])
+            : named ? { [reason === "misfiled" ? "Meter.json" : "PSU.json"]: rejected } : [rejected]);
+        assert.equal(result.problems.length, reason === "competing" ? 2 : 1);
         assert.match(result.problems[0].message, reason === "misfiled" ? /fits “Meter”/ :
-            reason === "unreadable" ? /needs version 99/ : /different review work|contain review work/);
+            reason === "competing" ? /Several entries/ : reason === "unreadable" ? /needs version 99/ : /different review work|contain review work/);
         assert.deepEqual(result.changes, []);
         assert.deepEqual(approvedSuites(w), [before.name]);
         assert.deepEqual(w.file().suites[0], before);

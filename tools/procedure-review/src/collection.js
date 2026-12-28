@@ -447,6 +447,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A stored project supplied by fill belongs to the local collection,
     // not to the file whose own entries are checked for conflicts.
     const carriedProject = Symbol("carriedProject");
+    const copyProblems = Symbol("copyProblems");
     // Inside one manifest a loose draft and its listed review are
     // competing entries, not successive revisions. Check only readable
     // items so a damaged record cannot displace its healthy sibling.
@@ -632,7 +633,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const listing = data.suites.find((x) => x.id === stored.id && !x.loose &&
                         !x.draft && !x.project && !x.unread) ?? (same && !omit ? s : null);
                     const source = listing && attempt(input).value;
-                    revisions.set(owner, revisions.has(owner) ? null : { entry: s, file: input.file, omit, source, listing });
+                    if (!revisions.has(owner)) revisions.set(owner, []);
+                    revisions.get(owner).push({ entry: s, file: input.file, omit, source, listing });
                     return s;
                 }
                 const clash = !direct && apart(similar(expected, label, picks[0]), meant);
@@ -671,14 +673,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         });
         if (!revisions.size) return checked;
         const paired = new Map(), deferred = new Set();
-        for (const [owner, revision] of revisions) {
-            if (!revision) continue;
+        for (const [owner, candidates] of revisions) {
+            if (candidates.length > 1) {
+                // Keep competing drafts in the normal import queue. A
+                // separate listing has no draft of its own to gate its name.
+                for (const { listing, entry } of candidates)
+                    if (listing && listing !== entry) deferred.add(listing);
+                continue;
+            }
+            const [revision] = candidates;
             if (revision.listing) deferred.add(revision.listing);
             paired.set(revision.entry, revision);
             pending.set(owner.project, revision);
         }
         return checked.map((input) => {
-            if (!packed(input).some((s) => paired.has(s))) return input;
+            if (!packed(input).some((s) => paired.has(s) || deferred.has(s))) return input;
             const suites = packed(input).flatMap((s) => {
                 const revision = paired.get(s);
                 if (!revision && !deferred.has(s)) return s;
@@ -927,21 +936,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { ...x, data: { ...x.data, suites: protectNames(suites, refused, col, projects) } };
         });
     }
-    function plan(col, projects, chosen, target = null) {
-        let next = structuredClone(col);
-        // Old collections can have several owners of a draft. The first
-        // one in the list is not necessarily the one a backup belongs to.
-        const ambiguous = new Map();
-        for (const { key } of conflicts(col, projects))
-            ambiguous.set(key, "More than one suite uses the project ID " + key +
-                ". Load the file from the suite it belongs to.");
-        const inputs = [],
-            changes = [],
-            problems = [],
-            touched = new Map(),
-            renames = new Map(),
-            brought = new Set(),
-            tried = new Map();
+    function prepareEntries(col, projects, chosen, problems) {
+        const tried = new Map();
         // Every backup is replayed once. A draft is tried on a project of its own.
         const attempt = ({ kind, data }) => {
             if (!tried.has(data))
@@ -957,13 +953,33 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         chosen = chosen.map((input) => competingEntries(input, loads, replayed, problems, col, projects));
-        const relatives = new Map();
         const expected = [...col.suites];
         for (const input of chosen)
             if (input.kind === "collection" && loads(input)) expected.push(...packed(input).filter((s) => !s.loose));
         const pending = new Map();
         chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt });
-        chosen = manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected });
+        return { checked: chosen, expected, loads, replayed, pending, attempt };
+    }
+    function plan(col, projects, chosen, target = null) {
+        let next = structuredClone(col);
+        // Old collections can have several owners of a draft. The first
+        // one in the list is not necessarily the one a backup belongs to.
+        const ambiguous = new Map();
+        for (const { key } of conflicts(col, projects))
+            ambiguous.set(key, "More than one suite uses the project ID " + key +
+                ". Load the file from the suite it belongs to.");
+        const inputs = [],
+            changes = [],
+            problems = [],
+            touched = new Map(),
+            renames = new Map(),
+            brought = new Set(),
+            relatives = new Map();
+        for (const input of chosen)
+            for (const problem of input.data?.[copyProblems] ?? [])
+                problems.push({ ...problem, file: problem.file || input.file });
+        const { checked, expected, loads, replayed, pending, attempt } = prepareEntries(col, projects, chosen, problems);
+        chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected });
         // All collection files compete against the same original list. Adding a suite
         // while unpacking one file cannot change who fits an earlier expectation.
         const collections = chosen.filter((x) => x.kind === "collection");
@@ -1488,6 +1504,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A separate copy of a file that omits some drafts takes them from the collection
     // already stored here, with the review work done on them.
     function fill(data, col, projects) {
+        // Resolve loose entries while the stored owners are still known.
+        // A separate copy starts empty and cannot recover those assignments
+        // from names alone. Keep the diagnostics for the import report.
+        const problems = [];
+        const empty = new Set(data.suites.filter((s) => !s.project && !s.draft && !s.unread).map((s) => s.id));
+        if (data.unplaced?.length || data.suites.some((s) => s.looseFile !== undefined || s.looseBackup)) {
+            const { checked } = prepareEntries(col, projects, [{ kind: "collection", data }], problems);
+            data = checked[0].data;
+        }
         // Each stored suite is used once. One the file lists by ID is never taken for
         // another with the same name, and neither is one whose draft the file holds.
         const listed = new Set(data.suites.map((s) => s.id)),
@@ -1501,18 +1526,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const only = (found) => (found.length === 1 ? found[0] : undefined);
         const carried = [];
         const suites = data.suites.map((s) => {
-            // Data that nobody could read may be this suite's draft. Report it instead of hiding it.
-            if (s.project || s.draft || s.unread) return s;
+            // A refused entry can hold back the name of an otherwise
+            // empty listing. Never fill over the file's own unreadable data.
+            if (s.project || s.draft || !empty.has(s.id)) return s;
             let from = held.find((x) => x.id === s.id);
             if (!from && added.includes(s)) {
                 const near = only(closest(col.suites, spare, [s.name]));
                 if (near && only(closest(data.suites, added, [near.name])) === s) from = near;
             }
             if (!from) return s;
-            carried.push(s.name);
-            return { ...s, project: M.record(projects.get(from.project)), [carriedProject]: true };
+            const name = s.unread ? from.name : s.name;
+            carried.push(name);
+            return { id: s.id, name, project: M.record(projects.get(from.project)), [carriedProject]: true };
         });
-        return { data: { ...data, suites }, carried };
+        return { data: { ...data, suites, [copyProblems]: problems }, carried };
     }
     // True when a file carries approvals that somebody else recorded.
     // Nobody has checked these files yet, so `suites` can be anything.

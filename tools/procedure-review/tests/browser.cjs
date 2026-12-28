@@ -614,7 +614,7 @@ async function run(browser, part) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (example) => {
-            const data = C.expect(C.create("Rack"), ["Power Supply", "signals"]);
+            const data = C.expect(C.create("Rack"), ["Power Supply", "Meter"]);
             const draft = { ...example, project: "power-supply" };
             const own = M.project("Power Supply");
             M.apply(own, { type: "import", data: draft });
@@ -623,12 +623,13 @@ async function run(browser, part) {
                 M.apply(own, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer),
                     actor: "Mel", answer: "CR-1" });
             M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            data.suites[0].name = "DC supply";
             const incoming = C.record(data, new Map());
             await store.put("psu", 0, M.record(own));
             data.suites[0].project = "psu";
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
-            return { ...incoming, entries: { "signals.json": draft } };
+            return { ...incoming, entries: { "Meter.json": draft } };
         }, example);
         await click("Projects");
         await inDialog("Open a file");
@@ -638,15 +639,15 @@ async function run(browser, part) {
         await inDialog("Continue");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         const result = await p.innerText("dialog");
-        assert.match(result, /Power Supply. It was copied/);
-        assert.match(result, /signals.json[^]*fits “signals” but its contents fit “Power Supply”/);
-        assert.doesNotMatch(result, /Still without a draft[^]*Power Supply/);
+        assert.match(result, /DC supply. It was copied/);
+        assert.match(result, /Meter.json[^]*fits “Meter” but its contents fit “DC supply”/);
+        assert.doesNotMatch(result, /Still without a draft[^]*DC supply/);
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
         assert.equal(await p.evaluate(() => audit.projects.get(audit.data.suites[0].project).tests[0].review.actor), "Mel");
         assert.deepEqual(errors, []);
-        console.log("PASS · a separate copy preserves signed work beside an unrelated filename conflict");
+        console.log("PASS · a separate copy preserves a renamed signed suite beside a filename conflict");
         return ctx.close();
     }
     if (part === "identity") {
