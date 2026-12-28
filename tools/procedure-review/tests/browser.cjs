@@ -927,7 +927,7 @@ async function run(browser, part) {
         console.log("PASS · a damaged listing stays missing until corrected · " + part);
         return ctx.close();
     }
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey"].includes(part)) {
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey", "unreadid"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async (example) => {
@@ -948,11 +948,14 @@ async function run(browser, part) {
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
         }, example);
-        if (part === "unreadkey") {
+        if (part === "unreadkey" || part === "unreadid") {
             const second = { ...signed.suites[0].project, name: "Supply" };
-            const suites = [{ id: "slot", name: "Supply", draft: "expected.json" }];
+            const byId = part === "unreadid";
+            const suites = [{ id: "slot", name: "Supply", ...(byId ? { source: "expected" } : { draft: "expected.json" }) }];
             for (const broken of [true, false]) {
-                const entries = { "expected.json": broken ? "{" : { ...example, project: "expected" }, second };
+                const expected = { ...example, project: "expected" };
+                if (broken) delete expected.format;
+                const entries = byId ? [second, expected] : { "expected.json": broken ? "{" : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                 await p.setInputFiles("[name=file]", [pack({ ...signed, suites, entries })]);
                 await inDialog("Import");
@@ -973,7 +976,7 @@ async function run(browser, part) {
                 }), [[broken ? null : "expected", "core"], ["Supply [core]"]]);
             }
             assert.deepEqual(errors, []);
-            console.log("PASS · an unreadable reference cannot take an independent signed review");
+            console.log("PASS · an unreadable reference cannot take an independent signed review · " + part);
             return ctx.close();
         }
         const first = part === "standaloneid" ? signed.suites[0].project : signed;
@@ -3889,6 +3892,7 @@ async function run(browser, part) {
         await run(browser, "reservedid");
         await run(browser, "reservedname");
         await run(browser, "unreadkey");
+        await run(browser, "unreadid");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
