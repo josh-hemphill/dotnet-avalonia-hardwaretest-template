@@ -1438,6 +1438,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (next.suites.length > maxSuites)
                         throw (next.suites.pop(), Error("Split collections larger than 200 suites."));
                 }
+                if (input.replacement?.name && input.replacement.owner === s.id) {
+                    if (next.suites.length >= maxSuites) throw Error("Split collections larger than 200 suites.");
+                    next.suites.push(suite(input.replacement.name));
+                }
                 s.key = keyOf(result);
                 held.set(s, imports(result));
                 touched.set(s, { file, key, same: same(kind, data), listingId: input.listingId });
@@ -1591,7 +1595,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // even if the project is damaged, so its label waits for acceptance.
         const localIds = new Set(next.suites.map((s) => s.id));
         const external = new Set(data.suites.filter((s) => !localIds.has(s.id) && !s.loose && !looseEntry(s))
-            .map(packedKey).filter((key) => key && !ambiguous.has(key)));
+            .flatMap(packedKeys).filter((key) => key && !ambiguous.has(key)));
         const paired = new Map();
         if (external.size) {
             for (const [i, mapped] of mapListings(data, next, projects).entries()) {
@@ -1624,8 +1628,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A packed project can already belong to a different listing in
         // this file. Reserve its owner before an earlier row takes that ID.
         // A refused entry cannot displace the owner's own listing.
-        const holderOf = (key) => key && next.suites.find((x) =>
-            projects.has(x.project) && imports(projects.get(x.project)).includes(key));
+        const displaced = new Map();
+        const holders = new Map();
+        for (const suite of next.suites) {
+            const project = projects.get(suite.project);
+            if (!project) continue;
+            for (const key of imports(project)) if (!holders.has(key)) holders.set(key, suite);
+        }
+        const holderOf = (key) => key && holders.get(key);
         for (const row of data.suites) {
             const key = packedKey(row);
             if (!key || ambiguous.has(key) || next.suites.some((x) => x.id === row.id)) continue;
@@ -1633,7 +1643,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!holder || !ids.has(holder.id) || proposedNames.has(holder.id)) continue;
             const listing = data.suites.find((s) => s.id === holder.id);
             if (listing.unread || packedKeys(listing).includes(key)) continue;
-            if (row.project ? replayed(row.project) : loads({ kind: "draft", data: row.draft })) used.add(holder);
+            const readable = row.project ? replayed(row.project) : loads({ kind: "draft", data: row.draft });
+            if (!readable) continue;
+            used.add(holder);
+            if (!listing.project && !listing.draft) displaced.set(holder.id, { owner: holder.id });
         }
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.
@@ -1664,6 +1677,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // A suite can hold several drafts, and this can be a later one of them.
             const holder = !known && holderOf(key);
+            // A secondary ID can prevent loading a backup, but cannot
+            // choose its destination. Let plan report the conflict or
+            // replay error without reserving a new suite under this ID.
+            if (!known && !holder && s.project && packedKeys(s).slice(1).some(holderOf)) {
+                queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
+                continue;
+            }
             if (holder) {
                 // Nothing of the file is a suite of its own here. Loading it below reports a
                 // second draft for the same suite, or a backup that cannot join it.
@@ -1674,6 +1694,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     kind: s.project ? "backup" : "draft",
                     data: packed,
                     ...(s.project ? {} : { id: holder.id }),
+                    replacement: displaced.get(holder.id),
                     ...(rename && { rename, nameOwner: holder.id, edited: source.edited }),
                     name: s.name,
                 });
@@ -1715,6 +1736,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
             if (!known) {
+                // Keep an empty listing only if its owner's redirected
+                // entry succeeds. The entry may be queued in either order.
+                if (!packed && displaced.has(s.id)) {
+                    displaced.get(s.id).name = proposed;
+                    continue;
+                }
                 // The stored suite with this ID can hold the draft of another suite in the file.
                 const taken = next.suites.some((x) => x.id === s.id);
                 next.suites.push((known = taken ? suite(s.name) : suite(s.name, s.id)));

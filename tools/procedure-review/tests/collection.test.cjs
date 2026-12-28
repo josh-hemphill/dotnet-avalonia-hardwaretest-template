@@ -4821,6 +4821,93 @@ test("a suite whose ID another suite's draft already took gets an ID of its own 
         assert.deepEqual(restored.file().suites, saved.suites);
     }
 });
+for (const damaged of [false, true])
+test("a secondary draft ID protects a signed name and a corrected retry · damaged " + damaged, () => {
+    for (const reverse of [false, true]) for (const independent of [true, false]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        review(w.project("psu"));
+        const [local] = w.col.suites;
+        local.name = "PSU.A";
+        const saved = w.file(), edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const revised = structuredClone(w.project(local.name));
+        M.apply(revised, { type: "reopen", id: 1 });
+        const both = M.project("Replacement");
+        for (const project of ["rail", "psu"]) M.apply(both, { type: "import", data: draft(project) });
+        const name = "PSU-A";
+        const load = (project) => {
+            const suites = [{ id: independent ? "ext-1" : local.id, name }, { id: "ext-2", name: "Replacement", project }];
+            if (reverse) suites.reverse();
+            const data = { ...saved, edited, suites };
+            return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        for (let i = 0; i < 2; i++) {
+            const refused = load({ ...M.record(both), ...(damaged && { level: 99 }) });
+            assert.equal(refused.problems.length, 1);
+            assert.match(refused.problems[0].message, damaged ? /version 99/ : /already uses the project ID psu/);
+            assert.deepEqual(approvedSuites(w), [local.name]);
+            assert.deepEqual(refused.without, []);
+            assert.deepEqual(w.file().suites, saved.suites);
+            assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+            const restored = world();
+            assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+            assert.deepEqual(approvedSuites(restored), [local.name]);
+        }
+        const retry = load(M.record(revised));
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(actions(retry), [name + " updated"]);
+        assert.deepEqual(w.project(name).events, revised.events);
+        assert.deepEqual(approvedSuites(w), []);
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(restored.file().suites, w.file().suites);
+        assert.deepEqual(approvedSuites(restored), []);
+    }
+});
+for (const collision of [false, true])
+test("a refused backup cannot displace its owner's empty listing · secondary collision " + collision, () => {
+    for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        review(w.project("psu"));
+        if (collision) w.load([file(draft("meter"))]);
+        const saved = w.file(), [{ id, name }] = saved.suites;
+        const other = collision ? structuredClone(w.project(name)) : forkManual(w.project(name));
+        if (collision) M.apply(other, { type: "import", data: draft("meter") });
+        const suites = [{ id, name }, { id: "other", name: "Supply", project: M.record(other) }];
+        if (reverse) suites.reverse();
+        for (let i = 0; i < 2; i++) {
+            const r = w.load([file(structuredClone({ ...saved, suites }), "shared.json", "collection")]);
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, collision ? /already uses the project ID meter/ : /contain review work/);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.file(), saved);
+            assert.deepEqual(approvedSuites(w), [name]);
+            const restored = world(C.read(saved));
+            assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+            assert.deepEqual(restored.file(), saved);
+            assert.deepEqual(approvedSuites(restored), [name]);
+        }
+    }
+});
+test("a refused backup leaves a similarly named signed neighbor alone", () => {
+    for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft("psu")), file(draft("meter"), "meter.json")]);
+        for (const s of w.col.suites) review(w.project(s.name));
+        w.col.suites[1].name = "PSU";
+        const saved = w.file(), [{ id, name }] = saved.suites;
+        const edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const suites = [{ id, name }, { id: "other", name: "Supply", project: M.record(forkManual(w.project(name))) }];
+        if (reverse) suites.reverse();
+        const r = w.load([file({ ...saved, edited, suites }, "shared.json", "collection")]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /contain review work/);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(w.file().suites.map((s) => s.name), ["psu", "PSU"]);
+        assert.deepEqual(w.file().suites, saved.suites);
+    }
+});
 test("a damaged packed record cannot reserve an occupied ID in either order", () => {
     for (const reverse of [false, true]) for (const backup of [false, true]) {
         const w = world();
