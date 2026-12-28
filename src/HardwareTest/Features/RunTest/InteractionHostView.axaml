@@ -169,13 +169,14 @@
           </Style>
           <!-- A small window keeps the waiting step visible below the card. -->
           <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact:not(.expanded)">
-            <Setter Property="MaxHeight" Value="{x:Static shell:OperatorTouchDensity.CompactWaitBodyMaxHeight}"/>
+            <Setter Property="MaxHeight" Value="{Binding $self.FontSize, Converter={x:Static vm:InteractionHostView.CompactHeightFor}}"/>
           </Style>
           <Style Selector="TextBlock#PromptMessage">
             <Setter Property="Text" Value="{Binding Interaction.OperatorPromptMessage}"/>
           </Style>
           <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact:not(.expanded) TextBlock#PromptMessage">
             <Setter Property="Text" Value="{Binding Interaction.OperatorPromptMessage, Converter={x:Static vm:InteractionHostView.WithoutEmptyLines}}"/>
+            <Setter Property="LineHeight" Value="{Binding $self.FontSize, Converter={x:Static vm:InteractionHostView.LineHeightFor}}"/>
           </Style>
         </ScrollViewer.Styles>
         <StackPanel Spacing="6">

@@ -25,6 +25,6 @@ public static class OperatorTouchDensity
     /// Scrollable prompt body (title, message, fields) inside the interaction host.
     public const double InteractionHostBodyMaxHeight = 180;
 
-    /// Wait message in a compact-height window: about two lines, so the waiting step stays visible.
-    public const double CompactWaitBodyMaxHeight = 36;
+    /// Wait message in a compact-height window: two lines, or one of large text, so the waiting step stays visible.
+    public const double CompactWaitBodyMaxHeight = 40;
 }

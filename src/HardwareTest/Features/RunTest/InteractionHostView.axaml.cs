@@ -16,6 +16,11 @@ public partial class InteractionHostView : UserControl
     public static readonly IValueConverter WithoutEmptyLines = new FuncValueConverter<string?, string?>(message => message is null ? null
         : string.Join('\n', message.Split('\n').Where(line => !string.IsNullOrWhiteSpace(line))));
 
+    /// Whole pixels, so that a cut message ends between two lines at every text size.
+    public static readonly IValueConverter LineHeightFor = new FuncValueConverter<double, double>(MessageLineHeight);
+    public static readonly IValueConverter CompactHeightFor = new FuncValueConverter<double, double>(size =>
+        Math.Max(1, Math.Floor(OperatorTouchDensity.CompactWaitBodyMaxHeight / MessageLineHeight(size))) * MessageLineHeight(size));
+
     private RunTestViewModel? _subscribed;
     private DiagramZoomView? _zoom;
 
@@ -163,6 +168,8 @@ public partial class InteractionHostView : UserControl
             }
         }, DispatcherPriority.Loaded);
     }
+
+    private static double MessageLineHeight(double fontSize) => Math.Ceiling(fontSize * 1.21);
 
     private void OnDataContextChanged(object? sender, EventArgs e)
     {

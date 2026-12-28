@@ -244,6 +244,14 @@ public sealed class TimedWaitWorkflowTests
         Assert.Equal((cut ? message.Replace("\n\n", "\n", StringComparison.Ordinal) : message, message), (text.Text, AutomationProperties.GetName(text)));
         if (!cut) return;
 
+        // Only whole lines show: two, or one when the text is large.
+        foreach (var (size, lines) in new[] { (20, 1), (16, 2), (14, 2) })
+        {
+            window.FontSize = size;
+            await E2EHarness.PumpUiAsync();
+            Assert.Equal(scroller.Viewport.Height, text.TextLayout.TextLines.Take(lines).Sum(line => line.Height));
+        }
+
         Capture(window, "wait-message-cut");
         Assert.Equal("PromptTitle", (window.FocusManager?.GetFocusedElement() as Control)?.Name);
         Key(window, Avalonia.Input.Key.PageDown, PhysicalKey.PageDown);
