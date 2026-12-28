@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, outer, apart, contentMatches, retryLoose }) {
+function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, stems, outer, apart, contentMatches, retryLoose }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     // An old collection gains one marker of its own and at most one
@@ -567,8 +567,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A broken reference can still name the already paired
             // draft. Preserve the local review without loading the file.
             if (slot?.unreadReference && slot.unread?.length && !slot.loose && !slot.several &&
-                pair.key && slot.hints?.length && slot.hints.every((hint) => hint === pair.key) &&
-                imports(p).includes(pair.key)) {
+                pair.key && imports(p).includes(pair.key) &&
+                (slot.hints?.length ? slot.hints.every((hint) => hint === pair.key || stems(hint).includes(pair.key))
+                    : slot.id === pair.key)) {
                 if (!matches.has(slot)) matches.set(slot, new Map());
                 matches.get(slot).set(owner, { row: slot, message: unreadMessage(slot.unread), reference: pair.key });
                 continue;
@@ -984,7 +985,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     filed.length === 1 && filed[0] === s &&
                     !s.loose && contentMatches([s], [inside]).length && row?.id === stored.id &&
                     !data.suites.some((x) => x.id === stored.id) && !col.suites.some((x) => x.id === s.id);
-                const clash = !direct && !namedEntry && apart(filed, paired ? [...meant, row] : meant);
+                // The accepted listing and the draft agree on the owner.
+                // Its own filename can resemble an unrelated empty suite.
+                const previous = paired && s.referenced && s.draft && stored.pairedRow?.listing === s.id &&
+                    data.id === col.id && stored.pairedRow.key === inside && stems(s.looseFile).includes(inside) &&
+                    !suiteIds.has(s.looseFile);
+                const clash = !direct && !namedEntry && !previous && apart(filed, paired ? [...meant, row] : meant);
                 if (clash) {
                     refused.add(s);
                     clashes.push({ file: s.looseFile, ...clash });
@@ -1002,7 +1008,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A corrected filename may tie with a backup that already
                 // has its own stored owner under the very same name.
                 if (s.loose && !stored && packedKey(s)) {
-                    const matches = data.suites.filter((x) => !x.loose && (x.name === label[0] || x.name === inside));
+                    const matches = data.suites.filter((x) => !x.loose &&
+                        (x.name === label[0] || x.name === inside || (s.project && x.name === s.name)));
                     const gap = matches.length === 1 && matches[0];
                     if (gap && returning.has(gap.name) && localGap(gap, col.suites) &&
                         !gap.project && !gap.draft && !gap.unread) {

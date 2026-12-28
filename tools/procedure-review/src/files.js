@@ -350,7 +350,10 @@ const reviewFiles = (() => {
             damage.push(item);
             if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
             if (typeof value?.project === "string") damagedIds.set(value.project, item);
-            if (typeof value?.name === "string") damagedNames.set(value.name, item);
+            if (typeof value?.name === "string") {
+                damagedNames.set(value.name, item);
+                if (value.name.length > 160) damagedNames.set(suiteLabel(value.name), item);
+            }
             if (Array.isArray(value?.events)) for (const e of value.events)
                 if (e?.cmd?.type === "import" && typeof e.cmd.data?.project === "string")
                     damagedIds.set(e.cmd.data.project, item);
@@ -460,6 +463,7 @@ const reviewFiles = (() => {
             const { label, picks } = outer(x.label, backup ? x.data.name : "", listed, listedIds);
             x.file = label[0] ?? "";
             x.inside = [backup ? x.data.name : x.key].filter((n) => typeof n === "string" && n);
+            if (backup && x.data.name.length > 160) x.inside.push(suiteLabel(x.data.name));
             x.reference = x.file && picks[0];
             x.names = x.reference ? [...x.inside, x.reference] : x.inside;
         }
@@ -604,6 +608,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, retryLoose, plain, suiteLabel, copyName, similar, closest, stem, saved, outer, apart, contentMatches };
+    return { decode, open, retryLoose, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

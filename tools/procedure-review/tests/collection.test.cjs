@@ -2169,7 +2169,8 @@ test("remembered pairs protect a peer rename with competing fields · manual " +
     }
 });
 for (const kind of ["clash", "broken", "truncated", "missing format"])
-test("a refused filename keeps a referenced pairing on copy and corrected retry · " + kind, () => {
+for (const ref of ["clash", "broken"].includes(kind) ? ["key"] : ["key", "collector", "filename"])
+test("a refused filename keeps a referenced pairing on copy and corrected retry · " + kind + " · " + ref, () => {
     for (const reverse of [true, false]) {
         const w = world();
         w.load([file(draft("psu"))]);
@@ -2180,16 +2181,22 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
             ...saved, suites, entries, edited: date,
         }))).data;
         const input = (data) => file(data, "rack.json", "collection");
-        const first = open([{ id: "r1", name: "Supply", draft: "psu" }], [draft("psu")], saved.edited);
+        const listing = ref === "collector" ? { id: "psu" } : { id: "r1", draft: ref === "key" ? "psu" : "psu.json" };
+        const first = open([{ ...listing, name: "Supply" }],
+            ref === "filename" ? { "psu.json": draft("psu") } : [draft("psu")], saved.edited);
         assert.deepEqual(w.load([input(first)]).problems, []);
-        assert.equal(w.col.suites[0].pairedRow.listing, "r1");
+        assert.equal(w.col.suites[0].pairedRow.listing, listing.id);
         w.col.suites[0].name = "Local PSU";
         const next = (fixed) => {
-            const suites = [{ id: "r1", name: "Peer Bench", draft: "psu" },
+            const suites = [{ ...listing, name: "Peer Bench" },
                 { id: "r2", name: "Meter", draft: "meter" }, { id: "r3", name: "PSU" }];
             if (reverse) suites.reverse();
             const psu = draft("psu", (d) => d.tests[0].configuration = "Changed");
             const meter = draft("meter");
+            if (ref === "filename") {
+                if (!fixed && kind === "missing format") delete psu.format;
+                return open(suites, { "psu.json": !fixed && kind === "truncated" ? "{" : psu, "meter.json": meter }, edited);
+            }
             if (fixed) return open(suites, [psu, meter], edited);
             if (kind === "truncated") return open(suites, { "psu.json": "{", meter }, edited);
             if (kind === "missing format") {
@@ -6251,6 +6258,27 @@ test("a backup missing its format still protects its exact name against a simila
         assert.equal(r.problems.length, Number(broken));
         assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "power-supply"]);
         assert.deepEqual(approvedSuites(w), broken ? [] : [p.name]);
+    }
+});
+test("a long damaged backup name keeps its suite beside a returning review through correction", () => {
+    const name = "A".repeat(170), label = name.slice(0, 160);
+    for (const reverse of [false, true]) for (const original of [label, name]) {
+        const w = world(), p = M.project(original), q = M.project(name);
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        M.apply(q, { type: "import", data: draft("psu") });
+        const peer = { ...w.file(), suites: [{ id: "slot", name: label }] };
+        for (const broken of [true, false]) {
+            const backup = M.record(q);
+            if (broken) delete backup.format;
+            const entries = reverse ? [M.record(p), backup] : [backup, M.record(p)];
+            const result = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) }]);
+            assert.deepEqual(result.without, broken ? [label] : []);
+            assert.equal(result.problems.length, Number(broken));
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "core"]);
+            assert.deepEqual(approvedSuites(w), [label + " [core]"]);
+            if (!broken) assert.ok(result.changes.some((c) => c.confirmMatch === label));
+        }
     }
 });
 for (const local of [true, false])
