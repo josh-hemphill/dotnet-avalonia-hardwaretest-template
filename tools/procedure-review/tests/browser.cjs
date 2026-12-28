@@ -850,6 +850,50 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
+    if (part === "secondaryid") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const [signed, update] = await p.evaluate(async (example) => {
+            const local = C.create("Rack");
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            const own = M.project("Bench");
+            for (const project of ["core", "psu"])
+                M.apply(own, { type: "import", data: { ...example, project } });
+            const test = own.tests.find((t) => t.key.startsWith("psu/"));
+            while (test.questions.some((q) => !q.answer))
+                M.apply(own, { type: "resolve", id: test.id, index: test.questions.findIndex((q) => !q.answer),
+                    actor: "Mel", answer: "CR-1" });
+            M.apply(own, { type: "review", id: test.id, actor: "Mel" });
+            const a = C.pack("A", [{ kind: "backup", file: "bench.json", data: M.record(own) }]);
+            const revised = structuredClone({ ...example, project: "psu" });
+            revised.tests[0].configuration = "Revised";
+            const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
+            return [a, b];
+        }, example);
+        for (const batch of [[signed, update], [update]]) {
+            await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+            await p.setInputFiles("[name=file]", batch.map((data) => ({ ...pack(data), name: data.id + ".json" })));
+            await inDialog("Import");
+            if (batch.length === 2) await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            const report = await p.innerText("dialog");
+            if (batch.length === 2) assert.match(report, /A\.json\. Import this file again/);
+            else assert.doesNotMatch(report, /Not loaded/);
+            assert.doesNotMatch(report, /Still without a draft/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                return [suites.map((s) => s.name), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
+            }), [["Bench"], batch.length === 2 ? ["Bench"] : []]);
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · retry a secondary draft without a false gap or stale approval");
+        return ctx.close();
+    }
     if (part === "sameproject" || part === "differentids") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3684,6 +3728,7 @@ async function run(browser, part) {
         await run(browser, "batchids");
         await run(browser, "sameproject");
         await run(browser, "differentids");
+        await run(browser, "secondaryid");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");

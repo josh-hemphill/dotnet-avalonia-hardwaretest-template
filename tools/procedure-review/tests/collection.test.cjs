@@ -2302,6 +2302,36 @@ function signedCollector(...extra) {
     }))).data;
     return { w, both, test, saved, input, open };
 }
+for (const key of ["psu", "meter"])
+test("a queued backup reserves its later draft for a collector retry · " + key, () => {
+    for (const reverse of [false, true]) for (const renamed of [false, true]) {
+        const { both, saved } = signedCollector("meter");
+        const test = both.tests.find((t) => t.key.startsWith(key + "/"));
+        if (key === "meter") review(both, test.id);
+        saved.suites[0].project = M.record(both);
+        const changed = draft(key, (d) => d.tests[0].configuration = "Revised");
+        const first = file({ ...saved, id: "A" }, "a.json", "collection");
+        const data = { ...C.pack("Collector", [file(changed)]), id: "B" };
+        if (renamed) Object.assign(data.suites[0], { id: "external", name: "Updated instrument" });
+        const second = file(data, "b.json", "collection");
+        const w = world();
+        const r = w.load(reverse ? [second, first] : [first, second]);
+        assert.deepEqual(r.without, []);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /Import this file again/);
+        assert.deepEqual(w.project("Bench").events, both.events);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const update = restored.load([second]);
+        assert.deepEqual(update.problems, []);
+        assert.deepEqual(update.without, []);
+        assert.deepEqual(actions(update), ["Bench updated"]);
+        assert.equal(restored.col.suites.length, 1);
+        const revised = M.get(restored.project("Bench"), test.id);
+        assert.equal(revised.config, "Revised");
+        assert.equal(revised.review, null);
+    }
+});
 for (const collision of ["single", "damaged", "competing", "damaged backup", "competing backups"])
 test("collector retry for a secondary draft ID · " + collision, () => {
     const { w, both, test, saved, input, open } = signedCollector();
@@ -5563,6 +5593,61 @@ test("two unlisted exports of the same project still use one destination", () =>
         assert.equal(w.col.suites.length, 1);
         assert.deepEqual(approvedSuites(w), [w.col.suites[0].name]);
     }
+});
+test("a shared secondary ID cannot authorize a backup or leave a false gap", () => {
+    const { saved } = signedCollector();
+    const p = M.project("Meter");
+    M.apply(p, { type: "import", data: draft("psu") });
+    review(p);
+    for (const first of [false, true]) for (const reverse of [false, true]) {
+        const a = file({ ...saved, id: first ? "A" : "Z" }, "a.json", "collection");
+        const b = manualCollection("meter", packedManual("meter", p));
+        b.data.id = "B";
+        const w = world();
+        const r = w.load(reverse ? [b, a] : [a, b]);
+        assert.deepEqual(r.without, []);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /already uses the project ID psu/);
+        assert.deepEqual(approvedSuites(w), [first ? "Bench" : "Meter"]);
+        assert.equal(w.col.suites.length, 1);
+    }
+});
+test("a duplicate draft identifies both its owner and the unfilled listed suite", () => {
+    for (const first of [true, false]) {
+        const w = world(C.expect(C.create("Rack"), ["PSU"]));
+        const p = M.project("Power supply");
+        M.apply(p, { type: "import", data: draft("psu") });
+        review(p);
+        const a = manualCollection("signed", packedManual("power", p));
+        a.data.id = first ? "A" : "Z";
+        const b = file(C.pack("B", [file(draft("psu"))]), "b.json", "collection");
+        const r = w.load([a, b]);
+        assert.equal(r.problems.length, 1);
+        if (first) {
+            assert.deepEqual(r.without, ["PSU"]);
+            assert.match(r.problems[0].message, /Power supply.*project ID psu.*PSU.*still empty/);
+            assert.deepEqual(approvedSuites(w), ["Power supply"]);
+        } else {
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.load([a]).problems, []);
+            assert.deepEqual(approvedSuites(w), ["PSU"]);
+        }
+    }
+});
+test("an unlisted draft needs more than a project ID matching an empty suite ID", () => {
+    const w = world(C.expect(C.create("Rack"), ["Power supply"]));
+    w.col.suites[0].id = "psu";
+    const peer = { ...w.file(), suites: [], extra: draft("psu") };
+    const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) }]);
+    assert.deepEqual(r.without, ["Power supply"]);
+    assert.deepEqual(actions(r), ["psu new"]);
+});
+test("two packed drafts suggest importing the newer draft", () => {
+    const a = manualCollection("a", { id: "power", name: "Power", draft: draft("psu") });
+    const b = manualCollection("b", { id: "other", name: "Other", draft: draft("psu") });
+    const r = world().load([a, b]);
+    assert.deepEqual(r.without, []);
+    assert.match(r.problems[0].message, /Import the newer draft on its own/);
 });
 test("shared project IDs cannot erase distinct expected suites or co-listed entries", () => {
     const a = { id: "a", name: "Power supply", draft: draft("psu") };

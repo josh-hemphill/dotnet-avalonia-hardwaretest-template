@@ -1541,9 +1541,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         if (!x.id || !x.data || !loads(x)) continue;
                         if (!next.suites.some((s) => s.id === x.id)) brought.add(x.id);
                         if (!x.listingId) continue;
-                        const key = x.kind === "backup" ? keyOf(replayed(x.data)) : x.data.project;
-                        if (key && !reservedProjects.has(key)) reservedProjects.set(key, x.id);
-                        else if (key && reservedProjects.get(key) !== x.id) reservedProjects.set(key, null);
+                        const keys = x.kind === "backup" ? imports(replayed(x.data)) : [x.data.project];
+                        for (const key of keys) {
+                            if (!reservedProjects.has(key)) reservedProjects.set(key, { id: x.id, primary: keys[0] });
+                            else if (reservedProjects.get(key)?.id !== x.id) reservedProjects.set(key, null);
+                        }
                     }
                     inputs.push(...queued);
                     next = candidate;
@@ -1664,15 +1666,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const added = (restored ? imports(restored) : [key]).filter((k) => !held.get(s)?.includes(k));
                 for (const x of next.suites) {
                     const shared = x !== s && added.find((k) => held.get(x)?.includes(k));
-                    if (shared) throw taken({ name: x.name, key: shared });
+                    if (shared) {
+                        const conflict = taken({ name: x.name, key: shared });
+                        if (s && !current(s) && !touched.has(s) && col.suites.some((row) => row.id === s.id))
+                            conflict.message += " The listed suite “" + s.name + "” is still empty.";
+                        throw conflict;
+                    }
                 }
                 if (s && touched.has(s))
                     throw Error(
                         touched.get(s).key === key
                             ? "Same suite as " + touched.get(s).file + (key && !(input.listingId && touched.get(s).listingId)
                                 ? ". Give each suite's draft its own project ID."
+                                : kind === "draft" && touched.get(s).kind === "draft"
+                                ? ". Import the newer draft on its own."
                                 : ". Import the newer backup on its own.")
-                            : "“" + s.name + "” holds this draft and " + touched.get(s).file + ". Import this file again to load it too.",
+                            : "“" + s.name + "” holds this draft and " + touched.get(s).sourceFile + ". Import this file again to load it too.",
                     );
                 const before = current(s);
                 const change = { file, kind, id: s?.project ?? null, action: "new", reopened: 0, absent: 0 };
@@ -1841,7 +1850,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 s.key = keyOf(result);
                 held.set(s, imports(result));
-                touched.set(s, { file, key, same: same(kind, data), listingId: input.listingId });
+                touched.set(s, { file, kind, key, sourceFile: input.sourceFile ?? file,
+                    same: same(kind, data), listingId: input.listingId });
                 if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id))
                     renames.set(s, input.rename);
                 // Only an accepted update can establish a local pairing.
@@ -2160,7 +2170,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A secondary ID can prevent loading a backup, but cannot
             // choose its destination. Let plan report the conflict or
             // replay error without reserving a new suite under this ID.
-            if (!known && !holder && s.project && packedKeys(s).slice(1).some(holderOf)) {
+            const reserved = key && reservedProjects.get(key);
+            if (!known && !holder && s.project && (
+                (reserved && reserved.primary !== key) ||
+                packedKeys(s).slice(1).some((k) => holderOf(k) || (!reserved && reservedProjects.get(k)))
+            )) {
                 queued.push({ file: s.name, name: s.name, kind: "backup", data: packed });
                 continue;
             }
@@ -2201,10 +2215,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // A renamed export can also have a new listing ID. Reuse
             // the earlier row only when no real listing would be lost.
-            const reserved = key && reservedProjects.get(key);
             if (!known && reserved && !provisional(s) &&
                 loads({ kind: s.project ? "backup" : "draft", data: packed }))
-                known = free.find((x) => x.id === reserved && !x.project);
+                known = free.find((x) => x.id === reserved.id && !x.project);
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
             const proposed = line(s.name, "a suite name");
