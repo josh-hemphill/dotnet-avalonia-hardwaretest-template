@@ -610,6 +610,53 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "identity") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            const data = C.create("Rack", "Initial", "", "rack");
+            for (const id of ["left", "right"]) {
+                const own = M.project(id);
+                M.apply(own, { type: "add", names: ["By hand"], group: "Own" });
+                await store.put(id, 0, M.record(own));
+                data.suites.push({ id, name: id, key: null, project: id });
+            }
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("rack");
+        });
+        const second = await ctx.newPage();
+        await second.goto(url);
+        await second.waitForSelector(".suites");
+        const update = async (index, name, auditor) => {
+            await second.evaluate(async ({ index, name, auditor }) => {
+                const data = structuredClone(audit.data);
+                data.suites[index].name = name;
+                data.auditor = auditor;
+                await saveCollection(C.stamp(data, audit.data));
+                await openCollection("rack");
+            }, { index, name, auditor });
+            await p.bringToFront();
+        };
+        await update(0, "Left rack", "Lee");
+        await p.locator("[data-action=opensuite]", { hasText: "left" }).click();
+        await p.waitForFunction(() => project && !busy);
+        assert.deepEqual(await p.evaluate(() => [suiteName(), reviewer]), ["Left rack", "Lee"]);
+        assert.equal(await p.innerText("h1"), "Left rack");
+        await update(1, "Right rack", "Mel");
+        await click("Next suite");
+        await p.waitForFunction(() => projectId === "right" && !busy);
+        assert.deepEqual(await p.evaluate(() => [suiteName(), reviewer]), ["Right rack", "Mel"]);
+        assert.match(await p.innerText(".subject"), /Right rack/);
+        assert.equal(await p.innerText("#toast"), "Now reviewing Right rack");
+        await action("Record or inspect evidence");
+        assert.equal(await p.inputValue("[name=actor]"), "Mel");
+        await fill("text", "Document 42");
+        await submit("Add reference");
+        assert.equal(await p.evaluate(() => project.events.at(-1).cmd.actor), "Mel");
+        assert.deepEqual(errors, []);
+        console.log("PASS · current suite names and auditor across tabs");
+        return ctx.close();
+    }
     if (part === "cancel") {
         await p.addInitScript(() => {
             indexedDB.open = () => { throw Error("Storage unavailable"); };
@@ -2518,6 +2565,7 @@ async function run(browser, part) {
         await run(browser, "reports");
         await run(browser, "storage");
         await run(browser, "drafts");
+        await run(browser, "identity");
         await run(browser, "cancel");
         await run(browser, "paired");
         // On its own, so its times mean something.

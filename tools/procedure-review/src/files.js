@@ -205,6 +205,8 @@ const reviewFiles = (() => {
                     // Keep the source of a draft even when its ID settles
                     // the destination. Another manifest can hold its review.
                     if (x.field === "draft" || s.id !== x.key) s.looseFile = x.label;
+                    if (s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label)))
+                        s.referenced = true;
                     delete s.unread;
                     x.placed = true;
                 }

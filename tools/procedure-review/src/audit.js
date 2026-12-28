@@ -754,7 +754,7 @@ async function auditAction(action, arg) {
             await loadProject(next.project);
             view = fresh();
             act("resume");
-            return toast("Now reviewing " + next.name);
+            return toast("Now reviewing " + suiteName());
         }
         case "suitemenu":
             return suiteMenu(Number(arg));

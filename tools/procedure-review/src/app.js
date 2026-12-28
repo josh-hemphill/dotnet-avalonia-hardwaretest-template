@@ -182,7 +182,8 @@ async function loadProject(id) {
     // Stay in the open collection while it still lists the project, in case another one does too.
     const home = homes.find((x) => x.data.id === audit?.data.id) ?? homes[0];
     if (!home) leaveCollection();
-    else if (home.data.id !== audit?.data.id || !audit.data.suites.some((s) => s.project === id)) {
+    else if (home.data.id !== audit?.data.id || home.version !== audit.version ||
+        !audit.data.suites.some((s) => s.project === id)) {
         audit = await readCollection(home.data.id);
         store.remember("collection", home.data.id);
         saved.version = audit.versions.get(id) ?? saved.version;

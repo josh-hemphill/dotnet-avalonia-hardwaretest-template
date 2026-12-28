@@ -372,6 +372,37 @@ test("a suite entry with a draft and a backup loads neither and says so", () => 
         assert.equal(target.project("Two").tests[0].key.split("/")[0], "two");
     }
 });
+test("competing loose drafts and backups in one manifest leave only the real listings", () => {
+    const signed = M.project("psu");
+    M.apply(signed, { type: "import", data: draft("psu") });
+    review(signed);
+    const backup = M.record(signed);
+    const revised = draft("psu", (d) => d.tests[0].configuration = "Revised");
+    for (const id of ["s1", "psu"]) for (const array of [false, true]) {
+        for (const [listed, loose] of [
+            [{ project: backup }, [revised]], [{ draft: revised }, [backup]], [{}, [draft("psu"), revised]],
+            [{}, [backup, revised]], [{}, [revised, backup]],
+        ]) {
+            const entries = array ? loose : Object.fromEntries(loose.map((x, i) => [i ? "update.json" : "PSU.json", x]));
+            const suites = [{ id, name: "PSU", ...listed }, { id: "meter", name: "Meter", draft: draft("meter") }];
+            const data = { ...world().file(), suites, entries };
+            const input = { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+            const w = world();
+            const r = w.load([input]);
+            assert.deepEqual(actions(r), ["Meter new"]);
+            assert.deepEqual(r.without, ["PSU"]);
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /more than one draft or backup.*psu/i);
+            assert.deepEqual(w.col.suites.map((s) => s.name), ["PSU", "Meter"]);
+            assert.deepEqual(approvedSuites(w), []);
+            const restored = world();
+            const again = restored.load([file(w.file(), "saved.json", "collection")]);
+            assert.deepEqual(again.problems, []);
+            assert.deepEqual(again.without, ["PSU"]);
+            assert.deepEqual(approvedSuites(restored), []);
+        }
+    }
+});
 test("a suite name with a dot is not taken for a file ending", () => {
     for (const [name, ending] of [["DMM.A", ".review.json"], ["DMM.A", ".json"], ["DMM.Backup", ".json"], ["DMM.Backup", ".project.json"]]) {
         const col = C.expect(C.create("Audit"), ["DMM", name]);
@@ -438,6 +469,49 @@ test("a rejected draft or backup cannot rename an existing review", () => {
     good.suites[0].name = "New name";
     assert.deepEqual(here.load([file(good, "update.json", "collection")]).problems, []);
     assert.deepEqual(approvedSuites(here), ["New name"]);
+});
+test("a paired rename waits for its review and can be retried after rejection", () => {
+    const suite = { id: "s1", name: "PSU original" };
+    const renamed = { ...suite, name: "PSU rev B" };
+    const signed = M.project("psu");
+    M.apply(signed, { type: "import", data: draft("psu") });
+    review(signed);
+    const findings = (p, text) => {
+        const copy = structuredClone(p);
+        M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text });
+        return copy;
+    };
+    const local = findings(signed, "Local");
+    const peer = (p) => manualCollection("peer", { ...renamed, project: M.record(p) });
+    for (const reverse of [false, true]) for (const changed of [false, true]) {
+        const w = world();
+        w.load([manualCollection("original", { ...suite, project: M.record(local) })]);
+        const revision = draft("psu");
+        if (changed) revision.tests[0].configuration = "Revised";
+        const data = { ...w.file(), edited: new Date(Date.parse(w.col.edited) + 1000).toISOString(),
+            suites: [renamed], drafts: { "PSU rev B.json": revision } };
+        const load = (p) => {
+            const entry = { file: "next.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+            return w.load(reverse ? [entry, peer(p)] : [peer(p), entry]);
+        };
+        const check = (name, approved) => {
+            assert.deepEqual(w.col.suites.map((s) => s.name), [name]);
+            assert.deepEqual(approvedSuites(w), approved);
+            const restored = world();
+            assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+            assert.deepEqual(approvedSuites(restored), approved);
+            assert.deepEqual(restored.project(name).events, w.project(name).events);
+        };
+        const rejected = load(findings(signed, "Divergent"));
+        assert.equal(rejected.problems.length, 2);
+        assert.ok(rejected.problems.some((x) => x.message.includes("matching backup")));
+        check(suite.name, [suite.name]);
+        assert.deepEqual(w.project(suite.name).events, local.events);
+        const accepted = load(findings(local, "Continuation"));
+        assert.deepEqual(accepted.problems, []);
+        assert.equal(accepted.changes[0].name, renamed.name);
+        check(renamed.name, changed ? [] : [renamed.name]);
+    }
 });
 test("a newer name refused with a duplicate can be applied on retry", () => {
     const start = C.expect(C.create("Audit", "", "", "rack", "2026-01-01T00:00:00Z"), ["Bench"]);
@@ -3443,7 +3517,8 @@ for (const suiteId of ["s1", "psu"]) test("a named revision paired with a stored
     const suite = { id: suiteId, name: "PSU rev B" }, empty = { id: "s2", name: "PSU" };
     for (const stored of [false, true, "renamed"]) for (const reverse of [false, true])
         for (const [a, b] of [["a", "z"], ["z", "a"]]) for (const revised of [first, newer])
-            for (const suites of [[], [suite, empty], [{ ...suite, id: "fresh" }, { ...empty, id: "old" }]]) {
+            for (const suites of [[], [empty], [{ ...empty, id: "old" }], [suite], [suite, empty],
+                [{ ...suite, id: "fresh" }, { ...empty, id: "old" }]]) {
                 const continued = structuredClone(p);
                 M.apply(continued, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Follow up" });
                 const rack = manualCollection("rack", { ...suite, project: M.record(continued) }, empty);
