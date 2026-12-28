@@ -116,7 +116,7 @@ public sealed class SelectedStepFormTests
         Assert.False(fixture.Control<Expander>("Operator display selected step").IsEffectivelyVisible);
         fixture.Type(fixture.Control<TextBox>("Message to the operator"), "The chamber is settling.");
         fixture.Type(fixture.Control<TextBox>("Wait time (seconds)"), "0");
-        Assert.Contains("greater than 0", vm.WaitDurationError);
+        Assert.Contains("from 0.001 to 1800", vm.WaitDurationError);
         // The finding names the field in plain words and opens it.
         await fixture.WaitForReadinessAsync();
         Assert.StartsWith("Wait time: ", vm.SelectedStepErrors, StringComparison.Ordinal);

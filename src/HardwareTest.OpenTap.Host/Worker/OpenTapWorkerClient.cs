@@ -45,7 +45,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private readonly object _interactionSync = new();
     private int _interactionVersion;
     private OperatorInteractionRequest? _pendingInteraction;
-    // A wait can end behind another prompt while a control reply still describes it as the next one to show.
+    // An older control reply can still describe a wait that has ended, on screen or behind another prompt.
     private readonly HashSet<string> _closedInteractions = new(StringComparer.Ordinal);
     private CancellationTokenSource? _killCts;
     private Task _killTask = Task.CompletedTask;
@@ -1148,8 +1148,6 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 _ = _closedInteractions.Add(closed);
                 if (_pendingInteraction?.Id != closed) return;
                 _pendingInteraction = null;
-                // An older control reply still describes the open prompt.
-                _interactionVersion++;
             }
 
             // Listener telemetry cannot acknowledge a pending prompt. Resume, an elapsed

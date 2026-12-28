@@ -69,7 +69,7 @@ internal static class PlanExecutionBudget
         limits ??= ExecutionResourceLimits.Default;
         limits.Validate();
         ArgumentOutOfRangeException.ThrowIfNegative(ownerShutdownOperations);
-        if (plan.ChildTestSteps.Select(UnlimitedWait).FirstOrDefault(step => step is not null) is { } endless)
+        if (plan.ChildTestSteps.Select(step => UnlimitedWait(step)).FirstOrDefault(step => step is not null) is { } endless)
         {
             throw new InvalidDataException(
                 $"Plan step '{endless.Name}' repeats a timed wait without a limit. Use a fixed count or set a maximum count.");
@@ -146,8 +146,9 @@ internal static class PlanExecutionBudget
                 BasicExecutionLimits.ValidateRepeatCount(repeat.Count, nameof(repeat.Count));
                 children = children.Multiply(repeat.Count);
             }
-            else
+            else if (HasWait(step))
             {
+                // Other plans keep the estimate they always had, so none that ran before is refused now.
                 children = children.Multiply(LoopIterations(step));
             }
 
@@ -162,7 +163,7 @@ internal static class PlanExecutionBudget
     }
 
     /// How often a loop from the engine or a library runs its children. Sweeps count their enabled rows or points.
-    /// The children of a repeat without a limit count once here. A timed wait in one is refused before this.
+    /// A repeat without a limit is refused before this.
     private static long LoopIterations(ITestStep step)
         => !OpenTapStepKinds.IsGrouping(step) || !OpenTapLoopProgress.IsLoopStep(step) ? 1
             : IsEngineRepeat(step) ? EngineRepeatLimit(step) ?? 1
@@ -183,10 +184,13 @@ internal static class PlanExecutionBudget
         => step.Enabled && (step is TimedWaitStep || step.ChildTestSteps.Any(HasWait));
 
     /// The repeat, if any, that can run a timed wait without end. No time budget covers it.
-    private static ITestStep? UnlimitedWait(ITestStep step)
-        => !HasWait(step) ? null
-            : IsEngineRepeat(step) && EngineRepeatLimit(step) is null ? step
-            : step.ChildTestSteps.Select(UnlimitedWait).FirstOrDefault(found => found is not null);
+    private static ITestStep? UnlimitedWait(ITestStep step, ITestStep? endless = null)
+    {
+        if (!step.Enabled) return null;
+        endless ??= IsEngineRepeat(step) && EngineRepeatLimit(step) is null ? step : null;
+        return step is TimedWaitStep ? endless
+            : step.ChildTestSteps.Select(child => UnlimitedWait(child, endless)).FirstOrDefault(found => found is not null);
+    }
 
     private static Cost StepCost(ITestStep step, bool physical)
         => step switch

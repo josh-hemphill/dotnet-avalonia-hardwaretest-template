@@ -10,10 +10,11 @@ Bundled Basic steps accept these plan values:
 - sample and bit counts: 1 through 10,000;
 - intervals: 0 through 60,000 milliseconds;
 - one acquisition's scheduled dwell: at most 600,000 milliseconds;
-- timed waits: more than 0 and at most 1,800 seconds, counted as scheduled dwell.
+- timed waits: 0.001 through 1,800 seconds, counted as scheduled dwell.
   All waits and timed acquisitions together must fit in the 30 minutes of planned dwell below,
-  which Authoring also checks. OpenTAP's own Repeat and sweep steps count as often as they
-  can run. A timed wait in a Repeat that only a verdict can end needs a maximum count.
+  which Authoring also checks. OpenTAP's own Repeat and sweep steps that contain a timed
+  wait count as often as they can run. Without a wait, their contents count once, as before.
+  A timed wait in a Repeat that only a verdict can end needs a maximum count.
   A sweep that changes the wait time itself is counted with the time saved in the step;
 - Basic repeat counts: 1 through 1,000.
 

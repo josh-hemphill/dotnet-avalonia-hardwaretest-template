@@ -53,7 +53,7 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
 
     public TimedWaitStep()
         => Rules.Add(() => BasicExecutionLimits.IsValidWait(DurationSeconds),
-            $"Duration must be greater than 0 and at most {BasicExecutionLimits.MaximumWaitSeconds} seconds.", nameof(DurationSeconds));
+            FormattableString.Invariant($"Duration must be {BasicExecutionLimits.MinimumWaitSeconds} to {BasicExecutionLimits.MaximumWaitSeconds} seconds."), nameof(DurationSeconds));
 
     public override void Run()
     {
@@ -125,7 +125,7 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
             case CompletedOutcome: UpgradeVerdict(Verdict.Pass); break;
             case StoppedOutcome:
                 UpgradeVerdict(Verdict.Aborted);
-                TapThread.ThrowIfAborted();
+                HoldIfPaused(); // The answer can arrive just before the stop itself.
                 break;
             default: Log.Info("Timed wait skipped by the operator."); break;
         }

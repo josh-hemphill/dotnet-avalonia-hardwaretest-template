@@ -8,6 +8,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using HardwareTest.Features.RunTest;
+using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -548,6 +549,7 @@ public sealed class TimedWaitWorkflowTests
     public async Task Paused_reading_shows_how_to_resume(int width, int height)
     {
         using var shown = E2EHarness.ShowMainWindow();
+        var worker = E2EHarness.RequireApp().Services.GetRequiredService<OpenTapWorkerClient>();
         var window = shown.Window;
         (window.Width, window.Height) = (width, height);
         shown.Main.NavigateToPageId("RunTest");
@@ -555,12 +557,13 @@ public sealed class TimedWaitWorkflowTests
         using var cancellation = new CancellationTokenSource();
         shown.Main.RunControl.AttachRun(cancellation);
         shown.Main.RunControl.Pause();
-        card.IsAwaitingOperator = true;
-        card.Apply(OperatorInteractionRequest.ConfirmOnly("Adjust the fixture to 1.000 V.") with
+        var request = OperatorInteractionRequest.ConfirmOnly("Adjust the fixture to 1.000 V.") with
         {
             Readout = new("Alignment", "V", 1) { Target = 1, LimitLow = 0.995, LimitHigh = 1.005, Format = "F3", RequireInRange = true },
-        }, null);
-        await E2EHarness.WaitUntilAsync(() => card.ActionsReady);
+        };
+        worker.ApplyFromProgress(new() { Message = request.Message, AwaitingOperator = true, OperatorPromptMessage = request.Message, InteractionRequest = request });
+        shown.Main.RunTest.RevealWaitingOperatorRequest();
+        await E2EHarness.WaitUntilAsync(() => card.ActionsReady, TimeSpan.FromSeconds(10), "The paused reading never reached the card.");
         await E2EHarness.PumpUiAsync();
         var host = window.GetVisualDescendants().OfType<InteractionHostView>().Single(view => view.IsEffectivelyVisible);
         var border = host.FindControl<Border>("PromptCard")!;
@@ -574,8 +577,11 @@ public sealed class TimedWaitWorkflowTests
         Assert.Equal((true, false), (resume.IsEffectivelyEnabled, confirm.IsEffectivelyEnabled));
         Assert.Equal("Resume", AutomationProperties.GetName(resume));
         Capture(window, $"reading-paused-{width}");
-        shown.Main.RunControl.Resume();
+        await ClickAsync(window, resume, 1);
         await E2EHarness.PumpUiAsync();
+        Assert.False(shown.Main.RunControl.IsPaused);
+        Assert.Equal(request.Id, worker.PendingInteraction?.Id);
+        Assert.Equal("PromptTitle", (window.FocusManager?.GetFocusedElement() as Control)?.Name); // The used button is gone.
         Assert.False(resume.IsVisible || host.FindControl<TextBlock>("ReadoutNote")!.IsVisible);
         Assert.False(confirm.IsEffectivelyEnabled); // It still needs a reading from after the pause.
         card.Clear();

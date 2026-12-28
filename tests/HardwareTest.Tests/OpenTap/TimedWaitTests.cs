@@ -100,7 +100,8 @@ public sealed class TimedWaitTests
         foreach (var offered in new[] { false, true })
         {
             var run = await RunAsync(new() { Name = "Soak", DurationSeconds = 600, Skip = offered ? WaitSkipPolicy.BeforeStart : WaitSkipPolicy.Never },
-                (context, value) => { if (value.InteractionRequest is not null) context.Abort(); });
+                (context, value) => { if (value.InteractionRequest is not null) context.Abort(); },
+                new QuietStep { Name = "Next", Act = () => Assert.Fail("A step ran after the stop.") });
             Assert.Equal(RunResult.Cancelled, run.Result);
             var step = Assert.Single(run.Steps);
             Assert.Equal("Cancelled", step.OutcomeLabel);
@@ -511,6 +512,7 @@ public sealed class TimedWaitTests
 
     [Theory]
     [InlineData(0)]
+    [InlineData(0.0009)]
     [InlineData(-1)]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
@@ -616,6 +618,13 @@ public sealed class TimedWaitTests
         Assert.Contains("'Engine repeat' repeats a timed wait without a limit", error.Message, StringComparison.Ordinal);
         PlanExecutionBudget.Validate(Plan(EngineRepeat("Until", 2, null, new TimedWaitStep { DurationSeconds = 1, Enabled = false })));
         PlanExecutionBudget.Validate(Plan(EngineRepeat("Until", 2, null, new QuietStep())));
+
+        // Without a wait, a plan that ran before this step existed is still accepted. With one, everything in the loop counts.
+        var long40 = EngineRepeat("Fixed_Count", 40, null, new AcquireVoltageStep { SampleCount = 100, IntervalMs = 500 });
+        PlanExecutionBudget.Validate(Plan(long40));
+        PlanExecutionBudget.Validate(Plan(EngineRepeat("Until", 9, 2000, new AcquireVoltageStep { SampleCount = 60, IntervalMs = 0 })));
+        long40.ChildTestSteps.Add(new TimedWaitStep { DurationSeconds = 1 });
+        _ = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(Plan(long40)));
 
         var sweep = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.SweepLoopRange").CreateInstance();
         sweep.ChildTestSteps.Add(new TimedWaitStep { DurationSeconds = 600 });

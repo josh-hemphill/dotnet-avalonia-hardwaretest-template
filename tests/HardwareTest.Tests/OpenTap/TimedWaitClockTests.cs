@@ -178,18 +178,21 @@ public sealed class TimedWaitClockTests
     {
         var time = new ManualTime();
         using var control = Started(time, out var request, WaitPausePolicy.Never, canSkip: true);
-        // The answer arrives while the plan thread is held at the first reading of its clock.
+        // The answer arrives while the plan thread has read the clock but has not started its countdown.
         Task? answer = null;
-        time.BeforeRead = () =>
+        using var answering = new ManualResetEventSlim();
+        time.AfterRead = () =>
         {
-            time.BeforeRead = null;
+            time.AfterRead = null;
             answer = Task.Run(() =>
             {
+                answering.Set();
                 if (skip) control.Resume(OperatorInteractionResponse.Skip(request.Id));
                 else control.Abort();
             });
+            Assert.True(answering.Wait(Limit));
             // Without the lock around the start, the answer gets through here and later time counts.
-            if (answer.Wait(200)) time.Advance(30);
+            if (answer.Wait(500)) time.Advance(30);
         };
         var response = await Task.Run(() => control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(60), _ => { })).WaitAsync(Limit);
         await answer!;

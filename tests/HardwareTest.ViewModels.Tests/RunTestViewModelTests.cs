@@ -1691,6 +1691,30 @@ public sealed class RunTestViewModelTests
         session.Abort();
     }
 
+    [Fact]
+    public void Close_of_a_covered_wait_keeps_the_status_of_the_open_one()
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.IsRunning = true;
+        var open = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true, WaitPausePolicy.AfterWait) with { ProducerStepName = "Soak" };
+        session.BeginInteraction(open);
+        vm.RevealWaitingOperatorRequest();
+        control.Pause();
+        vm.Status = "Waiting — Soak";
+
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = "covered-wait" });
+        Assert.Equal((true, "Waiting — Soak"), (vm.Interaction.IsAwaitingOperator, vm.Status));
+
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = open.Id });
+        Assert.Equal((false, "Paused. Select Resume to continue."), (vm.Interaction.IsAwaitingOperator, vm.Status));
+        session.Abort();
+    }
+
     [Theory]
     [InlineData(WaitPausePolicy.AfterWait, "Pause after wait", "Don't pause", "The program will pause when this wait ends.")]
     [InlineData(WaitPausePolicy.FreezeCountdown, "Pause countdown", "Resume countdown", "Countdown paused. Skipping the wait does not resume the program.")]

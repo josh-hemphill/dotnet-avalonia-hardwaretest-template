@@ -68,8 +68,8 @@ public partial class RunTestViewModel
 
     private void ReportPauseAfterWait()
     {
-        // The step can report its outcome first. That line says more.
-        if (_runControl.IsPaused && !Status.StartsWith("Paused —", StringComparison.Ordinal)) Status = "Paused. Select Resume to continue.";
+        // Another request can still be open. The step can also report its outcome first, and that line says more.
+        if (_runControl.IsPaused && !Interaction.IsAwaitingOperator && !Status.StartsWith("Paused —", StringComparison.Ordinal)) Status = "Paused. Select Resume to continue.";
     }
 
     /// Pause and Resume can come from the wait card, the transport bar or the host.

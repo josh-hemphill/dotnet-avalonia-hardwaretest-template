@@ -15,11 +15,16 @@ internal sealed class ManualTime : TimeProvider
     {
         BeforeRead?.Invoke();
         if (Interlocked.Increment(ref _reads) == 2) _ = _counting.TrySetResult();
-        return Interlocked.Add(ref _ticks, PerRead.Ticks) - PerRead.Ticks;
+        var ticks = Interlocked.Add(ref _ticks, PerRead.Ticks) - PerRead.Ticks;
+        AfterRead?.Invoke();
+        return ticks;
     }
 
     /// Runs before a read returns, to stop a thread at that point.
     public Action? BeforeRead { get; set; }
+
+    /// Runs after the time is taken and before the caller has it.
+    public Action? AfterRead { get; set; }
 
     /// Time that passes after every read, so that two reads for one decision disagree.
     public TimeSpan PerRead { get; set; }

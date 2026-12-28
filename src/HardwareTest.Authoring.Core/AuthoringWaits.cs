@@ -12,7 +12,7 @@ namespace HardwareTest.Authoring;
 public static class AuthoringWaits
 {
     public static readonly string DurationRequirement =
-        $"Enter a wait time greater than 0 and at most {BasicExecutionLimits.MaximumWaitSeconds} seconds.";
+        FormattableString.Invariant($"Enter a wait time from {BasicExecutionLimits.MinimumWaitSeconds} to {BasicExecutionLimits.MaximumWaitSeconds} seconds.");
 
     public static readonly string DurationHelp =
         $"The whole program can wait and acquire for up to {BasicExecutionLimits.MaximumPlannedDwellMilliseconds / 1_000} seconds ({BasicExecutionLimits.MaximumPlannedDwellMilliseconds / 60_000} minutes), repeats included.";

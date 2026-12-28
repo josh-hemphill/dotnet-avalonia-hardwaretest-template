@@ -15,6 +15,8 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly List<OperatorInteractionRequest> _open = [];
     private string? _shownId;
     private long? _readoutTimestamp;
+    // Changes with every pause and with the request on screen. A reading that spans a change is not a new one.
+    private long _readoutPeriod;
     private static readonly TimeSpan MaximumReadoutAge = TimeSpan.FromSeconds(1);
     private CancellationTokenSource? _cts;
     private bool _safetyStopLatched;
@@ -182,6 +184,7 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             _manualPause = true;
+            _readoutPeriod++;
             foreach (var clock in _waitClocks.Values) clock.Pause();
             IsPaused = true;
             _pauseGate.Reset();
@@ -348,12 +351,16 @@ public sealed class OpenTapRunControlState : IDisposable
         }
     }
 
-    internal double? ReadPending(string id, Func<CancellationToken, double?> read)
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read) => ReadPending(id, read, out _);
+
+    /// The period belongs to <see cref="UpdatePendingReadout"/>, which refuses a reading from an earlier one.
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read, out long period)
     {
         var previous = _readout;
         CancellationToken token;
         lock (_sync)
         {
+            period = _readoutPeriod;
             if (_manualPause || PendingInteraction?.Id != id || _cts is null || _cts.IsCancellationRequested
                 || !_interactions.TryGetValue(id, out var completion) || completion.Task.IsCompleted)
             {
@@ -422,10 +429,14 @@ public sealed class OpenTapRunControlState : IDisposable
     }
 
     /// Returns true when the operator sees the new reading. A covered request keeps it for its return.
-    public bool UpdatePendingReadout(OperatorInteractionRequest update)
+    public bool UpdatePendingReadout(OperatorInteractionRequest update) => UpdatePendingReadout(update, period: null);
+
+    internal bool UpdatePendingReadout(OperatorInteractionRequest update, long? period)
     {
         lock (_sync)
         {
+            // This reading started before a pause, or before another request covered the prompt.
+            if (period is not null && period != _readoutPeriod) return false;
             var index = _open.FindIndex(request => request.Id == update.Id);
             if (index < 0 || _cts?.IsCancellationRequested == true || update.ReadoutSequence <= _open[index].ReadoutSequence) return false;
             var pending = _open[index];
@@ -553,7 +564,12 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         var shown = PendingInteraction;
         // A reading from before the request was covered cannot authorize Continue.
-        if (shown?.Id != _shownId) _readoutTimestamp = null;
+        if (shown?.Id != _shownId)
+        {
+            _readoutTimestamp = null;
+            _readoutPeriod++;
+        }
+
         _shownId = shown?.Id;
         IsAwaitingOperator = shown is not null;
         OperatorPromptMessage = shown?.Message;

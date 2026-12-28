@@ -9,7 +9,7 @@
       "required": ["message", "durationSeconds"],
       "properties": {
         "message": { "type": "string" },
-        "durationSeconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 1800 },
+        "durationSeconds": { "type": "number", "minimum": 0.001, "maximum": 1800 },
         "skip": { "enum": ["Never", "BeforeStart", "WhileWaiting", "BeforeStartOrWhileWaiting"] },
         "pause": { "enum": ["Never", "AfterWait", "FreezeCountdown"] }
       }

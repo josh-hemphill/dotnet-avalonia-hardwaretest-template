@@ -189,7 +189,7 @@ Add a **Timed Wait** step (`TimedWaitStep`) when the procedure must wait and not
 | Setting | Effect |
 | --- | --- |
 | Message | Tells the technician what the procedure is waiting for. |
-| Duration | More than 0 and at most 1,800 seconds. All waits and timed acquisitions in one program, repeats included, can take 1,800 seconds together. Authoring reports a longer program before you compile it. See [execution limits](execution-resource-limits.md). |
+| Duration | 0.001 to 1,800 seconds. All waits and timed acquisitions in one program, repeats included, can take 1,800 seconds together. Authoring reports a longer program before you compile it. See [execution limits](execution-resource-limits.md). |
 | Operator can skip | **Not allowed** makes the wait mandatory. **Before it starts** asks the operator to start or skip the wait, then runs it to the end. The card says so before the operator decides. **While waiting** starts the countdown immediately and offers **Skip wait**. **Before it starts or while waiting** allows both. |
 | Operator can pause | **Not allowed** keeps the program going. **Finish the wait, then pause** lets the countdown reach zero and then holds the program before the next step. Use it when the time must pass anyway, such as cooling or a soak. **Freeze the countdown** stops the clock until the operator resumes, and the program then waits the remaining time. |
 

@@ -148,6 +148,65 @@ public sealed class ParallelInteractionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task Reading_that_began_before_an_interruption_never_authorizes(bool paused)
+    {
+        using var control = new OpenTapRunControlState();
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        control.BeginRun(CancellationToken.None);
+        var guarded = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { Target = 1, LimitLow = 0.9, LimitHigh = 1.1, RequireInRange = true },
+        };
+        using ManualResetEventSlim first = new(), release = new(), second = new();
+        var reads = 0;
+        var answer = Task.Run(() => context.RequestInteraction(guarded, _ =>
+        {
+            if (++reads == 1)
+            {
+                // The meter has answered. The value is still on its way.
+                first.Set();
+                Assert.True(release.Wait(Limit));
+            }
+            else
+            {
+                second.Set();
+            }
+
+            return 1;
+        }));
+        Assert.True(first.Wait(Limit));
+        if (paused)
+        {
+            control.Pause();
+            Assert.True(control.TryResume(null, transportOnly: true));
+        }
+        else
+        {
+            var question = OperatorInteractionRequest.ConfirmOnly("Close the door");
+            control.BeginPendingInteraction(question);
+            Assert.True(Answer(control, question));
+        }
+
+        bool Continue(long sequence)
+        {
+            return control.TryResume(OperatorInteractionResponse.Continue(guarded.Id, null, sequence), transportOnly: false);
+        }
+
+        release.Set();
+        while (!second.IsSet)
+        {
+            Assert.False(Continue(control.PendingInteraction!.ReadoutSequence));
+            await Task.Delay(5);
+        }
+
+        await Until(() => Continue(control.PendingInteraction!.ReadoutSequence));
+        Assert.True((await answer.WaitAsync(Limit)).ReadoutSequence >= 2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task Stop_ends_every_open_request(bool running)
     {
         using var control = new OpenTapRunControlState();
