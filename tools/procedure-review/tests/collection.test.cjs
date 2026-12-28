@@ -2128,6 +2128,122 @@ test("a competing branch downloaded under a former label still protects the sign
         } else assert.deepEqual(w.file(), saved);
     }
 });
+for (const route of ["update", "copy", "fresh"])
+test("two former download labels cannot conceal a competing manual fork · " + route, () => {
+    const signed = signedManual("Power Supply");
+    const revised = { ...structuredClone(signed), name: "PSU v1" };
+    M.apply(revised, { type: "reopen", id: 1 });
+    const fork = { ...forkManual(signed), name: "Old PSU" };
+    for (const reverse of [false, true]) for (const short of [false, true]) {
+        if (short && route === "fresh") continue; // One shared action alone cannot identify an owner.
+        const w = world();
+        if (route !== "fresh") {
+            w.load([manualBackup(signed)]);
+            w.col.suites[0].name = "DC supply";
+        }
+        const saved = w.file();
+        const suites = [{ id: "independent-1", name: "DC supply", project: M.record(revised) },
+            { id: "meter", name: "Meter" }, { id: "old", name: fork.name }];
+        if (reverse) suites.reverse();
+        const other = structuredClone(M.record(fork));
+        if (short) other.events[1].at = new Date(Date.parse(other.events[1].at) + 1).toISOString();
+        const entries = { "Meter.json": other };
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const target = route === "copy" ? world({ ...C.read(opened), id: "copy" }) : w;
+        const data = route === "copy" ? C.fill(opened, w.col, w.projects).data : opened;
+        const result = target.load([file(data, "rack.json", "collection")]);
+        assert.equal(result.problems.length, 2);
+        assert.ok(result.problems.every((x) => /Several entries/.test(x.message)));
+        assert.deepEqual(approvedSuites(target), route === "fresh" ? [] : ["DC supply"]);
+        if (route === "fresh") assert.equal(target.projects.size, 0);
+        else assert.deepEqual(target.project("DC supply").events, signed.events);
+        if (route === "copy") assert.deepEqual(w.file(), saved);
+    }
+});
+for (const kind of ["manual", "first draft", "fork", "fork with draft"])
+test("an empty owner listing cannot hide a packed manual history · " + kind, () => {
+    const p = signedManual("Power Supply"), fork = kind.startsWith("fork");
+    const revised = fork ? forkManual(p) : structuredClone(p);
+    if (kind.includes("draft")) M.apply(revised, { type: "import", data: draft("power-supply") });
+    if (!fork) M.apply(revised, { type: "reopen", id: 1 });
+    for (const independent of [false, true]) for (const reverse of [false, true])
+    for (const copy of fork ? [false, true] : [false]) {
+        const w = world();
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "DC supply";
+        const saved = w.file(), id = independent ? "ext-1" : saved.suites[0].id;
+        const suites = [{ id, name: "DC supply" }, { id: "ext-2", name: p.name, project: M.record(revised) }];
+        if (reverse) suites.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites }))).data;
+        const target = copy ? world({ ...C.read(opened), id: "copy" }) : w;
+        const data = copy ? C.fill(opened, w.col, w.projects).data : opened;
+        const result = target.load([file(data, "rack.json", "collection")]);
+        assert.equal(result.problems.length, fork ? 1 : 0);
+        if (fork) assert.match(result.problems[0].message, /different review work|shares review history/);
+        assert.equal(target.col.suites.length, 1);
+        assert.deepEqual(result.without, []);
+        assert.deepEqual(approvedSuites(target), fork ? ["DC supply"] : []);
+        assert.deepEqual(target.project("DC supply").events, fork ? p.events : revised.events);
+        const restored = world();
+        assert.deepEqual(restored.load([file(target.file(), "copy.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), fork ? ["DC supply"] : []);
+        if (copy) assert.deepEqual(w.file(), saved);
+    }
+});
+test("a separately packed unreadable manual history cannot authorize an owner's rename", () => {
+    for (const reverse of [false, true]) for (const copy of [false, true]) {
+        const p = signedManual("Power Supply"), w = world();
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "DC supply";
+        const saved = w.file(), name = "Bench supply";
+        const edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const revised = structuredClone(p);
+        M.apply(revised, { type: "reopen", id: 1 });
+        const read = (project) => {
+            const suites = [{ id: saved.suites[0].id, name }, { id: "other", name: p.name, project }];
+            if (reverse) suites.reverse();
+            return files.open(Buffer.from(JSON.stringify({ ...saved, edited, suites }))).data;
+        };
+        const opened = read({ ...M.record(revised), level: 99 });
+        const target = copy ? world({ ...C.read(opened), id: "copy" }) : w;
+        const data = copy ? C.fill(opened, w.col, w.projects).data : opened;
+        const result = target.load([file(data, "rack.json", "collection")]);
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, /needs version 99/);
+        assert.deepEqual(approvedSuites(target), ["DC supply"]);
+        if (copy) assert.deepEqual(w.file(), saved);
+        else {
+            assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+            const retry = w.load([file(read(M.record(revised)), "rack.json", "collection")]);
+            assert.deepEqual(retry.problems, []);
+            assert.deepEqual(w.project(name).events, revised.events);
+            assert.deepEqual(approvedSuites(w), []);
+        }
+    }
+});
+test("two omitted owners cannot both claim a single manual continuation", () => {
+    const original = signedManual("Power Supply"), revised = structuredClone(original);
+    M.apply(revised, { type: "reopen", id: 1 });
+    for (const reverse of [true, false]) for (const copy of [true, false]) {
+        const w = world();
+        const pair = [["a", original], ["b", structuredClone(original)]];
+        w.col = C.attach(w.col, w.projects, pair);
+        w.projects = new Map(pair);
+        w.col.suites.forEach((s, i) => s.name = "Supply " + i);
+        const saved = w.file();
+        const suites = saved.suites.map(({ id, name }) => ({ id, name }));
+        suites.push({ id: "other", name: revised.name, project: M.record(revised) });
+        if (reverse) suites.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites }))).data;
+        const target = copy ? world({ ...C.read(opened), id: "copy" }) : w;
+        const data = copy ? C.fill(opened, w.col, w.projects).data : opened;
+        const result = target.load([file(data, "rack.json", "collection")]);
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, /Several|More than one/);
+        assert.deepEqual(approvedSuites(target).sort(), ["Supply 0", "Supply 1"]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
 for (const transition of [false, true])
 test("copying a manual continuation leaves the previous approval behind · first draft " + transition, () => {
     const w = world(), p = signedManual("Power Supply");
@@ -3995,6 +4111,8 @@ test("a loose filename conflict keeps valid siblings and deliberate packed label
     const at = "2026-01-01T00:00:00.000Z";
     const listed = [{ id: "s1", name: "PSU" }, packedManual("s2", signedManual("Scope", at))];
     const project = M.record(signedManual("DMM", at));
+    // Only the first action coincides, even on a fast test runner.
+    project.events[1].at = new Date(Date.parse(listed[1].project.events[1].at) + 1).toISOString();
     const read = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data))), file: "mixed.json" });
     for (const names of [["PSU", "DMM"], ["DMM", "PSU"]]) {
         const w = world(C.expect(C.create("Audit"), names));

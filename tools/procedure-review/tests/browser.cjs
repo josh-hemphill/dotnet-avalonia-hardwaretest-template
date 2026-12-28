@@ -610,6 +610,48 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "manualowner") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const data = await p.evaluate(async () => {
+            const data = C.expect(C.create("Rack"), ["DC supply"]);
+            const own = M.project("Power Supply");
+            M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
+            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            const input = C.record(data, new Map());
+            data.suites[0].project = "manual";
+            await store.put("manual", 0, M.record(own));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            M.apply(own, { type: "reopen", id: 1 });
+            input.suites.unshift({ id: "peer", name: own.name, project: M.record(own) });
+            return input;
+        });
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", pack(data));
+        await inDialog("Open");
+        await p.selectOption("[name=into]", "update");
+        await inDialog("Continue");
+        await inDialog("Load decisions");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        const result = await p.innerText("dialog");
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return [suites.map((s) => s.name), rows.filter((row) => row.includes("Mel")).length];
+        }), [["DC supply"], 0]);
+        assert.match(result, /1 review reopened/);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a manual continuation clears the original approval on update and reload");
+        return ctx.close();
+    }
     if (["copyclash", "copyinvalid", "copyswap", "copyids", "updateids"].includes(part)) {
         const independent = part === "copyids" || part === "updateids";
         await p.goto(url);
@@ -2644,6 +2686,7 @@ async function run(browser, part) {
         await run(browser, "copyswap");
         await run(browser, "copyids");
         await run(browser, "updateids");
+        await run(browser, "manualowner");
         await run(browser, "identity");
         await run(browser, "cancel");
         await run(browser, "paired");

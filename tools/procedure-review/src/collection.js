@@ -451,8 +451,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Only a complete history prefix can identify a continuation. A
     // shared first action alone can also be a fork or a coincidence.
     const manualHistory = (p) => p?.events.length && p.events[0].cmd.type !== "import";
+    const manualCopy = (s, p, row, q) => [p.name, s.name].some((name) =>
+        copyPair(name, q.name) || copyPair(name, row.name));
     const continuesManual = (s, p, row, q) => manualHistory(p) && manualHistory(q) &&
-        !copyPair(p.name, q.name) && !copyPair(s.name, row.name) &&
+        !manualCopy(s, p, row, q) &&
         (startsWith(q.events, p.events) || startsWith(p.events, q.events));
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     // A loose entry only provisionally occupies its listed row. A copy
@@ -510,7 +512,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // Unrelated projects can begin with the same action
                     // in the same millisecond. A different listed owner
                     // for the inner name needs its own filename check.
-                    if (row.project.name !== extra.project.name && row.name !== extra.project.name &&
+                    if (!(x[1] && y[1] && sameEvent(x[1], y[1])) &&
+                        row.project.name !== extra.project.name && row.name !== extra.project.name &&
                         extra.name !== row.project.name && apart(contentMatches(expected, [extra.project.name]), [row]) &&
                         !col.suites.some((s) => {
                             const p = projects.get(s.project);
@@ -518,7 +521,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             // A fork can predate the last approval. A stored
                             // label or ID ties the renamed branches together.
                             return s.id === row.id || [s.name, p.name].some((name) =>
-                                name === row.project.name || name === extra.project.name) ||
+                                name === row.name || name === row.project.name || name === extra.project.name) ||
                                 (startsWith(x, p.events) && startsWith(y, p.events));
                         })) return false;
                     if (!startsWith(x, y) && !startsWith(y, x)) return true;
@@ -1039,6 +1042,61 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { ...x, data: { ...x.data, suites: protectNames(suites, refused, col, projects) } };
         });
     }
+    // A manifest may list the local suite empty and pack its manual
+    // history on a different row. Resolve both rows before either can
+    // reserve the suite or carry a second copy of its approval.
+    function listedManual(input, col, projects, replayed, problems, copying) {
+        const rows = input.data.suites;
+        const empty = rows.filter((s) => !s.loose && !s.project && !s.draft && !s.unread);
+        if (!empty.length || !rows.some((s) => s.project)) return input;
+        const mapped = copying ? col.suites : mapListings(input.data, col, projects);
+        const owners = new Map();
+        for (const [i, s] of mapped.entries()) {
+            const slot = empty.find((row) => row.id === s.id);
+            const p = projects.get(s.project);
+            if (slot && manualHistory(p)) owners.set(slot, { stored: col.suites[i], p, matches: [] });
+        }
+        if (!owners.size) return input;
+        const claims = new Map(), invalid = new Set();
+        for (const row of rows) {
+            if (row.loose || looseEntry(row) || col.suites.some((s) => s.id === row.id && s.project)) continue;
+            const q = replayed(row.project);
+            if (!q && row.project) invalid.add(row);
+            if (!manualHistory(q)) continue;
+            for (const { stored, p, matches } of owners.values()) {
+                if (!sameEvent(p.events[0], q.events[0]) || manualCopy(stored, p, row, q)) continue;
+                if (![stored.name, p.name].some((name) => name === row.name || name === q.name) &&
+                    !(p.events[1] && q.events[1] && sameEvent(p.events[1], q.events[1]))) continue;
+                matches.push({ row, q });
+                claims.set(row, (claims.get(row) ?? 0) + 1);
+            }
+        }
+        const replacements = new Map(), omitted = new Set();
+        for (const [slot, { stored, p, matches }] of owners) {
+            if (!matches.length) continue;
+            const [{ row, q }] = matches;
+            if (matches.length > 1 || claims.get(row) > 1 || !continuesManual(stored, p, row, q)) {
+                replacements.set(slot, { ...slot, unread: [] });
+                for (const match of matches) {
+                    if (omitted.has(match.row)) continue;
+                    omitted.add(match.row);
+                    const ambiguous = matches.length > 1 || claims.get(match.row) > 1;
+                    problems.push({ file: input.file, message: ambiguous
+                        ? "Several entries fit this history. Load the backup from the intended suite."
+                        : "Both copies of “" + stored.name + "” contain different review work. Compare them and import one at a time." });
+                }
+            } else if (!copying) {
+                // The stored ID owns the update. A copy instead keeps
+                // the supplied row and leaves the omitted suite empty.
+                omitted.add(row);
+                replacements.set(slot, { ...slot, id: stored.id, project: row.project });
+            }
+        }
+        if (!omitted.size && !invalid.size) return input;
+        const kept = rows.filter((s) => !omitted.has(s)).map((s) => replacements.get(s) ?? s);
+        const suites = protectNames(kept, invalid, { suites: mapped.filter((s) => manualHistory(projects.get(s.project))) }, projects);
+        return { ...input, data: { ...input.data, suites } };
+    }
     function prepareEntries(col, projects, chosen, problems, copying = false) {
         const tried = new Map();
         // Every backup is replayed once. A draft is tried on a project of its own.
@@ -1061,6 +1119,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (input.kind === "collection" && loads(input)) expected.push(...packed(input).filter((s) => !s.loose));
         const pending = new Map();
         chosen = checkLooseFiles(chosen, { expected, loads, col, projects, replayed, problems, pending, attempt, copying });
+        if (col.suites.length) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
+            ? listedManual(input, col, projects, replayed, problems, copying) : input);
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
     function plan(col, projects, chosen, target = null) {
