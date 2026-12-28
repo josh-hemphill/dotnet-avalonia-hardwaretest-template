@@ -1644,6 +1644,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         change.reopened = lost(before, result);
                     }
                 }
+                // A separator can mean a list, a rating or a title break.
+                // Check inferred placements before binding a new draft ID,
+                // including a draft carried by an unsigned backup.
+                if (target === null && s && !s.key && !before?.events.length && key &&
+                    (!id || input.matchedName || input.inferred) && !input.copiedFrom && change.action !== "unchanged") {
+                    const expected = input.matchedName ?? s.name;
+                    if (key !== expected && /[&,;/]/.test(expected)) change.confirmMatch = expected;
+                }
                 if (restored && !before) {
                     const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
                     if (related.length) change.related = [...new Set(related)];

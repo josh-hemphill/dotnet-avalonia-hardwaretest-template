@@ -790,6 +790,47 @@ async function run(browser, part) {
         console.log("PASS · confirm signed suite placement before saving · " + part);
         return ctx.close();
     }
+    if (part === "draftmatch") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const labels = ["AIN [1]- & [2A]", "PSU 2, 5 V rail"];
+        const ids = ["ain-1-_and-2a", "psu-2-5-v-rail"];
+        await p.evaluate(async (labels) => {
+            const data = C.expect(C.create("Rack", "", "", "rack"), labels);
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("rack");
+        }, labels);
+        const before = await p.evaluate(() => store.read());
+        const load = async () => {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", ids.map((project) => ({
+                ...pack({ ...example, project }), name: project + ".json",
+            })));
+            await inDialog("Import");
+            await p.waitForFunction(() => !busy);
+        };
+        for (const accept of [false, true]) {
+            await load();
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            const text = await p.innerText("dialog");
+            for (const label of labels) assert.ok(text.includes("Expected suite · " + label), text);
+            for (const id of ids) assert.ok(text.includes("Draft ID · " + id), text);
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
+        }
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.name, s.key])),
+            labels.map((label, i) => [label, ids[i]]));
+        await load();
+        assert.equal(await p.innerText("#dialogTitle"), "Import results");
+        assert.deepEqual(errors, []);
+        console.log("PASS · confirm inferred draft matches once and cancel without saving");
+        return ctx.close();
+    }
     if (part === "unsignedmatch") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -3157,6 +3198,7 @@ async function run(browser, part) {
         await run(browser, "unrelatedcopy");
         await run(browser, "matches");
         await run(browser, "unsignedmatch");
+        await run(browser, "draftmatch");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
         await run(browser, "batchmatch");

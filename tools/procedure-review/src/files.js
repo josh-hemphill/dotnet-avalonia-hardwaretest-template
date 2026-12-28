@@ -101,7 +101,7 @@ const reviewFiles = (() => {
     function quantity(word) {
         if (!word) return;
         const known = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
-            /^(?:Hz|S|siemens|hertz|C|K|[VAW]p)$/i.test(u);
+            /^(?:Hz|S|siemens|hertz|C|K|[VAW]p|baud|bits?|bytes?|bps)$/i.test(u);
         const unit = known(word) ? word : word.replace(/^(?:mega|milli|[pnuµμmkMGT])/i, "");
         if (!known(unit)) return;
         if (/^volts?$/i.test(unit)) return "v";
@@ -114,7 +114,7 @@ const reviewFiles = (() => {
     // Look at the operands next to the separator. Unrelated numbers
     // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
     const words = (text) => text.toLowerCase().match(/\p{L}+/gu) ?? [];
-    const channelLabel = /^(?:pins?|slots?|terminals?|ch|chan|channels?|ports?|contacts?|ain|aout|din|dout|in|out|gpio|adc|dac|tp)$/;
+    const channelLabel = /^(?:pins?|slots?|terminals?|ch|chan|channels?|ports?|contacts?|ain|aout|din|dout|in|out|gpio|adc|dac|tp|relays?|connectors?|modules?|bays?)$/;
     // An index can be part of the label (I2C 4, Bank 1 CH 4).
     // Check each possible boundary so a later number in the title
     // doesn't hide the repeated label.
@@ -148,16 +148,24 @@ const reviewFiles = (() => {
         const suffix = ending.match(/\p{L}+/gu) ?? [];
         const next = tail.match(/\p{L}+/gu) ?? [];
         const second = quantity(next[0]);
-        // An index after a signed pin can be unsigned. A measurement
-        // such as AIN1-/5V describes the first pin instead.
-        if (/[+−]/.test(ending))
-            return /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail) ||
-                (index && !second && (!next.length || channel));
+        // Brackets and explicit conjunctions distinguish terminals
+        // such as AIN [1]- & [2A] from measurements like AIN1-/5V.
+        const bracketed = /\p{Ps}/u.test(start[0]) && /^\p{L}?\p{Pe}/u.test(tail);
+        const attached = terminal.test(tail);
+        if (/[+−]/.test(ending)) {
+            const signed = /^[\p{L}\p{Pe}]*(?:[+−](?![\p{L}\p{N}])|\s*\p{Ps}\s*[+−]\s*\p{Pe})/u.test(tail);
+            if (signed || bracketed) return true;
+            if (channel && index && attached && separator === "&") return true;
+            return index && !second && (!next.length || channel);
+        }
         // A comma after an equipment number can introduce a rating
         // or configuration (Slot 3, 5V rail or DMM 1, 4-wire ohms).
         // A list in progress can share a unit on its final value.
         const description = !continuing && prefix.length && /[,;]/.test(separator) &&
             !/^(?:voltage|current|resistance|frequency|power|capacitance|temperature)$/.test(prefix.at(-1));
+        const first = quantity(suffix[0]);
+        const equipmentIndex = !first || (channel && terminal.test(ending));
+        if (description && equipmentIndex && second && next.length > 1 && !bracketed) return false;
         if (!suffix.length) {
             if (description && (second || /^\p{Pd}\p{L}/u.test(tail)))
                 return channel && terminal.test(tail) && next.length === 1;
@@ -166,16 +174,13 @@ const reviewFiles = (() => {
         // A trailing test description belongs to the whole list
         // (CH 1A & 4 Gain). Attached terminal letters can themselves
         // be unit symbols, as in Pin 1V & 2A.
-        const terminals = terminal.test(ending) && terminal.test(tail);
-        if (channel && index && terminal.test(ending) && (terminal.test(tail) || !second)) return true;
-        const rating = /^[VAW]$/i;
-        if (terminals && prefix.length && (!description || next.length === 1) &&
-            !(rating.test(suffix[0]) && rating.test(next[0]))) return true;
+        const terminals = terminal.test(ending) && attached;
+        if (channel && index && terminal.test(ending) && (attached || !second)) return true;
         // Repeated suffixes can be units, terminal letters or words
         // such as "V DC", "1B" and "2-wire". Match whole words.
         if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
         if (suffix.length > 1 && !(suffix.length === 2 && /^(?:ac|dc|rms|p|pp|pk|peak)$/i.test(suffix[1]))) return false;
-        const first = quantity(suffix[0]);
+        if (terminals && prefix.length && (!description || next.length === 1) && (!first || !second)) return true;
         if (second) return first === second;
         return first ? !next.length : terminals;
     }

@@ -346,6 +346,8 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["Slot 1B / 2C", "Slot 1B – 2C"],
     ["CH 1A & 4 Gain", "CH 1A–4 Gain"], ["CH 1B & 2 Gain", "CH 1B–2 Gain"],
     ["CH 1- & 2 Gain", "CH 1- – 2 Gain"], ["Relay 1A & 2B", "Relay 1A–2B"],
+    ["AIN [1]- & [2A]", "AIN [1]- – [2A]"], ["CH 1- & 2A Gain", "CH 1- – 2A Gain"],
+    ["Connector 1A, 1D Continuity", "Connector 1A–1D Continuity"],
     ["DC Voltage 1, 10, 100 V", "DC Voltage 1 and 10–100 V"],
     ["Slot 1A & 2C & 3A", "Slot 1A & 2C–3A"], ["AIN 1A / 2C", "AIN 1A – 2C"],
     ["I2C1 / I2C4", "I2C1–I2C4"], ["I2C 1 & I2C 4", "I2C 1 – I2C 4"],
@@ -589,6 +591,15 @@ for (const [title, id] of [
     ["Board 1B, 5V rail", "board-1b-5v-rail"],
     ["CH 1, 10 V range", "ch-1-10-v-range"],
     ["Slot 3, 5V rail", "slot-3-5v-rail"],
+    ["Slot 1B, 5V rail", "slot-1b-5v-rail"],
+    ["CH 1A, 10V range", "ch-1a-10v-range"],
+    ["COM 3, 9600 baud", "com-3-9600-baud"],
+    ["ADC 2, 12 bit", "adc-2-12-bit"],
+    ["Overload 5A, 10s", "overload-5a-10s"],
+    ["Overload 5 A, 10 s", "overload-5-a-10-s"],
+    ["Regulator 5V, 85C", "regulator-5v-85c"],
+    ["Divider 5V, 10K", "divider-5v-10k"],
+    ["Cable 2A / 60C", "cable-2a-60c"],
     ["DMM 1, 4-wire ohms", "dmm-1-4-wire-ohms"],
     ["AIN1-/5V", "ain1-_5v"],
     ["CH 1- / 2V", "ch-1-_2v"],
@@ -638,6 +649,8 @@ for (const [first, second, id] of [
     ["Slot 1A", "2C", "slot-1a-and-2c"],
     ["Relay 1A", "2B", "relay-1a-and-2b"],
     ["Relay 1A", "2C", "relay-1a-and-2c"],
+    ["Relay 1A", "4 Gain", "relay-1a-and-4-gain"],
+    ["Connector 1A", "1D Continuity", "connector-1a-and-1d-continuity"],
     ["Connector 1A", "2B", "connector-1a-and-2b"],
     ["Bay 1B", "2A", "bay-1b-and-2a"],
     ["Module 1A", "2B", "module-1a-and-2b"],
@@ -745,6 +758,10 @@ test("a shared channel label applies to every index until the list ends", () => 
         ["Rack 1 CH 2 & CH 3", "rack-1-ch-2-and-ch-3", "rack-1-ch-2-ch-3"],
         ["Rack 1 Slot 1A & 2C", "rack-1-slot-1a-and-2c", "rack-1-slot-1a-2c"],
         ["AIN 1- & 2B", "ain-1-_and-2b", "ain-1-_2b"],
+        ["AIN 1- & 2A", "ain-1-_and-2a", "ain-1-_2a"],
+        ["AIN [1]- & [2A]", "ain-1-_and-2a", "ain-1-_2a"],
+        ["AIN [1]- & [2B]", "ain-1-_and-2b", "ain-1-_2b"],
+        ["CH 1- & 2A Gain", "ch-1-_and-2a-gain", "ch-1-_2a-gain"],
         ["CH 1B & 2", "ch-1b-and-2", "ch-1b-2"],
         ["CH 1- & 2 Gain", "ch-1-_and-2-gain", "ch-1-_2-gain"],
         ["DC Voltage 1, 10, 100 V", "dc-voltage-1-and-10-and-100-v", "dc-voltage-1-and-10-100-v"],
@@ -758,6 +775,22 @@ test("a shared channel label applies to every index until the list ends", () => 
         assert.deepEqual(w.load([input(span)]).without, [name], name);
         assert.deepEqual(w.load([input(id)]).without, [], name);
         assert.equal(w.project(name).tests[0].key.split("/")[0], id);
+    }
+});
+test("check inferred punctuation matches before importing an unsigned draft", () => {
+    const name = "AIN [1]- & [2A]", id = "ain-1-_and-2a";
+    const listing = () => world(C.expect(C.create("Rack"), [name]));
+    const loose = file(draft(id), id + ".json");
+    const packed = file(C.pack("Agent", [loose]), "packed.json", "collection");
+    for (const input of [loose, packed]) {
+        const w = listing();
+        const result = w.load([input]);
+        assert.equal(result.changes[0].confirmMatch, name);
+        assert.equal(result.changes[0].sourceName, id);
+        assert.equal(w.load([input]).changes[0].confirmMatch, undefined);
+        assert.equal(listing().load([loose], 0).changes[0].confirmMatch, undefined);
+        const restored = world();
+        assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
     }
 });
 test("signed channels can share a label without taking a range draft", () => {
