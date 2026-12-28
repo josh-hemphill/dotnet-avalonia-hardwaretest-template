@@ -1086,10 +1086,11 @@ test("foreign unknown fields stay reported on the correct missing suite", () => 
         }
     }
 });
-for (const kind of ["manual", "signed", "draft", "backup"])
-test("a manual continuation retains its owner beside an unrelated foreign suite · " + kind, () => {
+for (const kind of ["manual", "signed", "draft", "backup"]) for (const split of [false, true])
+test("a manual continuation retains its owner beside an unrelated foreign suite · " + kind + (split ? " split" : ""), () => {
     const signed = kind === "manual" || kind === "signed";
-    for (const together of signed ? [false, true] : [true]) for (const reverse of [false, true]) {
+    for (const together of signed && !split ? [false, true] : [true]) for (const reverse of [false, true])
+    for (const earlier of split ? [false, true] : [true]) {
         const power = signedManual("Power rails", "2026-01-01T00:00:00.000Z");
         const w = world(C.attach(C.create("Rack"), new Map(), [["local", power]]));
         w.projects.set("local", power);
@@ -1111,10 +1112,12 @@ test("a manual continuation retains its owner beside an unrelated foreign suite 
             suites.push({ id: "peer-power", name: power.name, project: M.record(next) });
         }
         if (reverse) suites.reverse();
-        const peer = { ...world().file(), suites };
-        const input = { file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) };
+        const peer = (rows, id) => ({ file: id + ".json", ...files.open(Buffer.from(JSON.stringify({
+            ...world().file(), id, suites: rows,
+        }))) });
+        const inputs = split ? suites.map((s) => peer([s], s === thermal ? (earlier ? "A" : "Z") : "B")) : [peer(suites, "A")];
         for (let n = 0; n < 2; n++) {
-            const r = w.load([input]);
+            const r = w.load(inputs);
             assert.deepEqual(r.problems, []);
             assert.deepEqual(r.without, []);
             assert.ok(r.changes.every((c) => !c.confirmMatch));
@@ -5452,8 +5455,9 @@ test("equal-time renamed manual exports break ties by source instead of temporar
         }
     }
 });
-test("one draft and its renamed signed export share a listing across collections", () => {
-    for (const id of ["psu", "s1"]) for (const name of ["Power supply", "PSU"])
+for (const separate of [false, true])
+test("one draft and its renamed signed export share a listing across collections · " + (separate ? "different IDs" : "same ID"), () => {
+    for (const id of ["psu", "s1"]) for (const name of ["Power supply", "PSU", "psu"])
     for (const earlier of [false, true]) for (const reverse of [false, true]) {
         const w = world();
         const signed = M.project(name);
@@ -5461,7 +5465,7 @@ test("one draft and its renamed signed export share a listing across collections
         M.apply(signed, { type: "import", data: raw });
         review(signed);
         const a = manualCollection("draft", { id, name: "psu", draft: raw });
-        const b = manualCollection("signed", packedManual(id, signed));
+        const b = manualCollection("signed", packedManual(separate ? "local-power" : id, signed));
         a.data.id = earlier ? "A" : "Z";
         b.data.id = "B";
         const r = w.load(reverse ? [b, a] : [a, b]);
@@ -5472,6 +5476,20 @@ test("one draft and its renamed signed export share a listing across collections
         assert.deepEqual(w.load([b]).problems, []);
         assert.equal(w.col.suites.length, 1);
         assert.deepEqual(approvedSuites(w), [w.col.suites[0].name]);
+        assert.deepEqual(w.load([a, b]).without, []);
+        assert.equal(w.col.suites.length, 1);
+    }
+});
+test("shared project IDs cannot erase distinct expected suites or co-listed entries", () => {
+    const a = { id: "a", name: "Power supply", draft: draft("psu") };
+    const b = { id: "b", name: "Thermal limits", draft: draft("psu") };
+    for (const together of [false, true]) {
+        const w = together ? world() : world(C.expect(C.create("Rack"), [a.name, b.name]));
+        const r = w.load(together ? [manualCollection("both", a, b)] :
+            [manualCollection("power", a), manualCollection("thermal", b)]);
+        assert.equal(r.problems.length, 1);
+        assert.equal(r.without.length, 1);
+        assert.deepEqual(w.col.suites.map((s) => s.name), [a.name, b.name]);
     }
 });
 test("two exports of the same drafted suite suggest retrying the newer file", () => {

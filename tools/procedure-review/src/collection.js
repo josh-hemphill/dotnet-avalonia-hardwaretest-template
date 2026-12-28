@@ -1403,7 +1403,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // sibling can still take its exact name, in either row order.
     // An empty unread list marks a refused entry held for retry. Actual
     // unread fields must still be reported under their missing suite.
-    function separateListings(data, col, projects, loads, replayed, aliases = new Map()) {
+    function separateListings(data, col, projects, loads, replayed, { aliases = new Map(), histories = data.suites } = {}) {
         if (data.id === col.id || !col.suites.length) return data;
         const local = new Map(col.suites.map((s) => [s.id, s]));
         const conflict = (s) => {
@@ -1423,7 +1423,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // An unrelated review cannot continue this manual suite.
                 // Its real continuation can be listed under another ID.
                 if (incoming && human(incoming)) return !sameEvent(held.events[0], incoming.events[0]);
-                return data.suites.some((other) => other !== s && !other.loose && other.project &&
+                return histories.some((other) => other !== s && !other.loose && other.project &&
                     continuesManual(here, held, other, replayed(other.project)));
             }
             if (here.key === key) return false;
@@ -1431,8 +1431,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!key) return !held || !earlierManual(held, s.project);
             return !held || !imports(held).includes(key);
         };
-        // Multiple snapshots of one foreign collection still share the
-        // same listing even when the author has renamed it.
+        // A populated snapshot can still fill its earlier listing.
+        // Two bare names alone cannot establish a rename.
         return { ...data, suites: data.suites.map((s) => {
             if (!conflict(s)) return s;
             if (!aliases.has(data.id)) aliases.set(data.id, new Map());
@@ -1459,9 +1459,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
-        const aliases = new Map();
-        if (!copying) chosen = batchListings(chosen, col, loads).map((input) => input.kind === "collection" && loads(input)
-            ? { ...input, data: separateListings(input.data, col, projects, loads, replayed, aliases) } : input);
+        if (!copying) {
+            const batch = batchListings(chosen, col, loads);
+            const histories = batch.flatMap((x) => x.kind === "collection" && loads(x)
+                ? x.data.suites.filter((s) => s.project && !s.loose) : []);
+            const context = { histories, aliases: new Map() };
+            chosen = batch.map((input) => input.kind === "collection" && loads(input)
+                ? { ...input, data: separateListings(input.data, col, projects, loads, replayed, context) } : input);
+        }
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
             ? refusedPairs(input, col, projects, problems, copying, attempt) : input);
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
@@ -1515,6 +1520,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const order = collections
             .map((x) => ({ x, key: manifest(x), filled: packed(x).filter((s) => s?.draft || s?.project).length }))
             .sort((a, b) => a.filled - b.filled || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+        // A manifest reserves its rows before plan applies their projects.
+        // Remember unique destinations across files, never within one file.
+        const reservedProjects = new Map();
         let index = 0;
         for (const picked of chosen) {
             const input = picked.kind === "collection" ? order[index++].x : picked;
@@ -1525,10 +1533,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed, loads);
+                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed, loads, reservedProjects);
                     for (const x of queued) {
                         x.sourceFile ??= input.file;
-                        if (x.id && x.data && loads(x) && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
+                        if (!x.id || !x.data || !loads(x)) continue;
+                        if (!next.suites.some((s) => s.id === x.id)) brought.add(x.id);
+                        if (!x.listingId || x.inferred) continue;
+                        const key = x.kind === "backup" ? keyOf(replayed(x.data)) : x.data.project;
+                        if (key && !reservedProjects.has(key)) reservedProjects.set(key, x.id);
+                        else if (key && reservedProjects.get(key) !== x.id) reservedProjects.set(key, null);
                     }
                     inputs.push(...queued);
                     next = candidate;
@@ -1654,7 +1667,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (s && touched.has(s))
                     throw Error(
                         touched.get(s).key === key
-                            ? "Same suite as " + touched.get(s).file + (key && !(input.listingId && input.listingId === touched.get(s).listingId)
+                            ? "Same suite as " + touched.get(s).file + (key && !(input.listingId && touched.get(s).listingId)
                                 ? ". Give each suite's draft its own project ID."
                                 : ". Import the newer backup on its own.")
                             : "“" + s.name + "” holds this draft and " + touched.get(s).file + ". Import this file again to load it too.",
@@ -1973,7 +1986,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // Merge names, auditor and conclusions, then queue each suite as its own file.
     // The most recently edited description wins. Review work never merges here.
-    function unpack(next, data, projects, leaves, ambiguous, replayed, loads) {
+    function unpack(next, data, projects, leaves, ambiguous, replayed, loads, reservedProjects) {
         const source = read(data);
         // Earlier files in this batch may have introduced more IDs.
         data = separateListings(data, next, projects, loads, replayed);
@@ -2184,6 +2197,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 known = near[0];
             }
+            // A renamed export can also have a new listing ID. Reuse
+            // the earlier row only when no real listing would be lost.
+            const reserved = key && reservedProjects.get(key);
+            if (!known && reserved && !s.loose && !provisional(s) &&
+                loads({ kind: s.project ? "backup" : "draft", data: packed }))
+                known = free.find((x) => x.id === reserved && !x.project);
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
             const proposed = line(s.name, "a suite name");

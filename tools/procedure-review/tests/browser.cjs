@@ -850,7 +850,7 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
-    if (part === "sameproject") {
+    if (part === "sameproject" || part === "differentids") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [draft, signed] = await p.evaluate(async (example) => {
@@ -868,6 +868,7 @@ async function run(browser, part) {
             const peer = (id, entry) => ({ ...C.record(C.create(id), new Map()), id, suites: [{ id: "psu", ...entry }] });
             return [peer("A", { name: "psu", draft: raw }), peer("B", { name: own.name, project: M.record(own) })];
         }, example);
+        if (part === "differentids") signed.suites[0].id = "local-power";
         for (const batch of [[draft, signed], [signed]]) {
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
             await p.setInputFiles("[name=file]", batch.map((data) => ({ ...pack(data), name: data.id + ".json" })));
@@ -3668,6 +3669,7 @@ async function run(browser, part) {
         await run(browser, "manualsibling");
         await run(browser, "batchids");
         await run(browser, "sameproject");
+        await run(browser, "differentids");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");
