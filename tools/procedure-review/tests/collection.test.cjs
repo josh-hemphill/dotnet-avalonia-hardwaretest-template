@@ -269,7 +269,7 @@ test("a minus after any separator keeps a negative suite apart", () => {
 for (const value of [",5", ".5", "5", "0,5"])
 test("negative quantities preserve their sign through attachment and import · " + value, () => {
     const positive = value + " V", negative = "-" + positive;
-    for (const name of [negative, "- " + positive, "−" + positive]) {
+    for (const name of [negative, "- " + positive, "−" + positive, "– " + positive, "‑ " + positive]) {
         const signed = M.project(name);
         M.apply(signed, { type: "import", data: draft("rail") });
         review(signed);
@@ -293,7 +293,9 @@ test("negative quantities preserve their sign through attachment and import · "
         }
     }
 });
-for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], ["Rail -V", "Rail V"], ["D- signal", "D signal"]])
+for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], ["Rail -V", "Rail V"], ["D- signal", "D signal"],
+    ["AIN1-", "AIN1"], ["D0- signal", "D0 signal"], ["CH2- (low)", "CH2 (low)"],
+    ["–VCC rail", "VCC rail"], ["VIN–", "VIN"], ["‑VCC rail", "VCC rail"], ["AIN1‑", "AIN1"]])
 test("pin and rail polarity survives import and export · " + negative, () => {
     const signed = M.project(negative);
     M.apply(signed, { type: "import", data: draft("negative") });
@@ -301,6 +303,10 @@ test("pin and rail polarity survives import and export · " + negative, () => {
     for (const names of [[positive], [positive, negative], [negative, positive]]) {
         const expected = C.expect(C.create("Audit"), names);
         assert.deepEqual(expected.suites.map((s) => s.name), names);
+        const attached = world(C.attach(expected, new Map(), [["signed", signed]]));
+        attached.projects.set("signed", signed);
+        assert.deepEqual(approvedSuites(attached), [negative]);
+        assert.equal(attached.project(positive), undefined);
         const w = world(expected);
         assert.deepEqual(w.load([manualBackup(signed)]).without, [positive]);
         assert.deepEqual(approvedSuites(w), [negative]);
@@ -315,6 +321,18 @@ test("pin and rail polarity survives import and export · " + negative, () => {
         }
     }
     assert.equal(files.plain("psu-main"), files.plain("PSU main"));
+});
+for (const [title, id] of [["Power Supply - 5 V", "power-supply-5-v"], ["PSU — 5 V", "psu-5-v"],
+    ["Over- and under-voltage", "over-and-under-voltage"], ["Input- or output-stage", "input-or-output-stage"]])
+test("title separators match the corresponding draft ID · " + title, () => {
+    for (const [listed, incoming] of [[title, id], [id, title]]) {
+        const w = world(C.expect(C.create("Audit"), [listed]));
+        assert.deepEqual(C.expect(w.col, [incoming]).suites.map((s) => s.name), [listed]);
+        w.load([file(draft(id), id + ".json")]);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [[listed, id]]);
+    }
+    assert.notEqual(files.plain("PSU - 5 V"), files.plain("PSU -5 V"));
+    assert.equal(files.plain("PSU (– 5 V)"), files.plain("PSU -5 V"));
 });
 test("signs, decimals and number groups keep suite names apart", () => {
     const fractions = ["PSU .5V", "PSU 5V", "PSU -.5V", "PSU -5V", "PSU (.5 V)", "Rev.5"];
@@ -1101,6 +1119,38 @@ test("a manual listing follows later revisions after its first paired draft · "
         assert.equal(w.project("Lab supply").tests[1].config, "Revised");
         assert.deepEqual(approvedSuites(w), ["Lab supply"]);
     }
+});
+for (const collision of ["single", "damaged", "competing"])
+test("collector retry for a secondary draft ID · " + collision, () => {
+    const both = M.project("Bench");
+    for (const project of ["core", "psu"]) M.apply(both, { type: "import", data: draft(project) });
+    const test = both.tests.find((t) => t.key.startsWith("psu/"));
+    review(both, test.id);
+    const w = world(C.attach(C.create("Rack"), new Map(), [["both", both]]));
+    w.projects.set("both", both);
+    const saved = w.file();
+    const input = (data) => file(data, "peer.json", "collection");
+    const changed = draft("psu", (d) => d.tests[0].configuration = "Revised");
+    const invalid = { ...changed, tests: null };
+    const open = (entries) => files.open(Buffer.from(JSON.stringify({
+        ...saved, suites: [{ id: "psu", name: "Lab" }], entries,
+    }))).data;
+    const bad = () => open(collision === "single" ? [invalid] :
+        collision === "damaged" ? [invalid, invalid] : [changed, draft("psu")]);
+    const copy = world();
+    const copied = copy.load([input(C.fill(bad(), w.col, w.projects).data)]);
+    assert.deepEqual(copied.without, []);
+    assert.deepEqual(approvedSuites(copy), ["Bench"]);
+    const refused = w.load([input(bad())]);
+    assert.ok(refused.problems.length);
+    assert.deepEqual(refused.without, []);
+    assert.deepEqual(w.file(), saved);
+    const retry = w.load([input(open([changed]))]);
+    assert.deepEqual(retry.problems, []);
+    assert.deepEqual(actions(retry), ["Bench updated"]);
+    assert.deepEqual(approvedSuites(w), []);
+    assert.equal(M.get(w.project("Bench"), test.id).config, "Revised");
+    assert.deepEqual(w.col.suites.map((s) => s.id), [saved.suites[0].id]);
 });
 for (const backup of [false, true])
 for (const collision of ["single", "damaged", "competing"])
@@ -2460,7 +2510,7 @@ test("two numbers in a suite name never become one", () => {
     for (const pair of pairs)
         for (const names of [pair, pair.toReversed()])
             assert.deepEqual(C.expect(C.create("Audit"), names).suites.map((s) => s.name), names);
-    assert.equal(C.expect(C.create("Audit"), ["CH 1-4", "CH 1–4", "ch_1 — 4"]).suites.length, 1);
+    assert.equal(C.expect(C.create("Audit"), ["CH 1-4", "CH 1–4", "ch_1 — 4", "CH 1- 4", "CH 1 - 4"]).suites.length, 1);
     assert.equal(C.expect(C.create("Audit"), ["Load 10 \u00b5A", "Load 10 \u03bcA"]).suites.length, 1);
     assert.equal(C.expect(C.create("Audit"), ["10 MHz", "10mhz", "CH 1 Main", "ch 1 main", "CH 1 MAIN"]).suites.length, 2);
     const clocks = world(C.expect(C.create("Audit"), ["Clock MHz range"]));

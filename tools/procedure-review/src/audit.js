@@ -85,10 +85,15 @@ async function refreshListed(suites = false) {
         leaveCollection();
         draw();
     } else if (!same) {
-        // The other tab can save this suite and the collection together. Never show its
-        // new conclusions beside the older review that is open here. When this suite is
-        // about to be saved, that save refuses the older review itself.
-        if (!suites && (next.versions.get(projectId) ?? version) !== version) throw Error(outdated);
+        // Check the open suite before publishing any of the new snapshot.
+        // Even a failed save must not combine decisions from two versions.
+        const current = next.versions.get(projectId);
+        if (current !== version && (suites || current !== undefined)) {
+            audit.progressUnavailable = true;
+            audit.staleProject = true;
+            draw();
+            throw Error(suites ? "Another tab changed this suite. Reopen it from Projects before editing." : outdated);
+        }
         audit = next;
         syncSuite();
     }
@@ -116,7 +121,10 @@ function followingSuite() {
 // Shown on a suite's checklist when it is complete, or when the reviewer has started
 // and every test left is blocked. Open questions often need only their own answer.
 function suiteDone() {
-    if (!audit || !count(project.tests) || reviewable(project).length) return "";
+    if (!audit) return "";
+    if (audit.staleProject)
+        return '<div class="finished" role="status">This suite is out of date. Reopen it from Projects to see the latest decisions.</div>';
+    if (!count(project.tests) || reviewable(project).length) return "";
     const next = followingSuite(),
         waiting = unreviewed(project).length,
         missing = audit.data.suites.filter((s) => !audit.projects.has(s.project)).length;

@@ -778,7 +778,7 @@ async function run(browser, part) {
         console.log("PASS · compare collection details before saving, cancel, accept and keep newer edits");
         return ctx.close();
     }
-    if (["progress", "skip", "renameprogress"].includes(part)) {
+    if (["progress", "skip", "renameprogress", "staleprogress"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         await p.evaluate(async (complete) => {
@@ -803,12 +803,30 @@ async function run(browser, part) {
         if (part !== "skip") await reopen(other);
         await sign(p);
         assert.match(await p.innerText(".finished"), /Next is Y/);
-        if (part === "renameprogress") {
+        if (part === "renameprogress" || part === "staleprogress") {
             await other.evaluate(() => loadProject("X"));
             await reopen(other);
             await other.evaluate(() => loadProject("Y"));
             await sign(other);
             await p.bringToFront();
+            if (part === "staleprogress") {
+                await click("Add tests");
+                await fill("names", "Outdated");
+                await click("Add to checklist");
+                await p.locator(".dialogError", { hasText: "Another tab" }).waitFor();
+                await close();
+                await p.locator("button.row").first().click();
+                await back();
+                assert.doesNotMatch(await p.innerText("main"), /So is every other suite|Outdated/);
+                assert.match(await p.innerText("main"), /reopen|could not check/i);
+                assert.deepEqual(await p.evaluate(async () => Promise.all(["X", "Y"].map(async (id) => {
+                    const saved = M.replay((await store.read(id)).data);
+                    return [saved.tests.length, saved.tests[0].review?.actor ?? null];
+                }))), [[1, null], [1, "Mel"]]);
+                assert.deepEqual(errors, []);
+                console.log("PASS · a failed stale edit cannot combine decisions from different tabs");
+                return ctx.close();
+            }
             await click("Projects");
             await inDialog("Rename Rack");
             await fill("name", "Renamed");
@@ -2859,6 +2877,7 @@ async function run(browser, part) {
         await run(browser, "progress");
         await run(browser, "skip");
         await run(browser, "renameprogress");
+        await run(browser, "staleprogress");
         await run(browser, "details");
         await run(browser, "cancel");
         await run(browser, "paired");

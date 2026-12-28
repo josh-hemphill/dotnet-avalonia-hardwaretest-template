@@ -497,8 +497,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (rejected.has(s.id) && !col.suites.some((x) => x.id === s.id)) {
                 const owners = blockedOwners(col.suites, rejected.get(s.id), projects);
                 const [id] = owners;
-                if (owners.size === 1 && col.suites.some((x) => x.id === id && x.key === s.id) &&
-                    !suites.some((x) => !x.loose && x.id === id))
+                // A suite may already own this draft through a later
+                // import even though its primary key names another one.
+                const held = owners.size === 1 && projects.get(col.suites.find((x) => x.id === id).project);
+                if (held && imports(held).includes(s.id) && !suites.some((x) => !x.loose && x.id === id))
                     return copying ? { ...s, [fallbackId]: id, unread: [] } : [];
             }
             return blocked.has(s.id) ? { ...s, unread: [] } : s;
