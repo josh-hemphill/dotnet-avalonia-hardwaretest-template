@@ -748,7 +748,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (s.loose) return [];
             // The local review can have another ID and name. An empty
             // alias would claim the listing ID on the corrected retry.
-            if (!copying && !col.suites.some((x) => x.id === s.id) && owner(col.suites, projects, packedKeys(s))) return [];
+            if (!copying && !s[originalListingId] && !col.suites.some((x) => x.id === s.id) &&
+                owner(col.suites, projects, packedKeys(s))) return [];
             return { id: s.id, name: s.name, unread: [] };
         });
         // Keep each outstanding filename clash with its original entry.
@@ -1337,8 +1338,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function separateListings(data, col) {
         if (data.id === col.id || !col.suites.length) return data;
         const local = new Map(col.suites.map((s) => [s.id, s.name]));
-        const conflict = (s) => !s.project && !s.draft && s.unread?.length !== 0 &&
-            local.has(s.id) && local.get(s.id) !== s.name.trim();
+        // A filename match is provisional too. Sharing a local ID must
+        // not make the file's label and a different draft owner agree.
+        const conflict = (s) => local.has(s.id) && local.get(s.id) !== s.name.trim() &&
+            ((!s.project && !s.draft && s.unread?.length !== 0) ||
+                (!s.loose && s.looseFile && s.looseFile !== s.id && packedKey(s) !== s.id));
         if (!data.suites.some(conflict)) return data;
         return { ...data, suites: data.suites.map((s) =>
             conflict(s) ? { ...s, [originalListingId]: s.id, id: crypto.randomUUID() } : s) };

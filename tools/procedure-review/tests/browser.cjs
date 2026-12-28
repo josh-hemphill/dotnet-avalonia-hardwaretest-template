@@ -658,11 +658,11 @@ async function run(browser, part) {
         console.log("PASS · a manual continuation clears the original approval after reload · " + part);
         return ctx.close();
     }
-    if (["copyclash", "copyinvalid", "copyswap", "copyids", "updateids"].includes(part)) {
+    if (["copyclash", "copyinvalid", "copyswap", "copyids", "updateids", "foreignfile"].includes(part)) {
         const independent = part === "copyids" || part === "updateids";
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const data = await p.evaluate(async ({ example, swap, independent }) => {
+        const data = await p.evaluate(async ({ example, swap, independent, foreign }) => {
             const data = C.expect(C.create("Rack"), ["Power Supply", "Meter"]);
             const draft = { ...example, project: "power-supply" };
             async function sign(index, key, name, actor) {
@@ -680,6 +680,17 @@ async function run(browser, part) {
                 return backup;
             }
             const supply = await sign(0, draft.project, independent ? "Meter" : "DC supply", "Mel");
+            if (foreign) {
+                data.suites.pop();
+                data.suites[0].key = draft.project;
+                await saveCollection(data, [], { version: 0 });
+                await openCollection(data.id);
+                const changed = structuredClone(draft);
+                changed.tests[0].configuration = "Revised";
+                return { ...C.record(C.create("Peer"), new Map()),
+                    suites: [{ id: data.suites[0].id, name: "Thermal limits" }],
+                    drafts: { "Thermal limits.json": changed } };
+            }
             const entries = independent ? [supply, await sign(1, "meter", "Power Supply", "Lee")]
                 : swap ? { "DMM.json": supply, "DC supply.json": await sign(1, "meter", "DMM", "Lee") }
                 : { "Meter.json": draft };
@@ -687,7 +698,30 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return { ...C.record({ ...data, suites }, new Map()), entries };
-        }, { example, swap: part === "copyswap", independent });
+        }, { example, swap: part === "copyswap", independent, foreign: part === "foreignfile" });
+        if (part === "foreignfile") {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(data));
+            await inDialog("Import");
+            await p.waitForFunction(() => !busy);
+            const report = await p.innerText("dialog");
+            assert.match(report, /file name fits “Thermal limits”.*contents fit “DC supply”/);
+            assert.match(report, /Still without a draft\s+Thermal limits/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const sheets = C.sheets(audit.data, suites);
+                const summary = sheets.find((s) => s.name === "Summary").rows;
+                const tests = sheets.find((s) => s.name === "Tests").rows;
+                return [suites.map((s) => s.name), summary.find((r) => r[0] === "Thermal limits"),
+                    tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
+            }), [["DC supply", "Thermal limits"], ["Thermal limits", "No draft yet"], ["DC supply"]]);
+            assert.deepEqual(errors, []);
+            console.log("PASS · foreign filename clash preserves the review and missing suite");
+            return ctx.close();
+        }
         if (part === "updateids") {
             data.edited = new Date(Date.parse(data.edited) + 1000).toISOString();
             data.summary = "Updated notes";
@@ -3474,6 +3508,7 @@ async function run(browser, part) {
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");
         await run(browser, "copyswap");
+        await run(browser, "foreignfile");
         await run(browser, "copyids");
         await run(browser, "updateids");
         await run(browser, "manualowner");

@@ -916,6 +916,50 @@ test("foreign listing order follows the file identities before ID collisions are
     for (const pair of [inputs, [...inputs].reverse()])
         assert.deepEqual(world(local).load(pair).without, ["Power rails", "Motor", "Signals"]);
 });
+for (const kind of ["draft", "backup", "invalid", "competing", "several"])
+test("a foreign listing cannot hide a misfiled revision of a signed suite · " + kind, () => {
+    for (const placement of ["misfiled", "hint", "correct"]) {
+        const misfiled = placement !== "correct";
+        const w = world();
+        w.load([file(draft("power-rails"))]);
+        const [local] = w.col.suites;
+        local.name = "Power rails";
+        const own = w.project(local.name);
+        review(own);
+        const before = M.record(own);
+        const revised = draft("power-rails", (d) => d.tests[0].configuration = "Revised");
+        const backup = structuredClone(own);
+        M.apply(backup, { type: "import", data: revised });
+        const slot = { id: local.id, name: "Thermal limits" };
+        const label = (misfiled ? slot.name : local.name) + ".json";
+        if (placement === "hint") slot.source = label;
+        const data = { ...world().file(), suites: [slot] };
+        if (kind === "several") Object.assign(slot, { a: draft("a"), b: draft("b") });
+        else {
+            data.entries = { [label]: kind === "backup" ? M.record(backup) :
+                kind === "invalid" ? { ...revised, tests: null } : revised };
+            if (kind === "competing") data.other = [M.record(backup)];
+        }
+        const input = { file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+        const refused = misfiled || !["draft", "backup"].includes(kind);
+        for (let n = 0; n < 2; n++) {
+            const result = w.load([input]);
+            assert.deepEqual(result.without, [slot.name]);
+            assert.deepEqual(w.col.suites.map((s) => s.name), [local.name, slot.name]);
+            assert.deepEqual(approvedSuites(w), refused ? [local.name] : []);
+            if (refused) {
+                assert.deepEqual(result.changes, []);
+                assert.deepEqual(M.record(w.project(local.name)), before);
+                assert.equal(result.problems.length, 1);
+                if (kind === "draft" || kind === "backup")
+                    assert.match(result.problems[0].message, /file name fits “Thermal limits”.*contents fit “Power rails”/);
+            } else {
+                assert.deepEqual(result.problems, []);
+                assert.equal(w.project(local.name).tests[0].config, "Revised");
+            }
+        }
+    }
+});
 test("foreign unknown fields stay reported on the correct missing suite", () => {
     for (const reverse of [false, true]) {
         const w = world(C.expect(C.create("Local"), ["Power rails"]));
@@ -934,7 +978,7 @@ test("foreign unknown fields stay reported on the correct missing suite", () => 
         }
     }
 });
-for (const action of ["same", "reopen", "draft", "fork"])
+for (const action of ["same", "reopen", "draft", "fork", "invalid"])
 test("a returning manual review does not consume an unrelated foreign listing · " + action, () => {
     for (const reverse of [false, true]) for (const unread of [false, true]) {
         const p = signedManual("Power rails");
@@ -946,18 +990,19 @@ test("a returning manual review does not consume an unrelated foreign listing ·
         const local = w.col.suites[0].id;
         const suites = [{ id: local, name: "Thermal limits" },
             { id: "peer-power", name: p.name, project: M.record(q) }];
+        if (action === "invalid") suites[1].project.events.push({ cmd: { type: "unknown" } });
         if (unread) suites[0].source = "thermal.json";
         if (reverse) suites.reverse();
         const data = { ...world().file(), suites };
         const input = { ...files.open(Buffer.from(JSON.stringify(data))), file: "peer.json" };
         for (let n = 0; n < 2; n++) {
             const result = w.load([input]);
-            assert.equal(result.problems.length, Number(unread) + Number(action === "fork"));
+            assert.equal(result.problems.length, Number(unread) + Number(action === "fork" || action === "invalid"));
             if (unread) assert.ok(result.problems.some((x) => x.file === "Thermal limits" && /source/.test(x.message)));
             assert.deepEqual(result.without, ["Thermal limits"]);
             assert.deepEqual(w.col.suites.map((s) => s.name), [p.name, "Thermal limits"]);
             assert.equal(w.col.suites[0].id, local);
-            assert.deepEqual(w.project(p.name).events, action === "fork" ? p.events : q.events);
+            assert.deepEqual(w.project(p.name).events, action === "fork" || action === "invalid" ? p.events : q.events);
             assert.deepEqual(approvedSuites(w), action === "reopen" ? [] : [p.name]);
         }
     }
