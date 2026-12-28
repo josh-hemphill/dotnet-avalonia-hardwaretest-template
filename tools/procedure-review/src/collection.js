@@ -426,13 +426,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // of a filename. Never choose the first of several legacy owners.
         const incoming = expected.slice(col.suites.length).filter((s) =>
             s.project && s.looseFile === undefined && replayed(s.project));
+        const listedFor = (key) => incoming.filter((x) => imports(replayed(x.project)).includes(key));
         const destination = (s) => {
             const key = packedKey(s);
             if (key) {
                 const held = col.suites.filter((x) => x.key === key ||
                     (projects.has(x.project) && imports(projects.get(x.project)).includes(key)));
                 if (held.length) return held;
-                const listed = incoming.filter((x) => imports(replayed(x.project)).includes(key));
+                const listed = listedFor(key);
                 if (listed.length) return listed;
             }
             const backup = replayed(s.project);
@@ -516,10 +517,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A single named revision can accompany its packed review
                 // in another manifest. Keep the backup as the source of
                 // history and apply the draft to it after acceptance.
-                if (s.draft && stored && incoming.includes(stored) && !data.suites.includes(stored) &&
-                    (s.loose || s.id === stored.id || s.name === stored.name) &&
-                    similar(incoming, label, picks[0]).includes(stored) && loads({ kind: "draft", data: s.draft })) {
-                    revisions.set(stored, revisions.has(stored) ? null : { entry: s, file: input.file });
+                if (s.draft && stored && loads({ kind: "draft", data: s.draft })) {
+                    const listed = listedFor(s.draft.project);
+                    const [owner] = listed;
+                    // A stored review can also be in this batch. Resolve the
+                    // backup independently so reimport follows the same path.
+                    if (listed.length === 1 && !data.suites.includes(owner) &&
+                        (owner.id === stored.id || (owner.name === stored.name && !col.suites.some((x) => x.id === owner.id))) &&
+                        (s.loose || s.id === owner.id || s.name === owner.name) &&
+                        similar(incoming, label, picks[0]).includes(owner)) {
+                        revisions.set(owner, revisions.has(owner) ? null : { entry: s, file: input.file });
+                        return s;
+                    }
                 }
                 // A name may have attached this entry to an empty listing
                 // for the old label. Resolve that guess before unpack treats

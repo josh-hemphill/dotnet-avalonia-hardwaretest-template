@@ -610,6 +610,92 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "paired") {
+        await p.goto(url);
+        await p.locator("[data-action=newcollection]").click();
+        await fill("name", "Paired reviews");
+        await submit("Create collection");
+        const pair = async (ids, finding = false) => {
+            const [rack, revisions] = await p.evaluate(({ ids, example, finding }) => {
+                const rack = C.record(C.create("Reviews"), new Map());
+                const revisions = C.record(C.create("Drafts"), new Map());
+                revisions.drafts = {};
+                for (const id of ids) {
+                    const name = "Suite " + id;
+                    const old = { ...example, project: id };
+                    old.tests[0].configuration = "Earlier";
+                    const current = structuredClone(old);
+                    current.tests[0].configuration = "Current";
+                    let project = M.project(name);
+                    if (finding) {
+                        const suite = audit.data.suites.find((s) => s.id === id);
+                        project = structuredClone(audit.projects.get(suite.project));
+                        M.apply(project, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Follow up" });
+                    } else {
+                        for (const data of [old, current]) M.apply(project, { type: "import", data });
+                        const questions = project.tests[0].questions;
+                        while (questions.some((q) => !q.answer))
+                            M.apply(project, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer),
+                                actor: "Mel", answer: "CR-1" });
+                        M.apply(project, { type: "review", id: 1, actor: "Mel" });
+                    }
+                    rack.suites.push({ id, name, project: M.record(project) });
+                    revisions.drafts[name + ".json"] = old;
+                }
+                return [rack, revisions];
+            }, { ids, example, finding });
+            await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+            await p.setInputFiles("[name=file]", [{ ...pack(rack), name: "rack.json" },
+                { ...pack(revisions), name: "revisions.json" }]);
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            assert.match(await p.innerText("dialog"), /Draft from revisions.json/);
+            assert.equal(await p.locator("dialog .card [data-action=usedrafts]").count(), ids.length);
+        };
+        const approved = () => p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return tests.filter((row) => row.includes("Mel")).map((row) => row[0]);
+        });
+        await pair(["single"]);
+        assert.deepEqual(await approved(), ["Suite single"]);
+        await inDialog("Use the file’s draft");
+        await p.locator("dialog", { hasText: "1 review reopened" }).waitFor();
+        await close();
+        await pair(["left", "right"]);
+        await inDialog("Use all 2 drafts from the file");
+        await p.locator("dialog", { hasText: "2 updated · 0 unchanged" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await approved(), []);
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) =>
+            audit.projects.get(s.project).tests[0].config)), ["Earlier", "Earlier", "Earlier"]);
+        await pair(["shared"]);
+        await close();
+        await pair(["shared"], true);
+        assert.match(await p.innerText("dialog"), /1 updated/);
+        const other = await ctx.newPage();
+        await other.goto(url);
+        await other.waitForSelector(".suites");
+        await other.evaluate(async () => {
+            await loadProject(audit.data.suites.find((s) => s.id === "shared").project);
+            await commit({ type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Concurrent" });
+            await openCollection(audit.data.id);
+        });
+        const after = await p.evaluate(async () => JSON.stringify(await store.read()));
+        await p.bringToFront();
+        await inDialog("Use the file’s draft");
+        await p.locator(".dialogError", { hasText: "Another tab" }).waitFor();
+        assert.equal(await p.evaluate(async () => JSON.stringify(await store.read())), after);
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await approved(), ["Suite shared"]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · paired draft choices, workbook, reload and stale-tab protection");
+        return ctx.close();
+    }
     if (part === "drafts") {
         // A collection file that would take suites back to a draft they held before.
         const names = ["one", "two"];
@@ -2365,6 +2451,7 @@ async function run(browser, part) {
         await run(browser, "reports");
         await run(browser, "storage");
         await run(browser, "drafts");
+        await run(browser, "paired");
         // On its own, so its times mean something.
         await run(browser, "large");
         console.log(

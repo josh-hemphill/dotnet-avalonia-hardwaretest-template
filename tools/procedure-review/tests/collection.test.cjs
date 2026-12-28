@@ -2472,6 +2472,9 @@ test("shortened manual labels use the same stored projects throughout a batch", 
     const prefix = "x".repeat(160);
     const update = signedManual(prefix + "A");
     const other = signedManual(prefix + "B");
+    // Independent projects must not share a first event just because the
+    // test runner created them within the same millisecond.
+    other.events[0].at = "2020-01-01T00:00:00.000Z";
     for (const backups of [[update, other], [other, update], [update, update]]) {
         for (const inputs of [[looseManual(...backups)], backups.map(manualBackup)]) {
             const w = world();
@@ -3429,6 +3432,43 @@ test("a draft paired with a backup never silently restores an earlier version", 
         assert.ok(rejected.problems.some((x) => x.file === "PSU rev B.json" && x.message.includes("matching backup")));
         assert.deepEqual(approvedSuites(conflict), []);
     }
+});
+test("a named revision paired with an already stored backup is independent of manifest order", () => {
+    const first = draft("psu");
+    const p = M.project("psu");
+    M.apply(p, { type: "import", data: first });
+    M.apply(p, { type: "import", data: draft("psu", (d) => d.tests[0].configuration = "Current") });
+    review(p);
+    const newer = draft("psu", (d) => d.tests[0].configuration = "New");
+    const suite = { id: "s1", name: "PSU rev B" }, empty = { id: "s2", name: "PSU" };
+    for (const stored of [false, true]) for (const reverse of [false, true])
+        for (const [a, b] of [["a", "z"], ["z", "a"]]) for (const revised of [first, newer])
+            for (const suites of [[], [suite, empty], [{ ...suite, id: "fresh" }, { ...empty, id: "old" }]]) {
+                const continued = structuredClone(p);
+                M.apply(continued, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Follow up" });
+                const rack = manualCollection("rack", { ...suite, project: M.record(continued) }, empty);
+                rack.data.id = a;
+                const data = { ...world().file(), id: b, suites, drafts: { "PSU rev B.json": revised } };
+                const entry = { file: "next.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+                const w = world();
+                if (stored) w.load([manualCollection("stored", { ...suite, project: M.record(p) }, empty)]);
+                const r = w.load(structuredClone(reverse ? [entry, rack] : [rack, entry]));
+                assert.deepEqual(r.problems, []);
+                assert.deepEqual(r.without, ["PSU"]);
+                assert.equal(r.changes.length, 1);
+                assert.equal(r.changes[0].revisionFile, "next.json");
+                assert.deepEqual(r.changes[0].offered, revised === first ? first : undefined);
+                assert.equal(r.changes[0].reopened, revised === first ? 0 : 1);
+                const approvals = revised === first ? ["PSU rev B"] : [];
+                assert.deepEqual(approvedSuites(w), approvals);
+                const restored = world();
+                assert.deepEqual(restored.load([file(w.file(), "again.json", "collection")]).problems, []);
+                assert.deepEqual(approvedSuites(restored), approvals);
+                const history = restored.project("PSU rev B").events;
+                assert.deepEqual(history.slice(0, continued.events.length), continued.events);
+                assert.equal(history.length, continued.events.length + Number(revised === newer));
+                assert.equal(restored.project("PSU rev B").tests[0].config, revised === newer ? "New" : "Current");
+            }
 });
 test("a loose draft whose file name and contents fit different suites goes to neither", () => {
     const build = (label, id, suites) => {

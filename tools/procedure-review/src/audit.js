@@ -301,6 +301,7 @@ async function load(base, { inputs, problems, carried = [], kept = [] }, target)
         if (data.events.length > 20000 || C.projectSize(change.project) > M.maxBytes)
             throw Error("“" + change.name + "” exceeds the project limit. Nothing was loaded.");
         const id = change.id ?? crypto.randomUUID();
+        change.id = id; // An earlier draft can be offered for a newly saved project.
         const expected = base.versions.get(id) ?? 0;
         records.push({ id, expected, data });
         projects.set(id, change.project);
@@ -366,7 +367,7 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
         rows.length
             ? `<h3>${title}</h3>${rows.map(([name, text, extra = ""]) => `<div class="card"><b>${esc(name)}</b>${text ? "<small>" + esc(text) + "</small>" : ""}${extra}</div>`).join("")}`
             : "";
-    const list = (action) => of(action).map((c) => [c.name, describe(c)]);
+    const row = (c) => [c.name, describe(c), c.offered && use(offered.findIndex((x) => x.data === c.offered))];
     modal(
         "Import results",
         `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}${ignored ? " · " + plural(ignored, "other file") + " ignored" : ""}</p>
@@ -375,13 +376,13 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
  ${section(
      "Not loaded",
      problems.map((p) => [p.file, p.message]),
- )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
+ )}${section("Updated", of("updated").map(row))}${section("New", of("new").map(row))}${section(
      "Unchanged, with something to know",
      [
          ...kept.map((x, index) => [x.file, [source(x), older].filter(Boolean).join(" · "), use(index)]),
          ...of("unchanged")
              .filter((c) => c.absent || c.offered || c.sourceName !== c.name)
-             .map((c) => [c.name, describe(c), c.offered && use(offered.findIndex((x) => x.data === c.offered))]),
+             .map(row),
      ],
  )}${offered.length > 1 ? `<div class="actions">${button("usedrafts", "Use all " + offered.length + " drafts from the file")}</div>` : ""}${section(
      "Still without a draft",
