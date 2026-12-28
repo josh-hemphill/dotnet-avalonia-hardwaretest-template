@@ -294,7 +294,7 @@ test("negative quantities preserve their sign through attachment and import · "
     }
 });
 test("pin polarity is independent of the following measurement or connection", () => {
-    for (const pin of ["VIN", "D", "d0", "AIN12", "P2A8", "INPUT", "P1.0", "GPIO_1", "AIN[1]", "AIN_1", "CH_2"])
+    for (const pin of ["VIN", "D", "d0", "AIN12", "P2A8", "INPUT", "P1.0", "GPIO_1", "AIN[1]", "AIN_1", "CH_2", "J1-2", "P0.1"])
         for (const suffix of ["", " 1.8 V", " .5V", " 100 mA", " and output-stage", " to GND-sense"])
             for (const sign of ["-", "–", "‑", "−", " (-)", " [ – ]"]) {
                 const marked = pin + sign + suffix;
@@ -326,6 +326,7 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["VIN+ -5 V", "VIN+ - 5 V"], ["VIN+ -5 V", "VIN+ — 5 V"],
     ["VIN- -5 V", "VIN- - 5 V"], ["AIN1- -5 V", "AIN1- - 5 V"],
     ["AIN1- 3.3 V", "AIN1 -3.3 V"], ["VIN (-) 5 V", "VIN (-5 V)"], ["VIN (+) 5 V", "VIN (+5 V)"],
+    ...["AIN_1", "J1-2", "P0.1"].map((pin) => [pin + "- 3.3 V", pin + " 3.3 V"]),
     ["VIN+ 5 V", "VIN +5 V"], ["P1.0- 3.3 V", "P1.0 3.3 V"], ["GPIO_1- 3.3 V", "GPIO_1 3.3 V"], ["AIN[1]- 3.3 V", "AIN[1] 3.3 V"],
     ...["Input- and Output- short", "Input- & Output+ short", "input- and output- short", "input- & output+ short",
         "Input- or Output", "Input- and Output− short"].map((s) => [s, s.replace("-", "")]),
@@ -1215,6 +1216,30 @@ test("a corrected backup can use its secondary collector ID · mixed " + mixed, 
         assert.equal(dest.col.suites.length, 1);
         assert.deepEqual(dest.projects.get(dest.col.suites[0].project).events, next.events);
     }
+});
+for (const reverse of [false, true])
+for (const [good, bad, ids] of [
+    ["core", "draft", ["psu"]], ["psu", "draft", ["core"]],
+    ["core", "backup", ["psu"]], ["psu", "backup", ["core"]],
+    ["core", "backup", ["psu", "meter"]], ["earlier", "backup", ["psu"]],
+])
+test("a surviving draft ID displaces the owner's refused aliases · " + [good, bad, ids, reverse].join(" "), () => {
+    const { w, both, saved, input, open } = signedCollector("meter");
+    const earlier = M.project("Bench");
+    M.apply(earlier, { type: "import", data: draft("core") });
+    const entries = [good === "earlier" ? M.record(earlier) : draft(good),
+        bad === "backup" ? { ...M.record(both), level: 99 } : { ...draft(ids[0]), tests: null }];
+    if (reverse) entries.reverse();
+    const data = open(entries, ids.map((id) => ({ id, name: "Lab " + id })));
+    const filled = C.fill(data, w.col, w.projects);
+    const copy = world();
+    const result = copy.load([input(filled.data)]);
+    assert.equal(result.problems.length, 1);
+    assert.deepEqual(result.without, []);
+    assert.deepEqual(filled.carried, []);
+    assert.deepEqual(copy.col.suites.map((s) => s.key), [good === "earlier" ? "core" : good]);
+    assert.deepEqual(approvedSuites(copy), []);
+    assert.deepEqual(w.file(), saved);
 });
 for (const reverse of [false, true])
 test("two refused secondary listings carry one signed project into a copy · reverse " + reverse, () => {

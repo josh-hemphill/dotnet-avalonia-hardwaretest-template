@@ -2121,24 +2121,29 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Refusal can free a previously packed row. Give it the same
         // unique name match as a missing row, keeping resolved IDs.
         const resolved = mapListings(data, { ...col, suites: mapped }, projects);
+        // An incoming entry can supply the stored project through
+        // any of its draft IDs, including one absent from the listing.
         const provided = new Set();
+        for (const s of resolved) {
+            const project = projects.get(s.project);
+            if (project && imports(project).some((k) => keys.has(k))) provided.add(s.id);
+        }
         for (const { row, p } of supplied) {
             const candidates = manualOwners(resolved, projects, row, p);
             if (candidates.length !== 1) continue;
             const [s] = candidates;
-            if (continuesManual(s, projects.get(s.project), row, p)) provided.add(s);
+            if (continuesManual(s, projects.get(s.project), row, p)) provided.add(s.id);
         }
-        const held = resolved.filter((s) => !provided.has(s) && projects.has(s.project) &&
-            !imports(projects.get(s.project)).some((k) => keys.has(k)));
+        const held = resolved.filter((s) => !provided.has(s.id) && projects.has(s.project));
         const carried = [], copied = new Set();
         const listings = protectNames(data.suites, invalid, { ...col, suites: resolved }, projects);
         const suites = listings.flatMap((s) => {
             // A refused assignment leaves an empty unread list to hold
             // back the name. Actual unreadable fields must stay visible.
             if (s.project || s.draft || s.loose || s.unread?.length) return s;
-            // Only a surviving payload can replace a collector alias.
-            // Its suite already supplies this key in the copy.
-            if (s[fallbackId] && keys.has(s.id)) return [];
+            // A refused alias is only a placeholder for its owner.
+            // Drop it if the file supplied either the ID or the owner.
+            if (s[fallbackId] && (keys.has(s.id) || provided.has(s[fallbackId]))) return [];
             const from = held.find((x) => x.id === (s[fallbackId] ?? s.id));
             if (!from) return s;
             // Several rejected IDs may all belong to one backup.
