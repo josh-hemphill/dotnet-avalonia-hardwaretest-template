@@ -29,6 +29,13 @@ const reviewFiles = (() => {
         ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
             (typeof value.name === "string" && Object.hasOwn(value, "events")) ||
             (typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format)));
+    // A wrapper cannot be replayed. Check every embedded version before
+    // using the first recognizable record to identify a damaged entry.
+    function wrappedRecord(value) {
+        const nested = Array.isArray(value) ? value : [value?.data];
+        for (const part of nested) checkFormat(part);
+        return nested.find(recordShape);
+    }
     function damagedKeys(value) {
         const keys = typeof value?.project === "string" ? [value.project] : [];
         if (Array.isArray(value?.events)) for (const e of value.events)
@@ -57,11 +64,8 @@ const reviewFiles = (() => {
         // identify a listing by its dictionary key, draft ID or name.
         if (recordShape(value)) return { damaged: true, data: value };
         if ((payload || source) && value && typeof value === "object") {
-            const wrapped = Array.isArray(value) ? value.find(recordShape) : value.data;
-            if (recordShape(wrapped)) {
-                checkFormat(wrapped);
-                return { damaged: true, data: wrapped };
-            }
+            const wrapped = wrappedRecord(value);
+            if (wrapped) return { damaged: true, data: wrapped };
             // An unknown object can hold a place without competing with
             // a readable inline record. Lists of source paths are metadata.
             if (payload || (source && value.format && !value.path))
@@ -398,13 +402,6 @@ const reviewFiles = (() => {
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
         const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
         const plainText = (item) => typeof item === "string" && item.trim() && !/^\s*(?:\{|\[)/.test(item);
-        // An unreadable entry can be the only item in a table. Its key
-        // still identifies the intended suite, even without a format.
-        const wrapper = (value) => {
-            const nested = Array.isArray(value) ? value : [value?.data];
-            for (const part of nested) checkFormat(part);
-            return nested.find(recordShape);
-        };
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
@@ -424,7 +421,7 @@ const reviewFiles = (() => {
                 if (literal && !tables.has(field)) {
                     // Do not reinterpret a broken single entry as a table
                     // and assign its contents to another suite by name.
-                    const wrapped = wrapper(v);
+                    const wrapped = wrappedRecord(v);
                     if ((wrapped && Object.keys(v).length === 1) ||
                         Object.hasOwn(v, "events") || Object.hasOwn(v, "tests")) {
                         remember(field, wrapped ?? v);
@@ -453,7 +450,7 @@ const reviewFiles = (() => {
                 for (const { label, item, location } of unknown) {
                     const keys = label ? [label, ...stems(label)] : [];
                     const referenced = keys.some((k) => references.has(k));
-                    const wrapped = wrapper(item);
+                    const wrapped = wrappedRecord(item);
                     if (!container) {
                         if (!keys.some((k) => literalKeys.has(k))) continue;
                         if (!wrapped && (descriptions.has(field) || (!referenced && textTable))) continue;
@@ -473,7 +470,8 @@ const reviewFiles = (() => {
         const damaged = (key) => damagedLabels.get(key) ?? damagedIds.get(key);
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
-            const item = damaged(s.id) ?? damaged(s.name) ?? damagedNames.get(s.name) ?? s.hints?.map(damaged).find(Boolean);
+            // Use the same precedence as place, even if both records are broken.
+            const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(s.name);
             if (!item) continue;
             s.unread ??= [item.location || item.label || s.id];
             s.unreadReference = true;
@@ -607,10 +605,9 @@ const reviewFiles = (() => {
                         s.looseBackup = true;
                         s.backupFile = x.label;
                     }
-                    // A literal draft dictionary key can name the suite by
-                    // ID. A filename with a matching stem is still a hint.
-                    if ((x.field === "draft" && byLabel(s, x)) || referenced(s, x))
-                        s.referenced = true;
+                    // Remember literal keys for drafts and backups on retry.
+                    // A filename with only a matching stem is still a hint.
+                    if (byLabel(s, x) || referenced(s, x)) s.referenced = true;
                     if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints,
                         unreadReference: s.unreadReference, unreadKeys: s.unreadKeys, unreadLabel: s.unreadLabel };
                     delete s.unread;

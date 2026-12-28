@@ -850,10 +850,10 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
-    if (part === "onlypair" || part === "literalpair") {
+    if (["onlypair", "literalpair", "backuppair"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const peer = await p.evaluate(async ({ example, literal }) => {
+        const peer = await p.evaluate(async ({ example, literal, backup }) => {
             const own = M.project("Supply");
             const draft = { ...example, project: "psu" };
             M.apply(own, { type: "import", data: draft });
@@ -865,7 +865,8 @@ async function run(browser, part) {
             const projects = new Map([["local", own]]);
             const local = C.attach(C.create("Rack"), new Map(), [...projects]);
             const peer = { ...C.record(local, projects), suites: [{ id: "r1", name: "Supply", ...(!literal && { draft: "psu" }) }] };
-            const bytes = new TextEncoder().encode(JSON.stringify({ ...peer, entries: literal ? { r1: draft } : [draft] }));
+            const entries = literal ? { r1: backup ? M.record(own) : draft } : [draft];
+            const bytes = new TextEncoder().encode(JSON.stringify({ ...peer, entries }));
             const result = C.plan(local, projects, [{ file: "rack.json", ...reviewFiles.open(bytes) }]);
             if (result.next.suites[0].pairedRow?.listing !== "r1") throw Error("No previous pairing");
             result.next.suites[0].name = "Local PSU";
@@ -874,7 +875,7 @@ async function run(browser, part) {
             await openCollection(local.id);
             peer.suites[0].name = "Peer Bench";
             return { ...peer, entries: { [literal ? "r1" : "psu.json"]: "{" } };
-        }, { example, literal: part === "literalpair" });
+        }, { example, literal: part !== "onlypair", backup: part === "backuppair" });
         await click("Projects");
         await inDialog("Open a file");
         await p.setInputFiles("[name=file]", pack(peer));
@@ -4042,6 +4043,7 @@ async function run(browser, part) {
         await run(browser, "refusedowner");
         await run(browser, "onlypair");
         await run(browser, "literalpair");
+        await run(browser, "backuppair");
         await run(browser, "notekey");
         await run(browser, "topfield");
         await run(browser, "wrappedkey");

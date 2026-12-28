@@ -2170,7 +2170,8 @@ test("remembered pairs protect a peer rename with competing fields · manual " +
 });
 for (const kind of ["clash", "broken", "truncated", "missing format"])
 for (const ref of ["clash", "broken"].includes(kind) ? ["key"] :
-    ["key", "collector", "filename", "batch", "literal", "top", "sources", ...(kind === "missing format" ? ["inline"] : [])])
+    ["key", "collector", "filename", "batch", "literal", "top", "sources", "literal backup", "top backup",
+        ...(kind === "missing format" ? ["inline"] : ["damaged namesake"])])
 test("a refused filename keeps a referenced pairing on copy and corrected retry · " + kind + " · " + ref, () => {
     for (const reverse of [true, false]) {
         const w = world();
@@ -2179,17 +2180,20 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
         w.col.suites[0].name = "Supply";
         const saved = w.file(), edited = new Date(Date.parse(saved.edited) + 2000).toISOString();
         const open = (suites, entries, date) => files.open(Buffer.from(JSON.stringify({
-            ...saved, suites, ...(ref === "top" ? { r1: entries.r1, entries: entries["meter.json"] ? [entries["meter.json"]] : [] }
+            ...saved, suites, ...(ref.startsWith("top") ? { r1: entries.r1, entries: entries["meter.json"] ? [entries["meter.json"]] : [] }
                 : { entries }), edited: date,
         }))).data;
         const input = (data) => file(data, "rack.json", "collection");
-        const filename = { batch: "batch-a.json", filename: "psu.json", literal: "r1", top: "r1", sources: "batch-a.json" }[ref];
+        const backup = ref.endsWith("backup"), namesake = ref === "damaged namesake";
+        const filename = backup ? "r1" : namesake ? "intended" :
+            { batch: "batch-a.json", filename: "psu.json", literal: "r1", top: "r1", sources: "batch-a.json" }[ref];
         const listing = ref === "collector" ? { id: "psu" } : filename === "r1" ? { id: "r1" } :
             { id: "r1", draft: filename ?? "psu", ...(ref === "sources" && { source: ["a.bas", "b.c"] }) };
         const first = open([{ ...listing, name: "Supply" }],
-            filename ? { [filename]: draft("psu") } : [draft("psu")], saved.edited);
+            filename ? { [filename]: backup ? M.record(w.project("Supply")) : draft("psu") } : [draft("psu")], saved.edited);
         assert.deepEqual(w.load([input(first)]).problems, []);
         assert.equal(w.col.suites[0].pairedRow.listing, listing.id);
+        if (backup || namesake) assert.equal(w.col.suites[0].pairedRow.reference, filename);
         w.col.suites[0].name = "Local PSU";
         // A literal key for r1 and contents naming another row would
         // independently trigger the conflicting-filename check.
@@ -2207,7 +2211,8 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
             }
             if (filename) {
                 if (!fixed && kind === "missing format") delete psu.format;
-                return open(suites, { [filename]: !fixed && kind === "truncated" ? "{" : psu, "meter.json": meter }, edited);
+                const extra = namesake && !fixed ? { "Peer Bench.json": "{" } : {};
+                return open(suites, { [filename]: !fixed && kind === "truncated" ? "{" : psu, ...extra, "meter.json": meter }, edited);
             }
             if (fixed) return open(suites, [psu, meter], edited);
             if (kind === "truncated") return open(suites, { "psu.json": "{", meter }, edited);
@@ -2218,13 +2223,16 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
             if (kind === "broken") psu.tests = null;
             return open(suites, { "Meter.json": psu, meter }, edited);
         };
-        const filled = C.fill(next(false), w.col, w.projects);
+        const broken = next(false);
+        if (namesake) assert.equal(broken.suites.find((s) => s.id === "r1").unreadLabel, filename);
+        const filled = C.fill(broken, w.col, w.projects);
         assert.deepEqual(filled.carried, ["Local PSU"]);
         const copy = world({ ...C.read(filled.data), id: "copy" });
         for (const target of [copy, w]) {
             const refused = target.load([input(target === copy ? filled.data : next(false))]);
             assert.deepEqual(refused.without, [spare]);
-            assert.equal(refused.problems.length, 1);
+            assert.equal(refused.problems.length, namesake ? 2 : 1);
+            if (namesake) assert.ok(refused.problems.some((p) => p.file === "Peer Bench.json"));
             assert.deepEqual(approvedSuites(target), ["Local PSU"]);
         }
         assert.deepEqual(w.col.suites[0].pendingName, { name: "Peer Bench", edited });
@@ -3639,6 +3647,13 @@ test("a newer nested format cannot silently relabel an approval · " + format, (
     };
     const incoming = format.startsWith("procedure-") ? draft("psu") : M.record(revised);
     const future = { ...incoming, format };
+    for (const wrapped of [{ data: future }, [draft("psu"), future]]) {
+        for (const extra of [{ records: { [slot.id]: wrapped } }, { [slot.id]: wrapped }, { batch: { [slot.id]: wrapped } }]) {
+            const data = { ...saved, edited, suites: [slot], ...extra };
+            assert.throws(() => files.open(Buffer.from(JSON.stringify(data)), M.readable), /newer version/);
+        }
+        assert.throws(() => open({ ...slot, draft: wrapped }), /newer version/);
+    }
     for (const item of [future, JSON.stringify(future)]) {
         for (const [row, entries] of [
             [slot, item], [slot, [item]], [slot, { "DC supply.json": item }],
@@ -6320,7 +6335,7 @@ test("a damaged exact match keeps its listing ahead of a similar name · " + kin
 });
 for (const field of ["files", "records", "batch"])
 test("a damaged item keeps its key even when the healthy backup is in another dictionary · " + field, () => {
-    for (const kind of ["draft", "backup", "null", "truncated", "empty", "wrapped", "list", "flag", "number", "events", "tests"])
+    for (const kind of ["draft", "backup", "null", "stem", "truncated", "empty", "wrapped", "list", "flag", "number", "events", "tests"])
     for (const reverse of [false, true]) for (const byId of [true, false]) {
         const p = M.project("Supply"), q = M.project("Intended"), w = world();
         M.apply(p, { type: "import", data: draft("core") });
@@ -6334,14 +6349,14 @@ test("a damaged item keeps its key even when the healthy backup is in another di
             const invalid = { empty: {}, null: null, truncated: "{", wrapped: { data: draft("psu") },
                 list: [draft("psu")], flag: false, number: 0, events: { events: [] }, tests: { tests: [] } };
             const intended = broken && Object.hasOwn(invalid, kind) ? invalid[kind] : reverse ? JSON.stringify(value) : value;
-            const records = { intended }, backups = [M.record(p)];
+            const records = broken && kind === "stem" ? { "intended.json": null } : { intended }, backups = [M.record(p)];
             const extra = reverse ? { backups, [field]: records } : { [field]: records, backups };
             return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, ...extra }))) };
         };
         const r = w.load([input(true)]);
         assert.deepEqual(r.without, ["Supply"]);
         assert.match(r.problems[0].message, /cannot read/);
-        if (byId) assert.ok(r.problems[0].message.includes(field + "[intended]"));
+        if (byId) assert.ok(r.problems[0].message.includes(field + (kind === "stem" ? "[intended.json]" : "[intended]")));
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
         const restored = world();
         restored.load([file(w.file(), "saved.json", "collection")]);
@@ -6354,7 +6369,8 @@ test("a damaged item keeps its key even when the healthy backup is in another di
 });
 test("a top-level record keeps its explicit key beside a signed namesake", () => {
     for (const start of ["healthy", "missing format", "", null, "{}", "{", false, { events: [] }, { tests: [] },
-        { data: draft("psu") }, [draft("psu")]]) for (const reverse of [true, false]) for (const id of [true, false]) {
+        { data: draft("psu") }, [draft("psu")], { data: { project: "psu", tests: [] } }, [{ project: "psu", tests: [] }]])
+    for (const reverse of [true, false]) for (const id of [true, false]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
