@@ -538,6 +538,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A synthesized loose ID never claims a listed or stored suite.
     function pairEntries(pair, slot, rows, local) {
         if (slot.project || slot.draft) return looseEntry(slot) ? [slot] : [];
+        if (slot.rejected && !slot.several)
+            return [...rows.values()].filter((row) => row.loose &&
+                slot.rejected.some((x) => (x.project ?? x.draft) === (row.project ?? row.draft)));
         if (pair.id && rows.has(pair.id)) return [rows.get(pair.id)];
         return [...rows.values()].filter((row) => looseEntry(row) || (pair.loose && !local.has(row.id)));
     }
@@ -582,7 +585,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const [slot, candidates] of matches) {
             if (candidates.size !== 1) continue;
             const [[owner, { row, message }]] = candidates;
-            if (blockedOwners(col.suites, row.rejected ?? [row], projects).size !== 1) continue;
+            if (blockedOwners(col.suites, slot.rejected ?? row.rejected ?? [row], projects).size !== 1) continue;
             replacements.set(slot, { name: slot.name, id: copying ? slot.id : owner.id, [fallbackId]: owner.id, unread: [] });
             // A different loose file may already have been assigned
             // this ID. Free the synthetic ID before restoring the listing.

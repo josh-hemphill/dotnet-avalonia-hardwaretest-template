@@ -323,7 +323,10 @@ const reviewFiles = (() => {
             };
             if (found.length) return { ...kept, [found[0].field]: found[0].data };
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
-            return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
+            // Keep each hint aligned with the field it came from so a
+            // recognized reference cannot clear an unrelated warning.
+            const hints = unread.map((k) => typeof s[k] === "string" ? s[k] : "");
+            return unread.length ? { ...kept, unread, ...(hints.some(Boolean) && { hints }) } : kept;
         });
         const unreadKeys = new Set();
         const loose = Object.entries(data)
@@ -377,7 +380,7 @@ const reviewFiles = (() => {
             if (readable) valid.push(entry);
             else invalid.push({ s, slot, entry, index: i - data.suites.length });
         }
-        if (!valid.length || !invalid.length) return data;
+        if (!invalid.length || (!valid.length && invalid.length === 1)) return data;
         const { clashes = [], unplaced = [] } = place(suites, valid, invalid.map((x) => x.entry));
         for (const { s, slot, index } of invalid) {
             if (index >= 0) {
@@ -419,10 +422,11 @@ const reviewFiles = (() => {
         // draft on its own instead of guessing.
         // A generated filename is not evidence of a suite name, but
         // its literal dictionary key can still be explicitly referenced.
-        const referenced = (s, x) => s.hints?.some((hint) =>
-            hint === x.key || x.keys?.has(hint) || (x.label && hint === x.label));
+        const pointsTo = (hint, x) => hint && (hint === x.key || x.keys?.has(hint) || hint === x.label);
+        const referenced = (s, x) => s.hints?.some((hint) => pointsTo(hint, x));
         const exact = (s, x) =>
             x.names.includes(s.name) || (x.reference && s.id === x.reference) || referenced(s, x);
+        const conflict = (among, x) => x.file && apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
         const byId = (s, x) => typeof x.key === "string" && s.id === x.key;
         const byLabel = (s, x) => x.label && x.label === s.id;
         const same = [
@@ -445,9 +449,8 @@ const reviewFiles = (() => {
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
             for (const x of matches === byId ? [] : loose.filter((x) => !x.placed && x.file)) {
-                const conflict = (among) => apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
                 // A suite that already has its draft can be the one the contents fit.
-                const clash = conflict(free) ?? conflict(suites);
+                const clash = conflict(free, x) ?? conflict(suites, x);
                 if (!clash) continue;
                 clashes.push({ file: x.label, ...clash });
                 // A stored project ID or review history can still settle
@@ -460,8 +463,9 @@ const reviewFiles = (() => {
                 .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);
-            if (matches === byId || matches === byLabel || matches === referenced)
+            if (matches === byId || matches === byLabel || matches === referenced || matches === exact)
                 for (const x of pending) {
+                    if (matches === exact && conflict(suites, x)) continue;
                     const claims = suites.filter((s) => matches(s, x));
                     if (claims.length) pending.delete(x);
                     for (const s of claims) reserved.add(s);
@@ -486,6 +490,17 @@ const reviewFiles = (() => {
                     delete s.unread;
                     x.placed = true;
                 }
+        }
+        // A tie between damaged copies still identifies a known reference.
+        // Keep each error on its own entry and let the previously accepted
+        // pairing protect the stored review without choosing a copy.
+        if (invalid.length > 1) for (const s of suites) {
+            if (s.draft || s.project || !s.unread || !s.hints?.length) continue;
+            const refused = invalid.filter((x) => referenced(s, x));
+            if (refused.length < 2) continue;
+            s.rejected = refused.map((x) => ({ [x.field]: x.data }));
+            s.unread = s.unread.filter((_, i) => !refused.some((x) => pointsTo(s.hints[i], x)));
+            if (!s.unread.length) delete s.unread;
         }
         // A loose entry has no suite metadata of its own. Keep malformed
         // values in the payload for validation without breaking the manifest.

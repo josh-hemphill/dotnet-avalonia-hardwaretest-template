@@ -2168,7 +2168,8 @@ test("remembered pairs protect a peer rename with competing fields · manual " +
         assert.deepEqual(approvedSuites(restored), []);
     }
 });
-test("a damaged loose reference keeps a paired approval on copy and retry beside a healthy draft", () => {
+for (const double of [false, true])
+test("a damaged loose reference keeps a paired approval on copy and retry beside a healthy draft · double " + double, () => {
     for (const reverse of [true, false]) {
         const w = world();
         w.load([file(draft("psu"))]);
@@ -2185,16 +2186,19 @@ test("a damaged loose reference keeps a paired approval on copy and retry beside
             const suites = [{ id: "r1", name: "Peer Bench", draft: "psu" }, { id: "r2", name: "Meter", draft: "meter" }];
             const psu = draft("psu", (d) => bad ? d.tests = null : d.tests[0].configuration = "Changed");
             if (reverse) suites.reverse();
-            return files.open(Buffer.from(JSON.stringify({ ...saved, suites, edited, entries: { psu, meter: draft("meter") } }))).data;
+            const meter = draft("meter");
+            const entries = double && bad ? reverse ? [psu, meter, psu] : { psu1: psu, psu2: psu, meter } : { psu, meter };
+            return files.open(Buffer.from(JSON.stringify({ ...saved, suites, edited, entries }))).data;
         };
         const filled = C.fill(incoming(true), w.col, w.projects);
         assert.deepEqual(filled.carried, ["Local PSU"]);
         const copy = world({ ...C.read(filled.data), id: "copy" });
         const copied = copy.load([input(filled.data)]);
+        assert.equal(copied.problems.length, double ? 2 : 1);
         assert.deepEqual(copied.without, []);
         assert.deepEqual(approvedSuites(copy), ["Local PSU"]);
         const refused = w.load([input(incoming(true))]);
-        assert.equal(refused.problems.length, 1);
+        assert.equal(refused.problems.length, double ? 2 : 1);
         assert.deepEqual(refused.without, []);
         assert.deepEqual(approvedSuites(w), ["Local PSU"]);
         assert.deepEqual(w.col.suites[0].pendingName, { name: "Peer Bench", edited });
@@ -6035,6 +6039,67 @@ test("a signed backup with two different listed references remains independent",
         assert.deepEqual(approvedSuites(w), ["Bench"]);
     }
 });
+test("a returning signed backup can reopen beside another backup occupying the listed name", () => {
+    for (const array of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), name = "Power supply", key = "power-supply";
+        const a = M.project(array ? name : "PSU"), b = M.project(key);
+        M.apply(a, { type: "import", data: draft("psu") });
+        M.apply(b, { type: "import", data: draft(key) });
+        review(a);
+        review(b);
+        const peer = { ...w.file(), suites: [{ id: "slot", name }] };
+        const load = () => {
+            const values = [["slot", M.record(a)], ["second", M.record(b)]];
+            if (reverse) values.reverse();
+            const entries = array ? values.map(([, entry]) => entry) : Object.fromEntries(values);
+            return w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) }]);
+        };
+        assert.deepEqual(load().problems, []);
+        assert.deepEqual(approvedSuites(w), [name, key]);
+        M.apply(b, { type: "reopen", id: 1 });
+        const r = load();
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(approvedSuites(w), [name]);
+    }
+});
+test("a loose draft with a misleading filename can be retried by its referenced ID", () => {
+    const w = world();
+    const suites = [{ id: "slot", name: "Bench", draft: "psu" }, { id: "aux", name: "PSU" }];
+    const peer = { ...w.file(), suites };
+    const input = (entries) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) });
+    const conflict = w.load([input({ "Bench.json": draft("psu") })]);
+    assert.match(conflict.problems[0].message, /file name fits “Bench” but its contents fit “PSU”/);
+    assert.deepEqual(conflict.without, ["Bench", "PSU"]);
+    const retry = w.load([input([draft("psu")])]);
+    assert.deepEqual(retry.problems, []);
+    assert.deepEqual(retry.without, ["PSU"]);
+    assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", null]);
+});
+for (const kind of ["array", "name", "stem"])
+test("a damaged exact match keeps its listing ahead of a similar name · " + kind, () => {
+    for (const reverse of [true, false]) {
+        const p = M.project("Power supply"), w = world();
+        M.apply(p, { type: "import", data: draft("psu") });
+        review(p);
+        const peer = { ...w.file(), suites: [{ id: kind === "stem" ? "psu" : "s1", name: p.name }] };
+        const input = (broken) => {
+            const item = kind === "name" ? { ...draft("psu"), ...(broken && { tests: null }) } :
+                { ...M.record(p), ...(broken && { events: null }) };
+            const values = [[kind === "stem" ? "psu.json" : "Power supply.json", item], ["second", draft("power-supply")]];
+            if (reverse) values.reverse();
+            const entries = kind === "array" ? values.map(([, x]) => x) : Object.fromEntries(values);
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) };
+        };
+        for (const broken of [true, true, false, false]) {
+            const r = w.load([input(broken)]);
+            assert.deepEqual(r.without, broken ? [p.name] : []);
+            assert.equal(r.problems.length, Number(broken), JSON.stringify(r.problems));
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "power-supply"]);
+            assert.deepEqual(approvedSuites(w), broken || kind === "name" ? [] : [p.name]);
+        }
+    }
+});
 for (const ref of ["draft", "source", "id"])
 test("an unreadable dictionary value keeps its listing separate from a signed namesake · " + ref, () => {
     for (const bad of [null, "{", { project: "psu", tests: null }]) for (const reverse of [true, false]) {
@@ -6127,9 +6192,10 @@ test("a returning draft ID wins over a different local listing with a similar na
         }
     }
 });
-test("two damaged copies cannot release a listed ID to a name match", () => {
+for (const hint of [false, true])
+test("two damaged copies cannot release a listed ID to a name match · hint " + hint, () => {
     const w = world(), broken = { ...draft("psu"), tests: null };
-    const data = { ...w.file(), suites: [{ id: "psu", name: "Power supply" }] };
+    const data = { ...w.file(), suites: [{ id: hint ? "slot" : "psu", name: "Power supply", ...(hint && { source: "psu" }) }] };
     const input = (entries) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...data, entries }))) });
     const r = w.load([input([broken, draft("power-supply"), broken])]);
     assert.deepEqual(r.without, ["Power supply"]);

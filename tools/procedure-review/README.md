@@ -78,7 +78,9 @@ If you import several collections together, two different collections can use th
 
 In older collections a suite can refer to a loose draft or backup by its project ID or by the entry key. For example, a suite with `"draft": "psu"` can refer to the draft with project ID `psu` under `entries`. A matching suite ID takes precedence over a name or reference. If two suites refer to different draft IDs in the same backup, the backup can appear as a separate suite. Check its history and keep only the intended reference before importing again.
 
-If a draft fails validation, check **Still without a draft** and import the corrected file. If another suite already owns that project ID, check which suite the draft belongs to. For a duplicate listing, remove only the empty row and load the revision from the populated suite’s menu. For two separate suites, give the new draft its own project ID.
+If a draft fails validation, check **Still without a draft** and import the corrected file. If the entry filename and contents point to different suites, check the draft ID and load the draft from the intended suite’s menu. In an older collection with a reference to the draft ID, you can also put that draft in the `entries` array without a filename.
+
+If another suite already owns that project ID, check which suite the draft belongs to. For a duplicate listing, remove only the empty row and load the revision from the populated suite’s menu. For two separate suites, give the new draft its own project ID.
 
 Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.
 

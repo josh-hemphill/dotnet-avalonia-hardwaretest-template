@@ -892,7 +892,7 @@ async function run(browser, part) {
         console.log("PASS · a refused draft cannot redirect a packed sign-off");
         return ctx.close();
     }
-    if (part === "reservedid") {
+    if (part === "reservedid" || part === "reservedname") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const peer = await p.evaluate(async () => {
@@ -901,17 +901,21 @@ async function run(browser, part) {
             await openCollection(local.id);
             return { ...C.record(C.create("Peer"), new Map()), suites: [{ id: "psu", name: "Power supply" }] };
         });
+        const byName = part === "reservedname";
+        if (byName) peer.suites[0].id = "slot";
         for (const broken of [true, false]) {
             const entries = [{ ...example, project: "psu", ...(broken && { tests: null }) },
                 { ...example, project: "power-supply" }];
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-            await p.setInputFiles("[name=file]", [pack({ ...peer, entries })]);
+            const payload = byName ? { "Power supply.json": entries[0], second: entries[1] } : entries;
+            await p.setInputFiles("[name=file]", [pack({ ...peer, entries: payload })]);
             await inDialog("Import");
+            if (byName && !broken) await inDialog("Use these matches");
             await p.waitForFunction(() => !busy);
             const report = await p.innerText("dialog");
             if (broken) {
                 assert.match(report, /Still without a draft\s+Power supply/);
-                assert.match(report, /psu.*review\.tests/s);
+                assert.match(report, byName ? /Power supply\.json.*review\.tests/s : /psu.*review\.tests/s);
             } else assert.doesNotMatch(report, /Not loaded|Still without a draft/);
             await close();
             await p.reload();
@@ -920,7 +924,7 @@ async function run(browser, part) {
                 [["Power supply", broken ? null : "psu"], ["power-supply", "power-supply"]]);
         }
         assert.deepEqual(errors, []);
-        console.log("PASS · a damaged project ID stays missing until corrected");
+        console.log("PASS · a damaged listing stays missing until corrected · " + part);
         return ctx.close();
     }
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey"].includes(part)) {
@@ -3883,6 +3887,7 @@ async function run(browser, part) {
         await run(browser, "loosechoice");
         await run(browser, "literalkey");
         await run(browser, "reservedid");
+        await run(browser, "reservedname");
         await run(browser, "unreadkey");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");
