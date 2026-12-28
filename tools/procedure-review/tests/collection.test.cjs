@@ -459,6 +459,26 @@ test("a blank manual project cannot prove who owns a signed backup", () => {
         assert.equal(!!w.load([manualBackup(signed)]).changes[0].confirmMatch, false);
     }
 });
+test("an exact full manual project name cannot establish an empty suite's identity", () => {
+    for (const length of [160, 161, 180]) for (const sameId of [true, false]) {
+        const name = "x".repeat(length);
+        const blank = M.project(name);
+        const w = world(C.attach(C.create("Rack"), new Map(), [["blank", blank]]));
+        w.projects.set("blank", blank);
+        const [slot] = w.col.suites;
+        slot.name = "CH 1–4";
+        const id = sameId ? slot.id : "external";
+        const data = { ...world().file(), suites: [{ id, name: "CH 1-4", project: M.record(signedManual(name)) }] };
+        const result = w.load([file(data, "packed.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes.length, 1);
+        const [change] = result.changes;
+        assert.equal(change.action, "updated");
+        assert.equal(change.confirmMatch, sameId ? undefined : slot.name, String(length));
+        if (!sameId) assert.equal(change.sourceSuite, "CH 1-4");
+        assert.deepEqual(approvedSuites(w), [slot.name]);
+    }
+});
 test("a separate copy confirms a signed suite carried by a similar name alone", () => {
     for (const projectName of ["CH 1-4", "CH 1–4", "Previously named"]) {
         const w = world();
@@ -483,6 +503,28 @@ test("a separate copy confirms a signed suite carried by a similar name alone", 
         }
     }
 });
+for (const [title, id] of [
+    ["24 V I/O Module 2", "24v-io-module-2"],
+    ["Bench 2 AC/DC Supply 12 V", "bench-2-ac-dc-supply-12-v"],
+    ["Bridge 2 mV/V 350 ohm", "bridge-2-mv-v-350-ohm"],
+    ["RS232/RS485 adapter", "rs232-rs485-adapter"],
+    ["Rack 4, PSU 2", "rack-4-psu-2"],
+    ["Rack 4; PSU 2", "rack-4-psu-2"],
+    ["Bench 1 R&D station 2", "bench-1-rd-station-2"],
+    ["Rack 4, PSU 2, CH 1 & 4", "rack-4-psu-2-ch-1-and-4"],
+])
+test("numbered titles keep ordinary punctuation across loose and packed drafts · " + title, () => {
+    const item = file(draft(id), id + ".json");
+    const packed = file(C.pack("From agent", [item]), "packed.json", "collection");
+    for (const input of [item, packed]) {
+        const w = world(C.expect(C.create("Audit"), [title]));
+        assert.equal(C.expect(C.create("Audit"), [id, title]).suites.length, 1);
+        const result = w.load([input]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, []);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [[title, id]]);
+    }
+});
 test("explicit channel lists retain their separators across brackets and spacing", () => {
     const list = files.plain("ch-1-and-4"), range = files.plain("ch-1-4");
     assert.notEqual(list, range);
@@ -493,6 +535,8 @@ test("explicit channel lists retain their separators across brackets and spacing
                 const name = "CH " + left + separator + right;
                 assert.equal(files.plain(name), list, name);
             }
+    for (const pair of ["CH1,CH4", "CH1 & CH4", "CH1 / CH4", "CH1/CH4", "CH [1] & CH [4]"])
+        assert.equal(files.plain(pair), files.plain("ch1-and-ch4"), pair);
     assert.equal(files.plain("CH [1], [4] & [6]"), files.plain("ch-1-and-4-and-6"));
 });
 test("a numeric range inside brackets keeps its meaning across dash spacing", () => {

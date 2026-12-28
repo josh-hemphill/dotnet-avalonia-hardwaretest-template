@@ -96,6 +96,26 @@ const reviewFiles = (() => {
             .replace(/(?<=(?:(?![+−])\p{Sm}|\.{2,}|[:;,/@&…\p{Pi}]|(?<=^|[\s\p{Ps}])["'])\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
     }
+    // Look at the operands next to the separator. Unrelated numbers
+    // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
+    function selectionPair(left, separator, right) {
+        const end = /\d[\s\p{Pe}%°]*(?:(\p{L}+)[\s\p{Pe}]*)?$/u.exec(left);
+        if (!end) return false;
+        if (end[1]) {
+            const isUnit = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
+                /^(?:Hz|S|siemens|hertz|C|K)$/i.test(u);
+            if (!isUnit(end[1]) && !isUnit(end[1].replace(/^(?:mega|milli|[pnµμmkMGT])/i, ""))) return false;
+        }
+        const start = /^[\s\p{Ps}]*(?:(\p{L}+)[\s\p{Ps}]*)?[+−]?[.,]?\d/u.exec(right);
+        if (!start) return false;
+        if (!start[1]) return true;
+        // A repeated channel label introduces another selection. A slash
+        // between model names such as RS232/RS485 is title punctuation.
+        const label = start[1].toLowerCase();
+        if (separator === "/" && !/^(?:ch|channel|chan|ain|din|out|pin|gpio)$/u.test(label)) return false;
+        const prefix = left.slice(0, end.index).match(/(\p{L}+)[\s\p{Ps}]*\d*$/u);
+        return prefix?.[1].toLowerCase() === label;
+    }
     // Keep separate selections distinct from a range. A selection may
     // have its own label, brackets and unit. A comma directly before a
     // digit can be a decimal mark, including in a value such as ,5 V.
@@ -107,7 +127,7 @@ const reviewFiles = (() => {
         const marked = s.replace(/(?<=^|[\s\p{Ps}\p{Pi}:;,/@&]|(?![+−])\p{Sm}|(?<=^|[\s\p{Ps}])["'])\/(?=\p{L})/gu, "$&\0");
         const parts = marked.split(/([&;]|,(?!\d)|(?<!\d)\/(?!\0)|\/(?![\d\0]))/);
         for (let i = 1; i < parts.length; i += 2)
-            if (/\d/.test(parts[i - 1]) && /\d/.test(parts[i + 1])) parts[i] = " and ";
+            if (selectionPair(parts[i - 1], parts[i], parts[i + 1])) parts[i] = " and ";
         return parts.join("");
     }
     function plain(s) {

@@ -72,6 +72,8 @@ Use `mHz` for millihertz. The shorthand `mhz` matches `MHz`. Keep the exact case
 
 For separate channels, `CH 1 & 4`, `CH [1] & [4]` and `CH 1, 4` match `ch-1-and-4`. A comma immediately before a digit can be a decimal mark, as in `1,4 V`. Repeated labels work too. For example, `CH1 & CH4` matches `ch1-and-ch4`. A spaced slash also separates selections, as in `CH 1 / 4` or `5 V / 12 V`. Keep fractions tight. The app preserves the slash between digits in `1/4 V`. For a range, `CH 1–4` matches `ch-1-4`.
 
+Numbers elsewhere in a title do not turn an abbreviation into a list. For example, `24 V I/O Module 2` matches `24v-io-module-2`, and `Rack 4, PSU 2` matches `rack-4-psu-2`. To make a selection unambiguous, write `and` in both the title and the draft ID.
+
 The app also distinguishes `ms` (milliseconds) from `mS` (millisiemens). For siemens without a prefix, separate the quantity from the unit, as in `100 S` or `100-S`. A joined label like `4S` or `I2S` and a title like `Phase S` match their lowercase forms.
 
 #### Pin polarity and voltage

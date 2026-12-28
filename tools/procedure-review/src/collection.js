@@ -1987,7 +1987,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 });
                 continue;
             }
-            let matchedName;
             if (!known) {
                 // A similar name that the file lists as a suite of its own is not this one.
                 const near = closest(
@@ -2001,7 +2000,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     continue;
                 }
                 known = near[0];
-                matchedName = known?.name;
             }
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
@@ -2036,6 +2034,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 known.name = rename;
                 delete known.pendingName;
             }
+            // Record every assignment across listing IDs before
+            // allocating new rows. The full name of a manual project
+            // can select a destination even before the label lookup.
+            const matchedName = known && known.id !== s.id ? known.name : undefined;
             // List every suite now. This keeps the file's order, and a suite whose
             // contents cannot be loaded stays visible as missing.
             if (!known) {
