@@ -5784,6 +5784,81 @@ test("co-listed reviews retain their labels when a secondary ID overlaps · " + 
         assert.deepEqual(approvedSuites(restored), listed ? [] : ["Power supply"]);
     }
 });
+for (const secondary of [false, true])
+test("a damaged sibling cannot stop an update to a stored draft · secondary " + secondary, () => {
+    for (const reverse of [false, true]) for (const backup of [false, true]) {
+        const w = world(), p = M.project("Power supply");
+        if (secondary) M.apply(p, { type: "import", data: draft("core") });
+        M.apply(p, { type: "import", data: draft("psu") });
+        const id = p.tests.find((t) => t.key.startsWith("psu/")).id;
+        review(p, id);
+        w.load([file(M.record(p), "Power supply.json", "backup")]);
+        assert.deepEqual(approvedSuites(w), [p.name]);
+        const broken = backup ? { project: { ...M.record(p), level: 99 } } : { draft: { ...draft("psu"), tests: null } };
+        const bad = { id: "r1", name: "Broken rail", ...broken };
+        const good = { id: "r2", name: p.name, draft: draft("psu", (d) => d.tests[0].configuration = "Revised") };
+        const r = w.load([manualCollection("both", ...reverse ? [good, bad] : [bad, good])]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, backup ? /version 99/ : /tests/i);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(w.col.suites.map((s) => s.name), [p.name]);
+        const updated = w.project(p.name).tests.find((t) => t.id === id);
+        assert.equal(updated.config, "Revised");
+        assert.equal(updated.review, null);
+        assert.deepEqual(approvedSuites(w), []);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        assert.deepEqual(restored.load([manualCollection("fixed", good)]).problems, []);
+        assert.deepEqual(approvedSuites(restored), []);
+    }
+});
+for (const kind of ["draft", "backup", "shared history"])
+test("a standalone draft beside a signed review with a conflicting sibling · " + kind, () => {
+    for (const reverse of [false, true]) {
+        const w = world(), p = M.project("psu"), q = M.project("Thermal");
+        const raw = draft("psu"), shared = kind === "shared history";
+        M.apply(p, { type: "import", data: raw });
+        if (shared) M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        M.apply(q, { type: "import", data: draft("thermal") });
+        M.apply(q, { type: "import", data: draft(shared ? "core" : "psu") });
+        const a = packedManual("a", p);
+        const b = kind === "draft" ? { id: "b", name: q.name, draft: { ...raw, tests: null } } : packedManual("b", q);
+        if (kind === "backup") b.project.events[1].cmd.data.tests = null;
+        const pair = manualCollection("both", a, b), single = file(draft("psu"), "psu.json");
+        const r = w.load(reverse ? [pair, single] : [single, pair]);
+        assert.equal(r.problems.length, 2);
+        assert.deepEqual(r.without, [q.name]);
+        assert.equal(w.col.suites.length, 2);
+        assert.deepEqual(approvedSuites(w), shared || reverse ? [p.name] : []);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        const fixed = manualCollection("both", a, { id: "b", name: q.name, draft: draft("thermal") });
+        fixed.data.id = pair.data.id;
+        const retry = restored.load([fixed]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.equal(restored.col.suites.length, 2);
+        assert.deepEqual(approvedSuites(restored), [p.name]);
+    }
+});
+test("the shortened suite label still identifies a duplicate loose backup by project ID", () => {
+    for (const length of [160, 161, 180]) for (const reverse of [true, false]) {
+        const p = M.project("P".repeat(length)), name = files.suiteLabel(p.name);
+        M.apply(p, { type: "import", data: draft("psu") });
+        review(p);
+        const single = file(M.record(p), "psu.review.json", "backup");
+        const peer = { ...world().file(), suites: [{ id: "s1", name }], entries: { [name + ".json"]: M.record(p) } };
+        const input = () => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(peer))) });
+        const w = world();
+        const r = w.load(reverse ? [input(), single] : [single, input()]);
+        assert.equal(r.problems.length, 1);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(w.load([input()]).problems, []);
+        assert.equal(w.col.suites.length, 1);
+        assert.deepEqual(approvedSuites(w), [name]);
+    }
+});
 for (const conflict of ["misfiled", "secondary", "primary"])
 test("a refused earlier file cannot redirect a signed listing · " + conflict, () => {
     for (const reverse of [false, true]) {

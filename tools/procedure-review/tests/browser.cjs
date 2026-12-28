@@ -937,7 +937,7 @@ async function run(browser, part) {
         console.log("PASS · retry a secondary draft without a false gap or stale approval · " + part);
         return ctx.close();
     }
-    if (["sameproject", "differentids", "threefiles", "loosearray"].includes(part)) {
+    if (["sameproject", "differentids", "threefiles", "loosearray", "damagedrow"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [draft, signed] = await p.evaluate(async (example) => {
@@ -963,6 +963,14 @@ async function run(browser, part) {
             delete row.project;
         }
         const files = [part === "loosearray" ? draft.suites[0].draft : draft, signed];
+        const damaged = part === "damagedrow";
+        if (damaged) {
+            const raw = draft.suites[0].draft;
+            signed.suites.push({ id: "b", name: "Thermal", draft: { ...raw, project: "thermal" } });
+            files[0] = raw;
+            files[1] = structuredClone(signed);
+            files[1].suites[1].draft = { ...raw, tests: null };
+        }
         if (part === "threefiles") files.splice(1, 0, draft.suites[0].draft);
         for (const batch of [files, [signed]]) {
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
@@ -973,11 +981,12 @@ async function run(browser, part) {
             const report = await p.innerText("dialog");
             if (batch.length > 1) assert.match(report, /Import the newer backup on its own/);
             else assert.doesNotMatch(report, /Not loaded/);
-            assert.doesNotMatch(report, /Still without a draft/);
+            if (damaged && batch.length > 1) assert.match(report, /Still without a draft[\s\S]*Thermal/);
+            else assert.doesNotMatch(report, /Still without a draft/);
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
-            assert.equal(await p.evaluate(() => audit.data.suites.length), 1);
+            assert.equal(await p.evaluate(() => audit.data.suites.length), damaged ? 2 : 1);
         }
         assert.deepEqual(await p.evaluate(() => {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
@@ -3781,6 +3790,7 @@ async function run(browser, part) {
         await run(browser, "differentids");
         await run(browser, "threefiles");
         await run(browser, "loosearray");
+        await run(browser, "damagedrow");
         await run(browser, "secondaryid");
         await run(browser, "standaloneid");
         await run(browser, "refusedowner");

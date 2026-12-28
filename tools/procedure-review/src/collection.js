@@ -96,6 +96,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             ? [s.project.events ?? []].flat().filter((e) => e?.cmd?.type === "import").map((e) => e.cmd.data?.project)
             : [s.draft?.project];
     const packedKey = (s) => packedKeys(s)[0];
+    // Use the same replay check for every reservation in a batch.
+    const readableKeys = (input, loads, replayed) => !input.data || !loads(input) ? [] :
+        input.kind === "backup" ? imports(replayed(input.data)) : [input.data.project];
     // Loading a draft inside an open suite has to follow the same rule as loading it
     // from the overview. One project ID belongs to one suite.
     function accepts(col, projects, id, p, key) {
@@ -1526,11 +1529,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // delay creating a duplicate row. They never choose its owner.
         const seenProjects = new Map();
         function remember(input) {
-            if (!input.data || !loads(input)) return;
-            const keys = input.kind === "backup" ? imports(replayed(input.data)) : [input.data.project];
-            for (const key of keys) {
-                if (!seenProjects.has(key)) seenProjects.set(key, new Set());
-                if (input.id && !input.deferred) seenProjects.get(key).add(input.id);
+            for (const key of readableKeys(input, loads, replayed)) {
+                if (!seenProjects.has(key)) seenProjects.set(key, { ids: new Set() });
+                const claim = seenProjects.get(key);
+                if (input.id && !input.deferred) claim.ids.add(input.id);
+                // A file matching the unique first draft of a disputed
+                // history must not preempt that listing via a third row.
+                if (input.shared) claim.shared = input.shared;
             }
         }
         let index = 0;
@@ -1663,10 +1668,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // An unassigned file cannot choose between two explicit
                 // listings for the same draft. Keep both names for review.
                 const incoming = restored ? imports(restored) : [key];
-                const disputed = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.size > 1);
+                const disputed = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.ids.size > 1);
                 if (disputed)
                     throw Error("More than one listed suite uses the project ID " + disputed +
                         ". Load the file from the suite it belongs to.");
+                const related = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.shared);
+                if (related)
+                    throw Error("The suite for " + related + " shares the project ID " + seenProjects.get(related).shared +
+                        " with another listed suite. Load the file from the suite it belongs to.");
                 // The same suite in two copies can have been given different drafts.
                 if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)) &&
                     !earlierManual(current(s), restored))
@@ -2035,18 +2044,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const localIds = new Set(next.suites.map((s) => s.id));
         // Even a loose file or a row listed under another local suite
         // can conflict with the review through a secondary draft ID.
-        const supplied = new Set(), firstListing = new Map(), sharedListings = new Set();
-        for (const row of data.suites) for (const key of packedKeys(row)) {
-            if (!key) continue;
-            supplied.add(key);
-            // A secondary import can link two distinct legacy listings.
-            // Repetition within one history is still only one claim.
+        const supplied = new Set(), firstListing = new Map(), sharedListings = new Map();
+        for (const row of data.suites) {
+            for (const key of packedKeys(row)) if (key) supplied.add(key);
+            // Even damaged work protects a name, but only readable
+            // histories can compete for a draft. Count each ID once.
             if (row.loose) continue;
-            const other = firstListing.get(key);
-            if (other && other !== row) {
-                sharedListings.add(other);
-                sharedListings.add(row);
-            } else firstListing.set(key, row);
+            const input = row.project ? { kind: "backup", data: row.project } : { kind: "draft", data: row.draft };
+            for (const key of new Set(readableKeys(input, loads, replayed))) {
+                const other = firstListing.get(key);
+                if (other) {
+                    sharedListings.set(other, key);
+                    sharedListings.set(row, key);
+                } else firstListing.set(key, row);
+            }
         }
         const paired = new Map(), uncertain = new Set();
         // A local rename does not undo an earlier assignment. Recognize
@@ -2246,8 +2257,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const deferred = !known && key && !sharedListings.has(s) &&
                 packedKeys(s).some((k) => seenProjects.has(k)) &&
                 loads({ kind: s.project ? "backup" : "draft", data: packed }) &&
-                (!provisional(s) || plain(s.name) === plain(key) ||
-                    (s.project && plain(s.name) === plain(s.project.name)));
+                (!provisional(s) || contentMatches([s], s.project ? [key, s.project.name] : [key]).length > 0);
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
             const proposed = line(s.name, "a suite name");
@@ -2310,6 +2320,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     data: packed,
                     id: known.id,
                     deferred: deferred ? known : undefined,
+                    shared: sharedListings.get(s),
                     listingId: s.id,
                     matchedName,
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && !s.referenced,
