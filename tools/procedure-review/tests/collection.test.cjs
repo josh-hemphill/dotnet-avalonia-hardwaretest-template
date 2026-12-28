@@ -2170,7 +2170,7 @@ test("remembered pairs protect a peer rename with competing fields · manual " +
 });
 for (const kind of ["clash", "broken", "truncated", "missing format"])
 for (const ref of ["clash", "broken"].includes(kind) ? ["key"] :
-    ["key", "collector", "filename", "batch", "literal", "sources", ...(kind === "missing format" ? ["inline"] : [])])
+    ["key", "collector", "filename", "batch", "literal", "top", "sources", ...(kind === "missing format" ? ["inline"] : [])])
 test("a refused filename keeps a referenced pairing on copy and corrected retry · " + kind + " · " + ref, () => {
     for (const reverse of [true, false]) {
         const w = world();
@@ -2179,11 +2179,12 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
         w.col.suites[0].name = "Supply";
         const saved = w.file(), edited = new Date(Date.parse(saved.edited) + 2000).toISOString();
         const open = (suites, entries, date) => files.open(Buffer.from(JSON.stringify({
-            ...saved, suites, entries, edited: date,
+            ...saved, suites, ...(ref === "top" ? { r1: entries.r1, entries: entries["meter.json"] ? [entries["meter.json"]] : [] }
+                : { entries }), edited: date,
         }))).data;
         const input = (data) => file(data, "rack.json", "collection");
-        const filename = { batch: "batch-a.json", filename: "psu.json", literal: "r1", sources: "batch-a.json" }[ref];
-        const listing = ref === "collector" ? { id: "psu" } : ref === "literal" ? { id: "r1" } :
+        const filename = { batch: "batch-a.json", filename: "psu.json", literal: "r1", top: "r1", sources: "batch-a.json" }[ref];
+        const listing = ref === "collector" ? { id: "psu" } : filename === "r1" ? { id: "r1" } :
             { id: "r1", draft: filename ?? "psu", ...(ref === "sources" && { source: ["a.bas", "b.c"] }) };
         const first = open([{ ...listing, name: "Supply" }],
             filename ? { [filename]: draft("psu") } : [draft("psu")], saved.edited);
@@ -2192,7 +2193,7 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry 
         w.col.suites[0].name = "Local PSU";
         // A literal key for r1 and contents naming another row would
         // independently trigger the conflicting-filename check.
-        const spare = ref === "literal" ? "Scope" : "PSU";
+        const spare = filename === "r1" ? "Scope" : "PSU";
         const next = (fixed) => {
             const suites = [{ ...listing, name: "Peer Bench" },
                 { id: "r2", name: "Meter", draft: "meter" }, { id: "r3", name: spare }];
@@ -6276,12 +6277,12 @@ test("a damaged exact match keeps its listing ahead of a similar name · " + kin
 });
 test("a damaged item keeps its key even when the healthy backup is in another dictionary", () => {
     for (const field of ["files", "records"]) for (const kind of ["draft", "backup", "null", "truncated", "empty"])
-    for (const reverse of [false, true]) {
+    for (const reverse of [false, true]) for (const byId of [true, false]) {
         const p = M.project("Supply"), q = M.project("Intended"), w = world();
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
         M.apply(q, { type: "import", data: draft("psu") });
-        const suites = [{ id: "slot", name: p.name, source: "intended" }];
+        const suites = [byId ? { id: "intended", name: p.name } : { id: "slot", name: p.name, source: "intended" }];
         const peer = { ...w.file(), suites };
         const input = (broken) => {
             const value = kind === "backup" ? M.record(q) : draft("psu");

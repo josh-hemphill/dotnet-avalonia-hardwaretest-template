@@ -394,7 +394,7 @@ const reviewFiles = (() => {
             for (const key of item.keys) damagedIds.set(key, item);
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
-        const literalKeys = new Set([...references, ...suites.map((s) => s.id)]);
+        const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
         const empty = (value) => value == null || (typeof value === "string" && /^(?:\{\s*\}|\[\s*\])?$/.test(value.trim())) ||
             (typeof value === "object" && !Object.keys(value).length);
         const loose = Object.entries(data)
@@ -407,7 +407,9 @@ const reviewFiles = (() => {
                 }
                 // Top-level keys are literal references, never guessed filenames.
                 if (single) return [{ label: "", entryKey: field, ...single }];
-                if (literalKeys.has(field) && (empty(v) || typeof v !== "object")) remember(field);
+                const descriptive = field === "notes" || field === "status";
+                if (literalKeys.has(field) && (!descriptive || references.has(field)) &&
+                    (empty(v) || typeof v !== "object")) remember(field);
                 if (!v || typeof v !== "object") return [];
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
@@ -425,7 +427,7 @@ const reviewFiles = (() => {
                 const container = entries.length || ["entries", "drafts", "projects", "backups", "files"].includes(field);
                 for (const { label, item, location } of unknown) {
                     const referenced = label && (references.has(label) || stems(label).some((k) => references.has(k)));
-                    if (!container && !(referenced && empty(item))) continue;
+                    if (!container && !(empty(item) && (referenced || (!descriptive && literalKeys.has(label))))) continue;
                     if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
                     const wrapped = Array.isArray(item) ? item.find(recordShape) : item?.data;
                     // A files table may describe the source tree. A file
