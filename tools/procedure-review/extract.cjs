@@ -9,7 +9,13 @@ function read(file, max = limit) {
     if (!stat.isFile() || stat.size > max) throw Error("Expected a bounded regular file · " + file);
     return fs.readFileSync(file);
 }
-const decode = (bytes) => new TextDecoder("utf8", { fatal: true }).decode(bytes);
+function decode(bytes, file) {
+    try {
+        return new TextDecoder("utf8", { fatal: true }).decode(bytes);
+    } catch {
+        throw Error("Expected UTF-8 source text · " + file);
+    }
+}
 function construct(plan, dir) {
     const root = fs.realpathSync(dir);
     validate(plan, require("./plan.schema.json"), false);
@@ -25,7 +31,7 @@ function construct(plan, dir) {
             if (!cache.has(file)) {
                 const bytes = read(file, 8 * 1024 * 1024);
                 if ((total += bytes.length) > 32 * 1024 * 1024) throw Error("Source files exceed 32 MiB");
-                const text = decode(bytes).replace(/\r\n?/g, "\n");
+                const text = decode(bytes, e.file).replace(/\r\n?/g, "\n");
                 if (text.includes("\0")) throw Error("Binary input · " + e.file);
                 const lines = text.replace(/\n$/, "").split("\n");
                 cache.set(file, { lines, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });

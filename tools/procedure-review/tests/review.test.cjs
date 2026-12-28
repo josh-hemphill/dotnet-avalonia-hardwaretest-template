@@ -134,6 +134,13 @@ test("reject invalid input, conflicts, unknown fields, ranges and escaping paths
         assert.throws(() => extract(d, root), /outside source root/);
     }
 });
+test("invalid UTF-8 identifies the source excerpt file", (t) => {
+    const dir = tmp(t), input = plan();
+    fs.cpSync(fixtures, dir, { recursive: true });
+    const { file } = input.tests[0].excerpts[1];
+    fs.writeFileSync(path.join(dir, file), Buffer.from([0xb5]));
+    assert.throws(() => extract(input, dir), (err) => err.message.includes(file) && /UTF-8/.test(err.message));
+});
 test("agent questions require human disposition and review, no-op refresh keeps approvals", () => {
     const p = sample(),
         row = p.tests[0];

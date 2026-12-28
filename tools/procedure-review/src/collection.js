@@ -56,7 +56,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const same =
             ["name", "auditor", "summary"].every((k) => text(next[k]) === text(old[k])) &&
             next.suites.every((s) => !was.has(s.id) || was.get(s.id) === s.name);
-        return { ...next, edited: same ? old.edited : new Date().toISOString() };
+        if (same) return { ...next, edited: old.edited };
+        // A local edit follows the imported copy even when the other
+        // computer's clock is ahead, or both writes share a millisecond.
+        const time = new Date(Math.max(Date.now(), Date.parse(old.edited) + 1));
+        if (Number.isNaN(time.getTime())) throw Error("Cannot advance this collection’s edit time. Check its source file.");
+        return { ...next, edited: time.toISOString() };
     }
     // Expected suites keep missing drafts visible. `skipped` collects the names that
     // were already listed, with the suite each one matched.
@@ -811,7 +816,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
                 if (!looseEntry(s)) return s;
-                if (!valid(s)) return s.loose ? [] : { id: s.id, name: s.name, unread: [] };
+                if (!valid(s)) {
+                    if (s.loose) return [];
+                    // A damaged collector entry can still have its exact
+                    // project ID. Do not reserve that ID as a new empty
+                    // suite and block a corrected file from its owner.
+                    const row = { id: s.id, name: s.name, unread: [] };
+                    if (s.id === packedKey(s) && !col.suites.some((x) => x.id === s.id)) {
+                        const owners = blockedOwners(col.suites, [s], projects);
+                        const [id] = owners;
+                        if (owners.size === 1 && col.suites.some((x) => x.id === id && x.key === s.id) &&
+                            !data.suites.some((x) => !x.loose && x.id === id))
+                            return copying ? { ...row, [fallbackId]: id } : [];
+                    }
+                    return row;
+                }
                 if (s.looseBackup) return s; // A backup matched by exact project ID is already placed.
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
@@ -1745,7 +1764,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // The most recently edited description wins. Review work never merges here.
     function unpack(next, data, projects, leaves, ambiguous, replayed, loads) {
         const source = read(data);
-        const newer = source.id === next.id && source.edited > next.edited;
+        const newer = source.id === next.id && Date.parse(source.edited) > Date.parse(next.edited);
         if (newer) {
             const { name, auditor, summary, edited } = source;
             Object.assign(next, { name, auditor, summary, edited });
@@ -1960,7 +1979,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // review that has since been renamed. Independent listing IDs
             // do not turn this inferred label into a requested rename.
             // An exact retry already has an explicit pending name.
-            const accepted = source.id === next.id && s[resolvedLoose] && known?.pairedRow &&
+            // A collector can list a loose draft or backup directly under
+            // its project ID. It needs no filename resolution, but still
+            // establishes a pairing on acceptance by its unique owner.
+            const resolved = s[resolvedLoose] || (!s.loose && looseEntry(s) && s.id === key &&
+                known?.key === key && !localIds.has(s.id));
+            const accepted = source.id === next.id && resolved && known?.pairedRow &&
                 known.pairedRow.listing === s.id && (known.pairedRow.key === key ||
                     (!known.pairedRow.key && continuesManual(known, projects.get(known.project), s, replayed(s.project))));
             const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id || retry || accepted);
@@ -2003,7 +2027,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     sourceFile: s[historySource],
                     ...(source.id === next.id && {
                         nameOwner: known.id,
-                        pair: s[matchedListing] ?? (s[resolvedLoose] && { listing: s.id, key, loose: true }),
+                        pair: s[matchedListing] ?? (resolved && { listing: s.id, key, loose: true }),
                     }),
                     ...((rename || onRefusal) && { rename, onRefusal, edited: source.edited }),
                 });

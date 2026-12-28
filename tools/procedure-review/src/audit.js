@@ -30,7 +30,9 @@ async function readCollection(id, optional = false) {
     return { data: saved.data, version: saved.version, projects, versions };
 }
 async function openCollection(id) {
-    audit = await readCollection(id);
+    const latest = await readCollection(id);
+    if (audit?.data.id !== id) leaveCollection();
+    audit = latest;
     dirty = false;
     project = projectId = view = undefined;
     store.remember("last", null);
@@ -91,11 +93,19 @@ async function refreshListed(suites = false) {
         syncSuite();
     }
 }
+// A collection's version alone cannot tell us which suite is next.
+async function refreshProgress() {
+    const latest = await readCollection(audit.data.id);
+    if (project && latest.versions.get(projectId) !== version)
+        throw Error("This suite changed or moved. Reopen it from Projects.");
+    audit = latest;
+}
 const unreviewed = (p) => p.tests.filter((t) => !t.review);
 const reviewable = (p) => unreviewed(p).filter((t) => !M.obstacle(p, t));
 // The next suite with tests left, in collection order after the open one and then
 // from the top. The overview prefers one with a test that is ready to review.
 function followingSuite() {
+    if (audit.progressUnavailable) return;
     const { suites } = audit.data;
     const at = project ? suites.findIndex((s) => s.project === projectId) : -1;
     const left = [...suites.slice(at + 1), ...suites.slice(0, Math.max(at, 0))].filter(
@@ -119,7 +129,7 @@ function suiteDone() {
         text = `Next is ${esc(next.name)}, with ${count(tests)} of ${plural(tests.length, "test")} reviewed.`;
         action = button("nextsuite", "Next suite " + icon("right"), waiting ? "" : "primary");
     } else {
-        text =
+        text = audit.progressUnavailable ? "Could not check the other suites. Reopen the overview to check progress." :
             (waiting ? "No other suite has tests left to review." : "So is every other suite with a draft.") +
             (missing ? " " + plural(missing, "suite") + (missing === 1 ? " has" : " have") + " no draft yet." : "");
         action = button("collection", "Back to overview", waiting ? "" : "primary", audit.data.id);
@@ -333,13 +343,21 @@ async function load(base, { inputs, problems, carried = [], kept = [] }, target)
     const shown = problems.filter(({ listed, err }) =>
         !listed || !(err.unrelated || (typeof err.plan === "string" && drafts.has(err.plan))),
     );
-    report(result, [...shown, ...result.problems], problems.length - shown.length, bare, carried, kept, versions);
+    const updated = [];
+    if (base.version) {
+        const previous = new Map(base.data.suites.map((s) => [s.id, s.name]));
+        if (base.data.name !== result.next.name) updated.push("collection name");
+        if (base.data.auditor !== result.next.auditor) updated.push("auditor");
+        if (base.data.summary !== result.next.summary) updated.push("scope and conclusions");
+        if (result.next.suites.some((s) => previous.has(s.id) && previous.get(s.id) !== s.name)) updated.push("suite names");
+    }
+    report({ ...result, updated }, [...shown, ...result.problems], problems.length - shown.length, bare, carried, kept, versions);
 }
 // Drafts from the last import that were not loaded because their suite held them before,
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
 let offered = [],
     unloaded = [];
-function report({ changes, without }, problems, ignored, bare, carried, kept, versions) {
+function report({ changes, without, updated }, problems, ignored, bare, carried, kept, versions) {
     offered = [...kept];
     for (const c of changes)
         if (c.offered)
@@ -378,6 +396,7 @@ function report({ changes, without }, problems, ignored, bare, carried, kept, ve
     modal(
         "Import results",
         `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}${ignored ? " · " + plural(ignored, "other file") + " ignored" : ""}</p>
+ ${updated.length ? `<p>Updated from the file · ${updated.join(", ")}.</p>` : ""}
  ${bare ? "<p><b>This collection file lists suite names only. It has no drafts inside.</b> Import the drafts here to fill it in. Next time, build the file with collect.cjs so that everything arrives together.</p>" : ""}
  ${carried.length ? `<p>The file has no draft for ${plural(carried.length, "suite")}: ${esc(carried.join(", "))}. ${carried.length === 1 ? "It was" : "They were"} copied from the collection already in this browser, with any review work.</p>` : ""}
  ${section(
@@ -749,10 +768,20 @@ async function auditAction(action, arg) {
             return navigate(Number(test) || 0);
         }
         case "nextsuite": {
+            try {
+                await refreshProgress();
+            } catch (err) {
+                audit.progressUnavailable = true;
+                if (project) draw();
+                throw err;
+            }
             const next = followingSuite();
-            if (!next) throw Error("No other suite has tests left to review.");
-            await loadProject(next.project);
-            view = fresh();
+            if (!next) {
+                if (project) draw();
+                else auditPage();
+                return toast("No other suite has tests left to review.");
+            }
+            install(next.project, audit.versions.get(next.project), audit.projects.get(next.project), fresh());
             act("resume");
             return toast("Now reviewing " + suiteName());
         }

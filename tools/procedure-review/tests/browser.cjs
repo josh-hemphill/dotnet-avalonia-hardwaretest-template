@@ -727,9 +727,56 @@ async function run(browser, part) {
             else assert.match(result, /Meter.json[^]*fits “Meter” but its contents fit “DC supply”/);
         }
         assert.doesNotMatch(result, /Still without a draft[^]*DC supply/);
-        if (part === "updateids") assert.equal(await p.evaluate(() => audit.data.summary), "Updated notes");
+        if (part === "updateids") {
+            assert.equal(await p.evaluate(() => audit.data.summary), "Updated notes");
+            assert.match(result, /Updated from the file.*scope and conclusions/);
+        }
         assert.deepEqual(errors, []);
         console.log("PASS · import preserves a renamed signed suite · " + part);
+        return ctx.close();
+    }
+    if (part === "progress" || part === "skip") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async (complete) => {
+            const data = C.create("Rack", "Mel", "", "rack");
+            for (const id of complete ? ["X", "Y"] : ["X", "Y", "Z"]) {
+                const own = M.project(id);
+                M.apply(own, { type: "import", data: { ...example, project: id, tests: [{ ...example.tests[0], notes: [] }] } });
+                if (complete && id === "Y") M.apply(own, { type: "review", id: 1, actor: "Lee" });
+                await store.put(id, 0, M.record(own));
+                data.suites.push({ id, name: id, key: id, project: id });
+            }
+            await saveCollection(data, [], { version: 0 });
+            await openCollection("rack");
+            await loadProject("X");
+        }, part === "progress");
+        const other = await ctx.newPage();
+        await other.goto(url);
+        await other.waitForFunction(() => projectId === "X");
+        await other.evaluate(() => loadProject("Y"));
+        const sign = (page) => page.evaluate(() => commit({ type: "review", id: 1, actor: "Mel" }, "advance"));
+        const reopen = (page) => page.evaluate(() => commit({ type: "reopen", id: 1 }, "list"));
+        if (part === "progress") await reopen(other);
+        await sign(p);
+        assert.match(await p.innerText(".finished"), /Next is Y/);
+        await sign(other);
+        await p.bringToFront();
+        await click("Next suite");
+        await p.waitForFunction(() => !busy);
+        assert.equal(await p.evaluate(() => projectId), part === "progress" ? "X" : "Z");
+        if (part === "progress") {
+            assert.match(await p.innerText(".finished"), /So is every other suite/);
+            await reopen(p);
+            await p.evaluate(() => { store.group = async () => { throw Error("Read failed"); }; });
+            await sign(p);
+            assert.doesNotMatch(await p.innerText(".finished"), /So is every other suite/);
+            assert.match(await p.innerText(".finished"), /could not check/i);
+        }
+        assert.deepEqual(await other.evaluate(async () => Promise.all(["X", "Y"].map(async (id) =>
+            M.replay((await store.read(id)).data).tests[0].review.actor))), ["Mel", "Mel"]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · suite progress across tabs · " + part);
         return ctx.close();
     }
     if (part === "identity") {
@@ -775,6 +822,20 @@ async function run(browser, part) {
         await fill("text", "Document 42");
         await submit("Add reference");
         assert.equal(await p.evaluate(() => project.events.at(-1).cmd.actor), "Mel");
+        await p.evaluate(async () => {
+            await openCollection("rack");
+            auditFilter = "Complete";
+            auditTab = "findings";
+            await openCollection("rack");
+        });
+        assert.deepEqual(await p.evaluate(() => [auditFilter, auditTab]), ["Complete", "findings"]);
+        await p.evaluate(async () => {
+            const data = C.expect(C.create("Other"), ["Meter"]);
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+        });
+        assert.equal(await p.inputValue("#suiteFilter"), "");
+        assert.match(await p.innerText(".suites"), /Meter/);
         assert.deepEqual(errors, []);
         console.log("PASS · current suite names and auditor across tabs");
         return ctx.close();
@@ -2731,6 +2792,8 @@ async function run(browser, part) {
         await run(browser, "manualreverse");
         await run(browser, "manualcopy");
         await run(browser, "identity");
+        await run(browser, "progress");
+        await run(browser, "skip");
         await run(browser, "cancel");
         await run(browser, "paired");
         // On its own, so its times mean something.

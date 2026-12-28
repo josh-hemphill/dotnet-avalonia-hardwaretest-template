@@ -952,10 +952,42 @@ test("a peer can rename a paired listing while retaining both IDs", () => {
         assert.deepEqual(w.file().suites, [{ ...saved.suites[0], name: "DC supply" }]);
     }
 });
+for (const backup of [false, true])
+test("a collector listing with a damaged first entry can be retried · backup " + backup, () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    w.col.suites[0].name = "Bench";
+    const saved = w.file(), suites = [{ id: "psu", name: "Lab" }];
+    const revised = structuredClone(w.project("Bench"));
+    M.apply(revised, { type: "reopen", id: 1 });
+    const open = (bad) => {
+        const entry = backup ? { ...M.record(revised), ...(bad && { level: 99 }) } :
+            draft("psu", (d) => bad ? d.tests = null : d.tests[0].configuration = "Revised");
+        return files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries: [entry] }))).data;
+    };
+    const input = (data) => file(data, "peer.json", "collection");
+    const copy = world();
+    const copied = copy.load([input(C.fill(open(true), w.col, w.projects).data)]);
+    assert.equal(copied.problems.length, 1);
+    assert.deepEqual(copied.without, []);
+    assert.deepEqual(approvedSuites(copy), ["Bench"]);
+    const refused = w.load([input(open(true))]);
+    assert.equal(refused.problems.length, 1);
+    assert.deepEqual(refused.without, []);
+    assert.deepEqual(w.file(), saved);
+    const accepted = w.load([input(open(false))]);
+    assert.deepEqual(accepted.problems, []);
+    assert.deepEqual(actions(accepted), ["Bench updated"]);
+    assert.deepEqual(approvedSuites(w), []);
+    assert.deepEqual(w.col.suites.map((s) => s.id), [saved.suites[0].id]);
+});
 for (const kind of ["draft", "backup", "manual", "manual first draft", "unsupported", "fork", "misfiled", "damaged", "unplaced", "competing"])
 test("a remembered loose listing applies a peer name only on acceptance · " + kind, () => {
     const manual = kind.startsWith("manual");
+    const direct = ["draft", "backup", "unsupported", "fork"].includes(kind);
     for (const collected of manual ? [false] : [false, true])
+    for (const listing of !collected && direct ? ["ext-1", "psu"] : ["ext-1"])
     for (const newer of [false, true])
     for (const named of [false, true]) for (const reverse of [false, true]) {
         const w = world();
@@ -978,9 +1010,9 @@ test("a remembered loose listing applies a peer name only on acceptance · " + k
         const edited = new Date(Date.parse(saved.edited) + 2000).toISOString();
         const load = (first, bad, copy) => {
             const label = first ? "DC Supply" : name;
-            const suites = [{ id: "ext-1", name: label }, { id: saved.suites[1].id, name: "meter" }];
+            const suites = [{ id: listing, name: label }, { id: saved.suites[1].id, name: "meter" }];
             if (reverse) suites.reverse();
-            const item = first ? M.record(signed) : bad && kind === "fork" ? M.record(forkManual(signed))
+            const item = first ? (kind === "draft" ? draft("psu") : M.record(signed)) : bad && kind === "fork" ? M.record(forkManual(signed))
                 : manual || ["backup", "fork"].includes(kind) ? M.record(revised) : changed;
             const entries = bad && kind === "unsupported" ? [{ ...M.record(revised), level: 99 }] :
                 bad && kind === "competing" ? [changed, draft("psu")] :
@@ -1042,6 +1074,7 @@ test("a remembered loose listing applies a peer name only on acceptance · " + k
         assert.deepEqual(accepted.without, []);
         assert.deepEqual(actions(accepted), [name + " updated"]);
         assert.deepEqual(approvedSuites(w), []);
+        assert.equal(w.col.suites[0].id, owner.id);
         assert.deepEqual(w.file().suites[1], saved.suites[1]);
         const restored = world();
         assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
@@ -1388,6 +1421,24 @@ test("only a changed name or note makes a copy newer", () => {
     assert.equal(wrote.col.summary, "Accepted");
     looked.load([file(wrote.file(), "c.json", "collection")]);
     assert.equal(looked.col.summary, "Accepted");
+});
+test("edits outrank an imported collection even when the local clock is behind", () => {
+    for (const edited of [new Date(Date.now() + 3600000).toISOString(), "9999-12-31T23:59:59.999Z"]) {
+        const other = world(C.expect(C.create("Rack", "Lee", "Original", "rack", edited), ["Supply"]));
+        const old = other.file(), next = structuredClone(other.col);
+        Object.assign(next, { name: "Revised", auditor: "Mel", summary: "Accepted" });
+        next.suites[0].name = "Bench";
+        const local = world(C.stamp(next, other.col));
+        assert.ok(Date.parse(local.col.edited) > Date.parse(edited));
+        assert.equal(C.stamp(local.col, local.col).edited, local.col.edited);
+        const expected = local.file();
+        assert.deepEqual(local.load([file(old, "old.json", "collection")]).problems, []);
+        assert.deepEqual(local.file(), expected);
+        assert.deepEqual(other.load([file(expected, "latest.json", "collection")]).problems, []);
+        assert.deepEqual(other.file(), expected);
+        const rows = C.sheets(other.col, [{ name: "Bench" }])[0].rows.flat();
+        for (const text of ["Mel", "Accepted", "Bench"]) assert.ok(rows.includes(text));
+    }
 });
 function approvedSuites(w) {
     const listed = w.col.suites.map((s) => ({ name: s.name, project: w.projects.get(s.project) }));

@@ -182,15 +182,17 @@ async function loadProject(id) {
     // Stay in the open collection while it still lists the project, in case another one does too.
     const home = homes.find((x) => x.data.id === audit?.data.id) ?? homes[0];
     if (!home) leaveCollection();
-    else if (home.data.id !== audit?.data.id || home.version !== audit.version ||
-        !audit.data.suites.some((s) => s.project === id)) {
-        audit = await readCollection(home.data.id);
+    else {
+        // Per-suite reviews can change without changing the collection
+        // version. Open the suite and its progress from the same snapshot.
+        const latest = await readCollection(home.data.id);
+        if (!latest.projects.has(id)) throw Error("This suite moved. Reopen it from Projects.");
+        if (audit?.data.id !== home.data.id) leaveCollection();
+        audit = latest;
         store.remember("collection", home.data.id);
-        saved.version = audit.versions.get(id) ?? saved.version;
+        return install(id, audit.versions.get(id), audit.projects.get(id), store.recall(id));
     }
-    // Replaying is the slow part. Reuse it while the stored version is unchanged.
-    const known = audit?.versions.get(id) === saved.version && audit.projects.get(id);
-    install(id, saved.version, known || M.replay(saved.data), store.recall(id));
+    install(id, saved.version, M.replay(saved.data), store.recall(id));
 }
 async function welcome() {
     // No project is open here. Nothing is stored until the reviewer picks one.
@@ -258,6 +260,15 @@ async function commit(cmd, after = "stay") {
     project = next;
     dirty = offline;
     syncSuite();
+    if (audit && count(project.tests) && !reviewable(project).length) {
+        // The save succeeded. A failed progress refresh must never ask
+        // the reviewer to submit that decision again.
+        try {
+            await refreshProgress();
+        } catch {
+            audit.progressUnavailable = true;
+        }
+    }
     if (cmd.actor) reviewer = cmd.actor;
     if (after === "list") {
         view = fresh();
