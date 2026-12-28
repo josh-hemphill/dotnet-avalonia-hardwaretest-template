@@ -337,6 +337,42 @@ const reviewFiles = (() => {
                     label: Array.isArray(v) ? "" : key, ...content(item)
                 })).filter((x) => x.field);
             });
+        const metadata = Object.fromEntries(known.map((k) => [k, data[k]]));
+        return { ...metadata, ...place(suites, loose) };
+    }
+    // File parsing cannot replay a backup. If an invalid entry left a
+    // tie, repeat the same matching rules for the readable candidates.
+    // Keep the rejected payloads for diagnostics and rename protection.
+    function retryLoose(data, loads) {
+        if (!data.suites.some((s) => s.loose)) return data;
+        const valid = [], invalid = [], suites = [];
+        for (const s of data.suites) {
+            if (s.looseFile === undefined && !s.looseBackup) {
+                suites.push({ ...s });
+                continue;
+            }
+            const field = s.project ? "project" : "draft";
+            const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
+            if (readable && s.loose) valid.push({ field, data: s[field], label: s.looseFile });
+            else if (readable) suites.push({ ...s });
+            else {
+                const slot = !s.loose && { id: s.id, name: s.name };
+                if (slot) suites.push(slot);
+                invalid.push({ s, slot });
+            }
+        }
+        if (!valid.length || !invalid.length) return data;
+        const retry = place(suites, valid);
+        for (const { s, slot } of invalid) {
+            if (!slot) suites.push(s);
+            else if (!slot.draft && !slot.project) Object.assign(slot, s);
+            else suites.push({ ...s, id: crypto.randomUUID(), loose: true, looseFile: s.looseFile ?? "" });
+        }
+        return { ...data, suites,
+            clashes: [...(data.clashes ?? []), ...(retry.clashes ?? [])],
+            unplaced: [...(data.unplaced ?? []), ...(retry.unplaced ?? [])] };
+    }
+    function place(suites, loose) {
         // IDs identify projects and explicit references. They are never
         // alternate spellings of a suite name (e.g. 5-V-rail for +5 V rail).
         const listed = suites.flatMap((s) => [s.id, s.name].filter((n) => typeof n === "string"));
@@ -428,7 +464,7 @@ const reviewFiles = (() => {
                 suites.push({ id, name, [field]: inner, loose: true, looseFile: label });
             }
         for (const s of suites) delete s.hints;
-        return { ...Object.fromEntries(known.map((k) => [k, data[k]])), suites, ...(clashes.length ? { clashes, unplaced } : {}) };
+        return { suites, ...(clashes.length ? { clashes, unplaced } : {}) };
     }
     function open(bytes, readable) {
         const text = decode(bytes).trim();
@@ -471,6 +507,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, plain, suiteLabel, copyName, similar, closest, stem, saved, outer, apart, contentMatches };
+    return { decode, open, retryLoose, plain, suiteLabel, copyName, similar, closest, stem, saved, outer, apart, contentMatches };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

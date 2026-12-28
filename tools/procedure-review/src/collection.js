@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, outer, apart, contentMatches }) {
+function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, outer, apart, contentMatches, retryLoose }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     // An old collection gains one marker of its own and at most one
@@ -939,11 +939,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const row = mapped[col.suites.indexOf(stored)];
                 const paired = !s.loose && row?.id === s.id && stored.id !== s.id;
                 const filed = similar(expected, label, picks[0]);
-                // On retry a bare draft may already be stored under its
-                // project ID. A backup filed under its own unique label
-                // agrees with that ID. A competing listing still wins.
+                // A backup filed under its own unique label can belong
+                // to a renamed local suite with the same project ID.
+                // A competing listing still wins.
                 const namedBackup = s.project && stored?.key && stored.key === packedKey(s) &&
-                    stored.name === stored.key && filed.length === 1 && filed[0] === s &&
+                    filed.length === 1 && filed[0] === s &&
                     !s.loose && contentMatches([s], [inside]).length && row?.id === stored.id &&
                     !data.suites.some((x) => x.id === stored.id) && !col.suites.some((x) => x.id === s.id);
                 const clash = !direct && !namedBackup && apart(filed, paired ? [...meant, row] : meant);
@@ -1468,6 +1468,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
+        chosen = chosen.map((x) => x.kind === "collection" && loads(x)
+            ? { ...x, data: retryLoose(x.data, loads) } : x);
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
         if (!copying) {
@@ -2168,9 +2170,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const free = next.suites.filter(
                 (x) => !used.has(x) && (x.id === s.id || !byId.has(x.id)),
             );
-            const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
             const key = packedKey(s);
+            const readable = packed && loads({ kind: s.project ? "backup" : "draft", data: packed });
+            // An unreadable payload need not reserve a second empty
+            // listing when its name already identifies a stored suite.
+            const open = (x) => !readable || !x.project || (!key && !x.key);
             let known = paired.get(s) ?? free.find((x) => x.id === s.id);
             // A loose entry in a collection may have been assigned its
             // draft ID as its suite ID. That supplies no extra identity.
@@ -2180,8 +2185,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // An unreadable row next to a valid claim is a separate
             // missing listing. Its broken ID cannot identify the owner.
-            const damaged = packedKeys(s).some((k) => firstListing.has(k)) &&
-                !loads({ kind: s.project ? "backup" : "draft", data: packed });
+            const damaged = !readable && packedKeys(s).some((k) => firstListing.has(k));
             if (!damaged) known ??= free.find((x) => key && x.key === key);
             // A previous manifest can leave an empty row under this ID.
             // It cannot take a continuation from an unlisted manual review.
@@ -2267,9 +2271,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // intact until plan can check which earlier files succeeded.
             // As in files.arrange, a loose entry can match by its own
             // name. A filename alone cannot erase an expected suite.
-            const deferred = !known && key && independent &&
+            const deferred = !known && key && readable && independent &&
                 packedKeys(s).some((k) => seenProjects.has(k)) &&
-                loads({ kind: s.project ? "backup" : "draft", data: packed }) &&
                 (!provisional(s) || contentMatches([s], s.project ? [key, s.project.name] : [key]).length > 0);
             // A packed draft or backup can still be rejected. Its proposed
             // name must not relabel the review that remains here.
