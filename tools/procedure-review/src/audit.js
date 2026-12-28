@@ -392,7 +392,16 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
             continue; // The import already reported the invalid file.
         }
         if (Date.parse(source.edited) > Date.parse(base.data.edited)) continue;
-        for (const { label } of detailChanges(result.next, { ...source, suites: data.suites }))
+        // Only explicit labels can be edits. Loose files get synthetic
+        // names, and a pending rename awaits a corrected entry.
+        const pending = new Map(result.next.suites.map((s) => [s.id, s.pendingName]));
+        source.suites = data.suites.flatMap((s) => {
+            if (s.loose) return [];
+            const name = s.name.trim(), held = pending.get(s.id);
+            if (held?.edited === source.edited && held.name === name) return [];
+            return { id: s.id, name };
+        });
+        for (const { label } of detailChanges(result.next, source))
             if (!updated.has(label)) retained.add(label);
     }
     report({ ...result, updated: [...updated], retained: [...retained] }, [...shown, ...result.problems],

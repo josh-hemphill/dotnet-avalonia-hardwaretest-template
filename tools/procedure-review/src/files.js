@@ -78,9 +78,10 @@ const reviewFiles = (() => {
             .replace(/(?<![\p{L}\p{N}\p{Pe}])\p{Pd}(?=\p{L})/gu, "\u2212")
             .replace(/(?<=\p{L})\p{Pd}(?![\p{L}\p{N}\p{Pd}]|\s+(?:and|or|to)\s+\p{L}+\p{Pd}\p{L})/gu, "\u2212")
             .replace(/(?<=\p{N})\p{Pd}(?![\p{L}\p{N}\p{Pd}]|\s*[.,]?\d)/gu, "\u2212")
-            // A spaced dash introduces a negative quantity at the start
-            // or inside brackets. Elsewhere it separates title segments.
-            .replace(/(?<=(?:^|\p{Ps})\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            // A spaced dash after a word or closing bracket separates
+            // title segments. At the start or after a delimiter such as
+            // a colon it introduces a negative quantity.
+            .replace(/(?<![\p{L}\p{N}\p{Pe}]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\de))\p{Pd}(?=[.,]?\d)/gu, "\u2212")
             .replace(/(?<![\p{L}\p{N}])[/!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")

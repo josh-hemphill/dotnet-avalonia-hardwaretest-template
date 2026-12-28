@@ -295,7 +295,9 @@ test("negative quantities preserve their sign through attachment and import · "
 });
 for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], ["Rail -V", "Rail V"], ["D- signal", "D signal"],
     ["AIN1-", "AIN1"], ["D0- signal", "D0 signal"], ["CH2- (low)", "CH2 (low)"],
-    ["–VCC rail", "VCC rail"], ["VIN–", "VIN"], ["‑VCC rail", "VCC rail"], ["AIN1‑", "AIN1"]])
+    ["–VCC rail", "VCC rail"], ["VIN–", "VIN"], ["‑VCC rail", "VCC rail"], ["AIN1‑", "AIN1"],
+    ["PSU -5V", "PSU - 5V"], ["PSU - 5V", "PSU -5V"], ["0 V -5 V", "0 V - 5 V"],
+    ["Rail: - 5 V", "Rail 5 V"], ["Board (Rev 1) -5V", "Board (Rev 1) - 5V"]])
 test("pin and rail polarity survives import and export · " + negative, () => {
     const signed = M.project(negative);
     M.apply(signed, { type: "import", data: draft("negative") });
@@ -1150,6 +1152,34 @@ test("collector retry for a secondary draft ID · " + collision, () => {
     assert.deepEqual(actions(retry), ["Bench updated"]);
     assert.deepEqual(approvedSuites(w), []);
     assert.equal(M.get(w.project("Bench"), test.id).config, "Revised");
+    assert.deepEqual(w.col.suites.map((s) => s.id), [saved.suites[0].id]);
+});
+for (const backup of [false, true])
+for (const reverse of [false, true])
+test("a readable collector entry beside a damaged one fills just one suite · backup " + backup + " reverse " + reverse, () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    w.col.suites[0].name = "Bench";
+    const saved = w.file();
+    const entries = [{ ...M.record(w.project("Bench")), ...(!backup && { level: 99 }) },
+        { ...draft("psu"), ...(backup && { tests: null }) }];
+    if (reverse) entries.reverse();
+    const open = () => files.open(Buffer.from(JSON.stringify({
+        ...saved, suites: [{ id: "psu", name: "Lab" }], entries,
+    }))).data;
+    const input = (data) => file(data, "peer.json", "collection");
+    const copy = world();
+    const copied = copy.load([input(C.fill(open(), w.col, w.projects).data)]);
+    assert.equal(copied.problems.length, 1);
+    assert.deepEqual(copied.without, []);
+    assert.deepEqual(copy.col.suites.map((s) => s.key), ["psu"]);
+    assert.equal(approvedSuites(copy).length, backup ? 1 : 0);
+    assert.deepEqual(w.file(), saved);
+    const result = w.load([input(open())]);
+    assert.equal(result.problems.length, 1);
+    assert.deepEqual(result.without, []);
+    assert.deepEqual(approvedSuites(w), ["Bench"]);
     assert.deepEqual(w.col.suites.map((s) => s.id), [saved.suites[0].id]);
 });
 for (const backup of [false, true])

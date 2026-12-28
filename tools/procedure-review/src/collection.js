@@ -500,8 +500,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A suite may already own this draft through a later
                 // import even though its primary key names another one.
                 const held = owners.size === 1 && projects.get(col.suites.find((x) => x.id === id).project);
-                if (held && imports(held).includes(s.id) && !suites.some((x) => !x.loose && x.id === id))
-                    return copying ? { ...s, [fallbackId]: id, unread: [] } : [];
+                if (held && imports(held).includes(s.id) && !suites.some((x) => !x.loose && x.id === id)) {
+                    // The alias exists only to carry the local review
+                    // into a copy. A surviving loose entry supplies its
+                    // own suite and needs no empty listing beside it.
+                    if (!copying || suites.some((x) => x.loose && packedKeys(x).includes(s.id))) return [];
+                    return { ...s, [fallbackId]: id, unread: [] };
+                }
             }
             return blocked.has(s.id) ? { ...s, unread: [] } : s;
         });

@@ -740,6 +740,7 @@ async function run(browser, part) {
         await p.waitForSelector("button.choice");
         const original = await p.evaluate(async () => {
             const data = C.expect(C.create("Rack", "Mel", "Local <decision>", "rack"), ["Supply"]);
+            data.suites[0].id = "psu";
             await saveCollection(data, [], { version: 0 });
             await openCollection("rack");
             return C.record(data, new Map());
@@ -774,6 +775,28 @@ async function run(browser, part) {
         await open(original);
         assert.match(await p.innerText("dialog"), /Kept here.*scope and conclusions.*suite names/);
         assert.deepEqual(await stored(), accepted);
+        const unchanged = { ...original, summary: "" };
+        for (const input of [
+            { ...unchanged, suites: [{ id: "psu", name: " Lab <supply> " }] },
+            { ...unchanged, suites: [], drafts: [{ ...example, project: "psu" }] },
+        ]) {
+            await close();
+            await open(input);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            assert.doesNotMatch(await p.innerText("dialog"), /Kept here/);
+            assert.equal((await stored()).data.suites[0].name, "Lab <supply>");
+        }
+        const damaged = { ...peer, edited: new Date(Date.parse(peer.edited) + 1000).toISOString(),
+            suites: [{ id: "psu", name: "Pending", draft: { ...example, project: "psu", tests: null } }] };
+        for (let i = 0; i < 2; i++) {
+            await close();
+            await open(damaged);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            assert.doesNotMatch(await p.innerText("dialog"), /Kept here/);
+            const [suite] = (await stored()).data.suites;
+            assert.equal(suite.name, "Lab <supply>");
+            assert.equal(suite.pendingName?.name, "Pending");
+        }
         assert.deepEqual(errors, []);
         console.log("PASS · compare collection details before saving, cancel, accept and keep newer edits");
         return ctx.close();
