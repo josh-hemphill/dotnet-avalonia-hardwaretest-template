@@ -74,7 +74,11 @@ When another collection lists a suite without a draft or project, a reused ID al
 
 If a collection lists two suites with the same project ID, the page keeps both names. A standalone file that could belong to either suite may be refused. This includes IDs from earlier drafts in a backup. A second collection can also list a suite of its own for that ID. Check **Still without a draft** for the other suites. Give the drafts distinct project IDs and load each from its intended suite.
 
-If you import several collections together, two different collections can use the same suite ID for different names. The page keeps unrelated listings separate while checking file names and review histories. Two exports of the same project can have different names. If the page reports a duplicate, import the newer backup or draft on its own. If a draft fails validation, check **Still without a draft** and import the corrected file to fill the gap.
+If you import several collections together, two different collections can use the same suite ID for different names. The page keeps unrelated listings separate while checking file names and review histories. Two exports of the same project can have different names. If the page reports a duplicate, import the newer backup or draft on its own.
+
+In older collections a suite can refer to a loose draft or backup by its project ID or by the entry key. For example, a suite with `"draft": "psu"` can refer to the draft with project ID `psu` under `entries`. A matching suite ID takes precedence over a name or reference.
+
+If a draft fails validation, check **Still without a draft** and import the corrected file. If another suite already owns that project ID, check which suite the draft belongs to. For a duplicate listing, remove only the empty row and load the revision from the populated suite’s menu. For two separate suites, give the new draft its own project ID.
 
 Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.
 

@@ -344,33 +344,34 @@ const reviewFiles = (() => {
     // tie, repeat the same matching rules for the readable candidates.
     // Keep the rejected payloads for diagnostics and rename protection.
     function retryLoose(data, loads) {
-        if (!data.suites.some((s) => s.loose)) return data;
+        // Even a placed entry can have lost its exact ID to a tie and
+        // fallen back to a name. Start from the original labels and hints.
+        if (!data.unplaced?.length && !data.suites.some((s) => s.looseFile !== undefined || s.looseBackup)) return data;
         const valid = [], invalid = [], suites = [];
-        for (const s of data.suites) {
+        const rows = [...data.suites, ...(data.unplaced ?? [])];
+        for (const [i, s] of rows.entries()) {
             if (s.looseFile === undefined && !s.looseBackup) {
                 suites.push({ ...s });
                 continue;
             }
+            const slot = !s.loose && s.id && { id: s.id, name: s.name, ...s.beforePlacement };
+            if (slot) suites.push(slot);
             const field = s.project ? "project" : "draft";
             const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
-            if (readable && s.loose) valid.push({ field, data: s[field], label: s.looseFile });
-            else if (readable) suites.push({ ...s });
-            else {
-                const slot = !s.loose && { id: s.id, name: s.name };
-                if (slot) suites.push(slot);
-                invalid.push({ s, slot });
-            }
+            if (readable) valid.push({ field, data: s[field], label: s.looseFile ?? s.backupFile ?? "" });
+            else invalid.push({ s, slot, index: i - data.suites.length });
         }
         if (!valid.length || !invalid.length) return data;
-        const retry = place(suites, valid);
-        for (const { s, slot } of invalid) {
-            if (!slot) suites.push(s);
+        const { clashes = [], unplaced = [] } = place(suites, valid);
+        for (const { s, slot, index } of invalid) {
+            if (index >= 0) {
+                unplaced.push(s);
+                clashes.push(data.clashes[index]);
+            } else if (s.loose) suites.push(s);
             else if (!slot.draft && !slot.project) Object.assign(slot, s);
-            else suites.push({ ...s, id: crypto.randomUUID(), loose: true, looseFile: s.looseFile ?? "" });
+            else suites.push({ ...s, id: crypto.randomUUID(), loose: true, looseFile: s.looseFile ?? s.backupFile ?? "" });
         }
-        return { ...data, suites,
-            clashes: [...(data.clashes ?? []), ...(retry.clashes ?? [])],
-            unplaced: [...(data.unplaced ?? []), ...(retry.unplaced ?? [])] };
+        return { ...data, suites, clashes, unplaced };
     }
     function place(suites, loose) {
         // IDs identify projects and explicit references. They are never
@@ -435,12 +436,16 @@ const reviewFiles = (() => {
                     if (x.field === "draft" || s.id !== x.key) s.looseFile = x.label;
                     // An exact-ID backup counts as a listed review for
                     // pairing, but still came from outside the suite row.
-                    else s.looseBackup = true;
+                    else {
+                        s.looseBackup = true;
+                        s.backupFile = x.label;
+                    }
                     // A literal draft dictionary key can name the suite by
                     // ID. A filename with a matching stem is still a hint.
                     if ((x.field === "draft" && x.label && x.label === s.id) ||
                         s.hints?.some((hint) => hint === x.key || (x.file && hint === x.label)))
                         s.referenced = true;
+                    if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints };
                     delete s.unread;
                     x.placed = true;
                 }
@@ -463,7 +468,7 @@ const reviewFiles = (() => {
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
                 suites.push({ id, name, [field]: inner, loose: true, looseFile: label });
             }
-        for (const s of suites) delete s.hints;
+        for (const s of suites) if (s.beforePlacement || !s.hints?.length) delete s.hints;
         return { suites, ...(clashes.length ? { clashes, unplaced } : {}) };
     }
     function open(bytes, readable) {

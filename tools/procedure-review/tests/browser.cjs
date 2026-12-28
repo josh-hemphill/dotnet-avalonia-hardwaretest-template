@@ -892,7 +892,7 @@ async function run(browser, part) {
         console.log("PASS · a refused draft cannot redirect a packed sign-off");
         return ctx.close();
     }
-    if (["secondaryid", "standaloneid", "freshloose"].includes(part)) {
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async (example) => {
@@ -914,10 +914,12 @@ async function run(browser, part) {
             return [a, b];
         }, example);
         const first = part === "standaloneid" ? signed.suites[0].project : signed;
-        const fresh = part === "freshloose";
+        const choice = part === "loosechoice";
+        const fresh = part === "freshloose" || choice;
         if (fresh) {
             first.entries = [{ ...first.suites[0].project, name: "Supply" }, { ...example, project: "psu", tests: null }];
             first.suites = [{ id: "psu", name: "Bench" }];
+            if (choice) first.suites.push({ id: "aux", name: "Supply" });
             update.entries = [update.suites[0].draft];
             update.suites = first.suites;
         }
@@ -931,7 +933,8 @@ async function run(browser, part) {
             if (fresh && batch.includes(first)) assert.match(report, /review\.tests/);
             else if (batch.length === 2) assert.match(report, /A\.json\. Import this file again/);
             else assert.doesNotMatch(report, /Not loaded/);
-            assert.doesNotMatch(report, /Still without a draft/);
+            if (choice) assert.match(report, /Still without a draft\s+Supply/);
+            else assert.doesNotMatch(report, /Still without a draft/);
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
@@ -939,7 +942,7 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return [suites.map((s) => s.name), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
-            }), [["Bench"], batch.includes(first) ? ["Bench"] : []]);
+            }), [choice ? ["Bench", "Supply"] : ["Bench"], batch.includes(first) ? ["Bench"] : []]);
         }
         assert.deepEqual(errors, []);
         console.log("PASS · retry a secondary draft without a false gap or stale approval · " + part);
@@ -3811,6 +3814,7 @@ async function run(browser, part) {
         await run(browser, "secondaryid");
         await run(browser, "standaloneid");
         await run(browser, "freshloose");
+        await run(browser, "loosechoice");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
