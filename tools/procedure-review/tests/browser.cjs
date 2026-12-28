@@ -1105,6 +1105,14 @@ async function run(browser, part) {
             await inDialog("Import");
             if (batch.includes(first)) await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
+            if (literal && batch.includes(first)) {
+                const prompt = await p.innerText("dialog");
+                assert.match(prompt, /Project · Supply/);
+                assert.match(prompt, /Expected suite · Bench/);
+                assert.match(prompt, /Includes sign-offs/);
+                await inDialog("Use these matches");
+                await p.waitForFunction(() => !busy);
+            }
             const report = await p.innerText("dialog");
             if (fresh && batch.includes(first)) assert.match(report, /review\.tests/);
             else if (batch.length === 2) assert.match(report, /A\.json\. Import this file again/);
