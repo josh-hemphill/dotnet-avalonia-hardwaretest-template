@@ -11,7 +11,14 @@ public sealed class AuthoringTimedWaitTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("timed-wait-").FullName;
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    private readonly List<AuthoringWorkspaceViewModel> _opened = [];
+
+    public void Dispose()
+    {
+        // Recovery copies are written in the background.
+        foreach (var vm in _opened) vm.StopRecoveryAsync().GetAwaiter().GetResult();
+        Directory.Delete(_root, recursive: true);
+    }
 
     private string Folder() => Directory.CreateDirectory(Path.Combine(_root, Path.GetRandomFileName())).FullName;
 
@@ -456,6 +463,7 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         var root = Folder();
         File.WriteAllText(Path.Combine(root, "authoring.json"), """{"schemaVersion":2,"displayName":"Wait","plansDirectory":"."}""");
         var vm = new AuthoringWorkspaceViewModel();
+        _opened.Add(vm);
         vm.Open(root);
         if (demo) vm.CreateDemoProgram("wait");
         else _ = vm.InitializePlan(new("wait"));
