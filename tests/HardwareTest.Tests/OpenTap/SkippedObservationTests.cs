@@ -159,6 +159,14 @@ public sealed class SkippedObservationTests
         Assert.True(Assert.Single(summary.Samples).IsSkipped);
     }
 
+    [Fact]
+    public async Task Group_in_which_nothing_ran_does_not_make_skipped_observations_pass()
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new HardwareTest.OpenTap.Plugins.Basic.TestGroupStep { Name = "Left out" }, Skip());
+        Assert.Equal(RunResult.Skipped, summary.Result);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

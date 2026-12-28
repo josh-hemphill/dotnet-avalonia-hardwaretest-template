@@ -279,6 +279,9 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         var draft = Program() with { Setup = [], Measure = [new RepeatNode(2, [Imported(true)]), rest] };
         var (nodeId, message) = AuthoringWaits.TotalIssue(draft)!.Value;
         Assert.Contains("take 1900 s", message, StringComparison.Ordinal);
+        // Every edit checks a copy of the program. The copy must not read the imported step from disk again.
+        var copy = Assert.IsType<RepeatNode>(AuthoringDocumentSnapshot.Capture(draft).Restore().Measure[0]);
+        Assert.True(AuthoringWaits.ImportedDwell.TryGetValue(Assert.IsType<RawStepNode>(copy.Children[0]).XmlFragment, out _));
         Assert.Equal(rest.NodeId, nodeId); // The wait that can be edited here, although the import takes longer.
         var alone = Imported(true);
         Assert.Equal(alone.NodeId, AuthoringWaits.TotalIssue(draft with { Measure = [new RepeatNode(3, [alone])] })!.Value.NodeId);
@@ -376,6 +379,22 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         Assert.Contains(known, json, StringComparison.Ordinal);
         var changed = JsonSerializer.Deserialize(json.Replace(known, unknown, StringComparison.Ordinal), AuthoringDocumentJsonContext.Default.AuthoringDocumentDto)!;
         Assert.Contains("on the wait 'Soak'", Assert.Throws<InvalidDataException>(changed.ToDraft).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Draft_schema_requires_the_settings_of_a_wait_at_every_level()
+    {
+        using var stream = typeof(PlanCompiler).Assembly.GetManifestResourceStream("HardwareTest.Authoring.authoring-draft.schema.json")!;
+        var schema = System.Text.Json.Nodes.JsonNode.Parse(stream)!;
+        var node = schema["$defs"]!["node"]!;
+        foreach (var list in new[] { schema["properties"]!["setup"], schema["properties"]!["measure"], node["properties"]!["children"] })
+            Assert.Equal("#/$defs/node", (string?)list!["items"]!["$ref"]);
+        Assert.Equal("wait", (string?)node["if"]!["properties"]!["kind"]!["const"]);
+        Assert.Equal(["name", "wait"], node["then"]!["required"]!.AsArray().Select(item => (string?)item));
+        var wait = schema["$defs"]!["wait"]!["properties"]!;
+        Assert.Equal(Enum.GetNames<WaitSkipPolicy>(), wait["skip"]!["enum"]!.AsArray().Select(item => (string?)item));
+        Assert.Equal(Enum.GetNames<WaitPausePolicy>(), wait["pause"]!["enum"]!.AsArray().Select(item => (string?)item));
+        Assert.Equal(BasicExecutionLimits.MaximumPlannedDwellMilliseconds / 1_000, (double?)wait["durationSeconds"]!["maximum"]);
     }
 
     [Theory]

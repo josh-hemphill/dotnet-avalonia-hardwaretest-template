@@ -13,6 +13,18 @@
         "skip": { "enum": ["Never", "BeforeStart", "WhileWaiting", "BeforeStartOrWhileWaiting"] },
         "pause": { "enum": ["Never", "AfterWait", "FreezeCountdown"] }
       }
+    },
+    "node": {
+      "type": "object",
+      "required": ["kind", "nodeId"],
+      "properties": {
+        "children": { "type": ["array", "null"], "items": { "$ref": "#/$defs/node" } }
+      },
+      "if": { "properties": { "kind": { "const": "wait" } } },
+      "then": {
+        "required": ["name", "wait"],
+        "properties": { "name": { "type": "string" }, "wait": { "$ref": "#/$defs/wait" } }
+      }
     }
   },
   "required": ["schemaVersion", "planId", "revision", "sidecar", "instruments", "setup", "measure", "cleanup"],
@@ -46,8 +58,8 @@
         }
       }
     },
-    "setup": { "type": "array", "items": { "type": "object", "required": ["kind", "nodeId"], "properties": { "wait": { "$ref": "#/$defs/wait" } } } },
-    "measure": { "type": "array", "items": { "type": "object", "required": ["kind", "nodeId"], "properties": { "wait": { "$ref": "#/$defs/wait" } } } },
+    "setup": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+    "measure": { "type": "array", "items": { "$ref": "#/$defs/node" } },
     "state": {
       "type": "object",
       "properties": {

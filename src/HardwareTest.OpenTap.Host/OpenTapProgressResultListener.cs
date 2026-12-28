@@ -146,7 +146,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             });
         }
 
-        RememberExecution(stepRun);
+        RememberExecution(stepRun, step);
         ReportStepProgress(
             $"Running {stepRun.TestStepName}",
             stepRun.TestStepName,
@@ -189,7 +189,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         verdict = completed.Message!;
         _steps.Add(completed);
         _updateNode(id, stepRun.TestStepName, verdict, verdict, null);
-        if (OpenTapLoopProgress.FindStepById(_plan, stepRun.TestStepId)?.ChildTestSteps.Count == 0)
+        if (ExecutionStep(stepRun.Id)?.ChildTestSteps.Count == 0)
         {
             _stepIndex++;
         }

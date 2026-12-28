@@ -286,6 +286,54 @@ public sealed class TimedWaitTests
     }
 
     [Fact]
+    public async Task Parent_step_keeps_the_result_of_its_own_work_when_its_wait_was_skipped()
+    {
+        var parent = new WorkingParent { Name = "Vendor check" };
+        parent.ChildTestSteps.Add(Skippable("Oven"));
+        var run = await RunPlanAsync(Plan(parent), SkipAll);
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal(["Skipped", "Pass"], run.Steps.Select(step => step.OutcomeLabel));
+        Assert.Equal("Pass", Assert.Single(run.Samples).RowVerdict);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Group_that_the_station_emptied_does_not_make_a_skipped_run_pass(bool measured)
+    {
+        var emptied = new TestGroupStep { Name = "Warm up" };
+        emptied.ChildTestSteps.Add(new TimedWaitStep { Name = "Oven", Enabled = false });
+        var loop = new RepeatLoopStep { Name = "Rounds", Count = 2 };
+        loop.ChildTestSteps.Add(new TimedWaitStep { Name = "Rest", Enabled = false });
+        var group = new TestGroupStep { Name = "Soaks" };
+        group.ChildTestSteps.Add(Skippable("Soak"));
+        ITestStep[] steps = [emptied, loop, group];
+        var run = await RunPlanAsync(Plan(measured ? [.. steps, new PublishBandScalarStep { Name = "Measure" }] : steps), SkipAll);
+        Assert.Equal(measured ? RunResult.Passed : RunResult.Skipped, run.Result);
+        Assert.DoesNotContain(run.Steps, step => step.StepType is "Oven" or "Rest");
+        Assert.Equal("Skipped", run.Steps.Single(step => step.StepType == "Soaks").OutcomeLabel);
+        RunExecutionScopes.RequireConsistentEvidence(new() { Result = run.Result, Steps = run.Steps, Samples = run.Samples });
+    }
+
+    [Fact]
+    public async Task Wait_skipped_at_the_last_moment_does_not_read_as_a_full_one()
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        var shown = new TaskCompletionSource<string>();
+        var running = RunPlanAsync(Plan(Skippable("Soak", seconds: 60)), (context, value) =>
+        {
+            if (value.InteractionRequest is { } request) _ = shown.TrySetResult(request.Id);
+        }, control: control);
+        var id = await shown.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+        time.Advance(59.9997);
+        Assert.True(control.TryResume(OperatorInteractionResponse.Skip(id), transportOnly: false));
+        var wait = Assert.Single((await running).Steps).TimedWait!;
+        Assert.Equal((59.999, "Skipped after 59.999 of 60 s"), (wait.WaitedSeconds, wait.Describe()));
+    }
+
+    [Fact]
     public void Record_rejects_invalid_or_older_wait_evidence()
     {
         static TestRunRecord Record(TimedWaitResult wait, int schema)
@@ -300,6 +348,8 @@ public sealed class TimedWaitTests
         Assert.Equal("Skipped after 0.52 of 1.25 s", new TimedWaitResult(1.25, 0.5213, TimedWaitResult.Skipped).Describe());
         Assert.Equal("Skipped after 0 of 1.2 s", new TimedWaitResult(1.2, 0, TimedWaitResult.Skipped).Describe());
         Assert.Equal("Stopped after 12.5 of 600 s", new TimedWaitResult(600, 12.53, TimedWaitResult.Stopped).Describe());
+        Assert.Equal("Stopped after 0.04 of 600 s", new TimedWaitResult(600, 0.041, TimedWaitResult.Stopped).Describe());
+        Assert.Equal("Skipped after 59.96 of 60 s", new TimedWaitResult(60, 59.96, TimedWaitResult.Skipped).Describe());
         RunExecutionScopes.RequireConsistentEvidence(Record(valid, 11));
         _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(Record(valid, 10)));
         foreach (var invalid in new[] { valid with { PlannedSeconds = 0 }, valid with { WaitedSeconds = -1 }, valid with { WaitedSeconds = double.NaN }, valid with { Outcome = "Later" } })
@@ -558,6 +608,17 @@ public sealed class TimedWaitTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         return await context.ExecuteAsync(plan, "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
             "wait-run", (id, name, status, _, detail) => update?.Invoke(id, name, status, detail), (_, name) => name, null, null, null);
+    }
+
+    [AllowAnyChild]
+    public sealed class WorkingParent : TestStep
+    {
+        public override void Run()
+        {
+            _ = RunChildSteps();
+            Results.PublishTable("Evaluated", ["Name", "Verdict", "Value"], new[] { "Leakage" }, new[] { "Pass" }, new[] { 1.5 });
+            UpgradeVerdict(Verdict.Pass);
+        }
     }
 
     public sealed class QuietStep : TestStep

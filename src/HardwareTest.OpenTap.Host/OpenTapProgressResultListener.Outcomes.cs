@@ -27,7 +27,7 @@ internal sealed partial class ProgressResultListener
         }
 
         if (ExecutionStep(runId) is not TimedWaitStep) return;
-        var wait = _waits[runId] = new(Seconds("PlannedSeconds"), Seconds("ElapsedSeconds"), Convert.ToString(Read("Outcome")) ?? "");
+        var wait = _waits[runId] = new(Seconds("PlannedSeconds"), Seconds("WaitedSeconds"), Convert.ToString(Read("Outcome")) ?? "");
         // Result delivery may precede or follow the completion callback.
         if (_completedSteps.TryGetValue(runId, out var completed)) RecordWait(runId, completed);
         if (wait.Outcome == TimedWaitResult.Skipped) Observe(runId, Observations.Skip);
@@ -73,33 +73,39 @@ internal sealed partial class ProgressResultListener
     }
 
     /// A group or loop whose only work was waits the operator skipped did nothing, although it
-    /// reports Pass to the engine. Any other child, including a legacy NotSet one, keeps the verdict.
+    /// reports Pass to the engine. Any other step, including a legacy NotSet one, keeps the verdict.
     private OpenTapRunSummary CompleteSkippedWaits(OpenTapRunSummary summary)
     {
         if (!_waits.Values.Any(wait => wait.Outcome == TimedWaitResult.Skipped)) return summary;
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
-        var onlySkips = true;
+        var worked = false;
         foreach (var root in _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)))
-            onlySkips &= Visit(root);
-        return onlySkips && summary.Result is RunResult.Passed or RunResult.Unknown
+            worked |= Visit(root) == Work.Done;
+        return !worked && summary.Result is RunResult.Passed or RunResult.Unknown
             ? summary with { Result = RunResult.Skipped, Verdict = ObservationVerdict.Skipped }
             : summary;
 
-        bool Visit(Execution execution)
+        Work Visit(Execution execution)
         {
             var id = execution.StepRun.Id;
-            if (!_completedSteps.TryGetValue(id, out var step)) return false;
-            if (!children.Contains(id)) return step.Message == ObservationVerdict.Skipped;
-            var skipped = true;
-            foreach (var child in children[id]) skipped &= Visit(child);
-            if (!skipped || step.Message is not (nameof(Verdict.Pass) or nameof(Verdict.NotSet))) return false;
+            if (!_completedSteps.TryGetValue(id, out var step)) return Work.Done;
+            var inside = Work.None;
+            foreach (var child in children[id]) inside = (Work)Math.Max((int)inside, (int)Visit(child));
+            if (step.Message == ObservationVerdict.Skipped && inside == Work.None) return Work.Skipped;
+            // Only a group or loop is nothing but its children. Another parent step can do work of its own.
+            if (!OpenTapStepKinds.IsGrouping(execution.Step) || step.Message is not (nameof(Verdict.Pass) or nameof(Verdict.NotSet)))
+                return Work.Done;
+            // A group in which nothing ran, because the station left its steps out, says nothing about the run.
+            if (inside != Work.Skipped) return inside;
             step.Message = _completedVerdicts[id] = ObservationVerdict.Skipped;
             step.Passed = false;
             if (latest.Contains(step)) Republish(step);
-            return true;
+            return Work.Skipped;
         }
     }
+
+    private enum Work { None, Skipped, Done }
 
     private void Republish(StepResultRecord step)
     {

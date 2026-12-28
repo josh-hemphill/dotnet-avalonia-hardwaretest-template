@@ -114,33 +114,32 @@ public static class AuthoringWaits
             _ => Array.Empty<(Guid, bool, double)>(),
         });
 
-    private sealed record StepDwell(bool HasWait, double Milliseconds);
+    internal sealed record StepDwell(bool HasWait, double Milliseconds);
 
-    /// Nodes do not change once made, so one estimate serves every later edit elsewhere in the program.
-    private static readonly ConditionalWeakTable<MeasureNode, StepDwell> HostDwell = [];
+    /// Reading an imported step goes through a temporary file. Undo and the background checks copy the
+    /// program but share the step's XML text, so the text finds the first estimate again.
+    internal static readonly ConditionalWeakTable<string, StepDwell> ImportedDwell = [];
 
     /// Asks the host's own budget about a measurement or an imported step, with everything inside it.
-    private static StepDwell Estimate(MeasureNode node)
+    private static StepDwell? Estimate(MeasureNode node)
+        => node switch
+        {
+            RawStepNode raw => ImportedDwell.GetValue(raw.XmlFragment, _ => Of(() => PlanCompiler.PreviewRawStep(raw))),
+            MetricNode { Metric.Source: MeasureSource } metric => Of(() => PlanCompiler.PreviewStep(metric.Metric)),
+            _ => null,
+        };
+
+    private static StepDwell Of(Func<ITestStep> preview)
     {
-        if (HostDwell.TryGetValue(node, out var known)) return known;
-        var dwell = new StepDwell(false, 0);
         try
         {
-            var step = node switch
-            {
-                RawStepNode raw => PlanCompiler.PreviewRawStep(raw),
-                MetricNode { Metric.Source: MeasureSource } metric => PlanCompiler.PreviewStep(metric.Metric),
-                _ => null,
-            };
-            if (step is not null) dwell = new(HasWait(step), PlanExecutionBudget.DwellMilliseconds(step));
+            var step = preview();
+            return new(HasWait(step), PlanExecutionBudget.DwellMilliseconds(step));
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
         {
-            // A step that cannot be built or estimated is reported by its own checks.
+            return new(false, 0); // A step that cannot be built or estimated is reported by its own checks.
         }
-
-        HostDwell.AddOrUpdate(node, dwell);
-        return dwell;
     }
 
     private static bool HasWait(ITestStep step)

@@ -37,6 +37,12 @@ public static class OpenTapStepKinds
            || TypeNameIs(step, "TimedWaitStep")
            || TypeNameIs(step, "OperatorInputStep");
 
+    /// Steps that only run their children. Their own Pass says nothing about work done.
+    internal static bool IsGrouping(ITestStep? step)
+        => step is TestGroupStep || OpenTapLoopProgress.IsLoopStep(step)
+           || step?.GetType().FullName is "OpenTap.Plugins.BasicSteps.SequenceStep" or "OpenTap.Plugins.BasicSteps.ParallelStep"
+           || (step is not null && TypeNameIs(step, "TestGroupStep"));
+
     public static bool IsPresentationExempt(ITestStep step)
         => IsIdentity(step)
            || IsSafeShutdown(step)

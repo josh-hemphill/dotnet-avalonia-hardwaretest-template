@@ -320,11 +320,18 @@ public sealed record TimedWaitResult(double PlannedSeconds, double WaitedSeconds
 
     public string Describe()
     {
-        // Tenths for a usual wait. A shorter one gets the digits that keep it from reading as zero.
-        var format = "0." + new string('#', Math.Clamp(3 - (int)Math.Ceiling(Math.Log10(PlannedSeconds)), 1, 9));
+        // Tenths for a usual wait. More digits where fewer would read as no wait at all, or as a full one.
+        var digits = Math.Clamp(3 - (int)Math.Ceiling(Math.Log10(PlannedSeconds)), 1, 9);
+        while (digits < 9 && Misleads()) digits++;
         string Seconds(double value)
         {
-            return value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+            return value.ToString("0." + new string('#', digits), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        bool Misleads()
+        {
+            return (WaitedSeconds > 0 && Seconds(WaitedSeconds) == "0")
+                || (WaitedSeconds < PlannedSeconds && Seconds(WaitedSeconds) == Seconds(PlannedSeconds));
         }
 
         var counted = $"{Seconds(WaitedSeconds)} of {Seconds(PlannedSeconds)} s";

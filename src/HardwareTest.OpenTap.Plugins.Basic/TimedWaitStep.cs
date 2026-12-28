@@ -117,7 +117,9 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
 
     private void Finish(string outcome, double elapsed)
     {
-        Results.Publish(ResultName, ["Outcome", "PlannedSeconds", "ElapsedSeconds"], outcome, DurationSeconds, Math.Round(elapsed, 3));
+        // Rounding up would make a wait that was cut short at the last moment read as a full one.
+        elapsed = (double)decimal.Round((decimal)elapsed, 3, outcome == CompletedOutcome ? MidpointRounding.ToEven : MidpointRounding.ToZero);
+        Results.Publish(ResultName, ["Outcome", "PlannedSeconds", "WaitedSeconds"], outcome, DurationSeconds, elapsed);
         switch (outcome)
         {
             case CompletedOutcome: UpgradeVerdict(Verdict.Pass); break;

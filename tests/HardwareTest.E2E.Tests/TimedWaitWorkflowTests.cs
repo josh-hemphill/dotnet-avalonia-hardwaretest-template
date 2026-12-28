@@ -459,6 +459,7 @@ public sealed class TimedWaitWorkflowTests
         }
         while (between > TimeSpan.FromMilliseconds(350) && ++attempt < 20); // A busy computer made it two separate clicks.
 
+        Assert.True(between <= TimeSpan.FromMilliseconds(350), "The computer was too busy to make a double-click, so this run says nothing about one.");
         Assert.Equal(0, skips);
         await Task.Delay(700);
         Click();
