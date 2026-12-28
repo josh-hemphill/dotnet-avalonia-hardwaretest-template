@@ -137,7 +137,12 @@ const reviewFiles = (() => {
                 return value ? [{ k, ...value }] : [];
             });
             // Choosing one would lose the other, which can hold somebody's decisions.
-            if (found.length > 1) return { ...kept, unread: found.map((x) => x.k), several: true };
+            if (found.length > 1) return {
+                ...kept, unread: found.map((x) => x.k), several: true,
+                // The rejected entries can still identify a separately
+                // listed review whose name must not change.
+                rejected: found.map(({ field, data }) => ({ [field]: data })),
+            };
             if (found.length) return { ...kept, [found[0].field]: found[0].data };
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             return unread.length ? { ...kept, unread, hints: unread.map((k) => s[k]).filter((v) => typeof v === "string") } : kept;
@@ -273,7 +278,7 @@ const reviewFiles = (() => {
         const excerpts = (Array.isArray(data.tests) ? data.tests : []).flatMap((t) =>
             Array.isArray(t?.excerpts) ? t.excerpts : [],
         );
-        if (excerpts.length && excerpts.every((e) => e && !("text" in e) && !("sha256" in e)))
+        if (excerpts.length && excerpts.every((e) => e && typeof e === "object" && !Array.isArray(e) && !("text" in e) && !("sha256" in e)))
             throw Object.assign(
                 Error(
                     "This is a plan. It lists the code to review without including it. Run node extract.cjs PLAN.json SOURCE_FOLDER > draft.json, then open draft.json.",
