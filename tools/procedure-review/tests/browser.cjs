@@ -792,10 +792,10 @@ async function run(browser, part) {
         console.log("PASS · confirm first foreign draft in a signed manual project · " + part);
         return ctx.close();
     }
-    if (part === "swappedids") {
+    if (part === "swappedids" || part === "bareid") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async () => {
+        const incoming = await p.evaluate(async (bare) => {
             const local = C.expect(C.create("Local"), ["Power rails", "Thermal limits"]);
             const peer = C.create("Peer");
             const projects = new Map();
@@ -811,10 +811,39 @@ async function run(browser, part) {
                 projects.set(id, own);
                 peer.suites.push({ id, name, project: id });
             }
+            if (bare) {
+                local.suites.pop();
+                delete peer.suites[0].project;
+            }
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             return C.record(peer, projects);
-        });
+        }, part === "bareid");
+        if (part === "bareid") {
+            for (let n = 0; n < 2; n++) {
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(incoming));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.equal(await p.innerText("#dialogTitle"), "Import results");
+                assert.match(await p.innerText("dialog"), /Still without a draft\s+Thermal limits/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await p.evaluate(() => {
+                    const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                    const sheets = C.sheets(audit.data, suites);
+                    const summary = sheets.find((s) => s.name === "Summary").rows;
+                    const tests = sheets.find((s) => s.name === "Tests").rows;
+                    return [suites.map((s) => s.name), summary.find((r) => r[0] === "Thermal limits"),
+                        tests.slice(1).map((r) => [r[0], r.includes("Lee")])];
+                }), [["Power rails", "Thermal limits"], ["Thermal limits", "No draft yet"], [["Power rails", true]]]);
+            }
+            assert.deepEqual(errors, []);
+            console.log("PASS · preserve missing suites across foreign ID collisions and repeated imports");
+            return ctx.close();
+        }
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
         for (const accept of [false, true]) {
@@ -3455,6 +3484,7 @@ async function run(browser, part) {
         await run(browser, "jsonid");
         await run(browser, "foreignid");
         await run(browser, "swappedids");
+        await run(browser, "bareid");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "blankmatch");

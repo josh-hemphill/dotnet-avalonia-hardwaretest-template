@@ -1836,6 +1836,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // The most recently edited description wins. Review work never merges here.
     function unpack(next, data, projects, leaves, ambiguous, replayed, loads) {
         const source = read(data);
+        // A foreign listing with no contents cannot confirm a rename.
+        // Release a conflicting ID before reserving destinations so a
+        // sibling can still take its exact name, in either row order.
+        // Refused entries (unread) keep their owner for a corrected retry.
+        if (source.id !== next.id) {
+            const local = new Map(next.suites.map((s) => [s.id, s.name]));
+            data = { ...data, suites: data.suites.map((s) =>
+                !s.project && !s.draft && !s.unread && local.has(s.id) && local.get(s.id) !== s.name.trim()
+                    ? { ...s, id: crypto.randomUUID() } : s) };
+        }
         const newer = source.id === next.id && Date.parse(source.edited) > Date.parse(next.edited);
         if (newer) {
             const { name, auditor, summary, edited } = source;

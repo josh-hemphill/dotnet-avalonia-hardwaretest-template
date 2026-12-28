@@ -70,6 +70,8 @@ For a draft assigned by name, the page also asks if the suite name contains `&`,
 
 A blank project with no history cannot establish ownership. After confirmation, updates using the same draft ID or continuing the same history do not need another match check. Within the same collection, confirm a suite rename once under **Replace saved details**. Different collections can reuse a suite ID. When the names differ, check the saved and expected suite before accepting the first assignment. This includes a first draft added to a hand-built project with existing tests or sign-offs.
 
+When another collection lists a suite without a draft or project, a reused ID alone cannot replace a different name. The page looks for the listed name and adds it to the missing suites if it finds no match.
+
 Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.
 
 #### Units and channel numbers

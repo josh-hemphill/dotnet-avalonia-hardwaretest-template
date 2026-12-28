@@ -880,6 +880,54 @@ test("check inferred punctuation matches before importing an unsigned draft", ()
         assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
     }
 });
+for (const kind of ["signed", "manual", "draft", "bare"])
+test("foreign empty listings cannot hide a missing suite or reserve a sibling · " + kind, () => {
+    for (const reverse of [false, true]) for (const existing of [false, true]) {
+        const w = world(C.expect(C.create("Local"), existing ? ["Power rails", "Thermal limits"] : ["Power rails"]));
+        const [local] = w.col.suites;
+        const power = { id: "peer-power", name: local.name };
+        const thermal = { id: local.id, name: "Thermal limits" };
+        const suites = reverse ? [power, thermal] : [thermal, power];
+        if (kind === "signed") {
+            const p = M.project(power.name);
+            M.apply(p, { type: "import", data: draft("power-rails") });
+            review(p);
+            power.project = M.record(p);
+        } else if (kind === "manual") power.project = M.record(signedManual(power.name));
+        else if (kind === "draft") power.draft = draft("power-rails");
+        const input = file({ ...world().file(), suites }, "peer.json", "collection");
+        for (let n = 0; n < 2; n++) {
+            const result = w.load([input]);
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(result.without, kind === "bare" ? [power.name, thermal.name] : [thermal.name]);
+            assert.deepEqual(w.col.suites.map((s) => s.name), [power.name, thermal.name]);
+            assert.equal(w.col.suites[0].id, local.id);
+            assert.notEqual(w.col.suites[1].id, local.id);
+            assert.deepEqual(approvedSuites(w), power.project ? [power.name] : []);
+        }
+    }
+});
+test("a missing foreign suite stays visible beside a signed review with its ID", () => {
+    const w = world();
+    w.load([file(draft("power"))]);
+    review(w.project("power"));
+    const [saved] = w.file().suites;
+    const input = file({ ...world().file(), suites: [{ id: saved.id, name: "Thermal limits" }] },
+        "peer.json", "collection");
+    for (let n = 0; n < 2; n++) {
+        assert.deepEqual(w.load([input]).without, ["Thermal limits"]);
+        assert.deepEqual(w.file().suites[0], saved);
+        assert.deepEqual(approvedSuites(w), ["power"]);
+    }
+});
+test("a bare suite rename still belongs to the same collection", () => {
+    const w = world(C.expect(C.create("Local"), ["Power rails"]));
+    const peer = w.file();
+    peer.edited = new Date(Date.parse(peer.edited) + 1000).toISOString();
+    peer.suites[0].name = "Power supply";
+    assert.deepEqual(w.load([file(peer, "newer.json", "collection")]).without, ["Power supply"]);
+    assert.equal(w.col.suites[0].id, peer.suites[0].id);
+});
 for (const kind of ["draft", "dictionary", "backup", "continuation"])
 test("a manual suite checks its first foreign draft unless history continues · " + kind, () => {
     for (const signed of [true, false]) for (const foreign of [true, false]) {
