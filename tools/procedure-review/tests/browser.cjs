@@ -751,7 +751,7 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             if (copy) {
-                const other = { ...structuredClone(local), name: "Power rails (copy)" };
+                const other = { ...structuredClone(local), name: "Power rails (copy) (copy)" };
                 M.apply(other, { type: "reopen", id: 1 });
                 return { ...C.record(C.create("Peer"), new Map()), suites: [
                     { id: data.suites[0].id, name: local.name, project: M.record(other) },
@@ -778,7 +778,7 @@ async function run(browser, part) {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             const text = await p.innerText("dialog");
             for (const label of part === "copyid"
-                ? ["Project · Power rails (copy)", "Expected suite · Power rails", "update “Power rails” with work from a separate copy"]
+                ? ["Project · Power rails (copy) (copy)", "Expected suite · Power rails", "update “Power rails” with work from a separate copy"]
                 : ["Saved suite · Thermal limits", "Expected suite · Power rails", "Draft ID · thermal"])
                 assert.ok(text.includes(label), text);
             assert.deepEqual(await stored(), before);
@@ -801,10 +801,10 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
-    if (part === "swappedids" || part === "bareid") {
+    if (["swappedids", "bareid", "baremanual"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async (bare) => {
+        const incoming = await p.evaluate(async (mode) => {
             const local = C.expect(C.create("Local"), ["Power rails", "Thermal limits"]);
             const peer = C.create("Peer");
             const projects = new Map();
@@ -820,15 +820,22 @@ async function run(browser, part) {
                 projects.set(id, own);
                 peer.suites.push({ id, name, project: id });
             }
-            if (bare) {
+            if (mode !== "swappedids") {
                 local.suites.pop();
                 delete peer.suites[0].project;
+            }
+            if (mode === "baremanual") {
+                const power = projects.get("s-1");
+                local.suites[0].project = "local";
+                await store.put("local", 0, M.record(power));
+                M.apply(power, { type: "reopen", id: 1 });
+                M.apply(power, { type: "review", id: 1, actor: "Pat" });
             }
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             return C.record(peer, projects);
-        }, part === "bareid");
-        if (part === "bareid") {
+        }, part);
+        if (part !== "swappedids") {
             for (let n = 0; n < 2; n++) {
                 await click("Import files");
                 await p.setInputFiles("[name=file]", pack(incoming));
@@ -840,17 +847,18 @@ async function run(browser, part) {
                 await close();
                 await p.reload();
                 await p.waitForSelector(".suites");
-                assert.deepEqual(await p.evaluate(() => {
+                assert.deepEqual(await p.evaluate((actor) => {
                     const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                     const sheets = C.sheets(audit.data, suites);
                     const summary = sheets.find((s) => s.name === "Summary").rows;
                     const tests = sheets.find((s) => s.name === "Tests").rows;
                     return [suites.map((s) => s.name), summary.find((r) => r[0] === "Thermal limits"),
-                        tests.slice(1).map((r) => [r[0], r.includes("Lee")])];
-                }), [["Power rails", "Thermal limits"], ["Thermal limits", "No draft yet"], [["Power rails", true]]]);
+                        tests.slice(1).map((r) => [r[0], r.includes(actor)])];
+                }, part === "baremanual" ? "Pat" : "Lee"),
+                [["Power rails", "Thermal limits"], ["Thermal limits", "No draft yet"], [["Power rails", true]]]);
             }
             assert.deepEqual(errors, []);
-            console.log("PASS · preserve missing suites across foreign ID collisions and repeated imports");
+            console.log("PASS · preserve missing suites across foreign ID collisions and repeated imports · " + part);
             return ctx.close();
         }
         const stored = () => p.evaluate(() => store.read());
@@ -3494,6 +3502,7 @@ async function run(browser, part) {
         await run(browser, "foreignid");
         await run(browser, "swappedids");
         await run(browser, "bareid");
+        await run(browser, "baremanual");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");

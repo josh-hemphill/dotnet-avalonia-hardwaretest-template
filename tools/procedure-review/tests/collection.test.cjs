@@ -907,6 +907,61 @@ test("foreign empty listings cannot hide a missing suite or reserve a sibling ·
         }
     }
 });
+test("foreign listing order follows the file identities before ID collisions are released", () => {
+    const local = C.expect(C.create("Local"), ["Power rails"]);
+    const peer = world().file();
+    const inputs = ["Signals", "Motor"].map((name) => file({ ...peer, suites: [
+        { id: local.suites[0].id, name },
+    ] }, name + ".json", "collection"));
+    for (const pair of [inputs, [...inputs].reverse()])
+        assert.deepEqual(world(local).load(pair).without, ["Power rails", "Motor", "Signals"]);
+});
+test("foreign unknown fields stay reported on the correct missing suite", () => {
+    for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Local"), ["Power rails"]));
+        const suites = [{ id: w.col.suites[0].id, name: "Thermal limits", source: "thermal.json", order: 1 },
+            { id: "peer-power", name: "Power rails", draft: draft("power-rails") }];
+        if (reverse) suites.reverse();
+        const data = { ...world().file(), suites };
+        const input = { ...files.open(Buffer.from(JSON.stringify(data))), file: "peer.json" };
+        for (let n = 0; n < 2; n++) {
+            const result = w.load([input]);
+            assert.deepEqual(result.problems.map((x) => x.file), ["Thermal limits"]);
+            assert.match(result.problems[0].message, /source, order/);
+            assert.deepEqual(result.without, ["Thermal limits"]);
+            assert.deepEqual(w.col.suites.map((s) => s.name), ["Power rails", "Thermal limits"]);
+            assert.equal(w.col.suites[0].key, "power-rails");
+        }
+    }
+});
+for (const action of ["same", "reopen", "draft", "fork"])
+test("a returning manual review does not consume an unrelated foreign listing · " + action, () => {
+    for (const reverse of [false, true]) for (const unread of [false, true]) {
+        const p = signedManual("Power rails");
+        const w = world(C.attach(C.create("Local"), new Map(), [["local", p]]));
+        w.projects.set("local", p);
+        const q = action === "fork" ? forkManual(p) : structuredClone(p);
+        if (action === "reopen") M.apply(q, { type: "reopen", id: 1 });
+        if (action === "draft") M.apply(q, { type: "import", data: draft("power-rails") });
+        const local = w.col.suites[0].id;
+        const suites = [{ id: local, name: "Thermal limits" },
+            { id: "peer-power", name: p.name, project: M.record(q) }];
+        if (unread) suites[0].source = "thermal.json";
+        if (reverse) suites.reverse();
+        const data = { ...world().file(), suites };
+        const input = { ...files.open(Buffer.from(JSON.stringify(data))), file: "peer.json" };
+        for (let n = 0; n < 2; n++) {
+            const result = w.load([input]);
+            assert.equal(result.problems.length, Number(unread) + Number(action === "fork"));
+            if (unread) assert.ok(result.problems.some((x) => x.file === "Thermal limits" && /source/.test(x.message)));
+            assert.deepEqual(result.without, ["Thermal limits"]);
+            assert.deepEqual(w.col.suites.map((s) => s.name), [p.name, "Thermal limits"]);
+            assert.equal(w.col.suites[0].id, local);
+            assert.deepEqual(w.project(p.name).events, action === "fork" ? p.events : q.events);
+            assert.deepEqual(approvedSuites(w), action === "reopen" ? [] : [p.name]);
+        }
+    }
+});
 test("a missing foreign suite stays visible beside a signed review with its ID", () => {
     const w = world();
     w.load([file(draft("power"))]);
@@ -928,9 +983,10 @@ test("a bare suite rename still belongs to the same collection", () => {
     assert.deepEqual(w.load([file(peer, "newer.json", "collection")]).without, ["Power supply"]);
     assert.equal(w.col.suites[0].id, peer.suites[0].id);
 });
-test("a manual copy with a reused suite ID checks before reopening the original", () => {
+for (const depth of [1, 2, 4])
+test("a manual copy with a reused suite ID checks before reopening the original · " + depth, () => {
     for (const reverse of [false, true]) for (const label of ["same", "project", "suite"]) {
-        const names = ["Power rails", "Power rails (copy)"];
+        const names = ["Power rails", "Power rails" + " (copy)".repeat(depth)];
         if (reverse) names.reverse();
         const [local, other] = names;
         const p = signedManual(local);

@@ -342,12 +342,25 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // Restore as copy deliberately creates independent work. A matching
     // name and history can explain a relationship, not choose a destination.
-    const copyPair = (a, b) => copyName(a, 170) === b || copyName(b, 170) === a;
+    // Apply the same shortening as Restore as copy, including for a
+    // copy of a copy. Once the prefix fills up the name stops growing.
+    function copyOf(candidate, original) {
+        if (!candidate.endsWith(" (copy)")) return false;
+        let name = copyName(original, 170);
+        while (name !== candidate) {
+            if (name.length >= candidate.length) return false;
+            const next = copyName(name, 170);
+            if (next === name) return false;
+            name = next;
+        }
+        return true;
+    }
+    const copyPair = (a, b) => copyOf(b, a) || copyOf(a, b);
     function copySources(suites, projects, backup) {
         if (!backup.name.endsWith(" (copy)") || !backup.events?.length) return [];
         return suites.filter((s) => {
             const p = projects.get(s.project);
-            if (!p?.events.length || ![p.name, s.name].some((n) => copyName(n, 170) === backup.name)) return false;
+            if (!p?.events.length || ![p.name, s.name].some((n) => copyOf(backup.name, n))) return false;
             // The original and the copy can both gain work after the split.
             return p.events[0].cmd.type !== "import" && sameEvent(p.events[0], backup.events[0]);
         }).map((s) => s.name);
@@ -1033,10 +1046,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (x.entry.id === original.entry.id) return false;
                 if (x.stored && x.stored === original.stored) return false;
             }
-            return [original.p.name, label(original)].some((name) => {
-                const copy = copyName(name, 170);
-                return x.p.name === copy || label(x) === copy;
-            });
+            return [original.p.name, label(original)].some((name) =>
+                copyOf(x.p.name, name) || copyOf(label(x), name));
         };
         const copies = (x, y) => fromCopy(x, y) || fromCopy(y, x);
         const expectedNames = expected.map((s) => s.name);
@@ -1317,6 +1328,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const suites = protectNames(kept, invalid, { suites: mapped.filter((s) => manualHistory(projects.get(s.project))) }, projects);
         return { ...input, data: { ...input.data, suites } };
     }
+    const originalListingId = Symbol("originalListingId");
+    // A foreign listing with no contents cannot confirm a rename.
+    // Release a conflicting ID before reserving destinations so a
+    // sibling can still take its exact name, in either row order.
+    // An empty unread list marks a refused entry held for retry. Actual
+    // unread fields must still be reported under their missing suite.
+    function separateListings(data, col) {
+        if (data.id === col.id || !col.suites.length) return data;
+        const local = new Map(col.suites.map((s) => [s.id, s.name]));
+        const conflict = (s) => !s.project && !s.draft && s.unread?.length !== 0 &&
+            local.has(s.id) && local.get(s.id) !== s.name.trim();
+        if (!data.suites.some(conflict)) return data;
+        return { ...data, suites: data.suites.map((s) =>
+            conflict(s) ? { ...s, [originalListingId]: s.id, id: crypto.randomUUID() } : s) };
+    }
     function prepareEntries(col, projects, chosen, problems, copying = false) {
         const tried = new Map();
         // Every backup is replayed once. A draft is tried on a project of its own.
@@ -1333,6 +1359,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
+        // Resolve collisions before loose entries or a returning manual
+        // history can be paired with an unrelated empty listing.
+        if (!copying) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
+            ? { ...input, data: separateListings(input.data, col) } : input);
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
             ? refusedPairs(input, col, projects, problems, copying, attempt) : input);
         chosen = chosen.map((input) => input.kind === "collection" && loads(input)
@@ -1380,7 +1410,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // of the order in which a browser returned the files. Keep loose files in place.
         const manifest = (x) => {
             if (!loads(x)) return "";
-            const names = packed(x).map((s) => [s.id, s.name, packedKey(s)]);
+            const names = packed(x).map((s) => [s[originalListingId] ?? s.id, s.name, packedKey(s)]);
             return JSON.stringify([x.data.id, x.data.edited, names, x.file]);
         };
         const order = collections
@@ -1846,16 +1876,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // The most recently edited description wins. Review work never merges here.
     function unpack(next, data, projects, leaves, ambiguous, replayed, loads) {
         const source = read(data);
-        // A foreign listing with no contents cannot confirm a rename.
-        // Release a conflicting ID before reserving destinations so a
-        // sibling can still take its exact name, in either row order.
-        // Refused entries (unread) keep their owner for a corrected retry.
-        if (source.id !== next.id) {
-            const local = new Map(next.suites.map((s) => [s.id, s.name]));
-            data = { ...data, suites: data.suites.map((s) =>
-                !s.project && !s.draft && !s.unread && local.has(s.id) && local.get(s.id) !== s.name.trim()
-                    ? { ...s, id: crypto.randomUUID() } : s) };
-        }
+        // Earlier files in this batch may have introduced more IDs.
+        data = separateListings(data, next);
         const newer = source.id === next.id && Date.parse(source.edited) > Date.parse(next.edited);
         if (newer) {
             const { name, auditor, summary, edited } = source;
