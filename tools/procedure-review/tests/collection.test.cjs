@@ -338,6 +338,8 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["Load 50% /CS", "Load 50%/CS"], ['Fixture "A" /CS', 'Fixture "A"/CS'],
     ["ADC1 / ADC4", "ADC1–ADC4"], ["TP1 / TP4", "TP1–TP4"],
     ["P0.1 & P0.4", "P0.1–P0.4"], ["GPIO_1 / GPIO_4", "GPIO_1–GPIO_4"],
+    ["5 V / - 12 V", "5 V – -12 V"], ["AIN1- & AIN2-", "AIN1- – AIN2-"],
+    ["100 uA / 200 uA", "100 uA – 200 uA"],
     ["CH 1 / 4", "CH 1–4"], ["5 V / 12 V", "5 V–12 V"], ["5V/12V", "5V–12V"],
     ["1/4 V", "1 & 4 V"], ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
     ["CH1 & CH4", "CH1–CH4"], ["5 V & 12 V", "5 V–12 V"], ["CH1,CH4", "CH1–CH4"],
@@ -479,6 +481,30 @@ test("an exact full manual project name cannot establish an empty suite's identi
         assert.equal(change.confirmMatch, sameId ? undefined : slot.name, String(length));
         if (!sameId) assert.equal(change.sourceSuite, "CH 1-4");
         assert.deepEqual(approvedSuites(w), [slot.name]);
+    }
+});
+test("a separate copy cannot use a blank project as proof for a loose sign-off", () => {
+    for (const length of [160, 161, 180]) {
+        const name = "CH 1-4 " + "x".repeat(length - 7);
+        const blank = M.project(name), signed = signedManual(name);
+        const w = world(C.attach(C.create("Rack"), new Map(), [["blank", blank]]));
+        w.projects.set("blank", blank);
+        const [owner] = w.col.suites;
+        owner.name = name.slice(0, 160).replace("-", "–");
+        for (const id of [owner.id, "external"]) for (const dictionary of [true, false]) {
+            const backups = dictionary ? { [files.saved(name) + ".project.json"]: M.record(signed) } : [M.record(signed)];
+            const data = { ...w.file(), suites: [{ id, name: owner.name }], backups };
+            const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+            const filled = C.fill(opened, w.col, w.projects);
+            assert.deepEqual(filled.carried, []);
+            const copy = world({ ...C.read(opened), id: "copy" });
+            const result = copy.load([file(filled.data, "copy.json", "collection")]);
+            assert.deepEqual(result.problems, []);
+            assert.equal(result.changes[0].confirmMatch, owner.name, JSON.stringify({ length, id, dictionary }));
+            assert.deepEqual(approvedSuites(copy), [owner.name]);
+            assert.deepEqual(copy.project(owner.name).events, signed.events);
+            assert.deepEqual(blank.events, []);
+        }
     }
 });
 for (const kind of ["manual", "drafted", "redirected"])
@@ -631,6 +657,20 @@ test("a numeric range inside brackets keeps its meaning across dash spacing", ()
             }
     assert.equal(files.plain("Load 50% - 5 V"), files.plain("Load 50% 5 V"));
     assert.equal(files.plain("AIN1-: 3.3 V"), files.plain("AIN1- 3.3 V"));
+});
+test("numbered pins and signed measurements retain selection separators", () => {
+    for (const [first, second] of [["5 V", "- 12 V"], ["5 V", "+ 12 V"], ["AIN1-", "AIN2-"],
+        ["AIN1+", "AIN2+"], ["AIN1 (-)", "AIN2 (-)"], ["100 uA", "200 mA"],
+        ...["uA", "uV", "us", "uF"].map((unit) => ["100 " + unit, "200 " + unit])]) {
+        const list = files.plain(first + " and " + second.replace("- ", "−").replace("+ ", "+"));
+        for (const separator of [" / ", " & ", ", ", "; "]) {
+            const name = first + separator + second;
+            assert.equal(files.plain(name), list, name);
+            assert.notEqual(files.plain(name), files.plain(first + " – " + second.replace("- ", "-")), name);
+        }
+    }
+    assert.equal(files.plain("AIN1-/3.3 V"), files.plain("AIN1- 3.3 V"));
+    assert.equal(files.plain("AIN1-, 3.3 V"), files.plain("AIN1- 3.3 V"));
 });
 test("spacing around a slash preserves signed pairs", () => {
     for (const left of ["D+", "VIN-", "AIN[1]+", "J1-2+", "VIN(+)", "VIN (-)", "AIN[1]", "Load 50%",

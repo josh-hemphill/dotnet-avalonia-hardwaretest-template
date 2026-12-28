@@ -735,22 +735,26 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (part === "copymatch" || part === "loosematch") {
+    if (["copymatch", "loosematch", "blankcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
-            const own = M.project("CH 1-4");
+            const blank = part === "blankcopy";
+            const own = M.project("CH 1-4" + (blank ? " " + "x".repeat(154) : ""));
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
             M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
                 depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
             M.apply(own, { type: "review", id: 1, actor: "Mel" });
-            const data = C.attach(C.create("Rack"), new Map(), [["local", own]]);
-            await store.put("local", 0, M.record(own));
+            const local = blank ? M.project(own.name) : own;
+            const data = C.attach(C.create("Rack"), new Map(), [["local", local]]);
+            const name = own.name.slice(0, 160).replace("-", "–");
+            if (blank) data.suites[0].name = name;
+            await store.put("local", 0, M.record(local));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
-            return { ...C.record(data, new Map()), suites: [{ id: "external", name: "CH 1–4" }],
-                ...(part === "loosematch" && { backups: [M.record(own)] }) };
+            return { ...C.record(data, new Map()), suites: [{ id: "external", name }],
+                ...(part !== "copymatch" && { backups: [M.record(own)] }) };
         }, part);
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
@@ -761,10 +765,13 @@ async function run(browser, part) {
             await inDialog("Open");
             await p.selectOption("[name=into]", "copy");
             await inDialog("Continue");
-            if (part === "loosematch") await inDialog("Load decisions");
+            if (part !== "copymatch") await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-            assert.match(await p.innerText("dialog"), /Saved suite · CH 1-4[^]*Expected suite · CH 1–4/);
+            const text = await p.innerText("dialog");
+            assert.ok(text.includes("Expected suite · " + data.suites[0].name), text);
+            if (part === "blankcopy") assert.ok(text.includes("Project · " + data.backups[0].name), text);
+            else assert.ok(text.includes("Saved suite · CH 1-4"), text);
             assert.deepEqual(await stored(), before);
             await inDialog(accept ? "Use these matches" : "Cancel");
             if (!accept) assert.deepEqual(await stored(), before);
@@ -777,7 +784,7 @@ async function run(browser, part) {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
-        }), ["CH 1–4"]);
+        }), [data.suites[0].name]);
         assert.deepEqual(errors, []);
         console.log("PASS · confirm signed suite placement before saving · " + part);
         return ctx.close();
@@ -3097,6 +3104,7 @@ async function run(browser, part) {
         await run(browser, "staleprogress");
         await run(browser, "copymatch");
         await run(browser, "loosematch");
+        await run(browser, "blankcopy");
         await run(browser, "matches");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");

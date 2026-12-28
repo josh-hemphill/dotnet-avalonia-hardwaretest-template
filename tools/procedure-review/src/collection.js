@@ -2065,7 +2065,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     id: known.id,
                     listingId: s.id,
                     matchedName,
-                    inferred: s.looseFile !== undefined && !s.referenced,
+                    inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && !s.referenced,
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
                     alias,
                     name: s.name,
@@ -2127,6 +2127,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // already stored here, with the review work done on them.
     function fill(data, col, projects) {
         const mapped = mapListings(data, col, projects).map((row, i) => {
+            // A blank project can locate a listing by name, but it has
+            // no history to establish ownership of a loose sign-off.
+            if (!projects.get(row.project)?.events.length) return row;
             const { id, name } = col.suites[i];
             return { ...row, [copiedOwner]: { id, name } };
         });
