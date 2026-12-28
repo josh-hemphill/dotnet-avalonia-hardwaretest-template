@@ -2168,8 +2168,9 @@ test("remembered pairs protect a peer rename with competing fields · manual " +
         assert.deepEqual(approvedSuites(restored), []);
     }
 });
-test("a refused filename keeps a referenced pairing on copy and corrected retry", () => {
-    for (const broken of [true, false]) for (const reverse of [true, false]) {
+for (const kind of ["clash", "broken", "truncated", "missing format"])
+test("a refused filename keeps a referenced pairing on copy and corrected retry · " + kind, () => {
+    for (const reverse of [true, false]) {
         const w = world();
         w.load([file(draft("psu"))]);
         review(w.project("psu"));
@@ -2188,8 +2189,15 @@ test("a refused filename keeps a referenced pairing on copy and corrected retry"
                 { id: "r2", name: "Meter", draft: "meter" }, { id: "r3", name: "PSU" }];
             if (reverse) suites.reverse();
             const psu = draft("psu", (d) => d.tests[0].configuration = "Changed");
-            if (broken && !fixed) psu.tests = null;
-            return open(suites, fixed ? [psu, draft("meter")] : { "Meter.json": psu, meter: draft("meter") }, edited);
+            const meter = draft("meter");
+            if (fixed) return open(suites, [psu, meter], edited);
+            if (kind === "truncated") return open(suites, { "psu.json": "{", meter }, edited);
+            if (kind === "missing format") {
+                delete psu.format;
+                return open(suites, [psu, meter], edited);
+            }
+            if (kind === "broken") psu.tests = null;
+            return open(suites, { "Meter.json": psu, meter }, edited);
         };
         const filled = C.fill(next(false), w.col, w.projects);
         assert.deepEqual(filled.carried, ["Local PSU"]);
@@ -6243,6 +6251,41 @@ test("a backup missing its format still protects its exact name against a simila
         assert.equal(r.problems.length, Number(broken));
         assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "power-supply"]);
         assert.deepEqual(approvedSuites(w), broken ? [] : [p.name]);
+    }
+});
+for (const local of [true, false])
+test("a corrected draft fills the expected suite beside a returning namesake · local ID " + local, () => {
+    for (const rename of [true, false]) for (const kind of ["filename", "draft", "backup"]) {
+        const name = "Supply", p = M.project(name), w = world();
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        if (local) w.col = C.expect(w.col, [name]);
+        const peer = { ...world().file(), suites: [{ id: "slot", name }] };
+        const key = kind === "draft" ? name : "expected";
+        const q = M.project(name);
+        M.apply(q, { type: "import", data: draft(key) });
+        const input = (bad) => {
+            const entry = kind === "backup" ? M.record(q) : draft(key);
+            if (bad) delete entry.format;
+            const entries = kind === "filename" ? { "Supply.json": bad ? "{" : entry, second: M.record(p) } :
+                [entry, M.record(p)];
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) };
+        };
+        const first = w.load([input(true)]);
+        assert.deepEqual(first.without, [name]);
+        assert.equal(first.problems.length, 1);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        if (rename) w.col.suites[1].name = "Core supply";
+        const filled = C.fill(input(false).data, w.col, w.projects);
+        const copy = world({ ...C.read(filled.data), id: "copy" });
+        for (const target of [copy, w]) {
+            const retry = target.load([target === copy ? file(filled.data, "saved.json", "collection") : input(false)]);
+            assert.deepEqual(retry.problems, []);
+            assert.deepEqual(retry.without, []);
+            assert.deepEqual(target.col.suites.map((s) => s.key), [key, "core"]);
+            assert.deepEqual(approvedSuites(target), [rename && target === w ? "Core supply" : "Supply [core]"]);
+            if (kind === "filename") assert.equal(retry.changes[0].confirmMatch, name);
+        }
     }
 });
 for (const ref of ["source", "draft", "id"])

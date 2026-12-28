@@ -927,11 +927,11 @@ async function run(browser, part) {
         console.log("PASS · a damaged listing stays missing until corrected · " + part);
         return ctx.close();
     }
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey", "unreadid", "unreadname", "splitfiles"].includes(part)) {
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unreadkey", "unreadid", "unreadname", "localname", "splitfiles"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const [signed, update] = await p.evaluate(async (example) => {
-            const local = C.create("Rack");
+        const [signed, update] = await p.evaluate(async ({ example, localName }) => {
+            const local = localName ? C.expect(C.create("Rack"), ["Supply"]) : C.create("Rack");
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             const own = M.project("Bench");
@@ -947,11 +947,11 @@ async function run(browser, part) {
             revised.tests[0].configuration = "Revised";
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
-        }, example);
-        if (["unreadkey", "unreadid", "unreadname", "splitfiles"].includes(part)) {
+        }, { example, localName: part === "localname" });
+        if (["unreadkey", "unreadid", "unreadname", "localname", "splitfiles"].includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
             const byId = part === "unreadid";
-            const byName = part === "unreadname";
+            const byName = part === "unreadname" || part === "localname";
             const split = part === "splitfiles";
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [{ id: "slot", name: "Supply", ...hint }];
@@ -3900,6 +3900,7 @@ async function run(browser, part) {
         await run(browser, "unreadkey");
         await run(browser, "unreadid");
         await run(browser, "unreadname");
+        await run(browser, "localname");
         await run(browser, "splitfiles");
         await run(browser, "refusedowner");
         await run(browser, "firstdraft");

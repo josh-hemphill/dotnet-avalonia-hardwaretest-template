@@ -460,10 +460,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         return backup.name === held.name || backup.name === s.name ||
             (first && start?.cmd?.type === first.cmd.type && sameEvent(first, start));
     }
-    function blockedOwners(mapped, refused, projects) {
+    function blockedOwners(mapped, refused, projects, reference) {
         // A separately listed local suite can be named independently of
         // the refused records. Its name must wait for a corrected import.
         const rejectedKeys = new Set([...refused].flatMap(packedKeys));
+        if (reference) rejectedKeys.add(reference);
         // Manual reviews have no draft ID. A shared starting event also
         // identifies a fork, even when the project or suite was renamed.
         // These clues can hold a name back, never authorize an import.
@@ -535,6 +536,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return blocked.has(s.id) ? { ...s, unread: [] } : s;
         });
     }
+    const unreadMessage = (fields) => "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
+        fields.join(", ") + ".";
     const severalMessage = (fields) => "The file has more than one draft or backup for this suite, under: " +
         fields.join(", ") + ". None was loaded. Keep one of them in the file.";
     // A peer can move the same backup between a separate row and a
@@ -561,6 +564,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const pair = owner.pairedRow, p = projects.get(owner.project);
             if (!pair || !p || (rows.has(owner.id) && !rows.get(owner.id).loose) || local.has(pair.listing)) continue;
             const slot = rows.get(pair.listing);
+            // A broken reference can still name the already paired
+            // draft. Preserve the local review without loading the file.
+            if (slot?.unreadReference && slot.unread?.length && !slot.loose && !slot.several &&
+                pair.key && slot.hints?.length && slot.hints.every((hint) => hint === pair.key) &&
+                imports(p).includes(pair.key)) {
+                if (!matches.has(slot)) matches.set(slot, new Map());
+                matches.get(slot).set(owner, { row: slot, message: unreadMessage(slot.unread), reference: pair.key });
+                continue;
+            }
             if (!slot || slot.loose || slot.unread) continue;
             for (const row of pairEntries(pair, slot, rows, local)) {
                 if (!row.loose && local.has(row.id)) continue;
@@ -588,8 +600,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const omitted = new Set(), replacements = new Map();
         for (const [slot, candidates] of matches) {
             if (candidates.size !== 1) continue;
-            const [[owner, { row, message }]] = candidates;
-            if (blockedOwners(col.suites, slot.rejected ?? row.rejected ?? [row], projects).size !== 1) continue;
+            const [[owner, { row, message, reference }]] = candidates;
+            if (blockedOwners(col.suites, slot.rejected ?? row.rejected ?? [row], projects, reference).size !== 1) continue;
             replacements.set(slot, { name: slot.name, id: copying ? slot.id : owner.id, [fallbackId]: owner.id, unread: [] });
             // A different loose file may already have been assigned
             // this ID. Free the synthetic ID before restoring the listing.
@@ -637,6 +649,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // identifies its destination. Keep that identity for confirmation
     // without treating the incoming backup as a local fallback.
     const copiedOwner = Symbol("copiedOwner");
+    // Keep the filename for confirmation without matching the resolved copy again.
+    const copiedFile = Symbol("copiedFile");
     const fallbackId = Symbol("fallbackId");
     const resolvedLoose = Symbol("resolvedLoose");
     const matchedListing = Symbol("matchedListing");
@@ -901,8 +915,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const redirected = new Map();
             const mapped = linkedListings(data, col, projects, replayed);
             const mappedIds = new Set(mapped.map((x) => x.id));
-            const returning = new Set(data.suites.filter((x) => x.loose &&
-                (x.project ? replayed(x.project) : loads({ kind: "draft", data: x.draft }))).map(packedKey).filter(Boolean));
+            const returning = new Set();
+            for (const x of data.suites) {
+                if (!x.loose || !packedKey(x) || !(x.project ? replayed(x.project) : loads({ kind: "draft", data: x.draft }))) continue;
+                const owners = col.suites.filter((y) => projects.has(y.project) && imports(projects.get(y.project)).includes(packedKey(x)));
+                if (owners.length === 1) returning.add(x.name);
+            }
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
@@ -986,11 +1004,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (s.loose && !stored && packedKey(s)) {
                     const matches = data.suites.filter((x) => !x.loose && (x.name === label[0] || x.name === inside));
                     const gap = matches.length === 1 && matches[0];
-                    const local = gap && col.suites.find((x) => x.id === gap.id && x.name === gap.name);
-                    if (local && !local.project && !gap.project && !gap.draft && !gap.unread &&
-                        col.suites.some((x) => x.project && x.name === gap.name && x.key !== packedKey(s) && returning.has(x.key))) {
-                        if (!redirected.has(local)) redirected.set(local, []);
-                        redirected.get(local).push(s);
+                    if (gap && returning.has(gap.name) && localGap(gap, col.suites) &&
+                        !gap.project && !gap.draft && !gap.unread) {
+                        if (!redirected.has(gap)) redirected.set(gap, []);
+                        redirected.get(gap).push(s);
                         return [];
                     }
                 }
@@ -1009,6 +1026,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // Without a target for this owner, each mapped row
                     // already belongs to a different local suite.
                     if (mappedIds.has(x.id)) return true;
+                    if (s.loose && returning.has(x.name) && localGap(x, col.suites)) return true;
                     return s.loose && x.exactPlacement && !packedKeys(x).includes(packedKey(s));
                 };
                 if (!target && similar(data.suites.filter((x) => availableRow(x) && !claimed(x)), [stored.name]).length) {
@@ -1040,7 +1058,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const value = entry.project ? { project: entry.project } : { draft: entry.draft };
                 suites[index < 0 ? suites.length : index] = {
                     ...slot, ...value, [resolvedLoose]: true,
-                    ...(copying ? { [copiedOwner]: sourceOwner(stored, entry) } : { looseFile: entry.looseFile }),
+                    ...(copying ? { [copiedOwner]: sourceOwner(stored, entry), [copiedFile]: entry.looseFile }
+                        : { looseFile: entry.looseFile }),
                 };
             }
             return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects, data.id, copying), clashes } };
@@ -1633,12 +1652,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (clash) throw misfiled(clash, true);
                 if (near) called(near, near.map((s) => s.name));
                 if (several) throw Error(severalMessage(unread));
-                if (unread)
-                    throw Error(
-                        "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
-                            unread.join(", ") +
-                            ".",
-                    );
+                if (unread) throw Error(unreadMessage(unread));
                 const { value, error } = attempt(input);
                 if (error) throw error;
                 const restored = kind === "backup" ? value : null;
@@ -2396,7 +2410,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     listingId: s.id,
                     matchedName,
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && !s.referenced,
-                    entryFile: s.looseFile,
+                    entryFile: s.looseFile ?? s[copiedFile],
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
                     alias,
                     name: s.name,
@@ -2435,6 +2449,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return matches.length === 1 ? { ...stored, id: slot.id } : row;
         });
     }
+    function localGap(row, stored) {
+        const same = stored.find((s) => s.id === row.id);
+        if (same) return same.name === row.name && !same.project && !same.key;
+        return stored.filter((s) => s.name === row.name && !s.project && !s.key).length === 1;
+    }
     function mapListings(data, col, projects, onTie) {
         // Independently written files can use new suite IDs. Establish
         // one mapping before assigning loose entries or copying reviews.
@@ -2454,7 +2473,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const row = only(choices);
             // A returning loose project has its own entry. Do not redirect
             // it into a similarly named slot claimed by a different draft.
-            if (row?.exactPlacement && imports(projects.get(s.project)).some((key) =>
+            if (row && (row.exactPlacement || localGap(row, col.suites)) && imports(projects.get(s.project)).some((key) =>
                 looseKeys.has(key) && !packedKeys(row).includes(key))) return s;
             return row && only(closest(col.suites, spare, [row.name])) === s ? { ...s, id: row.id } : s;
         });
