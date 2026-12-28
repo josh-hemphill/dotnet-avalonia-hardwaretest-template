@@ -506,6 +506,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 problems.push({ file, message: error.message });
                 return false;
             };
+            // A revision can list the local suite or the peer's copy.
+            // In either case its proposed name depends on accepting both files.
+            const listsReview = (s, stored, owner) =>
+                s.id === stored.id || s.name === stored.name || s.id === owner.id || s.name === owner.name;
             // A colleague's suite may have a different ID and name. Link
             // it by the unique project ID unless another local suite owns
             // the listing or its name. A filename alone cannot do this.
@@ -519,7 +523,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // The other manifest can list only a spare suite whose name
                 // resembles the project ID. Its inferred assignment carries
                 // less information than the filename and the packed history.
-                const spare = !s.loose && s.id !== owner.id && s.name !== owner.name;
+                const spare = !s.loose && !listsReview(s, stored, owner);
                 if (spare && (s.id === s.draft.project || s.referenced || filed.some((x) => x.id === s.id))) return;
                 if (owner !== stored && col.suites.some((x) => x !== stored &&
                     (x.id === owner.id || (!s.loose && !spare && x.id === s.id) || x.name === owner.name))) return;
@@ -588,7 +592,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (owner) {
                     // Do not create a second, empty suite for a local review
                     // that already holds this project under a different name.
-                    const same = s.id === owner.id || s.name === owner.name;
+                    const same = listsReview(s, stored, owner);
                     const omit = s.loose || (same && col.suites.includes(stored) && stored.id !== s.id && stored.name !== s.name);
                     const source = same && !omit ? attempt(input).value : null;
                     revisions.set(owner, revisions.has(owner) ? null : { entry: s, file: input.file, omit, source });

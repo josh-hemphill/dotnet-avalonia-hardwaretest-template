@@ -461,6 +461,27 @@ test("colliding entries leave unrelated filename errors and valid siblings intac
         assert.ok(w.project("Meter"));
     }
 });
+test("a stored suite cannot recover a competing backup from a filename conflict", () => {
+    const w = world();
+    const suite = { id: "s1", name: "PSU" };
+    const p = M.project("PSU old");
+    M.apply(p, { type: "import", data: draft("psu") });
+    w.load([manualCollection("local", { ...suite, project: structuredClone(M.record(p)) })]);
+    const before = w.file().suites[0];
+    review(p);
+    const suites = [suite,
+        { id: "s2", name: "PSU old", draft: draft("psu", (d) => d.tests[0].configuration = "Revised") },
+        { id: "meter", name: "Meter", draft: draft("meter") }];
+    const data = { ...world().file(), suites, entries: { "PSU.json": M.record(p) } };
+    const input = { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+    assert.equal(input.data.unplaced.length, 1);
+    const r = w.load([input]);
+    assert.deepEqual(actions(r), ["Meter new"]);
+    assert.equal(r.problems.length, 1);
+    assert.match(r.problems[0].message, /more than one draft or backup.*psu/);
+    assert.deepEqual(w.file().suites[0], before);
+    assert.deepEqual(approvedSuites(w), []);
+});
 test("refusing competing entries preserves a renamed local review and allows a corrected retry", () => {
     const signed = M.project("PSU");
     M.apply(signed, { type: "import", data: draft("psu") });
@@ -578,9 +599,11 @@ test("a rejected draft or backup cannot rename an existing review", () => {
     assert.deepEqual(here.load([file(good, "update.json", "collection")]).problems, []);
     assert.deepEqual(approvedSuites(here), ["New name"]);
 });
-test("a paired rename waits for its review and can be retried after rejection", () => {
-    const suite = { id: "s1", name: "PSU original" };
-    const renamed = { ...suite, name: "PSU rev B" };
+for (const [id, peerId, name] of [
+    ["s1", "s1", "PSU rev B"], ["s1", "peer-s1", "PSU"], ["psu", "peer-s1", "PSU"],
+]) test("a paired rename waits for its review and can be retried after rejection · " + id + " / " + peerId, () => {
+    const suite = { id, name: "PSU original" };
+    const renamed = { id, name };
     const signed = M.project("psu");
     M.apply(signed, { type: "import", data: draft("psu") });
     review(signed);
@@ -590,7 +613,7 @@ test("a paired rename waits for its review and can be retried after rejection", 
         return copy;
     };
     const local = findings(signed, "Local");
-    const peer = (p) => manualCollection("peer", { ...renamed, project: M.record(p) });
+    const peer = (p) => manualCollection("peer", { id: peerId, name: "PSU rev B", project: M.record(p) });
     for (const reverse of [false, true]) for (const changed of [false, true]) {
         const w = world();
         w.load([manualCollection("original", { ...suite, project: M.record(local) })]);
@@ -614,11 +637,13 @@ test("a paired rename waits for its review and can be retried after rejection", 
         assert.equal(rejected.problems.length, 2);
         assert.ok(rejected.problems.some((x) => x.message.includes("matching backup")));
         check(suite.name, [suite.name]);
+        assert.deepEqual(w.col.suites[0].pendingName, { name, edited: data.edited });
         assert.deepEqual(w.project(suite.name).events, local.events);
         const accepted = load(findings(local, "Continuation"));
         assert.deepEqual(accepted.problems, []);
         assert.equal(accepted.changes[0].name, renamed.name);
         check(renamed.name, changed ? [] : [renamed.name]);
+        assert.equal(w.col.suites[0].pendingName, undefined);
     }
 });
 test("a newer name refused with a duplicate can be applied on retry", () => {
