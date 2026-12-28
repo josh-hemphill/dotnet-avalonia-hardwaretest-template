@@ -164,6 +164,8 @@ public sealed class TimedWaitWorkflowTests
                 await Task.Delay(600);
             }
 
+            // A bound command would disable the button while it runs, and focus could be lost with it.
+            Assert.Null(card.Command);
             for (var press = 0; press < 6; press++)
             {
                 Press(window, card);
