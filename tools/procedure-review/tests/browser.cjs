@@ -610,7 +610,7 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (["manualowner", "manualolder", "manualreverse"].includes(part)) {
+    if (["manualowner", "manualolder", "manualreverse", "manualcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
@@ -626,7 +626,8 @@ async function run(browser, part) {
             await store.put("manual", 0, M.record(own));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
-            if (part !== "manualowner") input.entries = [{ ...structuredClone(M.record(own)), name: "DC supply" }];
+            if (part === "manualcopy") input.entries = [structuredClone(M.record(own))];
+            else if (part !== "manualowner") input.entries = [{ ...structuredClone(M.record(own)), name: "DC supply" }];
             M.apply(own, { type: "reopen", id: 1 });
             input.suites.unshift({ id: "peer", name: own.name, project: M.record(own) });
             if (part === "manualreverse") input.suites.reverse();
@@ -636,7 +637,8 @@ async function run(browser, part) {
         await inDialog("Open a file");
         await p.setInputFiles("[name=file]", pack(data));
         await inDialog("Open");
-        await p.selectOption("[name=into]", "update");
+        const copy = part === "manualcopy";
+        await p.selectOption("[name=into]", copy ? "copy" : "update");
         await inDialog("Continue");
         await inDialog("Load decisions");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
@@ -647,12 +649,13 @@ async function run(browser, part) {
         assert.deepEqual(await p.evaluate(() => {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
-            return [suites.map((s) => s.name), rows.filter((row) => row.includes("Mel")).length];
-        }), [["DC supply"], 0]);
-        assert.match(result, /1 review reopened/);
+            return [suites.filter((s) => s.project).map((s) => s.name),
+                suites.filter((s) => !s.project).map((s) => s.name), rows.filter((row) => row.includes("Mel")).length];
+        }), copy ? [["Power Supply"], ["DC supply"], 0] : [["DC supply"], [], 0]);
+        if (!copy) assert.match(result, /1 review reopened/);
         if (part !== "manualowner") assert.match(result, /predates/);
         assert.deepEqual(errors, []);
-        console.log("PASS · a manual continuation clears the original approval on update and reload · " + part);
+        console.log("PASS · a manual continuation clears the original approval after reload · " + part);
         return ctx.close();
     }
     if (["copyclash", "copyinvalid", "copyswap", "copyids", "updateids"].includes(part)) {
@@ -2692,6 +2695,7 @@ async function run(browser, part) {
         await run(browser, "manualowner");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
+        await run(browser, "manualcopy");
         await run(browser, "identity");
         await run(browser, "cancel");
         await run(browser, "paired");

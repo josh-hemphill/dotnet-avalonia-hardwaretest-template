@@ -428,7 +428,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // identifies a fork, even when the project or suite was renamed.
         // These clues can hold a name back, never authorize an import.
         const backups = [...refused].map((entry) => entry.project).filter(Boolean);
-        const blocked = new Set(col.suites.filter((s) => {
+        // A file with independent IDs can still relabel a stored suite
+        // through a unique name match. Protect that listing too.
+        const blocked = new Set(mapListings({ suites }, col, projects).filter((s) => {
             const held = projects.get(s.project);
             if (!held) return false;
             if (imports(held).some((key) => rejectedKeys.has(key))) return true;
@@ -776,7 +778,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 const [entry] = entries;
                 const value = entry.project ? { project: entry.project } : { draft: entry.draft };
-                suites[index < 0 ? suites.length : index] = { ...slot, ...value, ...(!copying && { looseFile: entry.looseFile }) };
+                const origin = copying ? { [resolvedLoose]: true } : { looseFile: entry.looseFile };
+                suites[index < 0 ? suites.length : index] = { ...slot, ...value, ...origin };
             }
             return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects), clashes } };
         });
@@ -1445,8 +1448,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 s.key = keyOf(result);
                 held.set(s, imports(result));
                 touched.set(s, { file, key, same: same(kind, data), listingId: input.listingId });
-                if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id))
+                if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id)) {
                     renames.set(s, input.rename);
+                    // Remember a split listing locally, like a pending rename.
+                    // Its next import must not create a second empty suite.
+                    if (input.nameOwner) s.pairedRow = { id: input.pairedId, key };
+                }
                 change.name = renames.get(s) ?? s.name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
@@ -1643,6 +1650,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!holder || !ids.has(holder.id) || proposedNames.has(holder.id)) continue;
             const listing = data.suites.find((s) => s.id === holder.id);
             if (listing.unread || packedKeys(listing).includes(key)) continue;
+            if (!listing.project && !listing.draft && source.id === next.id && holder.name === listing.name.trim() &&
+                holder.pairedRow?.id === row.id && holder.pairedRow.key === key) continue;
             const readable = row.project ? replayed(row.project) : loads({ kind: "draft", data: row.draft });
             if (!readable) continue;
             used.add(holder);
@@ -1695,7 +1704,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     data: packed,
                     ...(s.project ? {} : { id: holder.id }),
                     replacement: displaced.get(holder.id),
-                    ...(rename && { rename, nameOwner: holder.id, edited: source.edited }),
+                    ...(rename && { rename, nameOwner: holder.id, pairedId: s.id, edited: source.edited }),
                     name: s.name,
                 });
                 continue;
@@ -1724,7 +1733,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A loose file placed by its internal name may refer to a
             // review that has since been renamed. Independent listing IDs
             // do not turn this inferred label into a requested rename.
-            const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id);
+            // An exact retry already has an explicit pending name.
+            const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id || retry);
             const rename = known && explicit && (newer || (retry && packed)) &&
                 !s.unread && !proposedNames.has(known.id) ? proposed : undefined;
             if (known && newer && s.unread && known.name !== proposed)
