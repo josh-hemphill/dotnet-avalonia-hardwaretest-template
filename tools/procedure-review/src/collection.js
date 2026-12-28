@@ -1362,7 +1362,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 s.key = keyOf(result);
                 held.set(s, imports(result));
                 touched.set(s, { file, key, same: same(kind, data), listingId: input.listingId });
-                if (input.rename && input.edited === next.edited) renames.set(s, input.rename);
+                if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id))
+                    renames.set(s, input.rename);
                 change.name = renames.get(s) ?? s.name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
@@ -1509,6 +1510,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A previous entry using a stored project must not hide it from
         // later identity checks. The plan reports repeated assignments.
         const stored = next.suites.filter((x) => !ids.has(x.id));
+        // A packed entry on another row may be redirected to the listed
+        // owner of any of its drafts. Hold that owner's name until the
+        // entry succeeds, independent of which row comes first.
+        const supplied = new Set(data.suites.flatMap(packedKeys));
+        const proposedNames = new Map();
+        for (const row of data.suites) {
+            if (row.project || row.draft || row.loose || row.unread) continue;
+            const owner = next.suites.find((x) => x.id === row.id);
+            if (!owner || !projects.has(owner.project) || owner.name === row.name.trim()) continue;
+            if (!imports(projects.get(owner.project)).some((key) => supplied.has(key))) continue;
+            if (newer) owner.pendingName = { name: row.name.trim(), edited: source.edited };
+            if (source.id === next.id && source.edited === next.edited &&
+                owner.pendingName?.edited === source.edited && owner.pendingName.name === row.name.trim())
+                proposedNames.set(owner.id, owner.pendingName.name);
+        }
         for (const s of data.suites) {
             // Each suite in the file is a separate one, however similar the names are.
             const free = next.suites.filter(
@@ -1542,12 +1558,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (holder) {
                 // Nothing of the file is a suite of its own here. Loading it below reports a
                 // second draft for the same suite, or a backup that cannot join it.
-                used.add(holder);
+                const rename = proposedNames.get(holder.id);
+                if (!rename) used.add(holder);
                 queued.push({
                     file: s.name,
                     kind: s.project ? "backup" : "draft",
                     data: packed,
                     ...(s.project ? {} : { id: holder.id }),
+                    ...(rename && { rename, nameOwner: holder.id, edited: source.edited }),
                     name: s.name,
                 });
                 continue;
@@ -1577,7 +1595,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // review that has since been renamed. Independent listing IDs
             // do not turn this inferred label into a requested rename.
             const explicit = !s.loose && (!looseEntry(s) || known?.id === s.id);
-            const rename = known && explicit && (newer || (retry && packed)) && !s.unread ? proposed : undefined;
+            const rename = known && explicit && (newer || (retry && packed)) &&
+                !s.unread && !proposedNames.has(known.id) ? proposed : undefined;
             if (known && newer && s.unread && known.name !== proposed)
                 known.pendingName = { name: proposed, edited: source.edited };
             if (rename && !packed) {
@@ -1615,10 +1634,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Both directions must have a unique best match. An explicit ID
         // always takes precedence over a name or a generated loose row.
         const rows = data.suites.filter((s) => !s.loose);
-        const listed = new Set(rows.map((s) => s.id));
+        const listed = new Set(rows.flatMap((s) => s[fallbackId] ? [s.id, s[fallbackId]] : [s.id]));
         const stored = new Set(col.suites.map((s) => s.id));
         const spare = col.suites.filter((s) => projects.has(s.project) && !listed.has(s.id));
-        const added = rows.filter((s) => !stored.has(s.id) && availableRow(s));
+        const added = rows.filter((s) => !s[fallbackId] && !stored.has(s.id) && availableRow(s));
         const only = (found) => (found.length === 1 ? found[0] : undefined);
         return col.suites.map((s) => {
             if (!spare.includes(s)) return s;
@@ -1633,20 +1652,32 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.
         const problems = [];
-        const { checked, replayed } = prepareEntries({ ...col, suites: mapped }, projects,
+        const { checked, replayed, loads } = prepareEntries({ ...col, suites: mapped }, projects,
             [{ kind: "collection", data }], problems, true);
         data = checked[0].data;
         // A project supplied elsewhere in the file cannot be copied twice.
-        const keys = new Set(data.suites.flatMap(packedKeys));
-        const supplied = data.suites.filter((s) => s.project && !s.loose && !looseEntry(s) &&
-            s.project.events?.[0]?.cmd?.type !== "import");
-        const held = mapped.filter((s) => {
+        // Only readable entries can reserve a review. Keep the damaged
+        // rows in the file so the import still reports each failure.
+        const keys = new Set(), supplied = [], invalid = new Set();
+        for (const row of data.suites) {
+            const p = replayed(row.project);
+            if (p) {
+                for (const key of imports(p)) keys.add(key);
+                if (manualHistory(p) && !row.loose && !looseEntry(row)) supplied.push({ row, p });
+            } else if (row.draft && loads({ kind: "draft", data: row.draft })) keys.add(row.draft.project);
+            else if (row.project || row.draft) invalid.add(row);
+        }
+        // Refusal can free a previously packed row. Give it the same
+        // unique name match as a missing row, keeping resolved IDs.
+        const resolved = mapListings(data, { ...col, suites: mapped }, projects);
+        const held = resolved.filter((s) => {
             const p = projects.get(s.project);
             if (!p || imports(p).some((k) => keys.has(k))) return false;
-            return !manualHistory(p) || !supplied.some((row) => continuesManual(s, p, row, replayed(row.project)));
+            return !manualHistory(p) || !supplied.some(({ row, p: q }) => continuesManual(s, p, row, q));
         });
         const carried = [];
-        const suites = data.suites.map((s) => {
+        const listings = protectNames(data.suites, invalid, { ...col, suites: resolved }, projects);
+        const suites = listings.map((s) => {
             // A refused assignment leaves an empty unread list to hold
             // back the name. Actual unreadable fields must stay visible.
             if (s.project || s.draft || s.loose || s.unread?.length) return s;

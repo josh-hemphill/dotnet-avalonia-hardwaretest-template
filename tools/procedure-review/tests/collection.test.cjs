@@ -538,6 +538,41 @@ test("a refused loose entry cannot rename its separately listed signed suite · 
     assert.deepEqual(actions(retry), [name + " updated"]);
     assert.deepEqual(approvedSuites(w), []);
 });
+for (const kind of ["draft", "backup", "fork"])
+test("a separate packed " + kind + " must be accepted before its owner's rename", () => {
+    for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        review(w.project("psu"));
+        const [suite] = w.col.suites;
+        suite.name = "PSU original";
+        const saved = w.file(), name = "DC supply";
+        const edited = new Date(Date.parse(w.col.edited) + 1000).toISOString();
+        const revised = structuredClone(w.project(suite.name));
+        M.apply(revised, { type: "reopen", id: 1 });
+        const revision = draft("psu", (d) => d.tests[0].configuration = "Revised");
+        const open = (valid) => {
+            const packed = kind === "draft" ? { draft: valid ? revision : { ...revision, tests: null } }
+                : { project: valid ? M.record(revised) : kind === "fork" ? M.record(forkManual(w.project(suite.name)))
+                    : { ...M.record(revised), level: 99 } };
+            const suites = [{ id: suite.id, name }, { id: "other", name: suite.name, ...packed }];
+            if (reverse) suites.reverse();
+            return files.open(Buffer.from(JSON.stringify({ ...saved, edited, suites }))).data;
+        };
+        const refused = w.load([file(open(false), "rack.json", "collection")]);
+        assert.equal(refused.problems.length, 1);
+        assert.deepEqual(w.file().suites, saved.suites);
+        assert.deepEqual(approvedSuites(w), [suite.name]);
+        assert.deepEqual(w.col.suites[0].pendingName, { name, edited });
+        const restored = world();
+        assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), [suite.name]);
+        const retry = w.load([file(open(true), "rack.json", "collection")]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(actions(retry), [name + " updated"]);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
 test("a separate copy keeps its signed review when a loose file has a name conflict", () => {
     const w = world(C.expect(C.create("Rack"), ["Power Supply", "signals"]));
     w.load([file(draft("power-supply"))]);
@@ -673,6 +708,37 @@ test("a separate copy restores a signed listing after rejecting its matching loo
         assert.match(result.problems[0].message, kind === "draft" ? /tests/i : /needs version 99/);
         assert.deepEqual(approvedSuites(copy), ["DC supply"]);
         assert.deepEqual(copy.file().suites, saved.suites);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+for (const kind of ["draft", "backup"])
+test("only a readable packed " + kind + " can reserve another listing's project in a copy", () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    const saved = w.file(), [{ id, name }] = saved.suites;
+    const revised = structuredClone(w.project(name));
+    M.apply(revised, { type: "reopen", id: 1 });
+    for (const damaged of [true, false]) for (const reverse of [false, true])
+    for (const proposed of [name, "DC supply"]) {
+        const replacement = kind === "draft" ? { draft: { ...draft("psu"), ...(damaged && { tests: null }) } }
+            : { project: { ...M.record(revised), ...(damaged && { level: 99 }) } };
+        const suites = [{ id, name: proposed }, { id: "other", name: "Replacement", ...replacement }];
+        if (reverse) suites.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, damaged ? [name] : []);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.without, damaged ? ["Replacement"] : [proposed]);
+        assert.equal(result.problems.length, damaged ? 1 : 0);
+        if (damaged) assert.match(result.problems[0].message, kind === "draft" ? /tests/i : /needs version 99/);
+        assert.deepEqual(approvedSuites(copy), damaged ? [name] : []);
+        const restored = world();
+        const again = restored.load([file(copy.file(), "copy.json", "collection")]);
+        assert.deepEqual(again.problems, []);
+        assert.deepEqual(again.without, result.without);
+        assert.deepEqual(approvedSuites(restored), damaged ? [name] : []);
         assert.deepEqual(w.file(), saved);
     }
 });
@@ -1938,6 +2004,30 @@ test("a competing copy listing stays visible when its ID is independent", () => 
         assert.equal(result.problems.length, 1);
         assert.deepEqual(result.without, name === "PSU" ? [name] : []);
         assert.deepEqual(approvedSuites(copy), name === "PSU" ? [] : [name]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+for (const kind of ["draft", "backup"])
+test("a refused packed " + kind + " with an independent ID still carries the matching review", () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    w.col.suites[0].name = "PSU";
+    const saved = w.file(), project = saved.suites[0].project;
+    const packed = kind === "draft" ? { draft: draft("psu") } : { project };
+    for (const extra of [draft("psu"), project]) for (const array of [false, true]) {
+        const suites = [{ id: "ext", name: "PSU", ...packed }];
+        const entries = array ? [extra] : { "Meter.json": extra };
+        if (!array) suites.push({ id: "meter", name: "Meter" });
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        assert.deepEqual(filled.carried, ["PSU"]);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.equal(result.problems.length, 1);
+        assert.deepEqual(result.without, array ? [] : ["Meter"]);
+        assert.deepEqual(approvedSuites(copy), ["PSU"]);
+        assert.deepEqual(copy.file().suites[0], { ...saved.suites[0], id: "ext" });
         assert.deepEqual(w.file(), saved);
     }
 });
