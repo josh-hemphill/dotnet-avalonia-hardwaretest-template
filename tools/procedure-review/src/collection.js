@@ -551,6 +551,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (pair.id && rows.has(pair.id)) return [rows.get(pair.id)];
         return [...rows.values()].filter((row) => looseEntry(row) || (pair.loose && !local.has(row.id)));
     }
+    // A surviving draft ID is stronger than the filename. When even
+    // that is lost, only reuse the accepted reference or the ID itself.
+    function sameReference(slot, pair) {
+        if (slot.unreadKeys?.length) return slot.unreadKeys.includes(pair.key);
+        if (!slot.hints?.length) return slot.id === pair.key;
+        return slot.hints.every((hint) => hint && (hint === pair.reference || hint === pair.key || stems(hint).includes(pair.key)));
+    }
     // A remembered pair can hold back a listing when its payload fails,
     // even if either side renamed the suite. Never use a rejected entry
     // to assign a project or override an explicit local ID.
@@ -567,9 +574,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A broken reference can still name the already paired
             // draft. Preserve the local review without loading the file.
             if (slot?.unreadReference && slot.unread?.length && !slot.loose && !slot.several &&
-                pair.key && imports(p).includes(pair.key) &&
-                (slot.hints?.length ? slot.hints.every((hint) => hint === pair.key || stems(hint).includes(pair.key))
-                    : slot.id === pair.key)) {
+                pair.key && imports(p).includes(pair.key) && sameReference(slot, pair)) {
                 if (!matches.has(slot)) matches.set(slot, new Map());
                 matches.get(slot).set(owner, { row: slot, message: unreadMessage(slot.unread), reference: pair.key });
                 continue;
@@ -678,7 +683,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A loose entry only provisionally occupies its listed row. A copy
     // may still need the stored project if the entry fails validation.
     const needsFill = (data) => data.unplaced?.length ||
-        data.suites.some((s) => looseEntry(s) || (!s.project && !s.draft && !s.unread));
+        data.suites.some((s) => looseEntry(s) || (!s.project && !s.draft && (!s.unread || s.unreadReference)));
     const copyProblems = Symbol("copyProblems");
     // Inside one manifest a loose draft and its listed review are
     // competing entries, not successive revisions. Check only readable
@@ -2410,6 +2415,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!deferred) next.suites.push(known);
             }
             used.add(known);
+            const reference = s.referenced && (s.looseFile || s.entryKey);
             if (packed)
                 queued.push({
                     file: s.name,
@@ -2428,7 +2434,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     sourceFile: s[historySource],
                     ...(source.id === next.id && {
                         nameOwner: known.id,
-                        pair: s[matchedListing] ?? (resolved && { listing: s.id, key, loose: true }),
+                        pair: s[matchedListing] ?? (resolved && { listing: s.id, key, loose: true,
+                            ...(reference && reference.length <= 256 && { reference }) }),
                     }),
                     ...((rename || onRefusal) && { rename, onRefusal, edited: source.edited }),
                 });

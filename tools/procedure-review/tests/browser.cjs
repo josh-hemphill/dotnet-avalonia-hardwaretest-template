@@ -850,6 +850,54 @@ async function run(browser, part) {
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
     }
+    if (part === "onlypair") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const peer = await p.evaluate(async (example) => {
+            const own = M.project("Supply");
+            const draft = { ...example, project: "psu" };
+            M.apply(own, { type: "import", data: draft });
+            const test = own.tests[0];
+            while (test.questions.some((q) => !q.answer))
+                M.apply(own, { type: "resolve", id: test.id, index: test.questions.findIndex((q) => !q.answer),
+                    actor: "Mel", answer: "CR-1" });
+            M.apply(own, { type: "review", id: test.id, actor: "Mel" });
+            const projects = new Map([["local", own]]);
+            const local = C.attach(C.create("Rack"), new Map(), [...projects]);
+            const peer = { ...C.record(local, projects), suites: [{ id: "r1", name: "Supply", draft: "psu" }] };
+            const bytes = new TextEncoder().encode(JSON.stringify({ ...peer, entries: [draft] }));
+            const result = C.plan(local, projects, [{ file: "rack.json", ...reviewFiles.open(bytes) }]);
+            if (result.next.suites[0].pairedRow?.listing !== "r1") throw Error("No previous pairing");
+            result.next.suites[0].name = "Local PSU";
+            await store.put("local", 0, M.record(own));
+            await saveCollection(result.next, [], { version: 0 });
+            await openCollection(local.id);
+            peer.suites[0].name = "Peer Bench";
+            return { ...peer, entries: { "psu.json": "{" } };
+        }, example);
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", pack(peer));
+        await inDialog("Open");
+        await p.selectOption("[name=into]", "copy");
+        await inDialog("Continue");
+        await p.waitForFunction(() => !busy);
+        const report = await p.innerText("dialog");
+        assert.match(report, /Local PSU/);
+        assert.match(report, /cannot read/);
+        assert.doesNotMatch(report, /Still without a draft/);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(async (id) => {
+            const original = await readCollection(id);
+            const credit = (c) => c.data.suites.map((s) => [s.name, C.stats(c.projects.get(s.project)).reviewed]);
+            return [audit.data.id !== id, credit(audit), credit(original)];
+        }, peer.id), [true, [["Local PSU", 1]], [["Local PSU", 1]]]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a single damaged pairing keeps the review in a separate copy");
+        return ctx.close();
+    }
     if (part === "refusedowner") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -927,7 +975,7 @@ async function run(browser, part) {
         console.log("PASS · a damaged listing stays missing until corrected · " + part);
         return ctx.close();
     }
-    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile"];
+    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -969,7 +1017,7 @@ async function run(browser, part) {
             const second = { ...signed.suites[0].project, name: "Supply" };
             const byId = part === "unreadid";
             const byName = part === "unreadname" || part === "localname";
-            const split = part === "splitfiles";
+            const split = part === "splitfiles" || part === "topfield";
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [{ id: "slot", name: "Supply", ...hint }];
             for (const broken of [true, false]) {
@@ -979,7 +1027,8 @@ async function run(browser, part) {
                 const unreadable = part === "emptyfile" ? "" : "{";
                 const entries = byId ? [second, expected] : { [key]: broken ? unreadable : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-                const fields = split ? { files: { intended: expected }, backups: [second] } : { entries };
+                const fields = part === "topfield" ? { intended: expected, backups: [second] } :
+                    split ? { files: { intended: expected }, backups: [second] } : { entries };
                 await p.setInputFiles("[name=file]", [pack({ ...signed, suites, ...fields })]);
                 await inDialog("Import");
                 await inDialog("Load decisions");
@@ -3923,6 +3972,8 @@ async function run(browser, part) {
         await run(browser, "emptyfile");
         await run(browser, "unlisted");
         await run(browser, "refusedowner");
+        await run(browser, "onlypair");
+        await run(browser, "topfield");
         await run(browser, "firstdraft");
         await run(browser, "firstbackup");
         await run(browser, "copyid");

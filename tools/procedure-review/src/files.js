@@ -25,6 +25,16 @@ const reviewFiles = (() => {
                 "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",
             );
     }
+    const recordShape = (value) => value && typeof value === "object" &&
+        ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
+            (typeof value.name === "string" && Object.hasOwn(value, "events")) ||
+            (typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format)));
+    function damagedKeys(value) {
+        const keys = typeof value?.project === "string" ? [value.project] : [];
+        if (Array.isArray(value?.events)) for (const e of value.events)
+            if (e?.cmd?.type === "import" && typeof e.cmd.data?.project === "string") keys.push(e.cmd.data.project);
+        return keys;
+    }
     // A draft or backup says what it is, so it can be found under any field name.
     function content(value, field) {
         const payload = ["draft", "project", "backup"].includes(field);
@@ -33,7 +43,8 @@ const reviewFiles = (() => {
             try {
                 value = JSON.parse(value);
             } catch {
-                return { damaged: true };
+                if (field === undefined || /"(format|project|events|tests)"\s*:/.test(value)) return { damaged: true };
+                return payload || (source && value.trim() === "{") ? { reserve: true } : null;
             }
         checkFormat(value);
         if (value?.format === "procedure-review/1") return { field: "draft", data: value };
@@ -41,12 +52,17 @@ const reviewFiles = (() => {
         // Separate damaged payloads from ordinary metadata. A missing
         // format marker never authorizes replay, but the entry can still
         // identify a listing by its dictionary key, draft ID or name.
-        if (value && typeof value === "object" &&
-            (payload || (source && (Array.isArray(value) || Object.hasOwn(value, "data") || Object.hasOwn(value, "format"))) ||
-                (typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
-                (typeof value.name === "string" && Object.hasOwn(value, "events")) ||
-                (typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format))))
-            return { damaged: true, data: value };
+        if (recordShape(value)) return { damaged: true, data: value };
+        if ((payload || source) && value && typeof value === "object") {
+            const wrapped = Array.isArray(value) ? value.find(recordShape) : value.data;
+            if (recordShape(wrapped)) {
+                checkFormat(wrapped);
+                return { damaged: true, data: wrapped };
+            }
+            // An unknown object can hold a place without competing with
+            // a readable inline record. Lists of source paths are metadata.
+            if (payload || (source && value.format && !value.path)) return { reserve: true };
+        }
         return null;
     }
     // Match names however they are spaced or punctuated. A hyphen before a number is a
@@ -324,6 +340,10 @@ const reviewFiles = (() => {
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
             const found = fields.flatMap((k) => {
                 const value = content(s[k], k);
+                if (value?.reserve) {
+                    kept.unreadReference = true;
+                    return [];
+                }
                 return value ? [{ k, ...value }] : [];
             });
             // Choosing one would lose the other, which can hold somebody's decisions.
@@ -333,8 +353,10 @@ const reviewFiles = (() => {
                 // listed review whose name must not change.
                 rejected: found.filter((x) => !x.damaged).map(({ field, data }) => ({ [field]: data })),
             };
-            if (found[0]?.damaged) kept.unreadReference = true;
-            else if (found.length) return { ...kept, [found[0].field]: found[0].data };
+            if (found[0]?.damaged) {
+                kept.unreadReference = true;
+                kept.unreadKeys = damagedKeys(found[0].data);
+            } else if (found.length) return { id: s.id, name: s.name, [found[0].field]: found[0].data };
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             // Keep each hint aligned with the field it came from so a
             // recognized reference cannot clear an unrelated warning.
@@ -346,19 +368,18 @@ const reviewFiles = (() => {
         const damage = [], damagedLabels = new Map(), damagedIds = new Map(), damagedNames = new Map();
         const remember = (label, value, location) => {
             const file = [label, value?.name, value?.project, location].find((s) => typeof s === "string" && s.trim());
-            const item = { label, file };
+            const item = { label, file, keys: damagedKeys(value) };
             damage.push(item);
             if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
-            if (typeof value?.project === "string") damagedIds.set(value.project, item);
             if (typeof value?.name === "string") {
                 damagedNames.set(value.name, item);
                 if (value.name.length > 160) damagedNames.set(suiteLabel(value.name), item);
             }
-            if (Array.isArray(value?.events)) for (const e of value.events)
-                if (e?.cmd?.type === "import" && typeof e.cmd.data?.project === "string")
-                    damagedIds.set(e.cmd.data.project, item);
+            for (const key of item.keys) damagedIds.set(key, item);
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
+        const empty = (value) => value == null || (typeof value === "string" && /^(?:\{\s*\}|\[\s*\])?$/.test(value.trim())) ||
+            (typeof value === "object" && !Object.keys(value).length);
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
@@ -367,7 +388,9 @@ const reviewFiles = (() => {
                     remember(field, single.data);
                     return [];
                 }
-                if (single) return [{ label: "", ...single }];
+                // Top-level keys are literal references, never guessed filenames.
+                if (single) return [{ label: "", entryKey: field, ...single }];
+                if (references.has(field) && empty(v)) remember(field);
                 if (!v || typeof v !== "object") return [];
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
@@ -385,7 +408,7 @@ const reviewFiles = (() => {
                 const container = entries.length || ["entries", "drafts", "projects", "backups", "files"].includes(field);
                 for (const { label, item } of unknown) {
                     const referenced = references.has(label) || stems(label).some((k) => references.has(k));
-                    if (!container && (!referenced || field === "status" || field === "notes")) continue;
+                    if (!container && !(referenced && empty(item))) continue;
                     if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
                     remember(label);
                 }
@@ -400,6 +423,7 @@ const reviewFiles = (() => {
             if (!item) continue;
             s.unread ??= [item.label || s.id];
             s.unreadReference = true;
+            if (item.keys.length) s.unreadKeys = item.keys;
             item.slot = s;
         }
         const metadata = Object.fromEntries(known.map((k) => [k, data[k]]));
@@ -425,7 +449,7 @@ const reviewFiles = (() => {
             if (slot) suites.push(slot);
             const field = s.project ? "project" : "draft";
             const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
-            const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "" };
+            const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "", entryKey: s.entryKey };
             if (readable) valid.push(entry);
             else invalid.push({ s, slot, entry, index: i - data.suites.length });
         }
@@ -472,13 +496,13 @@ const reviewFiles = (() => {
         // draft on its own instead of guessing.
         // A generated filename is not evidence of a suite name, but
         // its literal dictionary key can still be explicitly referenced.
-        const pointsTo = (hint, x) => hint && (hint === x.key || x.keys?.has(hint) || hint === x.label);
+        const pointsTo = (hint, x) => hint && (hint === x.key || x.keys?.has(hint) || hint === x.label || hint === x.entryKey);
         const referenced = (s, x) => s.hints?.some((hint) => pointsTo(hint, x));
         const exact = (s, x) =>
             x.names.includes(s.name) || (x.reference && s.id === x.reference) || referenced(s, x);
         const conflict = (among, x) => x.file && apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
         const byId = (s, x) => typeof x.key === "string" && s.id === x.key;
-        const byLabel = (s, x) => x.label && x.label === s.id;
+        const byLabel = (s, x) => (x.label || x.entryKey) === s.id;
         // Not when the exact name is taken, as in `closest`.
         const bySimilarity = (s, x) => !suites.some((o) => exact(o, x)) &&
             typeof s.name === "string" && x.names.map(plain).includes(plain(s.name));
@@ -516,6 +540,7 @@ const reviewFiles = (() => {
             for (const { s, x } of pairs)
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
+                    if (x.entryKey) s.entryKey = x.entryKey;
                     if (matches !== bySimilarity) s.exactPlacement = true;
                     // Keep the source of a draft even when its ID settles
                     // the destination. Another manifest can hold its review.
@@ -530,7 +555,8 @@ const reviewFiles = (() => {
                     // ID. A filename with a matching stem is still a hint.
                     if ((x.field === "draft" && byLabel(s, x)) || referenced(s, x))
                         s.referenced = true;
-                    if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints, unreadReference: s.unreadReference };
+                    if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints,
+                        unreadReference: s.unreadReference, unreadKeys: s.unreadKeys };
                     delete s.unread;
                     x.placed = true;
                 }
@@ -550,7 +576,7 @@ const reviewFiles = (() => {
         // values in the payload for validation without breaking the manifest.
         const usable = (v, limit) =>
             typeof v === "string" && v.length <= limit && v.isWellFormed() && v.trim() && !/[\r\n\0]/.test(v);
-        for (const { placed, key, field, label, data: inner } of loose)
+        for (const { placed, key, field, label, entryKey, data: inner } of loose)
             if (!placed) {
                 const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
                 // This is only a place to hold an unlisted entry. A project
@@ -562,7 +588,7 @@ const reviewFiles = (() => {
                 const name = usable(title, 180)
                     ? suiteLabel(title)
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
-                suites.push({ id, name, [field]: inner, loose: true, looseFile: label });
+                suites.push({ id, name, [field]: inner, loose: true, looseFile: label, ...(entryKey && { entryKey }) });
             }
         for (const s of suites) if (s.beforePlacement || !s.hints?.length) delete s.hints;
         return { suites, ...(clashes.length ? { clashes, unplaced } : {}) };
