@@ -573,6 +573,49 @@ test("a separate packed " + kind + " must be accepted before its owner's rename"
         assert.deepEqual(approvedSuites(w), []);
     }
 });
+for (const kind of ["draft", "backup"]) for (const damaged of [false, true])
+test("independent empty and packed rows resolve together · " + kind + " damaged " + damaged, () => {
+    for (const reverse of [false, true]) for (const proposed of ["DC supply", "DC Supply"]) {
+        const w = world();
+        w.load([file(draft("psu"))]);
+        review(w.project("psu"));
+        const [local] = w.col.suites;
+        local.name = "DC supply";
+        const saved = w.file(), edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const revised = structuredClone(w.project(local.name));
+        M.apply(revised, { type: "reopen", id: 1 });
+        const replacement = draft("psu", (d) => d.tests[0].configuration = "Revised");
+        const load = (bad) => {
+            const packed = kind === "draft" ? { draft: bad ? { ...replacement, tests: null } : replacement }
+                : { project: { ...M.record(revised), ...(bad && { level: 99 }) } };
+            const suites = [{ id: "ext-1", name: proposed }, { id: "ext-2", name: "Replacement", ...packed }];
+            if (reverse) suites.reverse();
+            const data = { ...saved, edited, suites };
+            return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        if (damaged) {
+            const refused = load(true);
+            assert.equal(refused.problems.length, 1);
+            assert.match(refused.problems[0].message, kind === "draft" ? /tests/i : /needs version 99/);
+            assert.deepEqual(refused.without, []);
+            assert.deepEqual(w.file().suites, saved.suites);
+            assert.deepEqual(approvedSuites(w), [local.name]);
+            if (proposed !== local.name) assert.deepEqual(w.col.suites[0].pendingName, { name: proposed, edited });
+        }
+        for (let i = 0; i < 2; i++) {
+            const accepted = load(false);
+            assert.deepEqual(accepted.problems, []);
+            assert.deepEqual(accepted.without, []);
+            assert.deepEqual(w.col.suites.map((s) => [s.id, s.name]), [[local.id, proposed]]);
+            assert.deepEqual(approvedSuites(w), []);
+            if (kind === "backup") assert.deepEqual(w.project(proposed).events, revised.events);
+            else assert.equal(w.project(proposed).tests[0].config, "Revised");
+            const restored = world();
+            assert.deepEqual(restored.load([file(w.file(), "saved.json", "collection")]).problems, []);
+            assert.deepEqual(approvedSuites(restored), []);
+        }
+    }
+});
 test("a separate copy keeps its signed review when a loose file has a name conflict", () => {
     const w = world(C.expect(C.create("Rack"), ["Power Supply", "signals"]));
     w.load([file(draft("power-supply"))]);
@@ -2279,6 +2322,32 @@ test("a better matching stored manual suite outranks a shared start · " + (copy
         assert.deepEqual(restored.load([file(target.file(), "copy.json", "collection")]).problems, []);
         assert.deepEqual(approvedSuites(restored), [signed.name]);
         if (copy) assert.deepEqual(w.file(), saved);
+    }
+});
+test("a partial manifest cannot select one of two owners of the same manual history", () => {
+    const signed = signedManual("Power Supply");
+    for (const reverse of [true, false]) for (const exact of [true, false]) for (const reopen of [true, false]) {
+        const w = world();
+        const original = reopen ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const revised = structuredClone(signed);
+        if (reopen) M.apply(revised, { type: "reopen", id: 1 });
+        const pair = [["a", original], ["b", structuredClone(original)]];
+        w.col = C.attach(w.col, w.projects, pair);
+        w.projects = new Map(pair);
+        w.col.suites[0].name = "Supply 0";
+        w.col.suites[1].name = exact ? signed.name : "Supply 1";
+        const saved = w.file(), edited = new Date(Date.parse(saved.edited) + 1000).toISOString();
+        const suites = [{ id: saved.suites[0].id, name: "New supply" },
+            { id: "other", name: revised.name, project: M.record(revised) }];
+        if (reverse) suites.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, edited, suites }))).data;
+        const before = approvedSuites(w);
+        const result = w.load([file(opened, "rack.json", "collection")]);
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, /Several|More than one/);
+        assert.deepEqual(approvedSuites(w), before);
+        assert.deepEqual(w.file().suites, saved.suites);
+        assert.deepEqual(w.col.suites[0].pendingName, { name: "New supply", edited });
     }
 });
 test("two omitted owners cannot both claim a single manual continuation", () => {

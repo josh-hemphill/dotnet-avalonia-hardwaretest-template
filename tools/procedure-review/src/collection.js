@@ -1586,9 +1586,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             used = new Set(),
             ids = new Set(data.suites.map((s) => s.id)),
             names = new Set(data.suites.map((s) => s.name));
+        // An independent manifest may put the local label on a bare
+        // listing and its project on another row. Reserve a unique match
+        // even if the project is damaged, so its label waits for acceptance.
+        const localIds = new Set(next.suites.map((s) => s.id));
+        const external = new Set(data.suites.filter((s) => !localIds.has(s.id) && !s.loose && !looseEntry(s))
+            .map(packedKey).filter((key) => key && !ambiguous.has(key)));
+        const paired = new Map();
+        if (external.size) {
+            for (const [i, mapped] of mapListings(data, next, projects).entries()) {
+                const owner = next.suites[i];
+                if (owner.id === mapped.id || !imports(projects.get(owner.project)).some((key) => external.has(key))) continue;
+                const slot = data.suites.find((s) => s.id === mapped.id);
+                if (slot.project || slot.draft) continue;
+                paired.set(slot, owner);
+                used.add(owner);
+            }
+        }
         // A previous entry using a stored project must not hide it from
         // later identity checks. The plan reports repeated assignments.
-        const stored = next.suites.filter((x) => !ids.has(x.id));
+        const stored = next.suites.filter((x) => !ids.has(x.id) && !used.has(x));
         // A packed entry on another row may be redirected to the listed
         // owner of any of its drafts. Hold that owner's name until the
         // entry succeeds, independent of which row comes first.
@@ -1596,7 +1613,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const proposedNames = new Map();
         for (const row of data.suites) {
             if (row.project || row.draft || row.loose || row.unread) continue;
-            const owner = next.suites.find((x) => x.id === row.id);
+            const owner = paired.get(row) ?? next.suites.find((x) => x.id === row.id);
             if (!owner || !projects.has(owner.project) || owner.name === row.name.trim()) continue;
             if (!imports(projects.get(owner.project)).some((key) => supplied.has(key))) continue;
             if (newer) owner.pendingName = { name: row.name.trim(), edited: source.edited };
@@ -1626,7 +1643,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const open = (x) => !packed || !x.project || (!key && !x.key);
             const packed = s.project ?? s.draft;
             const key = packedKey(s);
-            let known = free.find((x) => x.id === s.id);
+            let known = paired.get(s) ?? free.find((x) => x.id === s.id);
             // A loose entry in a collection may have been assigned its
             // draft ID as its suite ID. That supplies no extra identity.
             if (ambiguous.has(key) && (!known || s.id === key)) {
