@@ -743,7 +743,9 @@ test("an empty ID cannot take a renamed manual continuation · " + kind, () => {
 });
 for (const kind of ["local draft", "incoming draft", "long name", "unsupported"])
 test("an unrelated manual history keeps its own listing · " + kind, () => {
-    for (const order of kind === "unsupported" ? ["alone", "first", "last"] : ["alone"]) {
+    const orders = kind === "unsupported" ? ["alone", "first", "last"] :
+        kind.endsWith("draft") ? ["listed", "alone", "standalone"] : ["listed"];
+    for (const order of orders) {
         const w = world(), long = kind === "long name";
         const name = long ? "Power Supply " + "x".repeat(160) : "Power Supply";
         const local = signedManual(name, "2024-05-01T00:00:00.000Z");
@@ -756,27 +758,37 @@ test("an unrelated manual history keeps its own listing · " + kind, () => {
         const slot = { id: "ext", name: long ? files.suiteLabel(name).toLowerCase() : "Power Supply B" };
         const owner = { id: "local", name: files.suiteLabel(name), project: M.record(local) };
         const bad = kind === "unsupported";
-        w.load([manualCollection("original", owner, ...(bad ? [] : [slot]))]);
+        w.load([manualCollection("original", owner, ...(order === "listed" ? [slot] : []))]);
+        const rename = order === "first" || order === "last";
+        const label = rename ? "Power Supply Rev 2" : owner.name;
+        const edited = new Date(Date.parse(w.col.edited) + 2000).toISOString();
         const load = (project) => {
+            if (order === "standalone") return w.load([manualBackup(other)]);
             const rows = [{ ...slot, project }];
-            if (order !== "alone") rows.push({ id: owner.id, name: owner.name });
+            if (rename) rows.push({ id: owner.id, name: label });
             if (order === "first") rows.reverse();
-            return w.load([manualCollection("peer", ...rows)]);
+            return w.load([file({ ...w.file(), edited, suites: rows }, "peer.json", "collection")]);
         };
         if (bad) {
             const rejected = load({ ...M.record(other), level: 99 });
             assert.match(rejected.problems[0].message, /needs version 99/);
             assert.deepEqual(rejected.without, [slot.name]);
-            assert.deepEqual(approvedSuites(w), [owner.name]);
+            assert.deepEqual(approvedSuites(w), [label]);
         }
         const result = load(M.record(other));
         assert.deepEqual(result.problems, []);
+        if (order === "standalone") {
+            assert.equal(w.col.suites.length, 2);
+            assert.deepEqual(w.projects.get(w.col.suites[0].project).events, local.events);
+            assert.deepEqual(w.projects.get(w.col.suites[1].project).events, other.events);
+            continue;
+        }
         assert.deepEqual(actions(result), [slot.name + " new"]);
         assert.deepEqual(result.without, []);
         assert.deepEqual(w.col.suites.map((s) => s.id), [owner.id, slot.id]);
-        assert.deepEqual(w.project(owner.name).events, local.events);
+        assert.deepEqual(w.project(label).events, local.events);
         assert.deepEqual(w.project(slot.name).events, other.events);
-        assert.deepEqual(approvedSuites(w), [owner.name]);
+        assert.deepEqual(approvedSuites(w), [label]);
         const listed = w.col.suites.map((s) => ({ name: s.name, project: w.projects.get(s.project) }));
         const tests = C.sheets(w.col, listed).find((s) => s.name === "Tests").rows;
         assert.deepEqual(tests.filter((r) => r.includes("Lee")).map((r) => r[0]), [slot.name]);
@@ -964,7 +976,7 @@ test("a remembered loose listing applies a peer name only on acceptance · " + k
         const changed = draft("psu", (d) => d.tests[0].configuration = "Revised");
         const name = kind === "unplaced" ? "psu" : "Lab supply";
         const edited = new Date(Date.parse(saved.edited) + 2000).toISOString();
-        const load = (first, bad) => {
+        const load = (first, bad, copy) => {
             const label = first ? "DC Supply" : name;
             const suites = [{ id: "ext-1", name: label }, { id: saved.suites[1].id, name: "meter" }];
             if (reverse) suites.reverse();
@@ -975,7 +987,10 @@ test("a remembered loose listing applies a peer name only on acceptance · " + k
                 bad && kind !== "fork" ? { "meter.json": kind === "damaged" ? { ...changed, tests: null } : changed } :
                 named ? { [label + ".json"]: item } : [item];
             const data = { ...saved, suites, entries, edited: first ? initialEdit : edited };
-            return w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+            const opened = files.open(Buffer.from(JSON.stringify(data)));
+            if (!copy) return w.load([{ file: "peer.json", ...opened }]);
+            const filled = C.fill(opened.data, w.col, w.projects);
+            return copy.load([file(filled.data, "peer.json", "collection")]);
         };
         assert.deepEqual(load(true, false).problems, []);
         assert.deepEqual(approvedSuites(w), ["DC supply"]);
@@ -985,7 +1000,33 @@ test("a remembered loose listing applies a peer name only on acceptance · " + k
         const before = w.file();
         assert.deepEqual(load(true, false).without, []);
         assert.deepEqual(w.file(), before);
-        if (!manual && !["draft", "backup"].includes(kind)) {
+        if (manual || ["draft", "backup"].includes(kind)) {
+            const copy = world();
+            const separate = load(false, false, copy);
+            assert.deepEqual(separate.problems, []);
+            assert.deepEqual(separate.without, []);
+            assert.deepEqual(approvedSuites(copy), []);
+            assert.equal(copy.col.suites.length, 2);
+            if (kind === "draft") assert.equal(copy.project(name).tests[0].config, "Revised");
+            else assert.deepEqual(copy.project(name).events, revised.events);
+            assert.deepEqual(copy.project("meter").events, w.project("meter").events);
+            assert.deepEqual(w.file(), before);
+        } else {
+            const copy = world();
+            const separate = load(false, true, copy);
+            // A separate copy can open a different review of the same
+            // draft without merging either review into the other.
+            assert.deepEqual(separate.without, []);
+            if (kind === "fork") {
+                assert.deepEqual(separate.problems, []);
+                assert.deepEqual(approvedSuites(copy), []);
+                assert.equal(copy.project(name).events.at(-1).cmd.actor, "Lee");
+            } else {
+                assert.equal(separate.problems.length, 1);
+                assert.deepEqual(approvedSuites(copy), ["Bench supply"]);
+            }
+            assert.deepEqual(copy.project("meter").events, w.project("meter").events);
+            assert.deepEqual(w.file(), before);
             const refused = load(false, true);
             assert.equal(refused.problems.length, 1);
             if (kind === "unsupported") assert.match(refused.problems[0].message, /needs version 99/);

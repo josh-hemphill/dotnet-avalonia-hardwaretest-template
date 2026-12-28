@@ -378,7 +378,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // both reviewers have added work since their shared start.
                 if (!sameName) aliases.push(s.name);
                 else if (startsWith(p.events, events) || startsWith(events, p.events)) linked.push(s);
-                else if (common || transition) diverged = true;
+                else if (common) diverged = true;
             }
             if (linked.length > 1)
                 throw Error("More than one suite holds this review history. Load the backup from the intended suite.");
@@ -806,7 +806,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             for (const [i, entry] of unplaced.entries()) if (!recovered.has(i)) refused.add(entry);
             const clashes = reported.filter((_, i) => !recovered.has(i) && !invalid.has(i));
             const redirected = new Map();
-            const mapped = copying ? col.suites : linkedListings(data, col, projects, replayed);
+            const mapped = linkedListings(data, col, projects, replayed);
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
@@ -868,7 +868,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // The new copy has no stored owners. Preserve an assignment
                 // proved here instead of guessing again from the old label.
                 if (copying && !s.loose && stored && col.suites.includes(stored) &&
-                    (stored.id === s.id || i != null)) {
+                    (stored.id === s.id || paired || i != null)) {
                     const { looseFile, ...resolved } = s;
                     // Its destination is known, but it was not an
                     // independent packed history in the original file.
