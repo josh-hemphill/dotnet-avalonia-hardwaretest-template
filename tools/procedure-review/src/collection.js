@@ -485,10 +485,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const rejected = new Map();
         for (const entry of refused) {
             if (!looseEntry(entry)) continue;
-            const key = packedKey(entry);
-            if (!key) continue;
-            if (!rejected.has(key)) rejected.set(key, []);
-            rejected.get(key).push(entry);
+            // A backup can be listed under any of its draft IDs.
+            for (const key of new Set(packedKeys(entry).filter(Boolean))) {
+                if (!rejected.has(key)) rejected.set(key, []);
+                rejected.get(key).push(entry);
+            }
         }
         return suites.flatMap((s) => {
             if (s.draft || s.project || s.loose || s.unread?.length || s[fallbackId]) return s;
@@ -501,11 +502,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // import even though its primary key names another one.
                 const held = owners.size === 1 && projects.get(col.suites.find((x) => x.id === id).project);
                 if (held && imports(held).includes(s.id) && !suites.some((x) => !x.loose && x.id === id)) {
-                    // The alias exists only to carry the local review
-                    // into a copy. A surviving loose entry supplies its
-                    // own suite and needs no empty listing beside it.
-                    if (!copying || suites.some((x) => x.loose && packedKeys(x).includes(s.id))) return [];
-                    return { ...s, [fallbackId]: id, unread: [] };
+                    // Other loose entries may still fail validation.
+                    // Let fill decide after all refusals are known.
+                    return copying ? { ...s, [fallbackId]: id, unread: [] } : [];
                 }
             }
             return blocked.has(s.id) ? { ...s, unread: [] } : s;
@@ -2131,14 +2130,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         const held = resolved.filter((s) => !provided.has(s) && projects.has(s.project) &&
             !imports(projects.get(s.project)).some((k) => keys.has(k)));
-        const carried = [];
+        const carried = [], copied = new Set();
         const listings = protectNames(data.suites, invalid, { ...col, suites: resolved }, projects);
-        const suites = listings.map((s) => {
+        const suites = listings.flatMap((s) => {
             // A refused assignment leaves an empty unread list to hold
             // back the name. Actual unreadable fields must stay visible.
             if (s.project || s.draft || s.loose || s.unread?.length) return s;
+            // Only a surviving payload can replace a collector alias.
+            // Its suite already supplies this key in the copy.
+            if (s[fallbackId] && keys.has(s.id)) return [];
             const from = held.find((x) => x.id === (s[fallbackId] ?? s.id));
             if (!from) return s;
+            // Several rejected IDs may all belong to one backup.
+            if (copied.has(from.project)) return [];
+            copied.add(from.project);
             const name = s.unread ? from.name : s.name;
             carried.push(name);
             return { id: s.id, name, project: M.record(projects.get(from.project)), [carriedProject]: true };

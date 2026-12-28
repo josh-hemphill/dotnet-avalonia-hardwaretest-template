@@ -85,10 +85,10 @@ const reviewFiles = (() => {
             // does not make the pin number the start of a range.
             .replace(/(?<=\p{L}\p{N}+)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?<=\p{N})\p{Pd}(?![\p{L}\p{N}\p{Pd}]|\s*[.,]?\d)/gu, "\u2212")
-            // A spaced dash after a word or closing bracket separates
-            // title segments. At the start or after a delimiter such as
-            // a colon it introduces a negative quantity.
-            .replace(/(?<![\p{L}\p{N}\p{Pe}]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
+            // A spaced dash separates title segments even after a pin
+            // sign or unit symbol (VIN+ - 5 V). Keep it as a sign at
+            // the start, inside brackets or after a value delimiter.
+            .replace(/(?<=[=:;,/]\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
     }
     function plain(s) {
@@ -204,13 +204,17 @@ const reviewFiles = (() => {
         // IDs identify projects and explicit references. They are never
         // alternate spellings of a suite name (e.g. 5-V-rail for +5 V rail).
         const listed = suites.flatMap((s) => [s.id, s.name].filter((n) => typeof n === "string"));
+        const listedIds = new Set(suites.map((s) => s.id));
         for (const x of loose) {
-            x.key =
-                x.field === "draft"
-                    ? x.data.project
-                    : Array.isArray(x.data.events)
-                      ? x.data.events.find((e) => e?.cmd?.type === "import")?.cmd.data?.project
-                      : undefined;
+            x.key = x.data.project;
+            if (x.field === "project") {
+                const keys = Array.isArray(x.data.events) ? x.data.events
+                    .filter((e) => e?.cmd?.type === "import").map((e) => e.cmd.data?.project) : [];
+                // A collector may list a backup by a later draft ID.
+                // Keep its primary key unless just one listed ID fits.
+                const matching = new Set(keys.filter((k) => typeof k === "string" && listedIds.has(k)));
+                x.key = matching.size === 1 ? [...matching][0] : keys[0];
+            }
             const backup = x.field === "project" && typeof x.data.name === "string";
             const { label, picks } = backup ? outer(x.label, x.data.name, listed) : outer(x.label, "", listed);
             x.file = label[0] ?? "";

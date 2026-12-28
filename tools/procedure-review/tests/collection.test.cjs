@@ -310,8 +310,10 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["AIN1- 3.3 V", "AIN1 3.3 V"], ["D10‑ 5V", "D10 5V"], ["CH2– ,5 V", "CH2 ,5 V"],
     ["VIN- to GND-sense resistance", "VIN to GND-sense resistance"],
     ["VIN- and VOUT-sense", "VIN and VOUT-sense"], ["D- or D-plus", "D or D-plus"],
-    ["INPUT- or OUTPUT-stage", "INPUT or OUTPUT-stage"], ["VIN (-)", "VIN"], ["VIN [ – ]", "VIN"], ["(-)VIN", "VIN"], ["VIN -", "VIN"], ["- VIN", "VIN"]])
-test("pin and rail polarity survives import and export · " + negative, () => {
+    ["INPUT- or OUTPUT-stage", "INPUT or OUTPUT-stage"], ["VIN (-)", "VIN"], ["VIN [ – ]", "VIN"], ["(-)VIN", "VIN"], ["VIN -", "VIN"], ["- VIN", "VIN"],
+    ["VIN+ -5 V", "VIN+ - 5 V"], ["VIN+ -5 V", "VIN+ — 5 V"],
+    ["VIN- -5 V", "VIN- - 5 V"], ["AIN1- -5 V", "AIN1- - 5 V"]])
+test("pin and rail polarity survives import and export · " + negative + " vs " + positive, () => {
     const signed = M.project(negative);
     M.apply(signed, { type: "import", data: draft("negative") });
     review(signed);
@@ -1136,23 +1138,32 @@ test("a manual listing follows later revisions after its first paired draft · "
         assert.deepEqual(approvedSuites(w), ["Lab supply"]);
     }
 });
-for (const collision of ["single", "damaged", "competing"])
-test("collector retry for a secondary draft ID · " + collision, () => {
+function signedCollector(...extra) {
     const both = M.project("Bench");
-    for (const project of ["core", "psu"]) M.apply(both, { type: "import", data: draft(project) });
+    for (const project of ["core", "psu", ...extra]) M.apply(both, { type: "import", data: draft(project) });
     const test = both.tests.find((t) => t.key.startsWith("psu/"));
     review(both, test.id);
     const w = world(C.attach(C.create("Rack"), new Map(), [["both", both]]));
     w.projects.set("both", both);
     const saved = w.file();
     const input = (data) => file(data, "peer.json", "collection");
+    const open = (entries, suites = [{ id: "psu", name: "Lab" }]) => files.open(Buffer.from(JSON.stringify({
+        ...saved, suites, entries,
+    }))).data;
+    return { w, both, test, saved, input, open };
+}
+for (const collision of ["single", "damaged", "competing", "damaged backup", "competing backups"])
+test("collector retry for a secondary draft ID · " + collision, () => {
+    const { w, both, test, saved, input, open } = signedCollector();
     const changed = draft("psu", (d) => d.tests[0].configuration = "Revised");
     const invalid = { ...changed, tests: null };
-    const open = (entries) => files.open(Buffer.from(JSON.stringify({
-        ...saved, suites: [{ id: "psu", name: "Lab" }], entries,
-    }))).data;
-    const bad = () => open(collision === "single" ? [invalid] :
-        collision === "damaged" ? [invalid, invalid] : [changed, draft("psu")]);
+    const bad = () => open({
+        single: [invalid],
+        damaged: [invalid, invalid],
+        competing: [changed, draft("psu")],
+        "damaged backup": [{ ...M.record(both), level: 99 }],
+        "competing backups": [M.record(both), M.record(both)],
+    }[collision]);
     const copy = world();
     const copied = copy.load([input(C.fill(bad(), w.col, w.projects).data)]);
     assert.deepEqual(copied.without, []);
@@ -1167,6 +1178,63 @@ test("collector retry for a secondary draft ID · " + collision, () => {
     assert.deepEqual(approvedSuites(w), []);
     assert.equal(M.get(w.project("Bench"), test.id).config, "Revised");
     assert.deepEqual(w.col.suites.map((s) => s.id), [saved.suites[0].id]);
+});
+for (const mixed of [false, true])
+test("a corrected backup can use its secondary collector ID · mixed " + mixed, () => {
+    const { w, both, test, saved, input, open } = signedCollector();
+    const bad = { ...M.record(both), level: 99 };
+    assert.equal(w.load([input(open([bad]))]).problems.length, 1);
+    assert.deepEqual(w.file(), saved);
+    const next = structuredClone(both);
+    M.apply(next, { type: "reopen", id: test.id });
+    const data = open([M.record(next), ...(mixed ? [bad] : [])]);
+    const copy = world();
+    for (const dest of [copy, w]) {
+        const result = dest.load([input(dest === w ? data : C.fill(data, w.col, w.projects).data)]);
+        assert.equal(result.problems.length, mixed ? 1 : 0);
+        assert.deepEqual(result.without, []);
+        assert.deepEqual(approvedSuites(dest), []);
+        assert.equal(dest.col.suites.length, 1);
+        assert.deepEqual(dest.projects.get(dest.col.suites[0].project).events, next.events);
+    }
+});
+for (const reverse of [false, true])
+test("two refused secondary listings carry one signed project into a copy · reverse " + reverse, () => {
+    const { w, both, saved, open } = signedCollector("meter");
+    const suites = [{ id: "psu", name: "Lab" }, { id: "meter", name: "Lab meter" }];
+    if (reverse) suites.reverse();
+    const data = open([{ ...M.record(both), level: 99 }], suites);
+    const filled = C.fill(data, w.col, w.projects);
+    assert.deepEqual(filled.carried, ["Bench"]);
+    const copy = world();
+    const result = copy.load([file(filled.data, "peer.json", "collection")]);
+    assert.deepEqual(approvedSuites(copy), ["Bench"]);
+    assert.deepEqual(result.without, []);
+    assert.equal(result.problems.length, 1);
+    assert.equal(copy.col.suites.length, 1);
+    assert.deepEqual(w.file(), saved);
+});
+for (const reverse of [false, true])
+test("a damaged third entry cannot displace the stored review on copy · reverse " + reverse, () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    w.col.suites[0].name = "Bench";
+    const saved = w.file();
+    const entries = [draft("psu", (d) => d.tests[0].configuration = "Revised"),
+        draft("psu"), { ...draft("psu"), tests: null }];
+    if (reverse) entries.reverse();
+    const data = files.open(Buffer.from(JSON.stringify({
+        ...saved, suites: [{ id: "psu", name: "Lab" }], entries,
+    }))).data;
+    const copy = world();
+    const filled = C.fill(data, w.col, w.projects);
+    const result = copy.load([file(filled.data, "peer.json", "collection")]);
+    assert.deepEqual(approvedSuites(copy), ["Bench"]);
+    assert.deepEqual(result.without, []);
+    assert.deepEqual(filled.carried, ["Bench"]);
+    assert.equal(result.problems.length, 2);
+    assert.deepEqual(w.file(), saved);
 });
 for (const backup of [false, true])
 for (const reverse of [false, true])
