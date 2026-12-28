@@ -340,6 +340,10 @@ for (const [negative, positive] of [["-VCC rail", "VCC rail"], ["VIN-", "VIN"], 
     ["P0.1 & P0.4", "P0.1–P0.4"], ["GPIO_1 / GPIO_4", "GPIO_1–GPIO_4"],
     ["5 V / - 12 V", "5 V – -12 V"], ["AIN1- & AIN2-", "AIN1- – AIN2-"],
     ["100 uA / 200 uA", "100 uA – 200 uA"],
+    ["Test Point 1 / Test Point 4", "Test Point 1–Test Point 4"],
+    ["Power Supply 1 & Power Supply 2", "Power Supply 1–Power Supply 2"],
+    ["Relay K1 / Relay K2", "Relay K1–Relay K2"],
+    ["Slot 1B / 2C", "Slot 1B – 2C"],
     ["CH 1 / 4", "CH 1–4"], ["5 V / 12 V", "5 V–12 V"], ["5V/12V", "5V–12V"],
     ["1/4 V", "1 & 4 V"], ["CH 1 & 4", "CH 1–4"], ["CH [1] & [4]", "CH [1–4]"], ["CH 1, 4", "CH 1–4"],
     ["CH1 & CH4", "CH1–CH4"], ["5 V & 12 V", "5 V–12 V"], ["CH1,CH4", "CH1–CH4"],
@@ -483,12 +487,15 @@ test("an exact full manual project name cannot establish an empty suite's identi
         assert.deepEqual(approvedSuites(w), [slot.name]);
     }
 });
-test("a separate copy cannot use a blank project as proof for a loose sign-off", () => {
+for (const unrelated of [false, true])
+test("a separate copy needs shared history for a loose sign-off · " + (unrelated ? "unrelated" : "blank"), () => {
     for (const length of [160, 161, 180]) {
         const name = "CH 1-4 " + "x".repeat(length - 7);
-        const blank = M.project(name), signed = signedManual(name);
-        const w = world(C.attach(C.create("Rack"), new Map(), [["blank", blank]]));
-        w.projects.set("blank", blank);
+        const local = M.project(name), signed = signedManual(name);
+        if (unrelated) M.apply(local, { type: "add", names: ["Board"], group: "Other" });
+        const before = M.record(local);
+        const w = world(C.attach(C.create("Rack"), new Map(), [["local", local]]));
+        w.projects.set("local", local);
         const [owner] = w.col.suites;
         owner.name = name.slice(0, 160).replace("-", "–");
         for (const id of [owner.id, "external"]) for (const dictionary of [true, false]) {
@@ -503,7 +510,7 @@ test("a separate copy cannot use a blank project as proof for a loose sign-off",
             assert.equal(result.changes[0].confirmMatch, owner.name, JSON.stringify({ length, id, dictionary }));
             assert.deepEqual(approvedSuites(copy), [owner.name]);
             assert.deepEqual(copy.project(owner.name).events, signed.events);
-            assert.deepEqual(blank.events, []);
+            assert.deepEqual(M.record(local), before);
         }
     }
 });
@@ -564,6 +571,10 @@ test("a separate copy confirms a signed suite carried by a similar name alone", 
 });
 for (const [title, id] of [
     ["24 V I/O Module 2", "24v-io-module-2"],
+    ["24 V, 10 A PSU", "24-v-10-a-psu"],
+    ["5 V / 2 A supply", "5-v-2-a-supply"],
+    ["12V / 500mA adapter", "12v-500ma-adapter"],
+    ["5 V, 10 W supply", "5-v-10-w-supply"],
     ["Bench 2 AC/DC Supply 12 V", "bench-2-ac-dc-supply-12-v"],
     ["Bridge 2 mV/V 350 ohm", "bridge-2-mv-v-350-ohm"],
     ["RS232/RS485 adapter", "rs232-rs485-adapter"],
@@ -596,6 +607,17 @@ for (const [first, second, id] of [
     ["K1", "K2", "k1-and-k2"],
     ["2-wire", "4-wire", "2-wire-and-4-wire"],
     ["Slot 1B", "2B", "slot-1b-and-2b"],
+    ["Slot 1B", "1C", "slot-1b-and-1c"],
+    ["Slot 1B", "2C", "slot-1b-and-2c"],
+    ["Slot 1A", "2C", "slot-1a-and-2c"],
+    ["Pin 1V", "2A", "pin-1v-and-2a"],
+    ["5 V DC", "12 V AC", "5-v-dc-and-12-v-ac"],
+    ["10 mV DC", "1 V DC", "10-mv-dc-and-1-v-dc"],
+    ["1 VAC", "2 VDC", "1-vac-and-2-vdc"],
+    ["Power Supply 1", "Power Supply 2", "power-supply-1-and-power-supply-2"],
+    ["Test Point 1", "Test Point 4", "test-point-1-and-test-point-4"],
+    ["Relay K1", "Relay K2", "relay-k1-and-relay-k2"],
+    ["100 uA", "200 mA", "100-ua-and-200-ma"],
     ["3 dB", "6 dB", "3-db-and-6-db"],
 ])
 test("selections with repeated labels or suffixes stay distinct from ranges · " + id, () => {
@@ -606,10 +628,16 @@ test("selections with repeated labels or suffixes stay distinct from ranges · "
         assert.notEqual(files.plain(name), files.plain(range), name);
         for (const names of [[name, range], [range, name]])
             assert.deepEqual(C.expect(C.create("Rack"), names).suites.map((s) => s.name), names);
-        const w = world(C.expect(C.create("Rack"), [name]));
-        assert.deepEqual(w.load([file(draft(span))]).without, [name]);
-        assert.deepEqual(w.load([file(draft(id))]).without, []);
-        assert.equal(w.project(name).tests[0].key.split("/")[0], id);
+        for (const packed of [false, true]) {
+            const input = (key) => {
+                const item = file(draft(key), key + ".json");
+                return packed ? file(C.pack("Agent", [item]), "packed.json", "collection") : item;
+            };
+            const w = world(C.expect(C.create("Rack"), [name]));
+            assert.deepEqual(w.load([input(span)]).without, [name]);
+            assert.deepEqual(w.load([input(id)]).without, []);
+            assert.equal(w.project(name).tests[0].key.split("/")[0], id);
+        }
     }
 });
 test("repeated numbered selections stay separate from range drafts", () => {

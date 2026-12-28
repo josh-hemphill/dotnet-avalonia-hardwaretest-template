@@ -751,6 +751,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const incoming = expected.slice(col.suites.length).filter((s) =>
             s.project && s.looseFile === undefined && replayed(s.project));
         const listedFor = (key) => incoming.filter((x) => imports(replayed(x.project)).includes(key));
+        // A full name can locate the listing for a separate copy, but
+        // only a draft ID or shared history identifies the saved owner
+        // of a loose sign-off. Otherwise keep the match inferred.
+        const sourceOwner = (stored, entry) => {
+            const local = projects.get(stored.project);
+            if (!local?.events.length) return;
+            const key = packedKey(entry);
+            if ((key && imports(local).includes(key)) ||
+                continuesManual(stored, local, entry, replayed(entry.project))) return stored[copiedOwner];
+        };
         const destination = (s) => {
             const key = packedKey(s);
             if (key) {
@@ -910,7 +920,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const { looseFile, ...resolved } = s;
                     // Its destination is known, but it was not an
                     // independent packed history in the original file.
-                    return { ...resolved, [resolvedLoose]: true, [copiedOwner]: stored[copiedOwner] };
+                    return { ...resolved, [resolvedLoose]: true, [copiedOwner]: sourceOwner(stored, s) };
                 }
                 // A provisional match to the old name can belong to a
                 // different row. Resolve it before unpack uses its ID.
@@ -946,7 +956,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const value = entry.project ? { project: entry.project } : { draft: entry.draft };
                 suites[index < 0 ? suites.length : index] = {
                     ...slot, ...value, [resolvedLoose]: true,
-                    ...(copying ? { [copiedOwner]: stored[copiedOwner] } : { looseFile: entry.looseFile }),
+                    ...(copying ? { [copiedOwner]: sourceOwner(stored, entry) } : { looseFile: entry.looseFile }),
                 };
             }
             return { ...input, data: { ...data, suites: protectNames(suites, refused, col, projects, data.id, copying), clashes } };
@@ -2127,9 +2137,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // already stored here, with the review work done on them.
     function fill(data, col, projects) {
         const mapped = mapListings(data, col, projects).map((row, i) => {
-            // A blank project can locate a listing by name, but it has
-            // no history to establish ownership of a loose sign-off.
-            if (!projects.get(row.project)?.events.length) return row;
             const { id, name } = col.suites[i];
             return { ...row, [copiedOwner]: { id, name } };
         });

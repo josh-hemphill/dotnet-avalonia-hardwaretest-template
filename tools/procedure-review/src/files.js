@@ -96,36 +96,56 @@ const reviewFiles = (() => {
             .replace(/(?<=(?:(?![+−])\p{Sm}|\.{2,}|[:;,/@&…\p{Pi}]|(?<=^|[\s\p{Ps}])["'])\s*)\p{Pd}(?=\s+[.,]?\d)/gu, "\u2212")
             .replace(/(?:(?<![\p{L}\p{N}\p{Pe}])|(?<=\d[eE]))\p{Pd}(?=[.,]?\d)/gu, "\u2212");
     }
+    // Prefixes change the scale, not the quantity. A voltage beside
+    // a current usually describes one rating, not two selected values.
+    function quantity(word) {
+        if (!word) return;
+        const known = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
+            /^(?:Hz|S|siemens|hertz|C|K)$/i.test(u);
+        const unit = known(word) ? word : word.replace(/^(?:mega|milli|[pnuµμmkMGT])/i, "");
+        if (!known(unit)) return;
+        if (/^volts?$/i.test(unit)) return "v";
+        if (/^[VAW](?:ac|dc|rms|pp|pk|peak)$/i.test(unit)) return unit[0].toLowerCase();
+        if (/^ohms?$/i.test(unit)) return "ω";
+        if (/^hertz$/i.test(unit)) return "hz";
+        return unit.toLowerCase();
+    }
     // Look at the operands next to the separator. Unrelated numbers
     // elsewhere in a title such as "24 V I/O Module 2" are irrelevant.
     function selectionPair(left, separator, right) {
         const end = /\d(\D*)$/u.exec(left);
-        const start = /^[\s\p{Ps}]*(?:(\p{L}+)[\s\p{Ps}\p{Pd}\p{Pc}]*)?(?:[+−]\s*)?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
+        const start = /^([\s\p{L}\p{Ps}\p{Pd}\p{Pc}]*)(?:[+−]\s*)?[.,]?\d+(?:[.,]\d+)?/u.exec(right);
         if (!end || !start) return false;
-        if (start[1]) {
+        const words = (text) => text.toLowerCase().match(/\p{L}+/gu) ?? [];
+        const label = words(start[1]);
+        if (label.length) {
             // A repeated label identifies both operands, even when their
             // suffixes differ (CH1B & CH4C). Look past all indices in
             // P0.1, J1-1 or AIN[1][1] to find the label on the left.
-            const label = start[1].toLowerCase();
-            const prefix = left.slice(0, end.index).match(/(\p{L}+)[\s\p{Ps}\p{Pe}\p{Pd}\p{Pc}\d.,:+−]*$/u);
-            if (prefix?.[1].toLowerCase() !== label) return false;
+            const prefix = words(left.slice(0, end.index)).slice(-label.length);
+            if (!label.every((word, i) => word === prefix[i])) return false;
             // A tight slash can join model names (RS232/RS485), so
             // only infer signed pins and common channel labels there.
             const tight = separator === "/" && !/\s$/.test(left) && !/^\s/.test(right);
-            return !tight || /[+−]/.test(end[1]) || /^(?:ch|channel|chan|ain|din|out|pin|gpio|adc|tp)$/u.test(label);
+            return !tight || /[+−]/.test(end[1]) || /^(?:ch|channel|chan|ain|din|out|pin|gpio|adc|tp)$/u.test(label.at(-1));
         }
         // In AIN1-/3.3 V the second number measures the signed pin.
         if (/[+−]/.test(end[1])) return false;
         // Repeated suffixes can be units, terminal letters or words
         // such as "V DC", "1B" and "2-wire". Match whole words.
         const suffix = end[1].match(/\p{L}+/gu) ?? [];
-        const next = right.slice(start[0].length).match(/\p{L}+/gu) ?? [];
+        const tail = right.slice(start[0].length);
+        const next = tail.match(/\p{L}+/gu) ?? [];
         if (suffix.every((word, i) => word.toLowerCase() === next[i]?.toLowerCase())) return true;
-        // A pair of different units still describes two values.
-        const isUnit = (u) => unitSymbol.test(u) || unitName.test(u) || electrical.test(u) ||
-            /^(?:Hz|S|siemens|hertz|C|K)$/i.test(u);
-        const [unit] = suffix;
-        return suffix.length === 1 && (isUnit(unit) || isUnit(unit.replace(/^(?:mega|milli|[pnuµμmkMGT])/i, "")));
+        // Two attached letters in a terminal list can themselves be
+        // unit symbols. Pin 1V & 2A still names two separate pins.
+        const terminals = /^\p{L}(?!\p{L})/u.test(end[1]) && /^\p{L}(?!\p{L})/u.test(tail);
+        const channel = /^(?:pins?|slots?|terminals?|ch|channels?|ports?|contacts?)$/;
+        if (terminals && channel.test(words(left.slice(0, end.index)).at(-1))) return true;
+        if (suffix.length > 1 && !(suffix.length === 2 && /^(?:ac|dc|rms|pp|pk|peak)$/i.test(suffix[1]))) return false;
+        const first = quantity(suffix[0]), second = quantity(next[0]);
+        if (first && second) return first === second;
+        return !!first || terminals;
     }
     // Keep separate selections distinct from a range. A selection may
     // have its own label, brackets and unit. A comma directly before a

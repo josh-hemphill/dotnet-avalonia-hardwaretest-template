@@ -735,21 +735,22 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (["copymatch", "loosematch", "blankcopy"].includes(part)) {
+    if (["copymatch", "loosematch", "blankcopy", "unrelatedcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
-            const blank = part === "blankcopy";
-            const own = M.project("CH 1-4" + (blank ? " " + "x".repeat(154) : ""));
+            const inferred = part === "blankcopy" || part === "unrelatedcopy";
+            const own = M.project("CH 1-4" + (inferred ? " " + "x".repeat(154) : ""));
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
             M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
                 depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
             M.apply(own, { type: "review", id: 1, actor: "Mel" });
-            const local = blank ? M.project(own.name) : own;
+            const local = inferred ? M.project(own.name) : own;
+            if (part === "unrelatedcopy") M.apply(local, { type: "add", names: ["Board"], group: "Other" });
             const data = C.attach(C.create("Rack"), new Map(), [["local", local]]);
             const name = own.name.slice(0, 160).replace("-", "–");
-            if (blank) data.suites[0].name = name;
+            if (inferred) data.suites[0].name = name;
             await store.put("local", 0, M.record(local));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
@@ -770,7 +771,7 @@ async function run(browser, part) {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             const text = await p.innerText("dialog");
             assert.ok(text.includes("Expected suite · " + data.suites[0].name), text);
-            if (part === "blankcopy") assert.ok(text.includes("Project · " + data.backups[0].name), text);
+            if (part === "blankcopy" || part === "unrelatedcopy") assert.ok(text.includes("Project · " + data.backups[0].name), text);
             else assert.ok(text.includes("Saved suite · CH 1-4"), text);
             assert.deepEqual(await stored(), before);
             await inDialog(accept ? "Use these matches" : "Cancel");
@@ -3105,6 +3106,7 @@ async function run(browser, part) {
         await run(browser, "copymatch");
         await run(browser, "loosematch");
         await run(browser, "blankcopy");
+        await run(browser, "unrelatedcopy");
         await run(browser, "matches");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
