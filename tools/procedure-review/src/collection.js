@@ -424,6 +424,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function manualHint(s, held, backup) {
         const first = held.events[0], start = backup.events?.[0];
         if (first?.cmd.type === "import" || start?.cmd?.type === "import") return false;
+        if (typeof backup.name === "string" && (copyPair(held.name, backup.name) || copyPair(s.name, backup.name)))
+            return false;
         return backup.name === held.name || backup.name === s.name ||
             (first && start?.cmd?.type === first.cmd.type && sameEvent(first, start));
     }
@@ -474,8 +476,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const related = (entry) => pair.key ? imports(p).includes(pair.key) && packedKeys(entry).includes(pair.key)
                     : entry.project && manualHint(owner, p, entry.project);
                 if (!(row.rejected ?? [row]).some(related)) continue;
-                const message = row.several ? severalMessage(row.unread) :
-                    attempt(row.project ? { kind: "backup", data: row.project } : { kind: "draft", data: row.draft }).error?.message;
+                let message;
+                if (row.several) message = severalMessage(row.unread);
+                else {
+                    const { error, value } = attempt(row.project ?
+                        { kind: "backup", data: row.project } : { kind: "draft", data: row.draft });
+                    message = error?.message;
+                    // A readable branch with different review work also
+                    // leaves the accepted pair in place for a later retry.
+                    if (row.project && manualHistory(value) && !continuesManual(owner, p, row, value) &&
+                        manualOwners(col.suites, projects, row, value).includes(owner))
+                        message = "Both copies of “" + owner.name + "” contain different review work. Compare them and import one at a time.";
+                }
                 if (!message) continue;
                 if (!matches.has(slot)) matches.set(slot, new Map());
                 matches.get(slot).set(owner, { row, message });
@@ -510,7 +522,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // a new suite that would block the corrected file on retry.
             if (col.suites.some((s) => s.id === row.id)) return true;
             const blocked = blockedOwners(mapped, row.rejected, projects);
-            if (blocked.size !== 1 || !rows.some((s) => s !== row && blocked.has(s.id) &&
+            // Several legacy suites may share one draft ID. Rejecting
+            // all fields for that ID does not choose between those suites.
+            const key = packedKey(row.rejected[0]);
+            const shared = key && row.rejected.every((entry) => packedKeys(entry).includes(key));
+            if ((!shared && blocked.size !== 1) || !rows.some((s) => s !== row && blocked.has(s.id) &&
                 !s.draft && !s.project && !s.loose && !s.several)) return true;
             problems.push({ file: row.name, message: severalMessage(row.unread) });
             return false;
@@ -804,7 +820,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     revisions.get(owner).push({ entry: s, file: input.file, omit, source, listing });
                     return s;
                 }
-                const clash = !direct && apart(similar(expected, label, picks[0]), meant);
+                // The file name and the contents can identify the same
+                // review through its external and local IDs respectively.
+                const row = mapped[col.suites.indexOf(stored)];
+                const paired = !s.loose && row?.id === s.id && stored.id !== s.id;
+                const clash = !direct && apart(similar(expected, label, picks[0]), paired ? [...meant, row] : meant);
                 if (clash) {
                     refused.add(s);
                     clashes.push({ file: s.looseFile, ...clash });
@@ -822,8 +842,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A provisional match to the old name can belong to a
                 // different row. Resolve it before unpack uses its ID.
                 if (direct || !stored || stored.id === s.id || !col.suites.includes(stored)) return s;
-                const row = mapped[col.suites.indexOf(stored)];
-                if (row.id === s.id && !s.loose) return s;
+                if (paired) return { ...s, [resolvedLoose]: stored.id };
                 const target = data.suites.find((x) => !x.loose && x.id === row.id);
                 if (!target && similar(data.suites.filter(availableRow), [stored.name]).length) {
                     refused.add(s);
@@ -953,6 +972,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
                     !copies(x, y) && (startsWith(y.p.events, x.p.events) || startsWith(x.p.events, y.p.events)));
                 const meant = stored ? [stored] : related.length ? related.map((y) => y.entry) : contentMatches(expected, [x.p.name]);
+                // A filename checked against a mapped listing can still
+                // use its external ID here. Verify the same stored owner.
+                if (stored && x.entry[resolvedLoose] === stored.id) meant.push(x.entry);
                 const clash = apart(similar(expected, filed, x.entry.looseFile && picks[0]), meant);
                 if (clash) rejected.set(x.entry, { file, message: misfiled(clash, !!x.entry.looseFile).message });
             }
@@ -1951,9 +1973,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const stored = col.suites[i], pair = stored.pairedRow;
             if (!pair || (!pair.manual && !pair.loose) || slots.has(stored.id)) return row;
             const slot = slots.get(pair.listing), p = projects.get(stored.project);
-            if (!p || !slot || slot.project || slot.draft || slot.unread ||
-                mapped.some((x) => x !== row && x.id === slot.id)) return row;
-            const entries = pair.loose ? data.suites.filter(looseEntry) :
+            if (!p || !slot || slot.unread || mapped.some((x) => x !== row && x.id === slot.id)) return row;
+            // A filename can put a loose record directly on the listing.
+            // In that case only its own contents can confirm the pair.
+            const attached = slot.project || slot.draft;
+            if (attached && !(pair.loose && looseEntry(slot))) return row;
+            const entries = attached ? [slot] : pair.loose ? data.suites.filter(looseEntry) :
                 data.suites.filter((entry) => entry.id === pair.id && !looseEntry(entry));
             const matches = entries.filter((entry) => {
                 if (pair.loose && pair.key) return packedKey(entry) === pair.key && imports(p).includes(pair.key);
