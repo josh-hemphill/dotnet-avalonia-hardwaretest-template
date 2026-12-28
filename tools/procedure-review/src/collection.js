@@ -1428,6 +1428,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (error) throw error;
                 const restored = kind === "backup" ? value : null;
                 const key = restored ? keyOf(restored) : data.project;
+                let byFilename = false;
                 // A backup ID can find the suite holding that draft, but it can
                 // lose signs and units that the project name keeps.
                 const own = [name, restored ? restored.name : key].filter(Boolean);
@@ -1482,6 +1483,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (wrong) throw misfiled(wrong);
                     const wanted = [...own, ...(picks ?? label)];
                     s = called(both.length ? both : free, wanted);
+                    byFilename = !!s && filed.includes(s) && !meant.includes(s);
                     // A suite with a similar name is not the one, when the exact one is taken or
                     // waits for another of these files.
                     const exact = !s || !wanted.includes(s.name)
@@ -1649,7 +1651,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         const moved = restored ? source || restored.name !== expected : source && source !== key;
                         const ambiguous = key && [expected, source, restored?.name].some(
                             (label) => label && label !== key && /[&,;/]/.test(label));
-                        if (ambiguous || moved) {
+                        // A loose dictionary entry can have been placed by
+                        // filename before unpacking. Its outer manifest name
+                        // alone does not explain the choice to the reviewer.
+                        const byEntry = input.entryFile && input.listingId !== key && plain(name) !== plain(key);
+                        if (ambiguous || moved || byFilename || byEntry) {
                             if (source) change.sourceSuite = source;
                             change.confirmMatch = expected;
                         }
@@ -1680,6 +1686,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 change.name = renames.get(s) ?? s.name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
+                if (input.entryFile) change.sourceFile += " · " + input.entryFile;
                 change.suite = next.suites.indexOf(s);
                 if (change.action !== "unchanged") change.project = result;
                 if (input.alias) aliases.add(input.alias);
@@ -2087,6 +2094,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     listingId: s.id,
                     matchedName,
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && !s.referenced,
+                    entryFile: s.draft && s.looseFile,
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
                     alias,
                     name: s.name,

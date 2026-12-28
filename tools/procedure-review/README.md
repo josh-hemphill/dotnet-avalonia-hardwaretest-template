@@ -66,7 +66,7 @@ A draft matches a suite by its project ID, then by name. The matcher usually ign
 
 **Check matches before saving.** When a project or its saved suite has a different name from the expected suite, check the proposed match before saving. This applies to **Add suites**, imported backups and separate copies that draw on saved work. It includes hand-built projects without sign-offs. Later decisions follow the history you accept, so check the saved suite even when the project name looks right.
 
-For a draft assigned by name, the page also asks if either name contains `&`, `/`, `,` or `;`. These separators can indicate lists or equipment ratings. Compare the draft ID with the expected suite. Check all proposed matches together. Cancel to leave the collection unchanged.
+For a draft assigned by name, the page also asks if the suite name contains `&`, `/`, `,` or `;`. These separators can indicate lists or equipment ratings. When only a file name identifies the suite, the page asks you to compare it with the draft ID before saving. If the name came from a draft entry inside a collection, the dialog shows both the collection file and the entry. Check all proposed matches together. Cancel to leave the collection unchanged.
 
 A blank project with no history cannot establish ownership. After confirmation, updates using the same draft ID or continuing the same history do not need another match check. If the suite ID already identifies the destination, confirm the rename once under **Replace saved details**. The dialog shows the expected name before any proposed rename.
 

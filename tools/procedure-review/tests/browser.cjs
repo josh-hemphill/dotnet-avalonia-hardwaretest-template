@@ -866,23 +866,30 @@ async function run(browser, part) {
         console.log("PASS · confirm suite placement before saving · " + part);
         return ctx.close();
     }
-    if (part === "draftmatch") {
+    if (["draftmatch", "filematch", "entrymatch"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const labels = ["AIN [1]- & [2A]", "PSU 2, 5 V rail"];
-        const ids = ["ain-1-_and-2a", "psu-2-5-v-rail"];
-        await p.evaluate(async (labels) => {
+        const byFile = part !== "draftmatch", filename = "CH 1, 4 V range.review.json";
+        const labels = byFile ? ["CH 1-4 V range"] : ["AIN [1]- & [2A]", "PSU 2, 5 V rail"];
+        const ids = byFile ? ["ch-1-and-4-v-range"] : ["ain-1-_and-2a", "psu-2-5-v-rail"];
+        const listing = await p.evaluate(async (labels) => {
             const data = C.expect(C.create("Rack", "", "", "rack"), labels);
             await saveCollection(data, [], { version: 0 });
             await openCollection("rack");
+            return C.record(data, new Map());
         }, labels);
         const before = await p.evaluate(() => store.read());
-        const load = async () => {
+        const inputs = ids.map((project) => {
+            const draft = { ...example, project };
+            if (part === "entrymatch")
+                return { ...pack({ ...listing, drafts: { [filename]: draft } }), name: "rack.json" };
+            return { ...pack(draft), name: byFile ? filename : project + ".json" };
+        });
+        const load = async (signed) => {
             await click("Import files");
-            await p.setInputFiles("[name=file]", ids.map((project) => ({
-                ...pack({ ...example, project }), name: project + ".json",
-            })));
+            await p.setInputFiles("[name=file]", signed ? pack(signed) : inputs);
             await inDialog("Import");
+            if (signed) await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
         };
         for (const accept of [false, true]) {
@@ -891,6 +898,8 @@ async function run(browser, part) {
             const text = await p.innerText("dialog");
             for (const label of labels) assert.ok(text.includes("Expected suite · " + label), text);
             for (const id of ids) assert.ok(text.includes("Draft ID · " + id), text);
+            if (byFile) assert.ok(text.includes(filename), text);
+            if (part === "entrymatch") assert.ok(text.includes("rack.json"), text);
             assert.deepEqual(await p.evaluate(() => store.read()), before);
             await inDialog(accept ? "Use these matches" : "Cancel");
             if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
@@ -903,8 +912,30 @@ async function run(browser, part) {
             labels.map((label, i) => [label, ids[i]]));
         await load();
         assert.equal(await p.innerText("#dialogTitle"), "Import results");
+        if (byFile) {
+            await close();
+            const signed = await p.evaluate(() => {
+                const own = structuredClone(audit.projects.get(audit.data.suites[0].project));
+                const questions = own.tests[0].questions;
+                while (questions.some((q) => !q.answer))
+                    M.apply(own, { type: "resolve", id: 1, index: questions.findIndex((q) => !q.answer),
+                        actor: "Mel", answer: "CR-1" });
+                M.apply(own, { type: "review", id: 1, actor: "Mel" });
+                return M.record(own);
+            });
+            await load(signed);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
+            }), labels);
+        }
         assert.deepEqual(errors, []);
-        console.log("PASS · confirm inferred draft matches once and cancel without saving");
+        console.log("PASS · confirm inferred draft matches once and cancel without saving · " + part);
         return ctx.close();
     }
     if (part === "unsignedmatch") {
@@ -3278,6 +3309,8 @@ async function run(browser, part) {
         await run(browser, "matches");
         await run(browser, "unsignedmatch");
         await run(browser, "draftmatch");
+        await run(browser, "filematch");
+        await run(browser, "entrymatch");
         await run(browser, "blankmatch");
         await run(browser, "longmatch");
         await run(browser, "batchmatch");

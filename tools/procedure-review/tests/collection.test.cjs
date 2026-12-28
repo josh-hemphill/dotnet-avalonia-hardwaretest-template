@@ -880,6 +880,37 @@ test("check inferred punctuation matches before importing an unsigned draft", ()
         assert.equal(restored.load([file(w.file(), "saved.json", "collection")]).changes[0].confirmMatch, undefined);
     }
 });
+for (const dictionary of [false, true])
+test("confirm a draft placed by its filename alone · " + (dictionary ? "dictionary" : "folder"), () => {
+    const title = "CH 1-4 V range", filename = "CH 1, 4 V range.review.json";
+    const listing = () => world(C.expect(C.create("Rack"), [title]));
+    const input = (w, id) => {
+        if (!dictionary) return file(draft(id), "folder/" + filename);
+        const data = { ...w.file(), drafts: { [filename]: draft(id) } };
+        return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
+    };
+    for (const id of ["ch-1-and-4-v-range", "range-b", "ch-1-4-v-range"]) {
+        const w = listing();
+        const first = input(w, id);
+        const result = w.load([first]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, []);
+        const inferred = id !== "ch-1-4-v-range";
+        assert.equal(result.changes[0].confirmMatch, inferred ? title : undefined);
+        if (inferred) {
+            assert.ok(result.changes[0].sourceFile.includes(first.file));
+            assert.ok(result.changes[0].sourceFile.includes(filename));
+        }
+        assert.equal(w.load([first]).changes[0].confirmMatch, undefined);
+        if (!dictionary) assert.equal(listing().load([first], 0).changes[0].confirmMatch, undefined);
+        const signed = structuredClone(w.project(title));
+        review(signed);
+        const continuation = w.load([manualBackup(signed)]);
+        assert.deepEqual(continuation.problems, []);
+        assert.equal(continuation.changes[0].confirmMatch, undefined);
+        assert.deepEqual(approvedSuites(w), [title]);
+    }
+});
 test("an exact project title with a different draft ID still checks an ambiguous rating", () => {
     const title = "CH 1, 4 V range";
     const project = M.project(title);
