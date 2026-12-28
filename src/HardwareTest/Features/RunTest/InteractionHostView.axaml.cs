@@ -203,7 +203,18 @@ public partial class InteractionHostView : UserControl
         _subscribed = null;
     }
 
-    private void OnRequestFocusFirstField(object? sender, EventArgs e) => ScheduleFocusFirstField();
+    private string? _readRequestId;
+
+    private void OnRequestFocusFirstField(object? sender, EventArgs e)
+    {
+        if (_subscribed!.Interaction.RequestId is var id && id != _readRequestId)
+        {
+            _readRequestId = id;
+            PromptBodyScroller.Offset = default; // Another request is read from its first line.
+        }
+
+        ScheduleFocusFirstField();
+    }
 
     private void OnRequestFocusField(string id)
     {

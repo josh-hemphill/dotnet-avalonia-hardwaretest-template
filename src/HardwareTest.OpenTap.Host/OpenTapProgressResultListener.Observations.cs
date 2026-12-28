@@ -110,7 +110,7 @@ internal sealed partial class ProgressResultListener
                 "Fail" => Observations.Fail,
                 "Cancelled" or "Aborted" => Observations.Cancel,
                 "Pass" when ownWork || (!children.Contains(id) && !OpenTapStepKinds.IsGrouping(execution.Step)) => Observations.Pass,
-                "NotSet" when ownWork || (!children.Contains(id) && evidence == Observations.None) => Observations.Pending,
+                "NotSet" when ownWork || (!children.Contains(id) && !OpenTapStepKinds.IsGrouping(execution.Step) && evidence == Observations.None) => Observations.Pending,
                 "Inconclusive" => Observations.Pending,
                 _ => Observations.None,
             });

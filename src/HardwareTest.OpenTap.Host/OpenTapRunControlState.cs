@@ -25,6 +25,9 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly ManualResetEventSlim _pauseGate = new(true);
     private bool _disposed;
     private bool _manualPause;
+    // A stop has arrived. Its token can take a while to reach every open request.
+    private bool _stopping;
+    private CancellationTokenRegistration _stopRegistration;
     // Keyed by request: another prompt can cover a running wait on screen without ending it.
     private readonly Dictionary<string, WaitClock> _waitClocks = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
@@ -159,6 +162,8 @@ public sealed class OpenTapRunControlState : IDisposable
             var source = _cts;
             _cancelLeases[source] = 0;
             _ = source.Token.Register(() => OnRunCancelled(source));
+            // Callbacks run in the opposite order, so this one precedes everything that the run's own token starts.
+            _stopRegistration = externalToken.Register(() => { lock (_sync) if (ReferenceEquals(_cts, source)) EndWaitClocks_NoLock(); });
         }
 
         RaiseOperatorState();
@@ -271,6 +276,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             cancellation = _cts;
+            EndWaitClocks_NoLock();
             // During a run, OnRunCancelled opens the pause gate after the token is signalled.
             if (cancellation is null)
             {
@@ -499,7 +505,7 @@ public sealed class OpenTapRunControlState : IDisposable
             completion = source.Task;
             // The answer or the pause may have arrived just before the countdown. Start it under the lock,
             // so that time after an earlier skip or stop never counts.
-            if (completion.IsCompleted) _ = clock.End();
+            if (completion.IsCompleted || _stopping) _ = clock.End();
             else clock.Start(_manualPause);
             _waitClocks.Add(requestId, clock);
         }
@@ -624,6 +630,8 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         var source = _cts;
         _cts = null;
+        _stopping = false;
+        _ = _stopRegistration.Unregister();
         if (source is null) return null;
         if (_cancelLeases[source] != 0) { _ = _retired.Add(source); return null; }
         _ = _cancelLeases.Remove(source);
@@ -639,6 +647,14 @@ public sealed class OpenTapRunControlState : IDisposable
         _ = completion.TrySetResult(response);
         _ = _open.RemoveAll(request => request.Id == response.RequestId);
         return response;
+    }
+
+    /// The moment a stop arrives decides how long each wait ran and whether it was over, also behind another request.
+    /// The waits return when the token is signalled.
+    private void EndWaitClocks_NoLock()
+    {
+        _stopping = _cts is not null;
+        foreach (var clock in _waitClocks.Values) _ = clock.End();
     }
 
     private void CancelInteractions_NoLock()

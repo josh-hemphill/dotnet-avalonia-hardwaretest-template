@@ -325,11 +325,35 @@ public sealed class TimedWaitTests
     public void Only_steps_that_do_nothing_but_run_their_children_count_as_groups()
     {
         OpenTapPluginSearch.SearchSerialized();
-        foreach (var name in new[] { "SequenceStep", "ParallelStep", "RepeatStep", "SweepLoop", "SweepLoopRange", "SweepParameterStep", "SweepParameterRangeStep" })
-            Assert.True(OpenTapStepKinds.IsGrouping((ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps." + name).CreateInstance()), name);
+        var engine = EngineStep("SequenceStep").GetType().Assembly.GetExportedTypes().Where(type => !type.IsAbstract && typeof(ITestStep).IsAssignableFrom(type));
+        // A new engine step that holds children must be looked at before it counts as a group.
+        Assert.Equal(["IfStep", "LockStep", "ParallelStep", "RepeatStep", "SequenceStep", "SweepLoop", "SweepLoopRange", "SweepParameterRangeStep",
+            "SweepParameterStep", "TestPlanReference", "TimeGuardStep"],
+            engine.Where(type => OpenTapStepKinds.IsGrouping(EngineStep(type.Name))).Select(type => type.Name).Order(StringComparer.Ordinal));
         Assert.All(new ITestStep[] { new TestGroupStep(), new RepeatLoopStep() }, step => Assert.True(OpenTapStepKinds.IsGrouping(step)));
         Assert.All(new ITestStep[] { new RepeatStep(), new WorkingParent(), new TimedWaitStep() }, step => Assert.False(OpenTapStepKinds.IsGrouping(step)));
         Assert.False(OpenTapStepKinds.IsGrouping(null));
+    }
+
+    private static ITestStep EngineStep(string name) => (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps." + name).CreateInstance();
+
+    [Theory]
+    [InlineData("LockStep", false)]
+    [InlineData("LockStep", true)]
+    [InlineData("TimeGuardStep", false)]
+    [InlineData("TimeGuardStep", true)]
+    [InlineData("SequenceStep", true)]
+    public async Task Engine_step_around_a_skipped_wait_is_skipped_too(string name, bool measuredBeside)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var holder = EngineStep(name);
+        holder.Name = "Holder";
+        holder.ChildTestSteps.Add(Skippable("Oven"));
+        var group = new TestGroupStep { Name = "Soaks" };
+        group.ChildTestSteps.Add(holder);
+        var run = await RunPlanAsync(Plan(measuredBeside ? [group, new PublishBandScalarStep { Name = "Measure" }] : [group]), SkipAll);
+        Assert.Equal(measuredBeside ? RunResult.Passed : RunResult.Skipped, run.Result);
+        Assert.All(run.Steps.Where(step => step.StepType != "Measure"), step => Assert.Equal("Skipped", step.OutcomeLabel));
     }
 
     [Theory]
@@ -633,6 +657,44 @@ public sealed class TimedWaitTests
         PlanExecutionBudget.Validate(Plan(sweep));
         points.SetValue(sweep, Convert.ChangeType(4, points.PropertyType, null));
         _ = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(Plan(sweep)));
+        points.SetValue(sweep, 2_147_483_648u); // More than an int holds.
+        _ = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(Plan(sweep)));
+    }
+
+    [Theory]
+    [InlineData("SequenceStep")]
+    [InlineData("LockStep")]
+    public async Task Emptied_engine_group_beside_a_skipped_measurement_and_wait_does_not_hold_up_the_result(string name)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var emptied = EngineStep(name);
+        emptied.ChildTestSteps.Add(new TimedWaitStep { Name = "Rest", Enabled = false });
+        var run = await RunPlanAsync(Plan(emptied, new NotApplicableStep { Name = "Option" }, Skippable("Oven")), SkipAll);
+        Assert.Equal(RunResult.Skipped, run.Result);
+    }
+
+    [Fact]
+    public async Task Referenced_plan_counts_its_waits_and_is_skipped_with_them()
+    {
+        using var temp = new TempDataDirectory();
+        OpenTapPluginSearch.SearchSerialized();
+        var path = Path.Combine(temp.Path, "referenced.TapPlan");
+        Plan(Skippable("Oven", seconds: 1_000)).Save(path);
+        var first = Reference();
+        PlanExecutionBudget.Validate(Plan(first));
+        _ = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(Plan(first, Reference())));
+        var run = await RunPlanAsync(Plan(first), SkipAll);
+        Assert.Equal((RunResult.Skipped, "Skipped"), (run.Result, run.Steps.Single(step => step.StepType == "Oven").OutcomeLabel));
+
+        ITestStep Reference()
+        {
+            var step = EngineStep("TestPlanReference");
+            step.Name = "Shared soak";
+            ((MacroString)step.GetType().GetProperty("Filepath")!.GetValue(step)!).Text = path;
+            _ = step.GetType().GetMethod("LoadTestPlan")!.Invoke(step, null);
+            _ = Assert.Single(step.ChildTestSteps);
+            return step;
+        }
     }
 
     [Fact]

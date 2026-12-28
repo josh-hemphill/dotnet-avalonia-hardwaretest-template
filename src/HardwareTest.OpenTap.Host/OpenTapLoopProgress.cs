@@ -98,10 +98,10 @@ public static class OpenTapLoopProgress
                     value = i;
                     return true;
                 case long l:
-                    value = (int)l;
+                    value = (int)Math.Clamp(l, int.MinValue, int.MaxValue);
                     return true;
                 case uint u:
-                    value = (int)u;
+                    value = (int)Math.Min(u, int.MaxValue);
                     return true;
                 default:
                     return int.TryParse(Convert.ToString(raw), out value);

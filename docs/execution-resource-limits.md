@@ -15,7 +15,9 @@ Bundled Basic steps accept these plan values:
   which Authoring also checks. OpenTAP's own Repeat and sweep steps that contain a timed
   wait count as often as they can run. Without a wait, their contents count once, as before.
   A timed wait in a Repeat that only a verdict can end needs a maximum count.
-  A sweep that changes the wait time itself is counted with the time saved in the step;
+  A sweep that changes the wait time itself is counted with the time saved in the step.
+  Authoring may not count a plan that an OpenTAP **Test Plan Reference** loads from another file.
+  Operator counts it before the run;
 - Basic repeat counts: 1 through 1,000.
 
 The default run budget is 100,000 ordinary logical hardware operations, 1,024

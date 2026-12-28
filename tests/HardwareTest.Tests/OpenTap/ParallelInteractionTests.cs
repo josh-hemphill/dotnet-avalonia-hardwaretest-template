@@ -158,7 +158,7 @@ public sealed class ParallelInteractionTests
         {
             Readout = new("Meter", "V") { Target = 1, LimitLow = 0.9, LimitHigh = 1.1, RequireInRange = true },
         };
-        using ManualResetEventSlim first = new(), release = new(), second = new();
+        using ManualResetEventSlim first = new(), release = new(), second = new(), publish = new();
         var reads = 0;
         var answer = Task.Run(() => context.RequestInteraction(guarded, _ =>
         {
@@ -171,6 +171,7 @@ public sealed class ParallelInteractionTests
             else
             {
                 second.Set();
+                Assert.True(publish.Wait(Limit));
             }
 
             return 1;
@@ -194,12 +195,11 @@ public sealed class ParallelInteractionTests
         }
 
         release.Set();
-        while (!second.IsSet)
-        {
-            Assert.False(Continue(control.PendingInteraction!.ReadoutSequence));
-            await Task.Delay(5);
-        }
-
+        Assert.True(second.Wait(Limit));
+        // The next reading has begun and is held, so the interrupted one has either been published by now or never will be.
+        Assert.Equal((0, null), (control.PendingInteraction!.ReadoutSequence, control.PendingInteraction.Readout!.Value));
+        Assert.All(new long[] { 0, 1 }, sequence => Assert.False(Continue(sequence)));
+        publish.Set();
         await Until(() => Continue(control.PendingInteraction!.ReadoutSequence));
         Assert.True((await answer.WaitAsync(Limit)).ReadoutSequence >= 2);
     }
@@ -219,6 +219,59 @@ public sealed class ParallelInteractionTests
         Assert.All(await Task.WhenAll(answers).WaitAsync(Limit), answer => Assert.True(answer.Cancelled));
         Assert.Null(control.PendingInteraction);
         Assert.False(control.IsAwaitingOperator || control.IsPaused);
+    }
+
+    [Theory]
+    [InlineData(true, 59.9)]
+    [InlineData(false, 59.9)]
+    [InlineData(true, 60.1)]
+    [InlineData(false, 60.1)]
+    public async Task Stop_decides_a_covered_countdown_when_it_arrives(bool throughToken, double stoppedAt)
+    {
+        var time = new ManualTime();
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState(time);
+        control.BeginRun(stop.Token);
+        // Whatever else the stop has to do first takes time. That time is not part of the wait.
+        using var slow = control.Token.Register(() => time.Advance(0.2));
+        OperatorInteractionRequest soak = Wait("Soak", 60), question = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        control.BeginPendingInteraction(soak);
+        var asked = false;
+        var answer = await Task.Run(() => control.WaitForElapsed(soak.Id, TimeSpan.FromSeconds(60), _ =>
+        {
+            if (asked) return;
+            asked = true;
+            time.Advance(stoppedAt);
+            control.BeginPendingInteraction(question);
+            if (throughToken) stop.Cancel();
+            else control.Abort();
+        })).WaitAsync(Limit);
+        Assert.Equal((stoppedAt < 60, stoppedAt >= 60, stoppedAt), (answer.Cancelled, answer.WaitElapsed, answer.WaitedSeconds));
+        Assert.True(control.WaitForInteractionResponse(question.Id).Cancelled);
+        Assert.Null(control.PendingInteraction);
+        Assert.True(control.WaitPauseGate(0));
+    }
+
+    [Fact]
+    public async Task Countdown_that_starts_while_a_stop_is_on_its_way_counts_nothing()
+    {
+        var time = new ManualTime();
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState(time);
+        control.BeginRun(stop.Token);
+        var soak = Wait("Soak", 60);
+        control.BeginPendingInteraction(soak);
+        using var started = new ManualResetEventSlim();
+        Task<OperatorInteractionResponse>? counting = null;
+        using var slow = control.Token.Register(() =>
+        {
+            counting = Task.Run(() => control.WaitForElapsed(soak.Id, TimeSpan.FromSeconds(60), _ => started.Set()));
+            _ = started.Wait(Limit);
+            time.Advance(60);
+        });
+        stop.Cancel();
+        var answer = await counting!.WaitAsync(Limit);
+        Assert.Equal((true, 0d), (answer.Cancelled, answer.WaitedSeconds));
     }
 
     [Theory]

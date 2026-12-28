@@ -235,7 +235,8 @@ public sealed class TimedWaitWorkflowTests
         card.IsAwaitingOperator = true;
         // The empty line does not take one of the two lines that a small window shows.
         var message = isLong ? "The unit is soaking.\n\nKeep the chamber door closed.\n\nTell the shift lead if the alarm sounds.\nDo not touch the leads." : "The unit is soaking.";
-        card.Apply(OperatorInteractionRequest.ForWait(message, "Soak", 600, canSkip: true, running: true), null);
+        var wait = OperatorInteractionRequest.ForWait(message, "Soak", 600, canSkip: true, running: true);
+        card.Apply(wait, null);
         card.RequestAttention();
         await E2EHarness.PumpUiAsync();
         var scroller = window.GetVisualDescendants().OfType<ScrollViewer>().Single(item => item.Name == "PromptBodyScroller");
@@ -257,7 +258,16 @@ public sealed class TimedWaitWorkflowTests
         Assert.Equal("PromptTitle", (window.FocusManager?.GetFocusedElement() as Control)?.Name);
         Key(window, Avalonia.Input.Key.PageDown, PhysicalKey.PageDown);
         await E2EHarness.PumpUiAsync();
-        Assert.True(scroller.Offset.Y > 0);
+        var place = scroller.Offset.Y;
+        Assert.True(place > 0);
+
+        // A tick keeps the reader's place. Another request with a message of the same length starts at its first line.
+        card.Apply(wait with { Readout = new("Time remaining", "s", 599), ReadoutSequence = 1 }, null);
+        await E2EHarness.PumpUiAsync();
+        Assert.Equal(place, scroller.Offset.Y);
+        card.Apply(OperatorInteractionRequest.ForWait(message, "Cool", 600, canSkip: true, running: true), null);
+        await E2EHarness.PumpUiAsync();
+        Assert.Equal(0, scroller.Offset.Y);
 
         Assert.True(read.Focus());
         Key(window, Avalonia.Input.Key.Space, PhysicalKey.Space);

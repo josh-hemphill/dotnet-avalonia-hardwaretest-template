@@ -86,10 +86,9 @@ public static class AuthoringWaits
     /// with an unusable time is its own problem, so the total waits until that is fixed.
     internal static (Guid NodeId, string Message)? TotalIssue(ProgramDraft draft)
     {
-        var editable = In(draft).Select(item => item.NodeId).ToHashSet();
-        if (editable.Count == 0 && !HasImportedWait(draft.Measure)) return null;
+        if (!In(draft).Any() && !HasImportedWait(draft.Measure)) return null;
         var parts = draft.Setup.OfType<TimedWaitSetup>()
-            .Select(action => (action.NodeId, IsWait: true, Milliseconds: WaitMilliseconds(action.Wait)))
+            .Select(action => (action.NodeId, IsWait: true, Editable: true, Milliseconds: WaitMilliseconds(action.Wait)))
             .Concat(Dwell(draft.Measure, 1)).ToArray();
         var total = parts.Sum(part => part.Milliseconds);
         const long Limit = BasicExecutionLimits.MaximumPlannedDwellMilliseconds;
@@ -106,18 +105,18 @@ public static class AuthoringWaits
         }
 
         // An imported step has no wait form, so prefer a wait that the author can shorten here.
-        return (parts.Where(part => part.IsWait).MaxBy(part => (editable.Contains(part.NodeId), part.Milliseconds)).NodeId,
+        return (parts.Where(part => part.IsWait).MaxBy(part => (part.Editable, part.Milliseconds)).NodeId,
             $"Waits and timed acquisitions take {Seconds(total)} s in one run, repeats included. Operator refuses to run a program above {Seconds(Limit)} s. Shorten a wait or repeat it less often.");
     }
 
-    private static IEnumerable<(Guid NodeId, bool IsWait, double Milliseconds)> Dwell(IEnumerable<MeasureNode> nodes, double times)
+    private static IEnumerable<(Guid NodeId, bool IsWait, bool Editable, double Milliseconds)> Dwell(IEnumerable<MeasureNode> nodes, double times)
         => nodes.SelectMany(node => node switch
         {
-            WaitNode wait => [(wait.NodeId, true, WaitMilliseconds(wait.Wait) * times)],
+            WaitNode wait => [(wait.NodeId, true, true, WaitMilliseconds(wait.Wait) * times)],
             SectionNode section => Dwell(section.Children, times),
             RepeatNode repeat => Dwell(repeat.Children, times * Math.Max(repeat.Count, 1)),
-            _ when Estimate(node) is { Milliseconds: > 0 } dwell => [(node.NodeId, dwell.HasWait, dwell.Milliseconds * times)],
-            _ => Array.Empty<(Guid, bool, double)>(),
+            _ when Estimate(node) is { Milliseconds: > 0 } dwell => [(node.NodeId, dwell.HasWait, false, dwell.Milliseconds * times)],
+            _ => Array.Empty<(Guid, bool, bool, double)>(),
         });
 
     internal sealed record StepDwell(bool HasWait, double Milliseconds);
@@ -126,8 +125,8 @@ public static class AuthoringWaits
     /// program but share the step's XML text, so the text finds the first estimate again.
     internal static readonly ConditionalWeakTable<string, StepDwell> ImportedDwell = [];
 
-    private static readonly Lazy<(int Count, int IntervalMs)> AcquireDefaults = new(static () => new AcquireVoltageStep() is var step ? (step.SampleCount, step.IntervalMs) : default);
-    private static readonly Lazy<(int Count, int IntervalMs)> SweepDefaults = new(static () => new BitSweepAcquireStep() is var step ? (step.BitCount, step.IntervalMs) : default);
+    private static readonly Lazy<(int Count, int IntervalMs)> AcquireDefaults = new(static () => { var step = new AcquireVoltageStep(); return (step.SampleCount, step.IntervalMs); });
+    private static readonly Lazy<(int Count, int IntervalMs)> SweepDefaults = new(static () => { var step = new BitSweepAcquireStep(); return (step.BitCount, step.IntervalMs); });
 
     /// Asks the host's own budget about a measurement or an imported step, with everything inside it.
     private static StepDwell? Estimate(MeasureNode node)
@@ -166,8 +165,8 @@ public static class AuthoringWaits
     {
         try
         {
-            var step = preview();
-            return new(PlanExecutionBudget.HasWait(step), PlanExecutionBudget.DwellMilliseconds(step));
+            var (hasWait, milliseconds) = PlanExecutionBudget.Dwell(preview());
+            return new(hasWait, milliseconds);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
         {

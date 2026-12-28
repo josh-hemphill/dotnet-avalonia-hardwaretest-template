@@ -41,7 +41,8 @@ internal static class PlanExecutionBudget
         long SafetyCleanupOperations,
         long RetainedRows,
         long RetainedBytes,
-        long DwellMilliseconds)
+        long DwellMilliseconds,
+        bool HasWait = false)
     {
         public static Cost operator +(Cost left, Cost right)
         {
@@ -50,7 +51,8 @@ internal static class PlanExecutionBudget
                 SaturatingAdd(left.SafetyCleanupOperations, right.SafetyCleanupOperations),
                 SaturatingAdd(left.RetainedRows, right.RetainedRows),
                 SaturatingAdd(left.RetainedBytes, right.RetainedBytes),
-                SaturatingAdd(left.DwellMilliseconds, right.DwellMilliseconds));
+                SaturatingAdd(left.DwellMilliseconds, right.DwellMilliseconds),
+                left.HasWait || right.HasWait);
         }
 
         public Cost Multiply(long factor)
@@ -59,7 +61,8 @@ internal static class PlanExecutionBudget
                 SaturatingMultiply(SafetyCleanupOperations, factor),
                 SaturatingMultiply(RetainedRows, factor),
                 SaturatingMultiply(RetainedBytes, factor),
-                SaturatingMultiply(DwellMilliseconds, factor));
+                SaturatingMultiply(DwellMilliseconds, factor),
+                HasWait);
     }
 
     public static void Validate(TestPlan plan, ExecutionResourceLimits? limits = null, bool physical = false,
@@ -107,10 +110,14 @@ internal static class PlanExecutionBudget
         }
     }
 
-    /// The dwell that a run would count for one step and everything in it. Authoring uses the same number.
-    /// It is infinite when a repeat without a limit contains a timed wait.
-    internal static double DwellMilliseconds(ITestStep step)
-        => UnlimitedWait(step) is not null ? double.PositiveInfinity : Estimate(step, physical: false).DwellMilliseconds;
+    /// The dwell that a run would count for one step and everything in it, and whether a timed wait is part of it.
+    /// Authoring uses the same number. It is infinite when a repeat without a limit contains a timed wait.
+    internal static (bool HasWait, double Milliseconds) Dwell(ITestStep step)
+    {
+        if (UnlimitedWait(step) is not null) return (true, double.PositiveInfinity);
+        var cost = Estimate(step, physical: false);
+        return (cost.HasWait, cost.DwellMilliseconds);
+    }
 
     /// The dwell of one timed acquisition, or null when its settings are outside the limits.
     internal static long? AcquisitionDwellMilliseconds(int count, int intervalMilliseconds)
@@ -146,7 +153,7 @@ internal static class PlanExecutionBudget
                 BasicExecutionLimits.ValidateRepeatCount(repeat.Count, nameof(repeat.Count));
                 children = children.Multiply(repeat.Count);
             }
-            else if (HasWait(step))
+            else if (children.HasWait)
             {
                 // Other plans keep the estimate they always had, so none that ran before is refused now.
                 children = children.Multiply(LoopIterations(step));
@@ -180,9 +187,6 @@ internal static class PlanExecutionBudget
 
     private static object? Setting(ITestStep step, string name) => step.GetType().GetProperty(name)?.GetValue(step);
 
-    internal static bool HasWait(ITestStep step)
-        => step.Enabled && (step is TimedWaitStep || step.ChildTestSteps.Any(HasWait));
-
     /// The repeat, if any, that can run a timed wait without end. No time budget covers it.
     private static ITestStep? UnlimitedWait(ITestStep step, ITestStep? endless = null)
     {
@@ -205,7 +209,7 @@ internal static class PlanExecutionBudget
             ReportStationHealthStep => Rows(2),
             ChannelAverageStep => Rows(2),
             OperatorPromptStep or OperatorInputStep or PublishBandScalarStep or PhysicalInterventionStep => Rows(1),
-            TimedWaitStep wait => Rows(1) + new Cost(0, 0, 0, 0, BasicExecutionLimits.WaitMilliseconds(wait.DurationSeconds)),
+            TimedWaitStep wait => Rows(1) + new Cost(0, 0, 0, 0, BasicExecutionLimits.WaitMilliseconds(wait.DurationSeconds), HasWait: true),
             IRegisteredDeviceTransportStep registered => Registered(registered),
             IRegisteredDeviceStep registered => registered is IExecutionResourceCost declaredRegistered
                 ? Declared(declaredRegistered) + Rows(1)
