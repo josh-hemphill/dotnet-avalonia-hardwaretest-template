@@ -610,10 +610,10 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (["copyclash", "copyinvalid", "copyswap"].includes(part)) {
+    if (["copyclash", "copyinvalid", "copyswap", "copyids"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const data = await p.evaluate(async ({ example, swap }) => {
+        const data = await p.evaluate(async ({ example, swap, independent }) => {
             const data = C.expect(C.create("Rack"), ["Power Supply", "Meter"]);
             const draft = { ...example, project: "power-supply" };
             async function sign(index, key, name, actor) {
@@ -630,14 +630,15 @@ async function run(browser, part) {
                 await store.put(key, 0, backup);
                 return backup;
             }
-            const supply = await sign(0, draft.project, "DC supply", "Mel");
-            const entries = swap ? { "DMM.json": supply, "DC supply.json": await sign(1, "meter", "DMM", "Lee") }
+            const supply = await sign(0, draft.project, independent ? "Meter" : "DC supply", "Mel");
+            const entries = independent ? [supply, await sign(1, "meter", "Power Supply", "Lee")]
+                : swap ? { "DMM.json": supply, "DC supply.json": await sign(1, "meter", "DMM", "Lee") }
                 : { "Meter.json": draft };
-            const suites = data.suites.map(({ id, name }) => ({ id, name }));
+            const suites = data.suites.map(({ id, name }, i) => ({ id: independent ? "external-" + i : id, name }));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return { ...C.record({ ...data, suites }, new Map()), entries };
-        }, { example, swap: part === "copyswap" });
+        }, { example, swap: part === "copyswap", independent: part === "copyids" });
         if (part === "copyinvalid") {
             data.suites.pop();
             data.entries = { "DC supply.json": { ...data.entries["Meter.json"], tests: null } };
@@ -648,21 +649,24 @@ async function run(browser, part) {
         await inDialog("Open");
         await p.selectOption("[name=into]", "copy");
         await inDialog("Continue");
-        if (part === "copyswap") await inDialog("Load decisions");
+        if (part === "copyswap" || part === "copyids") await inDialog("Load decisions");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         const result = await p.innerText("dialog");
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
-        if (part === "copyswap") {
+        if (part === "copyswap" || part === "copyids") {
             assert.deepEqual(await p.evaluate(() => {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return ["Mel", "Lee"].map((actor) => rows.filter((row) => row.includes(actor)).map((row) => row[0]));
-            }), [["DC supply"], ["DMM"]]);
-            assert.match(result, /DC supply, DMM. They were copied/);
-            assert.match(result, /fits “DMM” but its contents fit “DC supply”/);
-            assert.match(result, /fits “DC supply” but its contents fit “DMM”/);
+            }), part === "copyids" ? [["Meter"], ["Power Supply"]] : [["DC supply"], ["DMM"]]);
+            if (part === "copyids") assert.doesNotMatch(result, /Still without a draft|Not loaded|were copied/);
+            else {
+                assert.match(result, /DC supply, DMM. They were copied/);
+                assert.match(result, /fits “DMM” but its contents fit “DC supply”/);
+                assert.match(result, /fits “DC supply” but its contents fit “DMM”/);
+            }
         } else {
             assert.equal(await p.evaluate(() => audit.projects.get(audit.data.suites[0].project).tests[0].review.actor), "Mel");
             assert.match(result, /DC supply. It was copied/);
@@ -2632,6 +2636,7 @@ async function run(browser, part) {
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");
         await run(browser, "copyswap");
+        await run(browser, "copyids");
         await run(browser, "identity");
         await run(browser, "cancel");
         await run(browser, "paired");

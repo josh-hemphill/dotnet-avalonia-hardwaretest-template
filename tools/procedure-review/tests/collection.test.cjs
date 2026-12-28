@@ -1756,9 +1756,9 @@ const looseManual = (...projects) => {
     const data = { ...world().file(), projects: projects.map((p) => M.record(p)) };
     return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
 };
-function signedManual(name) {
+function signedManual(name, at) {
     const p = M.project(name);
-    M.apply(p, { type: "add", names: ["Meter"], group: "Own" });
+    M.apply(p, { type: "add", names: ["Meter"], group: "Own" }, at);
     const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
     M.apply(p, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
         depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
@@ -1787,11 +1787,15 @@ test("a former name beside a renamed suite cannot displace a resolved copy entry
     const revised = structuredClone(p);
     M.apply(revised, { type: "reopen", id: 1 });
     const value = kind === "draft" ? draft("power-supply", (d) => d.tests[0].configuration = "Revised") : M.record(revised);
-    for (const reverse of [false, true]) for (const newIds of [false, true]) {
+    for (const reverse of [false, true]) for (const newIds of [false, true])
+    for (const source of ["DC supply.json", "other.json", "array"]) {
+        const signed = source !== "DC supply.json" && kind !== "draft";
+        const supplied = signed ? M.record(p) : value;
+        const entries = source === "array" ? [supplied] : { [source]: supplied };
         const suites = saved.suites.map(({ id, name }) => ({ id, name }));
         if (newIds) suites.forEach((s, i) => s.id = "independent-" + i);
         if (reverse) suites.reverse();
-        const data = { ...saved, suites, entries: { "DC supply.json": value } };
+        const data = { ...saved, suites, entries };
         const opened = files.open(Buffer.from(JSON.stringify(data))).data;
         const filled = C.fill(opened, w.col, w.projects);
         const copy = world({ ...C.read(opened), id: "copy" });
@@ -1799,10 +1803,95 @@ test("a former name beside a renamed suite cannot displace a resolved copy entry
         assert.deepEqual(result.problems, []);
         assert.deepEqual(result.without, [former]);
         assert.deepEqual(filled.carried, []);
-        assert.deepEqual(approvedSuites(copy), []);
+        assert.deepEqual(approvedSuites(copy), signed ? [local.name] : []);
         if (kind === "draft") assert.equal(copy.project(local.name).tests[0].config, "Revised");
-        else assert.deepEqual(copy.project(local.name).events, revised.events);
+        else assert.deepEqual(copy.project(local.name).events, signed ? p.events : revised.events);
+        const restored = world();
+        assert.deepEqual(restored.load([file(copy.file(), "copy.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(restored), signed ? [local.name] : []);
+        assert.deepEqual(restored.project(local.name).events, copy.project(local.name).events);
         assert.deepEqual(w.file(), saved);
+    }
+});
+test("a copy follows two manual histories when the labels trade places", () => {
+    const supply = signedManual("Power Supply", "2026-01-01T00:00:00.000Z"), meter = signedManual("Meter");
+    const w = world();
+    w.load([manualCollection("source", { id: "a", name: "Meter", project: M.record(supply) },
+        { id: "b", name: "Power Supply", project: M.record(meter) })]);
+    const saved = w.file();
+    for (const reverse of [false, true]) {
+        const suites = saved.suites.map(({ name }, i) => ({ id: "independent-" + i, name }));
+        const entries = [M.record(supply), M.record(meter)];
+        if (reverse) entries.reverse();
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, []);
+        assert.equal(copy.project("Meter").name, supply.name);
+        assert.equal(copy.project("Power Supply").name, meter.name);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("an ambiguous copy owner cannot give a signed backup to the former name", () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    w.col.suites[0].name = "DC supply";
+    const saved = w.file();
+    const suites = ["PSU", "DC supply", "DC supply"].map((name, index) => ({ name, id: "row-" + index }));
+    const data = { ...saved, suites, entries: [saved.suites[0].project] };
+    const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+    const filled = C.fill(opened, w.col, w.projects);
+    const copy = world({ ...C.read(opened), id: "copy" });
+    const result = copy.load([file(filled.data, "rack.json", "collection")]);
+    assert.deepEqual(approvedSuites(copy), []);
+    assert.equal(result.problems.length, 1);
+    assert.deepEqual(result.without, suites.map((s) => s.name));
+    assert.deepEqual(w.file(), saved);
+});
+test("a competing copy listing stays visible when its ID is independent", () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    w.col.suites[0].name = "PSU rev B";
+    const saved = w.file();
+    for (const name of ["PSU", "PSU rev B"]) {
+        const suites = [{ id: "independent", name }];
+        const entries = { [name + ".json"]: draft("psu"), "other.json": draft("psu") };
+        const opened = files.open(Buffer.from(JSON.stringify({ ...saved, suites, entries }))).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const result = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(copy.col.suites.map(({ id, name }) => ({ id, name })), suites);
+        assert.equal(result.problems.length, 1);
+        assert.deepEqual(result.without, name === "PSU" ? [name] : []);
+        assert.deepEqual(approvedSuites(copy), name === "PSU" ? [] : [name]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("an unlisted manual owner keeps its approval when a fork is filed under another suite", () => {
+    const signed = signedManual("PSU"), revised = structuredClone(signed);
+    M.apply(revised, { type: "reopen", id: 1 });
+    for (const label of [null, "DC supply", "PSU"]) for (const reverse of [false, true]) {
+        const w = world();
+        w.load([manualBackup(signed)]);
+        w.col.suites[0].name = "PSU original";
+        const saved = w.file();
+        const suites = [{ id: "s2", name: "Meter" }];
+        if (label) suites.push({ id: "independent", name: label });
+        const pair = [["one.json", M.record(revised)], ["Meter.json", M.record(forkManual(signed))]];
+        if (reverse) pair.reverse();
+        const data = { ...saved, suites, entries: Object.fromEntries(pair) };
+        const opened = files.open(Buffer.from(JSON.stringify(data))).data;
+        const result = w.load([file(opened, "rack.json", "collection")]);
+        assert.deepEqual(approvedSuites(w), ["PSU original"]);
+        assert.deepEqual(w.file().suites[0], saved.suites[0]);
+        assert.equal(result.problems.length, 2);
+        assert.deepEqual(w.load([manualBackup(revised)]).problems, []);
+        assert.deepEqual(w.project("PSU original").events, revised.events);
+        assert.deepEqual(approvedSuites(w), []);
     }
 });
 for (const kind of ["fork", "misfiled", "array"]) for (const separate of [false, true])
