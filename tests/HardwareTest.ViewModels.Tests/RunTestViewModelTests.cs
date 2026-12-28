@@ -2219,7 +2219,6 @@ public sealed class RunTestViewModelTests
 
         session.BeginInteraction(door);
         vm.IngestProgress(new OpenTapProgress { Message = door.Message, AwaitingOperator = true, InteractionRequest = door });
-        await Task.Delay(50);
         Assert.Equal((door.Id, false), (vm.Interaction.RequestId, vm.Interaction.IsWaitRunning));
         await vm.ContinueOperatorCommand.ExecuteAsync();
 

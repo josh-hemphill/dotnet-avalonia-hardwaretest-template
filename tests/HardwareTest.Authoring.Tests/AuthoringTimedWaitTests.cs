@@ -294,7 +294,18 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         var imported = new RawStepNode(repeat.GetType().FullName!, xml.ToString(System.Xml.Linq.SaveOptions.DisableFormatting));
         var issue = AuthoringWaits.TotalIssue(Program() with { Setup = [], Measure = [imported] });
         Assert.Equal(expected is null ? null : imported.NodeId, issue?.NodeId);
-        if (expected is not null) Assert.Contains(expected, issue!.Value.Message, StringComparison.Ordinal);
+        if (expected is null) return;
+        Assert.Contains(expected, issue!.Value.Message, StringComparison.Ordinal);
+        Assert.Contains("in the editor that created", issue.Value.Message, StringComparison.Ordinal);
+
+        // An imported step has no wait form, so the finding selects the step instead of a field.
+        var vm = Opened();
+        vm.ReplaceSelected(vm.SelectedProgram! with { Measure = [imported] });
+        var finding = Assert.Single(vm.EditingIssues, item => item.Code == AuthoringCompileCodes.WaitTotal);
+        Assert.Equal((null, null, "Open location"), (finding.Section, finding.Field, finding.RecoveryLabel));
+        var target = vm.NavigateEditingIssue(finding)!;
+        Assert.Equal((imported.NodeId, null, null), (target.NodeId, target.Section, target.Field));
+        Assert.Equal(imported.NodeId, vm.SelectedSequence!.NodeId);
     }
 
     [Fact]
@@ -317,11 +328,12 @@ public sealed class AuthoringTimedWaitTests : IDisposable
 
         var rest = new WaitNode(new("Rest", "Resting", 300));
         var draft = Program() with { Setup = [], Measure = [new RepeatNode(2, [Imported(true)]), rest] };
-        var (nodeId, message) = AuthoringWaits.TotalIssue(draft)!.Value;
+        var (nodeId, editable, message) = AuthoringWaits.TotalIssue(draft)!.Value;
         Assert.Contains("take 1900 s", message, StringComparison.Ordinal);
         // Every edit checks a copy of the program. The copy must not read the imported step from disk again.
         var copy = Assert.IsType<RepeatNode>(AuthoringDocumentSnapshot.Capture(draft).Restore().Measure[0]);
         Assert.True(AuthoringWaits.ImportedDwell.TryGetValue(Assert.IsType<RawStepNode>(copy.Children[0]).XmlFragment, out _));
+        Assert.True(editable);
         Assert.Equal(rest.NodeId, nodeId); // The wait that can be edited here, although the import takes longer.
         var alone = Imported(true);
         Assert.Equal(alone.NodeId, AuthoringWaits.TotalIssue(draft with { Measure = [new RepeatNode(3, [alone])] })!.Value.NodeId);

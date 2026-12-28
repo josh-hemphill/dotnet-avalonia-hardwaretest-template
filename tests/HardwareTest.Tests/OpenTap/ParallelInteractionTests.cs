@@ -275,6 +275,33 @@ public sealed class ParallelInteractionTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void Answer_that_arrives_while_a_stop_is_closing_the_requests_is_refused(bool wait, bool paused)
+    {
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(stop.Token);
+        var request = wait ? OperatorInteractionRequest.ForWait("Soak", "Soak", 60, canSkip: true, running: false) : OperatorInteractionRequest.ConfirmOnly("Close the door");
+        control.BeginPendingInteraction(request);
+        if (paused) control.Pause();
+        var accepted = new List<bool>();
+        using var late = control.Token.Register(() =>
+        {
+            accepted.Add(control.TryResume(null, transportOnly: true));
+            accepted.Add(control.TryResume(OperatorInteractionResponse.Continue(request.Id), transportOnly: false));
+            accepted.Add(control.TryResume(OperatorInteractionResponse.Skip(request.Id), transportOnly: false));
+        });
+        stop.Cancel();
+        Assert.Equal([false, false, false], accepted);
+        var answer = control.WaitForInteractionResponse(request.Id);
+        Assert.Equal((true, false), (answer.Cancelled, answer.Skipped));
+        Assert.Null(control.PendingInteraction);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Both_branches_finish_and_the_client_sees_each_request_again(bool countdownLast)

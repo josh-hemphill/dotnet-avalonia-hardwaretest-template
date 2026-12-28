@@ -84,7 +84,7 @@ public static class AuthoringWaits
     /// Operator refuses a program whose waits and timed acquisitions exceed the run's dwell budget.
     /// Reported only when a wait contributes, at the wait that takes the most time. A wait
     /// with an unusable time is its own problem, so the total waits until that is fixed.
-    internal static (Guid NodeId, string Message)? TotalIssue(ProgramDraft draft)
+    internal static (Guid NodeId, bool Editable, string Message)? TotalIssue(ProgramDraft draft)
     {
         if (!In(draft).Any() && !HasImportedWait(draft.Measure)) return null;
         var parts = draft.Setup.OfType<TimedWaitSetup>()
@@ -95,8 +95,8 @@ public static class AuthoringWaits
         if (!(total > Limit) || !parts.Any(part => part.IsWait)) return null;
         if (double.IsPositiveInfinity(total))
         {
-            return (parts.First(part => double.IsPositiveInfinity(part.Milliseconds)).NodeId,
-                "An imported repeat contains a timed wait but has no limit. Operator refuses to run it. Give the repeat a fixed count or a maximum count.");
+            return (parts.First(part => double.IsPositiveInfinity(part.Milliseconds)).NodeId, false,
+                "An imported repeat contains a timed wait but has no limit. Operator refuses to run it. Give the repeat a fixed count or a maximum count in the editor that created it.");
         }
 
         static string Seconds(double milliseconds)
@@ -105,8 +105,10 @@ public static class AuthoringWaits
         }
 
         // An imported step has no wait form, so prefer a wait that the author can shorten here.
-        return (parts.Where(part => part.IsWait).MaxBy(part => (part.Editable, part.Milliseconds)).NodeId,
-            $"Waits and timed acquisitions take {Seconds(total)} s in one run, repeats included. Operator refuses to run a program above {Seconds(Limit)} s. Shorten a wait or repeat it less often.");
+        var (nodeId, _, editable, _) = parts.Where(part => part.IsWait).MaxBy(part => (part.Editable, part.Milliseconds));
+        return (nodeId, editable,
+            $"Waits and timed acquisitions take {Seconds(total)} s in one run, repeats included. Operator refuses to run a program above {Seconds(Limit)} s. Shorten a wait or repeat it less often"
+                + (editable ? "." : ". The waits are in imported steps, so change them in the editor that created them."));
     }
 
     private static IEnumerable<(Guid NodeId, bool IsWait, bool Editable, double Milliseconds)> Dwell(IEnumerable<MeasureNode> nodes, double times)

@@ -236,6 +236,63 @@ public sealed class TimedWaitTests
         Assert.Equal(counted, Assert.Single(run.Steps).TimedWait!.WaitedSeconds);
     }
 
+    [Theory]
+    [InlineData(true, 20)]
+    [InlineData(false, 0)]
+    public async Task Skip_that_arrives_after_a_stop_leaves_the_wait_stopped(bool running, double waited)
+    {
+        var time = new ManualTime();
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState(time);
+        var accepted = new List<bool>();
+        var asked = new TaskCompletionSource<OperatorInteractionRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var step = new TimedWaitStep { Name = "Soak", DurationSeconds = 60, Skip = running ? WaitSkipPolicy.WhileWaiting : WaitSkipPolicy.BeforeStart };
+        var pending = RunPlanAsync(Plan(step), (context, value) =>
+        {
+            if (value.InteractionRequest is { } request) _ = asked.TrySetResult(request);
+        }, control: control, stop: stop.Token);
+        var open = await asked.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        if (running) await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+        time.Advance(20);
+        // The stop has reached the countdown, but has not closed the card yet.
+        using var late = control.Token.Register(() =>
+        {
+            time.Advance(5);
+            accepted.Add(control.TryResume(OperatorInteractionResponse.Skip(open.Id), transportOnly: false));
+        });
+        stop.Cancel();
+        var run = await pending;
+        Assert.Equal([false], accepted);
+        Assert.Equal(RunResult.Cancelled, run.Result);
+        var recorded = Assert.Single(run.Steps);
+        Assert.Equal("Cancelled", recorded.OutcomeLabel);
+        Assert.Equal((TimedWaitResult.Stopped, 60, waited), (recorded.TimedWait!.Outcome, recorded.TimedWait.PlannedSeconds, recorded.TimedWait.WaitedSeconds));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pause_after_the_last_wait_holds_the_run_open(bool stop)
+    {
+        using var control = new OpenTapRunControlState();
+        var published = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = RunPlanAsync(Plan(new TimedWaitStep { Name = "Soak", DurationSeconds = 0.3, Pause = WaitPausePolicy.AfterWait }), (_, value) =>
+        {
+            if (value.InteractionRequest is not null && !value.IsInteractionUpdate) control.Pause();
+        }, control: control, update: (_, name, status, _) => { if (name == "Soak" && status is not "Running") _ = published.TrySetResult(status); });
+        Assert.Equal("Pass", await published.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+        // The outcome is known, and nothing follows it, but the operator's pause still holds the run.
+        Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(500)));
+        Assert.True(control.IsPaused);
+        if (stop) control.Abort();
+        else control.Resume(transportOnly: true);
+        var run = await running;
+        Assert.Equal(stop ? RunResult.Cancelled : RunResult.Passed, run.Result);
+        var step = Assert.Single(run.Steps);
+        Assert.Equal("Pass", step.OutcomeLabel);
+        AssertRecorded(step, 0.3, TimedWaitResult.Completed, minimum: 0.3);
+    }
+
     [Fact]
     public async Task Group_or_loop_of_skipped_waits_is_skipped_and_so_is_a_run_that_did_nothing_else()
     {
@@ -836,13 +893,15 @@ public sealed class TimedWaitTests
         => RunPlanAsync(Plan([step, .. rest]), observe);
 
     private static async Task<OpenTapRunSummary> RunPlanAsync(TestPlan plan, Action<OpenTapRunContext, OpenTapProgress> observe,
-        ExecutionResourceLimits? limits = null, OpenTapRunControlState? control = null, Action<string, string?, string, string?>? update = null)
+        ExecutionResourceLimits? limits = null, OpenTapRunControlState? control = null, Action<string, string?, string, string?>? update = null,
+        CancellationToken stop = default)
     {
         using var temp = new TempDataDirectory();
         OpenTapPluginSearch.SearchSerialized();
         using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path }, Serilog.Log.Logger,
             cancelExecuteWithToken: true, clock: null, referenceAcceptancePrepared: false, referenceAcquisition: false, control, limits);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
         return await context.ExecuteAsync(plan, "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
             "wait-run", (id, name, status, _, detail) => update?.Invoke(id, name, status, detail), (_, name) => name, null, null, null);
     }

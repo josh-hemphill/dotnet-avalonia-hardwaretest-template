@@ -75,8 +75,9 @@ public static class AuthoringIssueService
 
         if (AuthoringWaits.TotalIssue(draft) is { } total)
         {
-            issues.Add(new(AuthoringCompileCodes.WaitTotal, total.Message, draft.PlanId, total.NodeId)
-            { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) });
+            // An imported step has no field to open, so its finding opens the step itself.
+            var issue = new AuthoringEditingIssue(AuthoringCompileCodes.WaitTotal, total.Message, draft.PlanId, total.NodeId);
+            issues.Add(total.Editable ? issue with { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) } : issue);
         }
 
         AuthoringEditingIssue WaitDurationIssue(Guid nodeId, TimedWaitDraft wait, string suffix)

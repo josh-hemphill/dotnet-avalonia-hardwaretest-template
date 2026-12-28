@@ -204,6 +204,8 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             var pending = PendingInteraction;
+            // The stop has decided every open request, also while it is still closing them.
+            if (_stopping && pending is not null) return false;
             if (transportOnly && pending is not null)
             {
                 if (pending.Wait is null && !_manualPause) return false;
