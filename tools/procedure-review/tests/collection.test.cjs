@@ -2204,6 +2204,86 @@ test("renumbered peer cannot infer an owner from a different unit or tied histor
         assert.deepEqual(w.project("10 MΩ").events, q.events);
     }
 });
+for (const route of ["several", "remembered", "empty"])
+test("a partial backup can keep a shared template name · " + route, () => {
+    for (const reverse of [true, false]) for (const ref of [true, false]) {
+        const w = world(), p = signedManual("Template");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const suites = [{ id: "a", name: "Board A", project: M.record(p) }, { id: "d", name: "Board D" }];
+        if (route !== "empty") suites[1].project = M.record({ ...p, name: "Board D" });
+        if (route !== "remembered") suites.push({ id: "b", name: "Board B", project: M.record(p) });
+        if (reverse) suites.reverse();
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const row = { id: "peer-d", name: "Board D" };
+        const peer = { ...w.file(), id: "peer", suites: [row] };
+        if (route === "remembered") {
+            const r = w.load([input({ ...peer, suites: [{ ...row, project: M.record(p) }] })]);
+            assert.deepEqual(actions(r), ["Board D unchanged"]);
+        }
+        const q = structuredClone(p);
+        M.apply(q, { type: "reopen", id: 1 });
+        if (ref) row.file = "x17.json";
+        const r = w.load([input({ ...peer, entries: { [row.file ?? row.id]: M.record(q) } })]);
+        assert.deepEqual(r.problems, []);
+        assert.equal(r.changes[0].confirmMatch, "Board D");
+        assert.deepEqual(w.project("Board D").events, q.events);
+        assert.deepEqual(approvedSuites(w).sort(), route === "remembered" ? ["Board A"] : ["Board A", "Board B"]);
+    }
+});
+for (const renamed of [true, false])
+test("a misplaced sign-off cannot fill an empty board · renamed " + renamed, () => {
+    for (const peer of [false, true]) for (const ref of [false, true]) {
+        const w = world(), p = signedManual("First");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const second = { id: "b", name: "Second" };
+        const suites = [{ id: "a", name: "First", project: M.record(p) }, second];
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const first = renamed ? "Bench A" : "First";
+        if (renamed) C.renameSuite(w.col.suites[0], first, w.project("First"));
+        if (ref) second.file = "x17.json";
+        const data = { ...w.file(), suites: [second], files: { [second.file ?? second.id]: M.record(p) } };
+        if (peer) data.id = "peer";
+        const r = w.load([input(data)]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /Second.*(Bench A|First)/);
+        assert.deepEqual(r.without, ["Second"]);
+        assert.equal(w.file().suites[1].needsDraft, true);
+        assert.deepEqual(approvedSuites(w), [first]);
+        assert.deepEqual(w.load([file(M.record(p), "own.json", "backup")], 1).problems, []);
+        assert.deepEqual(approvedSuites(w), [first, "Second"]);
+    }
+});
+for (const fork of [true, false])
+test("a former local suite name still protects a template board · fork " + fork, () => {
+    for (const ref of [true, false]) for (const reverse of [false, true]) {
+        const w = world(), q = signedManual("Template");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "local.json" });
+        const rows = [{ id: "a", name: "Board A" }, { id: "d", name: "Board D" }];
+        if (reverse) rows.reverse();
+        w.load([input({ ...w.file(), suites: rows.map((s) => ({ ...s, project: M.record(q) })) })]);
+        const a = w.col.suites.find((x) => x.id === "a");
+        C.renameSuite(a, "Bench A", w.project("Board A"));
+        C.renameSuite(a, "Rig A", w.project("Bench A"));
+        const before = w.file();
+        assert.ok(before.suites.every((x) => !x.previousNames));
+        const p = fork ? forkManual(q) : structuredClone(q);
+        if (!fork) M.apply(p, { type: "reopen", id: 1 });
+        const dest = { id: "d", name: "Board D" };
+        if (ref) dest.file = "x17.json";
+        const entries = { [dest.file ?? dest.id]: M.record({ ...p, name: "Board A" }) };
+        const load = () => w.load([input({ ...before, suites: [dest], entries })]);
+        const r = load();
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /Board D.*Rig A/);
+        assert.deepEqual(w.file().suites, before.suites);
+        if (!fork) {
+            C.renameSuite(w.col.suites.find((x) => x.id === "d"), "Board A", w.project("Board D"));
+            dest.name = "Board A";
+            assert.deepEqual(load().problems, []);
+            assert.deepEqual(approvedSuites(w), ["Rig A"]);
+        }
+    }
+});
 for (const action of ["sign", "withdraw", "finding"])
 test("separately listed boards can return under a common template name · " + action, () => {
     for (const route of ["local", "peer", "independent"]) for (const reverse of [true, false])

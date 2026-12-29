@@ -148,6 +148,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const state = (x) =>
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
     const suiteName = (name) => line(name, "a suite name");
+    // Downloaded backups may still carry an earlier suite label. Keep
+    // recent names locally for conflict checks only, never for placement.
+    function renameSuite(row, name, project) {
+        const next = suiteName(name);
+        if (next !== row.name && manualHistory(project))
+            row.previousNames = [row.name, ...(row.previousNames ?? []).filter((x) => x !== next && x !== row.name)].slice(0, 8);
+        row.name = next;
+    }
     // Put existing projects into the collection, given as [id, project].
     function attach(col, projects, chosen) {
         const next = structuredClone(col),
@@ -732,6 +740,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             (owner.manualOrigins ??= []).push(link);
         }
         link.label = input.name.trim();
+        link.project ??= project;
         if (change.action !== "unchanged")
             Object.assign(link, { project, name: input.name.trim(), destination: change.name });
     }
@@ -892,18 +901,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Renaming a suite leaves its project name intact. Check both names
     // before a keyed backup can change another board with the same history.
     function competingListing(data, s, q, col, projects, row, p, replayed) {
-        if ([s.name.trim(), row.name, p.name].includes(q.name)) return;
+        if ([s.name.trim(), row.name, p?.name].includes(q.name)) return;
+        const origin = manualOrigin(row, data.id, sourceId(s));
+        const knownProject = origin?.project === q.name && origin.label === s.name.trim();
         const depth = Math.max(1, manualRelation(p, q, true).common ?? 0);
         // An unrelated exact namesake must not hide a case or spacing
         // variant with the shared review. Rank only eligible histories.
         const name = plain(q.name);
-        let near;
+        let near, template, shared = false;
         for (const other of col.suites) {
             const saved = projects.get(other.project);
             if (other === row || !manualHistory(saved)) continue;
             // Two boards may still carry the template's project name
             // after a local rename. Only this peer knew the old label.
             const labels = [other.name];
+            if (data.id === col.id && other.previousNames) labels.push(...other.previousNames);
             for (const link of other.manualOrigins ?? []) {
                 if (link.collection !== data.id) continue;
                 if (link.label) labels.push(link.label);
@@ -911,23 +923,36 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             const board = labels.some((label) => plain(label) === name);
             if (!board && plain(saved.name) !== name) continue;
-            const common = manualRelation(saved, q, true).common ?? 0;
-            if (common < depth) continue;
+            const relation = manualRelation(saved, q, true);
+            const common = relation.common ?? 0;
+            if (common < depth || (!p && !relation.signed)) continue;
+            if (board) {
+                if (labels.includes(q.name)) return other;
+                near ??= other;
+                continue;
+            }
+            // A peer can explicitly list the original alongside a new
+            // empty board. Keep those independent even if the original
+            // has no record yet. A template name cannot join the rows.
+            if (!p && data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(other.name))) continue;
+            // A template project name shared by several boards does
+            // not distinguish them. Keep checking for a board label.
+            if (knownProject && common === depth) continue;
             // Two separately listed boards can carry the same template
             // name. A suite-labelled download may have replaced that name
             // on just one local board. Require both records to corroborate
             // the pairing before setting the template name aside.
-            if (!board && common === depth && peerRecord(row, data, col) === s &&
+            if (p && common === depth && peerRecord(row, data, col) === s &&
                 continuesManual(row, p, s, q)) {
                 const sibling = peerRecord(other, data, col);
                 const record = sibling && listedHistory(sibling) && replayed(sibling.project);
                 if (record?.name === q.name && continuesManual(other, saved, sibling, record)) continue;
             }
-            const exact = labels.includes(q.name) || saved.name === q.name;
-            if (exact) return other;
-            near ??= other;
+            if (template) shared = true;
+            template ??= other;
         }
-        return near ?? similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0];
+        return near ?? (shared ? undefined : template) ??
+            (p && similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0]);
     }
     // A reimport can have several owners of the same early history.
     // Honor the exact saved listing only when the history still agrees.
@@ -939,11 +964,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const matches = direct ? [direct] : similar(col.suites, [s.name.trim()]);
         if (matches.length !== 1) return;
         const row = matches[0], p = projects.get(row.project);
-        if (!p) return;
         const conflict = competingListing(data, s, q, col, projects, row, p, replayed);
         if (conflict) return { clash: { filed: s.name, meant: conflict.name,
             backup: q.name, referenced: s.referenced && s.looseFile !== sourceId(s) } };
-        if (!direct) return;
+        if (!direct || !p) return;
         // Route a divergence to the normal conflict check as well.
         if (rememberedHistory(row, data.id, s, p, q)) return { owner: row };
         // A suite-labelled download may have changed the project name
@@ -2717,7 +2741,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 message: "The matching backup could not be loaded. Import this draft separately after checking the review." });
         // Finish matching against the original names before applying accepted edits.
         for (const [s, name] of renames) {
-            s.name = name;
+            renameSuite(s, name, current(s));
             delete s.pendingName;
         }
         // Retire an empty alias only after its continuation succeeded.
@@ -3613,6 +3637,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         stamp,
         details,
         suiteName,
+        renameSuite,
         expect,
         attach,
         stats,

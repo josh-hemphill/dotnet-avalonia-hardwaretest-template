@@ -369,7 +369,7 @@ async function load(base, chosen, target) {
         // A new pairing can require confirmation even when its project
         // is unchanged and therefore absent from the pending writes.
         .map((c) => ({ expected: c.confirmMatch, project: c.project ?? base.projects.get(c.id), file: c.sourceFile,
-            sourceSuite: c.sourceSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites }));
+            sourceSuite: c.sourceSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites ?? c.related }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();
     const show = (value) => value ? esc(value) : "<i>(empty)</i>";
@@ -662,7 +662,7 @@ async function suiteAction(action, index) {
             "Rename",
             ({ name }) =>
                 changed(
-                    (suites) => (suites[index].name = C.suiteName(name)),
+                    (suites) => C.renameSuite(suites[index], name, audit.projects.get(s.project)),
                     [],
                     (data) => roomFor(data.suites[index].name, s.name, data, audit),
                 ),

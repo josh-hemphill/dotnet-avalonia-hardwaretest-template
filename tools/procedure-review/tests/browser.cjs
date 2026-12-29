@@ -1903,7 +1903,8 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    const keyedBoards = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel", "sharedtemplate"].includes(part);
+    const keyedBoards = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel",
+        "sharedtemplate", "localrename", "emptyreference", "partialtemplate"].includes(part);
     if (keyedBoards || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
         "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename"].includes(part)) {
         const collision = part === "signedcollision";
@@ -1933,12 +1934,19 @@ async function run(browser, part) {
             M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
             if (keyedBoards) {
                 const signed = projects.get("local-1");
+                if (mode === "partialtemplate") local.suites.push({ id: "b", name: "Board B", key: null });
                 for (const row of local.suites) {
+                    if (mode === "emptyreference" && row.name === "Board D") {
+                        row.project = null;
+                        continue;
+                    }
                     row.project = "signed-" + row.id;
-                    const template = mode === "oldlabel" || (mode === "sharedtemplate" && row.name === "Board A");
+                    const template = ["oldlabel", "localrename"].includes(mode) ||
+                        (["sharedtemplate", "partialtemplate"].includes(mode) && row.name !== "Board D");
                     await store.put(row.project, 0, M.record({ ...signed, name: template ? "Template" : row.name }));
                 }
-                if (!["wrongkey", "oldlabel", "sharedtemplate"].includes(mode)) local.suites[0].name = "Bench A";
+                if (!["wrongkey", "oldlabel", "localrename", "sharedtemplate", "partialtemplate"].includes(mode))
+                    local.suites[0].name = "Bench A";
                 if (mode === "shadowkey") {
                     local.suites.push({ id: "spare", name: "Spare", key: null, project: "template" });
                     await store.put("template", 0, M.record({ ...t, name: "BOARD A" }));
@@ -1956,10 +1964,11 @@ async function run(browser, part) {
                     return { ...C.record(C.create("Peer"), new Map()), id: "peer",
                         suites: local.suites.map(({ name }, i) => ({ id: i ? "peer-d" : "peer-a",
                             name, project: M.record({ ...signed, name: "Template" }) })) };
-                M.apply(signed, { type: "reopen", id: 1 });
+                if (mode !== "emptyreference") M.apply(signed, { type: "reopen", id: 1 });
                 const id = mode === "peerkey" ? "peer-d" : local.suites[1].id;
                 const backup = M.record({ ...signed, name: mode === "shadowkey" ? "BOARD A" : "Board A" });
-                if (mode === "wrongreference")
+                if (mode === "partialtemplate") backup.name = "Template";
+                if (["wrongreference", "emptyreference", "partialtemplate"].includes(mode))
                     return { ...C.record(C.create("Peer"), new Map()), id: "peer",
                         suites: [{ id: "peer-d", name: "Board D", file: "x17.json" }], files: { "x17.json": backup } };
                 return { ...C.record(C.create("Local"), new Map()), id: mode === "peerkey" ? "peer" : local.id,
@@ -2011,6 +2020,8 @@ async function run(browser, part) {
                 await p.waitForFunction(() => !busy);
                 assert.match(await p.innerText("dialog"), /2 unchanged/);
                 await close();
+            }
+            if (part === "oldlabel" || part === "localrename") {
                 await click("Actions for Board A");
                 await inDialog("Rename");
                 await fill("name", first);
@@ -2018,6 +2029,8 @@ async function run(browser, part) {
                 await p.waitForFunction(() => !busy);
                 await p.reload();
                 await p.waitForSelector(".suites");
+            }
+            if (part === "oldlabel") {
                 const backup = await p.evaluate((raw) => {
                     const q = M.replay(raw);
                     M.apply(q, { type: "reopen", id: 1 });
@@ -2031,14 +2044,15 @@ async function run(browser, part) {
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
-            if (part === "sharedtemplate") {
+            if (part === "sharedtemplate" || part === "partialtemplate") {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 assert.match(await p.innerText("dialog"), /Project · Template[\s\S]*Expected suite · Board D/);
                 await inDialog("Use these matches");
                 await p.waitForFunction(() => !busy);
-                assert.match(await p.innerText("dialog"), /1 updated · 1 unchanged/);
+                assert.match(await p.innerText("dialog"), part === "sharedtemplate" ?
+                    /1 updated · 1 unchanged/ : /1 updated · 0 unchanged/);
             } else {
-                const warning = part === "wrongreference" ? "reference is for “Board D” but the backup fits “" :
+                const warning = ["wrongreference", "emptyreference"].includes(part) ? "reference is for “Board D” but the backup fits “" :
                     "file name fits “Board D” but its contents fit “";
                 assert.ok((await p.innerText("dialog")).includes(warning + first + "”"));
             }
@@ -2049,7 +2063,8 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
-            }), part === "sharedtemplate" ? ["Board A"] : [first, "Board D"]);
+            }), part === "sharedtemplate" ? ["Board A"] : part === "partialtemplate" ? ["Board A", "Board B"] :
+                part === "emptyreference" ? [first] : [first, "Board D"]);
             assert.deepEqual(errors, []);
             console.log("PASS · keyed reviews keep the right board's approval · " + part);
             return ctx.close();
@@ -5448,6 +5463,9 @@ async function run(browser, part) {
         await run(browser, "wrongreference");
         await run(browser, "oldlabel");
         await run(browser, "sharedtemplate");
+        await run(browser, "localrename");
+        await run(browser, "emptyreference");
+        await run(browser, "partialtemplate");
         await run(browser, "omitted");
         await run(browser, "relayed");
         await run(browser, "solocopy");

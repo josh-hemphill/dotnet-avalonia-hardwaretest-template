@@ -108,6 +108,8 @@ For older files, keep one draft or backup per suite. A reference can identify a 
 
 If a backup’s entry key or file reference points to one suite and its name and review history point to another, the import report names both suites. Check the project name from before any suite rename. Two boards can share a template name. Include both boards with their own records when exchanging a collection. If you have only one backup, compare the reviews and load it from the intended suite’s menu. Change a key or reference only if you’ve verified that it’s wrong.
 
+This browser keeps up to eight previous names of each hand-built suite to flag misplaced backups from the same collection. Those names stay out of downloads. When a sign-off matches another board, even an empty destination can produce a warning. To create a deliberate copy, open the intended suite’s menu and load the backup there. Check the sign-offs before exporting.
+
 If the entry filename and contents point to different suites, check the draft ID and load the draft from the intended suite’s menu. In an older collection with a reference to the draft ID, you can also put that draft in the `entries` array without a filename.
 
 If **Not loaded** names a custom field that holds several drafts, check whether a suite also uses that field name as its ID. Keep a copy of the original file. Move the drafts into `entries`, keeping the keys that the suites refer to. Put each record directly under its key without an extra wrapper such as `{"data": …}`. Import the corrected copy and check the suite names, draft IDs and review counts before sharing the workbook.
