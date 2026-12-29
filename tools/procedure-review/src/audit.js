@@ -767,15 +767,12 @@ async function deleteCollection(id) {
             );
             for (const x of gone) store.forget(x.id);
             const current = audit?.data.id === id;
-            if (project ? gone.some((x) => x.id === projectId) : current) await welcome();
-            else {
-                if (current) {
-                    leaveCollection();
-                    render();
-                }
-                await projectMenu();
+            const removedOpen = project ? gone.some((x) => x.id === projectId) : current;
+            if (current && !removedOpen) {
+                leaveCollection();
+                render();
             }
-            toast("Collection deleted");
+            await refreshAfterDelete(removedOpen, "Collection deleted");
         },
     );
 }

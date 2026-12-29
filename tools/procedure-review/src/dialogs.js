@@ -393,9 +393,7 @@ async function deleteDialog(id) {
                 await store.save([{ id, expected: saved.version, data: null }]);
                 store.forget(id);
             }
-            if (id === projectId) await welcome();
-            else await projectMenu();
-            toast("Project deleted");
+            await refreshAfterDelete(id === projectId, "Project deleted");
         },
     );
 }
@@ -434,9 +432,7 @@ async function cleanDialog() {
                 async () => {
                     await store.save(chosen.map((x) => ({ id: x.id, expected: x.version, data: null })));
                     for (const x of chosen) store.forget(x.id);
-                    if (chosen.some((x) => x.id === projectId)) await welcome();
-                    else await projectMenu();
-                    toast(plural(chosen.length, "project") + " deleted");
+                    await refreshAfterDelete(chosen.some((x) => x.id === projectId), plural(chosen.length, "project") + " deleted");
                 },
             );
         },
@@ -444,12 +440,18 @@ async function cleanDialog() {
 }
 // Once a write commits, a failed refresh must never offer the write
 // again. The retry reads the latest version, including other tabs' edits.
-async function refreshAfterSave(name, title, retry, refresh, done, saved = true) {
+function refreshAfterDelete(current, message) {
+    return refreshAfterCommit(message, message, "Refresh Projects", current ? welcome : projectMenu, () => toast(message));
+}
+function refreshAfterSave(name, title, retry, refresh, done, saved = true) {
+    return refreshAfterCommit("Saved “" + name + "”", title, retry, refresh, done, saved);
+}
+async function refreshAfterCommit(message, title, retry, refresh, done, saved = true) {
     try {
         await refresh();
     } catch (err) {
         if (!saved) throw err;
-        return modal(title, "<p>Saved “" + esc(name) + "” but could not refresh the view. " +
+        return modal(title, "<p>" + esc(message) + " but could not refresh the view. " +
             esc(err.message) + "</p>", retry, async () => {
                 await refresh();
                 done?.();

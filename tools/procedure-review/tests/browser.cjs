@@ -2438,6 +2438,49 @@ async function run(browser, part) {
         console.log("PASS · a failed count after storage opens still allows draft recovery and export");
         return ctx.close();
     }
+    if (part === "deleteread") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            for (const id of ["open", "closed", "unused"]) await store.put(id, 0, M.record(M.project(id)));
+            await saveCollection(C.create("Rack"), [], { version: 0 });
+            await loadProject("open");
+        });
+        for (const [name, submit] of [["closed", "Delete project"], ["unused", "Delete"], ["Rack", "Delete collection"]]) {
+            await click("Projects");
+            if (name === "unused") {
+                await inDialog("Clean up");
+                await p.locator('dialog input[value="unused"]').check();
+                await inDialog("Delete selected");
+            } else await inDialog("Delete " + name);
+            await p.locator("dialog").getByRole("button", { name: submit, exact: true }).waitFor();
+            await p.evaluate(() => {
+                const save = store.save, read = store.read;
+                window.writes = 0;
+                store.save = async (...args) => {
+                    window.writes++;
+                    await save(...args);
+                    store.read = async () => {
+                        store.read = read;
+                        throw new DOMException("List read interrupted", "AbortError");
+                    };
+                };
+                window.restoreSave = () => { store.save = save; };
+            });
+            await inDialog(submit);
+            await p.waitForFunction(() => !busy);
+            assert.match(await p.innerText("dialog"), /deleted.*List read interrupted/is);
+            assert.ok(!(await p.evaluate(() => store.read())).some((x) => x.data.name === name));
+            await inDialog("Refresh Projects");
+            await p.locator("dialog .saved", { hasText: "open" }).waitFor();
+            assert.equal(await p.evaluate(() => { window.restoreSave(); return window.writes; }), 1);
+            await close();
+            assert.equal(await p.innerText("h1"), "open");
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · retry only the project list after deletion, cleanup and collection removal");
+        return ctx.close();
+    }
     if (part === "projectrename") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -4298,6 +4341,7 @@ async function run(browser, part) {
         await run(browser, "startread");
         await run(browser, "renameread");
         await run(browser, "projectrename");
+        await run(browser, "deleteread");
         await run(browser, "drafts");
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");
