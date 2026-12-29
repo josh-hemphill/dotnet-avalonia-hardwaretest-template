@@ -510,25 +510,40 @@ const reviewFiles = (() => {
         function entryTable(field, value, literal) {
             if (!value || typeof value !== "object" || marked(value)) return false;
             if (literal && !tables.has(field)) {
-                // Older tables may identify suites by filename or by
-                // distinct project IDs in separate records. A lone
-                // record under an arbitrary wrapper key is ambiguous.
+                // The outer key could identify one unreadable entry or
+                // a whole table. Classify the source here, then let
+                // place() resolve each cell against all listed suites.
                 const referring = suites.filter((s) => s.hints?.includes(field));
-                const candidates = new Map((referring.length ? referring : suites)
-                    .filter((s) => s.id !== field && suiteIds.has(s.id)).map((s) => [s.id, s.name]));
+                const array = Array.isArray(value);
+                const cells = Object.entries(value);
+                // Explicit entry keys are still meaningful if every cell
+                // was damaged. Keep a damaged outer record's own identity.
+                if (!array && !recordShape(value) && cells.some(([key]) => references.has(key))) return true;
+                const shared = referring.length > 1 && cells.filter(([, item]) => cell(item) !== "metadata").length > 1;
+                const listed = new Map(suites.filter((s) => s.id !== field && suiteIds.has(s.id) && typeof s.name === "string")
+                    .map((s) => [s.id, plain(s.name)]));
+                const names = new Set(listed.values());
                 const ids = new Set();
-                let direct = 0;
-                for (const [key, item] of Object.entries(value)) {
+                for (const [key, item] of cells) {
                     const record = recordCell(item, false, readable);
                     if (!record) continue;
-                    if (referring.length > 1 && marked(record) && ++direct > 1) return true;
-                    const matches = [...new Set(damagedKeys(record).filter((id) => candidates.has(id)))];
-                    // A wrapper key like "data" may also be an unrelated
-                    // suite ID. Require a reference from that suite or
-                    // confirmation from the record itself.
-                    if (!Array.isArray(value) && [key, ...stems(key)].some((id) => candidates.has(id) &&
-                        (referring.length || matches.includes(id) || suiteNames(record.name).includes(candidates.get(id))))) return true;
-                    if (matches.length === 1) ids.add(matches[0]);
+                    // Count damaged siblings in a shared table. Explicit
+                    // cell references also survive an unrelated outer ID.
+                    if (shared || (!array && references.has(key))) return true;
+                    const projects = damagedKeys(record);
+                    const matches = new Set(projects.filter((id) => listed.has(id)));
+                    const labels = array ? [] : [key, ...stems(key)];
+                    if (referring.some((s) => labels.includes(s.id))) return true;
+                    // A filename or entry key must agree with the record.
+                    // A wrapper such as "data" can itself be a suite ID.
+                    const inside = [...projects, ...suiteNames(record.name)];
+                    for (const name of inside) {
+                        const normalized = plain(name);
+                        if (!matches.has(name) && !references.has(name) && !names.has(normalized)) continue;
+                        if (array || labels.some((label) => plain(label) === normalized || listed.get(label) === normalized))
+                            return true;
+                    }
+                    if (matches.size === 1) ids.add([...matches][0]);
                     if (ids.size > 1) return true;
                 }
                 return false;

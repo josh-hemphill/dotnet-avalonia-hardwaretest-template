@@ -92,6 +92,8 @@ For older files, keep one draft or backup per suite. A reference can identify a 
 
 If the entry filename and contents point to different suites, check the draft ID and load the draft from the intended suite’s menu. In an older collection with a reference to the draft ID, you can also put that draft in the `entries` array without a filename.
 
+If **Not loaded** names a custom field that holds several drafts, check whether a suite also uses that field name as its ID. Keep a copy of the original file. Move the drafts into `entries`, keeping the keys that the suites refer to. Put each record directly under its key without an extra wrapper such as `{"data": …}`. Import the corrected copy and check the suite names, draft IDs and review counts before sharing the workbook.
+
 If another suite already owns that project ID, check which suite the draft belongs to. For a duplicate listing, remove only the empty row and load the revision from the populated suite’s menu. For two separate suites, give the new draft its own project ID.
 
 Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.

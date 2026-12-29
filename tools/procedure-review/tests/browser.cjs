@@ -1005,7 +1005,7 @@ async function run(browser, part) {
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
-        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable"];
+        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1099,6 +1099,8 @@ async function run(browser, part) {
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
             if (part === "tableref") suites[0].draft = "entries";
             const shared = part === "sharedtable";
+            const cellrefs = part === "cellrefs";
+            if (cellrefs) suites.push({ id: "spare", name: "Other", source: "other.json" }, { id: "batch", name: "Batch" });
             if (shared) suites.splice(0, 1, { id: "slot", name: "Supply", source: "entries" },
                 { id: "spare", name: "Other", source: "entries" });
             const keys = ["fieldkeys", "fieldgaps", "fieldalias"].includes(part);
@@ -1122,6 +1124,9 @@ async function run(browser, part) {
                 } : part === "countwrapper" ? {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
                     backups: [second],
+                } : cellrefs ? {
+                    batch: { "expected.json": expected, "other.json": { ...example, project: "other" } },
+                    drafts: [{ ...example, project: "batch" }], backups: [second],
                 } : shared ? {
                     entries: [{ ...example, project: "other" }, broken ? { format: example.format, tests: [] } :
                         { ...example, project: "supply" }], backups: [second],
@@ -1158,7 +1163,8 @@ async function run(browser, part) {
                     const tests = C.sheets(audit.data, rows).find((s) => s.name === "Tests").rows;
                     return [rows.map((s) => s.key), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
                 }), [[broken ? null : shared ? "supply" : "expected",
-                    ...(keys || shared ? [keys && part !== "fieldkeys" && broken ? null : "other"] : []), "core"], ["Supply [core]"]]);
+                    ...(keys || shared ? [keys && part !== "fieldkeys" && broken ? null : "other"] : []),
+                    ...(cellrefs ? ["other", "batch"] : []), "core"], ["Supply [core]"]]);
             }
             assert.deepEqual(errors, []);
             console.log("PASS · an unreadable reference cannot take an independent signed review · " + part);
@@ -4369,6 +4375,7 @@ async function run(browser, part) {
         await run(browser, "fieldalias");
         await run(browser, "tableref");
         await run(browser, "sharedtable");
+        await run(browser, "cellrefs");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

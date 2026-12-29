@@ -6702,6 +6702,60 @@ test("a custom source shared by ordinal suite IDs accepts direct drafts by name"
         assert.deepEqual(approvedSuites(w), ["Meter"]);
     }
 });
+test("custom sources with one referring row accept identifiable records independently", () => {
+    for (const shape of ["array", "filenames", "names", "keys"]) for (const ordinal of [false, true])
+    for (const size of [1, 2]) for (const reverse of [false, true]) {
+        const w = world(), ids = ["meter", "psu"].slice(0, size);
+        const suites = ids.map((id, i) => ({ id: ordinal ? "s" + i : id,
+            name: i ? "PSU" : "Meter", ...(!i && { source: "batch" }) }));
+        const peer = { ...w.file(), level: 2, suites };
+        const load = (change) => {
+            const cells = ids.map((id, i) => [shape === "filenames" ? id + ".json" :
+                shape === "names" ? suites[i].name : id, draft(id, i ? undefined : change)]);
+            if (reverse) cells.reverse();
+            const batch = shape === "array" ? cells.map(([, item]) => item) : Object.fromEntries(cells);
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = w.load([{ file: "older.json", ...opened }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ids);
+        };
+        load();
+        review(w.project("Meter"));
+        if (size > 1) review(w.project("PSU"));
+        load((d) => (d.tests[0].configuration = "new load"));
+        assert.equal(w.project("Meter").tests[0].config, "new load");
+        assert.deepEqual(approvedSuites(w), size > 1 ? ["PSU"] : []);
+    }
+});
+test("explicit cell references survive a custom table named after an unrelated suite", () => {
+    for (const ref of ["source", "draft"]) for (const reverse of [false, true])
+    for (const broken of [0, 1, 2]) {
+        const w = world(), p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name: p.name, [ref]: "meter.json" },
+            { id: "s2", name: "PSU", [ref]: "psu.json" }, { id: "batch", name: "Batch" }];
+        const peer = { ...w.file(), level: 2, suites, drafts: [draft("batch")], signed: [M.record(p)] };
+        const load = (target, bad, change) => {
+            const pairs = [["meter.json", bad ? "{" : draft("meter")], ["psu.json", bad === 2 ? null : draft("psu", change)]];
+            const batch = Object.fromEntries(reverse ? pairs.reverse() : pairs);
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = target.load([{ file: "older.json", ...opened }]);
+            assert.deepEqual(target.col.suites.map((s) => s.key), [bad ? null : "meter", bad === 2 ? null : "psu", "batch", "core"]);
+            assert.deepEqual(r.without, [p.name, "PSU"].slice(0, bad));
+            assert.deepEqual(r.problems.map((x) => x.file), r.without);
+            assert.deepEqual(approvedSuites(target), ["Meter [core]"]);
+        };
+        load(w, broken);
+        const copy = world();
+        assert.deepEqual(copy.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(copy), ["Meter [core]"]);
+        if (broken !== 2) review(copy.project("PSU"));
+        load(copy, 0, (d) => (d.tests[0].configuration = "new load"));
+        assert.equal(copy.project("PSU").tests[0].config, "new load");
+    }
+});
 test("a wrapper property matching an unrelated suite ID cannot turn it into a custom table", () => {
     for (const byId of [false, true]) for (const loaded of [false, true])
     for (const key of ["data", "draft"]) for (const shape of ["plain", "filename", "unmarked"]) {
@@ -6748,9 +6802,11 @@ test("a healthy table referenced by name fills and refreshes its listed suite", 
     }
 });
 test("healthy drafts in a shared table survive unassigned damage and a signed namesake", () => {
-    for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
+    const unmarked = draft("meter");
+    delete unmarked.format;
+    for (const field of ["batch", "entries", "drafts", "projects", "files", "records", "backups"])
     for (const ref of ["source", "draft"]) for (const array of [false, true])
-    for (const bad of ["{", { ...draft("meter"), tests: 1 }, { ...draft("dmm-cal"), tests: 1 },
+    for (const bad of [unmarked, "{", { ...draft("meter"), tests: 1 }, { ...draft("dmm-cal"), tests: 1 },
         { format: "procedure-review/1", tests: [] }, { format: "hardwaretest-review/1", events: [{}] }]) {
         const w = world(), name = "Power Supply", p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });
