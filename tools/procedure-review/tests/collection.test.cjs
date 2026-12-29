@@ -2355,7 +2355,7 @@ test("a first sign-off follows review work recorded before approval · " + kind,
         const r = w.load([input(data)]);
         assert.equal(r.problems.length, 1);
         assert.match(r.problems[0].message, /Board D.*Board B/);
-        if (tied) assert.match(r.problems[0].message, /Board C/);
+        if (tied) assert.match(r.problems[0].message, /backup also matches .*Board C/);
         if (!blank) before.suites.at(-1).needsDraft = true;
         assert.deepEqual(w.file().suites, before.suites);
         assert.deepEqual(approvedSuites(w).sort(), tied ? ["Board A", "Board B", "Board C"] : []);
@@ -6071,6 +6071,43 @@ const looseManual = (...projects) => {
     const data = { ...world().file(), projects: projects.map((p) => M.record(p)) };
     return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
 };
+for (const label of ["Board A", "Template", "Board B"])
+for (const action of ["sign", "withdraw", "finding"])
+test("an original inline listing checks competing manual work · " + label + " · " + action, () => {
+    for (const deeper of [false, true]) for (const both of [false, true]) {
+        const w = world(), signed = signedManual("Template");
+        const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const a = structuredClone(base);
+        const finding = (p, text) => M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
+        if (deeper) finding(a, "Board A only");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "original.json" });
+        const suites = [{ id: "a", name: "Board A", project: M.record(a) },
+            { id: "b", name: "Board B", project: M.record(base) }];
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const saved = w.file(), incoming = structuredClone(a);
+        incoming.name = label;
+        if (action === "sign") review(incoming);
+        if (action === "withdraw") M.apply(incoming, { type: "reopen", id: 1 });
+        if (action === "finding") finding(incoming, "Check again");
+        const row = { ...suites[1], project: M.record(incoming) };
+        const backup = input({ ...saved, suites: both ? [row, suites[0]] : [row] });
+        const plan = C.plan(w.col, w.projects, [backup]);
+        assert.deepEqual(w.file(), saved);
+        assert.deepEqual(plan.problems, []);
+        const change = plan.changes.find((x) => x.name === "Board B");
+        if (label === "Board B") assert.equal(change.confirmMatch, undefined);
+        else {
+            assert.equal(change.confirmMatch, "Board B");
+            assert.deepEqual(change.sharedSuites, ["Board A"]);
+            assert.deepEqual(change.sharedSetups, !deeper && action !== "withdraw" ? ["Board A"] : undefined);
+        }
+        assert.deepEqual(w.load([backup]).problems, []);
+        assert.deepEqual(w.project("Board A").events, a.events);
+        assert.deepEqual(w.project("Board B").events, incoming.events);
+        assert.deepEqual(approvedSuites(w), action === "sign" ? ["Board B"] : action === "withdraw" ? ["Board A"] : []);
+        assert.ok(w.load([backup]).changes.every((x) => !x.confirmMatch && x.action === "unchanged"));
+    }
+});
 for (const action of ["sign", "withdraw"])
 test("a renamed project download cannot silently extend a shorter template · " + action, () => {
     for (const mode of ["standalone", "loose", "peer", "relisted", "keyed", "template", "original"])

@@ -2305,6 +2305,66 @@ async function run(browser, part) {
         console.log("PASS · independently attached template boards keep their own reviews · " + part);
         return ctx.close();
     }
+    if (part === "originalsign" || part === "originalwithdraw") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const withdraw = part === "originalwithdraw";
+        const incoming = await p.evaluate(async (withdraw) => {
+            const local = C.expect(C.create("Original"), ["Board A", "Board B"]);
+            const t = M.project("Template");
+            M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
+            const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(t, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Test.cs" } });
+            const sign = () => M.apply(t, { type: "review", id: 1, actor: "Mel" });
+            if (withdraw) sign();
+            const [a, b] = local.suites;
+            b.project = "b";
+            await store.put(b.project, 0, M.record(t));
+            M.apply(t, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+            a.project = "a";
+            await store.put(a.project, 0, M.record(t));
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            if (withdraw) M.apply(t, { type: "reopen", id: 1 });
+            else sign();
+            const project = M.record({ ...t, name: withdraw ? "Board A" : "Template" });
+            return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
+                suites: [{ id: b.id, name: b.name, project }] };
+        }, withdraw);
+        const saved = await p.evaluate(() => store.read());
+        const approvals = async () => {
+            await p.reload();
+            await p.waitForSelector(".suites");
+            return p.evaluate(() => {
+                const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                return rows.filter((row) => row.includes("Mel")).map((row) => row[0]);
+            });
+        };
+        await click("Import files");
+        await p.setInputFiles("[name=file]", pack(incoming));
+        await inDialog("Import");
+        await inDialog("Load decisions");
+        await p.waitForFunction(() => !busy);
+        assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+        assert.match(await p.innerText("dialog"), /Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
+        await inDialog("Cancel");
+        assert.deepEqual(await p.evaluate(() => store.read()), saved);
+        assert.deepEqual(await approvals(), withdraw ? ["Board A", "Board B"] : []);
+        await click("Actions for Board A");
+        await inDialog("Load a newer draft or backup");
+        await p.setInputFiles("[name=file]", pack(incoming.suites[0].project));
+        await inDialog("Load");
+        await inDialog("Load decisions");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        assert.match(await p.innerText("dialog"), /1 updated/);
+        await close();
+        assert.deepEqual(await approvals(), [withdraw ? "Board B" : "Board A"]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · cancel a conflicting inline match and correct it through the suite menu · " + part);
+        return ctx.close();
+    }
     if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer", "sharedboth",
         "backuptie", "backupfork", "relistedtie", "relistedfork", "solocopy"].includes(part)) {
         await p.goto(url);
@@ -2369,7 +2429,7 @@ async function run(browser, part) {
             if (tied) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 if (download) assert.match(await p.innerText("dialog"),
-                    /Also shares review history with “Board A”[\s\S]+Expected suite · Board B/);
+                    /Also shares its setup with “Board A”[\s\S]+Expected suite · Board B/);
                 else assert.match(await p.innerText("dialog"), /Saved suite · Board B[\s\S]+Expected suite · Board A/);
                 await inDialog(accept ? "Use these matches" : "Cancel");
                 if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
@@ -5553,6 +5613,8 @@ async function run(browser, part) {
         await run(browser, "sharedfork");
         await run(browser, "sharedpeer");
         await run(browser, "sharedboth");
+        await run(browser, "originalsign");
+        await run(browser, "originalwithdraw");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");

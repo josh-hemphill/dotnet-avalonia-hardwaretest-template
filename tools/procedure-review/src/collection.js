@@ -267,7 +267,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // of one suite when the reviewer loads a file for that suite specifically.
     function misfiled({ filed, meant, referenced, backup, alternatives }, embedded = false) {
         const detail = alternatives ? "The " + (referenced ? "reference" : "entry") + " is for “" + filed +
-            "” but the backup shares review history with " + alternatives.map((n) => "“" + n + "”").join(", ") + ". " :
+            "” but the backup also matches " + alternatives.map((n) => "“" + n + "”").join(", ") + ". " :
             referenced ? "The reference is for “" + filed + "” but the backup fits “" + meant + "”. " :
             "The file name fits “" + filed + "” but its contents fit “" + meant + "”. ";
         if (backup) return Error(detail + "Project “" + backup + "” may share a template. " +
@@ -2632,23 +2632,32 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     change.priorProject = before.name;
                     if (name && name !== s.name) change.sourceSuite = name;
                 }
-                // Only an explicit target or the original collection's
-                // own suite ID establishes the destination. A re-added
-                // listing can have the same name but a different ID.
+                // An inline project can be packed under the wrong original
+                // ID. Only trust that ID without a comparison when the
+                // project and listing both name the destination.
                 const originalListing = !input.foreignCollection && !input.inferred &&
                     (input.origin ?? input.listingId) === s?.id;
                 if (target === null && continuesHistory && manualHistory(before) &&
-                    !originalListing) {
-                    const shared = col.suites.filter((other) => other.id !== s.id &&
-                        current(other) && startsWith(current(other).events, before.events));
+                    !(originalListing && restored.name === s.name && name === s.name)) {
+                    const shared = [], closer = [], setups = [];
                     const n = before.events.length;
-                    const closer = shared.filter((other) => {
-                        const next = current(other).events[n];
-                        return next && sameEvent(next, restored.events[n]);
-                    });
-                    if (closer.length)
+                    for (const other of col.suites) {
+                        const saved = current(other);
+                        if (other.id === s.id || !saved || saved.events.length < n) continue;
+                        // The incoming history already contains all n events
+                        // on this board. Compare the sibling once, including
+                        // any later decisions it shares with the backup.
+                        const { common, reviewWork } = manualRelation(saved, restored, true);
+                        if (!common || common < n) continue;
+                        shared.push(other.name);
+                        if (common > n) closer.push(other.name);
+                        if (!reviewWork) setups.push(other.name);
+                    }
+                    // The original ID still gives a reviewer a way to
+                    // distinguish intentional copies of the same history.
+                    if (closer.length && !originalListing)
                         throw Error("This backup shares more review history with " +
-                            closer.map((other) => "“" + other.name + "”").join(", ") +
+                            closer.map((label) => "“" + label + "”").join(", ") +
                             ". Compare the reviews and load the backup from the intended suite.");
                     // A separate collection can retain the suite ID while
                     // its owner renames the board. Check the first new
@@ -2666,7 +2675,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (shared.length || moved || renamedCopy) {
                         change.confirmMatch = s.name;
                         change.sourceSuite = name;
-                        if (shared.length) change.sharedSuites = shared.map((other) => other.name);
+                        if (shared.length) change.sharedSuites = shared;
+                        if (setups.length) change.sharedSetups = setups;
                     }
                 }
                 // A signed continuation can be packed under its draft ID
