@@ -6185,7 +6185,7 @@ test("refusing a download still leaves its findings available for comparison", (
     const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
     const a = { ...structuredClone(base), name: "Board A" };
     M.apply(a, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Board A only" });
-    for (const conflict of ["filename", "third listing", "same project name", "template name", "loose entry", "independent"])
+    for (const conflict of ["filename", "third listing", "same project name", "template name", "missing listing", "loose entry", "independent"])
     for (const reverse of [false, true]) {
         const w = world(), b = structuredClone(conflict === "independent" ? base : a);
         if (conflict !== "same project name") b.name = "Board B";
@@ -6193,11 +6193,12 @@ test("refusing a download still leaves its findings available for comparison", (
         const rows = ["Board A", "Board B", "Board C"].map((name, i) => ({ name, id: "s" + i }));
         const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
         const suites = rows.map((s, i) => i === 1 ? { ...s, project: M.record(base) } : s);
-        if (conflict === "loose entry") suites.shift();
+        if (conflict === "loose entry" || conflict === "missing listing") suites.shift();
         assert.deepEqual(w.load([input({ ...w.file(), suites }, "saved.json")]).problems, []);
         const returned = [{ ...rows[1], project: M.record(b) }];
         if (conflict === "third listing") returned.push({ ...rows[2], project: M.record({ ...base, name: "Board C" }) });
-        const download = conflict === "template name" ? { ...a, name: "Template" } : a;
+        const templated = conflict === "template name" || conflict === "missing listing";
+        const download = templated ? { ...a, name: "Template" } : a;
         const name = conflict === "filename" ? "Board C.json" : "Board A.project.json";
         const manifest = { ...w.file(), suites: returned };
         const inputs = conflict === "loose entry" ?
@@ -6210,7 +6211,8 @@ test("refusing a download still leaves its findings available for comparison", (
             assert.deepEqual(approvedSuites(w), ["Board B"]);
             continue;
         }
-        assert.ok(r.problems.some((x) => /more review history with “Board A”/.test(x.message)));
+        const source = conflict === "missing listing" ? "Template" : "Board A";
+        assert.ok(r.problems.some((x) => x.message.includes("more review history with “" + source + "”")));
         assert.deepEqual(w.project("Board B").events, base.events);
         assert.deepEqual(approvedSuites(w), []);
     }
@@ -7528,6 +7530,43 @@ test("a previous label still identifies a shared history after another rename or
                 assert.deepEqual(approvedSuites(w), []);
             }
         }
+});
+for (const mode of ["previous label", "current label", "peer rename", "collection", "duplicate", "three downloads", "custom filename"])
+test("an older download cannot block the same board's withdrawal after a rename · " + mode, () => {
+    const before = signedManual("DMM"), peer = mode === "peer rename";
+    const first = { ...structuredClone(before), name: peer ? "Load meter" : "DMM" };
+    const finding = (p, text) => M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text });
+    finding(first, "Meter drifts");
+    const middle = structuredClone(first);
+    if (mode === "three downloads") finding(middle, "Repeat tomorrow");
+    const last = { ...structuredClone(middle), name: mode === "previous label" ? "DMM" : "Load meter" };
+    M.apply(last, { type: "reopen", id: 1 });
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    const download = (p, day) => input(M.record(p), day + "/" + p.name.replaceAll(" ", "_") + ".project.json");
+    for (const reverse of [true, false]) for (const upToDate of [true, false]) {
+        const w = world();
+        w.load([manualBackup(upToDate ? { ...first, name: before.name } : before)]);
+        const row = w.col.suites[0];
+        if (!peer) C.renameSuite(row, "Load meter", w.project("DMM"));
+        const name = row.name;
+        const packed = (p) => input({ ...w.file(), suites: [{ id: row.id, name: p.name, project: M.record(p) }] }, "review.json");
+        const inputs = [mode === "custom filename" ? input(M.record(first), "Monday/review.json") : download(first, "Monday")];
+        if (mode === "duplicate") inputs.push(packed(first));
+        if (mode === "three downloads") inputs.push(download(middle, "Tuesday"));
+        inputs.push(peer || mode === "collection" ? packed(last) : download(last, "Wednesday"));
+        const result = w.load(reverse ? inputs.reverse() : inputs);
+        assert.equal(result.problems.length, inputs.length - 1);
+        assert.ok(result.problems.some((x) => /predates/.test(x.message)));
+        assert.ok(result.problems.every((x) => /predates|already included|identical/.test(x.message)));
+        assert.deepEqual(actions(result), [name + " updated"]);
+        assert.equal(result.changes[0].sharedSuites, undefined);
+        assert.equal(result.changes[0].confirmMatch, undefined);
+        assert.deepEqual(w.project(name).events, last.events);
+        const restored = world();
+        assert.deepEqual(restored.load([input(w.file(), "saved.json")]).problems, []);
+        assert.deepEqual(restored.project(name).events, last.events);
+        assert.deepEqual(approvedSuites(restored), []);
+    }
 });
 test("a renamed destination receives the continuation in either order and refuses forks", () => {
     const before = signedManual("DMM");

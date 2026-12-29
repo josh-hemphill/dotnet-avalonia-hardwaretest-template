@@ -1518,7 +1518,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const historySource = Symbol("historySource");
     // A manual suite can be renamed or receive its first draft between
     // downloads. Compare histories before either snapshot reserves a suite.
-    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected }) {
+    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected, superseded }) {
         const groups = new Map();
         for (const input of chosen) {
             if (input.kind !== "backup" && input.kind !== "collection") continue;
@@ -1551,6 +1551,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A downloaded backup uses the current label. Collection files
         // retain both that label and the underlying project name.
         const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
+        // Remember only actual continuations and duplicates. A different
+        // filename on a differently named project can indicate a separate
+        // board even when its listing is missing here.
+        const supersede = (x, y) => {
+            if (x.p === y.p) return true;
+            if (x.filed && x.p.name !== y.p.name && x.filed !== label(y)) {
+                const names = [x.stored?.name, ...(x.stored?.previousNames ?? [])];
+                if (!names.includes(x.filed) && !names.includes(x.p.name)) return false;
+            }
+            superseded.set(x.p, y.p);
+            return true;
+        };
         const fromCopy = (x, original) => {
             if (x.p.name === original.p.name) return false;
             // A project downloaded from a renamed suite bears the suite
@@ -1592,6 +1604,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     continue;
                 }
                 if (!filed.length) continue;
+                if (x.entry === x.input) x.filed = picks?.[0];
                 const stored = x.entry.looseFile ? listed?.owner ?? destination(x, true) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
                     !(x.explicit && x.input === y.input) &&
@@ -1676,6 +1689,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events) && sameListing(x, y));
                 if (!duplicate) owners.push(x);
                 else {
+                    supersede(x, duplicate);
                     consumed.add(x.entry);
                     refuse(x, "An identical review is already listed in " + duplicate.input.file + "." +
                         separateAdvice(x, duplicate));
@@ -1694,10 +1708,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (x.explicit) continue;
                 const duplicate = owners.find((y) => !copies(x, y) && sameListing(x, y) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events));
-                if (duplicate) refuse(x, duplicate.p.name === x.p.name
-                    ? "This backup is already included in " + duplicate.input.file + "."
-                    : "The review is identical to one in " + duplicate.input.file + " under a different name. Kept the listed suite.");
-                else if (multipleListings(x))
+                if (duplicate) {
+                    supersede(x, duplicate);
+                    refuse(x, duplicate.p.name === x.p.name
+                        ? "This backup is already included in " + duplicate.input.file + "."
+                        : "The review is identical to one in " + duplicate.input.file + " under a different name. Kept the listed suite.");
+                } else if (multipleListings(x))
                     refuse(x, "Several listed suites share this history. Load the backup from the intended suite.");
             }
             const unique = group.filter((x) => !rejected.has(x.entry));
@@ -1715,6 +1731,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const later = matches.sort((a, b) => b.p.events.length - a.p.events.length)[0];
                 if (matches.filter((y) => y.key).length <= 1 && later.p.events.length > p.events.length &&
                     startsWith(later.p.events, p.events) && matches.every((y) => startsWith(later.p.events, y.p.events))) {
+                    if (!supersede(x, later)) {
+                        refuse(x, "“" + x.filed + "” shares history with “" + label(later) +
+                            "”. Compare the reviews and load the backup from the intended suite.");
+                        continue;
+                    }
                     if (x.explicit) continued.set(entry, later);
                     refuse(x, "The backup of “" + p.name + "” predates the newer backup of “" +
                         later.p.name + "” in " + later.input.file + ". Check that file’s import result." +
@@ -2319,7 +2340,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             ? listedManual(input, col, projects, attempt, problems, true) : input);
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
-    function omittedHistories(submitted, histories, suites, loads, replayed) {
+    function omittedHistories(submitted, histories, suites, loads, replayed, superseded) {
         if (!suites.length) return [];
         // Refusing a file (for example, a conflicting filename) must not
         // erase evidence that another board contains its review work.
@@ -2330,7 +2351,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!data || queued.has(data)) return;
             const p = replayed(data);
             if (!manualHistory(p)) return;
-            omitted.push({ id, name: name ?? suiteLabel(p.name), project: p });
+            // A duplicate can point to an earlier export, which can in
+            // turn point to a later continuation in this batch.
+            let latest = p;
+            const seen = new Set();
+            while (superseded.has(latest) && !seen.has(latest)) {
+                seen.add(latest);
+                latest = superseded.get(latest);
+            }
+            omitted.push({ id, name: name ?? suiteLabel(p.name), project: p, latest });
         };
         const names = suites.map((s) => s.name);
         for (const file of submitted) {
@@ -2369,7 +2398,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (input.kind === "collection" && loads(input) && Array.isArray(input.data.unreadEntries))
                 for (const file of input.data.unreadEntries)
                     problems.push({ file, message: "Cannot read this entry as a draft or backup. Check its format and import the corrected file." });
-        chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected });
+        const superseded = new Map();
+        chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected, superseded });
         // Discarding a superseded download can leave the stored owner's
         // listing empty. Resolve the remaining histories against it now.
         if (col.suites.length) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
@@ -2433,7 +2463,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
-        const omitted = omittedHistories(submitted, histories, col.suites, loads, replayed);
+        const omitted = omittedHistories(submitted, histories, col.suites, loads, replayed, superseded);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
@@ -2448,11 +2478,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!listed.includes(destination)) return;
             for (const row of omitted) {
                 if (row.id === destination.id || row.name === destination.name) continue;
-                // An identical export of this incoming listing may use a
-                // different ID and a label that has not been saved here yet.
-                const events = row.project.events;
-                if (row.name === input.name && events.length === input.data.events.length &&
-                    startsWith(events, input.data.events)) continue;
+                // A duplicate or earlier download of this very update is
+                // not a sibling, even after a rename. Keep it as evidence
+                // against other boards, including when the update is refused.
+                if (row.latest === replayed(input.data)) continue;
                 yield [row.name, row.project];
             }
             for (const row of histories) {

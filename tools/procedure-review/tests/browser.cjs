@@ -643,7 +643,7 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (["manualowner", "manualolder", "manualreverse", "manualcopy"].includes(part)) {
+    if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualfolder", "manualfolderreverse"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
@@ -659,6 +659,12 @@ async function run(browser, part) {
             await store.put("manual", 0, M.record(own));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
+            if (part.startsWith("manualfolder")) {
+                M.apply(own, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Meter drifts" });
+                const early = structuredClone(M.record(own));
+                M.apply(own, { type: "reopen", id: 1 });
+                return [early, { ...M.record(own), name: "DC supply" }];
+            }
             if (part === "manualcopy") input.entries = [structuredClone(M.record(own))];
             else if (part !== "manualowner") input.entries = [{ ...structuredClone(M.record(own)), name: "DC supply" }];
             M.apply(own, { type: "reopen", id: 1 });
@@ -666,15 +672,23 @@ async function run(browser, part) {
             if (part === "manualreverse") input.suites.reverse();
             return input;
         }, part);
-        await click("Projects");
-        await inDialog("Open a file");
-        await p.setInputFiles("[name=file]", pack(data));
-        await inDialog("Open");
         const copy = part === "manualcopy";
-        await p.selectOption("[name=into]", copy ? "copy" : "update");
-        await inDialog("Continue");
+        const folder = part.startsWith("manualfolder");
+        if (folder) {
+            const files = data.map((project) => ({ ...pack(project), name: project.name.replaceAll(" ", "_") + ".project.json" }));
+            await click("Import files");
+            await p.setInputFiles("[name=file]", part === "manualfolderreverse" ? files.reverse() : files);
+            await inDialog("Import");
+        } else {
+            await click("Projects");
+            await inDialog("Open a file");
+            await p.setInputFiles("[name=file]", pack(data));
+            await inDialog("Open");
+            await p.selectOption("[name=into]", copy ? "copy" : "update");
+            await inDialog("Continue");
+        }
         await inDialog("Load decisions");
-        if (!copy) {
+        if (!copy && !folder) {
             await p.locator("#dialogTitle", { hasText: "Confirm suite matches" }).waitFor();
             assert.match(await p.innerText("dialog"), /Saved suite · Power Supply[\s\S]*Expected suite · DC supply/);
             await inDialog("Use these matches");
@@ -692,6 +706,10 @@ async function run(browser, part) {
         }), copy ? [["Power Supply"], ["DC supply"], 0] : [["DC supply"], [], 0]);
         if (!copy) assert.match(result, /1 review reopened/);
         if (part !== "manualowner") assert.match(result, /predates/);
+        if (folder) {
+            assert.doesNotMatch(result, /shares more/);
+            assert.deepEqual(await p.evaluate(async () => (await store.read("manual")).data.events), data[1].events);
+        }
         assert.deepEqual(errors, []);
         console.log("PASS · a manual continuation clears the original approval after reload · " + part);
         return ctx.close();
@@ -5664,6 +5682,8 @@ async function run(browser, part) {
         await run(browser, "copyids");
         await run(browser, "updateids");
         await run(browser, "manualowner");
+        await run(browser, "manualfolder");
+        await run(browser, "manualfolderreverse");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
         await run(browser, "manualcopy");
