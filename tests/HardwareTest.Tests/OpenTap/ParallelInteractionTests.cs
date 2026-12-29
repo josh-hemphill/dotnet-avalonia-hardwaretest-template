@@ -135,22 +135,23 @@ public sealed class ParallelInteractionTests
     {
         using var control = new OpenTapRunControlState();
         control.BeginRun(CancellationToken.None);
-        // A request can arrive with a value that no meter has read during this prompt.
+        // A request can arrive with a value and a number that belong to no reading of this prompt.
         static OperatorInteractionRequest Guarded(string message)
         {
             return OperatorInteractionRequest.ConfirmOnly(message) with
             {
                 Readout = new("Meter", "V", 1) { Target = 1, LimitLow = 0.9, LimitHigh = 1.1, RequireInRange = true },
+                ReadoutSequence = 1,
             };
         }
 
         OperatorInteractionRequest older = Guarded("Adjust the supply"), newer = Guarded("Adjust the load");
         control.BeginPendingInteraction(older);
-        Assert.True(control.UpdatePendingReadout(older with { ReadoutSequence = 1 }));
+        Assert.True(control.UpdatePendingReadout(older with { ReadoutSequence = 2 }));
         control.BeginPendingInteraction(newer);
-        Assert.False(control.TryResume(OperatorInteractionResponse.Continue(newer.Id, null, 0), transportOnly: false));
-        Assert.True(control.UpdatePendingReadout(newer with { ReadoutSequence = 1 }));
-        Assert.True(control.TryResume(OperatorInteractionResponse.Continue(newer.Id, null, 1), transportOnly: false));
+        Assert.False(control.TryResume(OperatorInteractionResponse.Continue(newer.Id, null, 1), transportOnly: false));
+        Assert.True(control.UpdatePendingReadout(newer with { ReadoutSequence = 2 }));
+        Assert.True(control.TryResume(OperatorInteractionResponse.Continue(newer.Id, null, 2), transportOnly: false));
     }
 
     [Fact]

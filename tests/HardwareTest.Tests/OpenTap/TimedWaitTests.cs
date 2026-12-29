@@ -80,6 +80,25 @@ public sealed class TimedWaitTests
     }
 
     [Fact]
+    public async Task Exported_results_list_the_planned_and_waited_seconds_of_every_wait()
+    {
+        string[] tables = [], rows = [];
+        var run = await RunPlanAsync(Plan(new TimedWaitStep { Name = "Warm up", DurationSeconds = 600, Skip = WaitSkipPolicy.BeforeStart },
+            new TimedWaitStep { Name = "Settle", DurationSeconds = 0.05 }, new PublishBandScalarStep { Name = "Measure" }), (context, value) =>
+        {
+            if (value.InteractionRequest is { Wait.Running: false } offer) context.Resume(OperatorInteractionResponse.Skip(offer.Id));
+        }, exported: folder =>
+        {
+            tables = [.. Directory.GetFiles(folder, "*.csv").Select(file => Path.GetFileNameWithoutExtension(file)).Order(StringComparer.Ordinal)];
+            rows = File.ReadAllLines(Path.Combine(folder, "OperatorWait.csv"));
+        });
+        Assert.Equal(["OperatorWait", "Scalar"], tables);
+        Assert.Equal("StepRunId,Outcome,PlannedSeconds,WaitedSeconds", rows[0]);
+        var waited = run.Steps[1].TimedWait!.WaitedSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(["Skipped,600,0", "Completed,0.05," + waited], rows[1..].Select(row => row[(row.IndexOf(',', StringComparison.Ordinal) + 1)..]));
+    }
+
+    [Fact]
     public async Task Wait_skippable_only_before_it_starts_cannot_be_skipped_once_started()
     {
         var phases = new List<bool>();
@@ -1005,16 +1024,18 @@ public sealed class TimedWaitTests
 
     private static async Task<OpenTapRunSummary> RunPlanAsync(TestPlan plan, Action<OpenTapRunContext, OpenTapProgress> observe,
         ExecutionResourceLimits? limits = null, OpenTapRunControlState? control = null, Action<string, string?, string, string?>? update = null,
-        CancellationToken stop = default)
+        CancellationToken stop = default, Action<string>? exported = null)
     {
         using var temp = new TempDataDirectory();
         OpenTapPluginSearch.SearchSerialized();
-        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path }, Serilog.Log.Logger,
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path, ExportOpenTapResults = exported is not null }, Serilog.Log.Logger,
             cancelExecuteWithToken: true, clock: null, referenceAcceptancePrepared: false, referenceAcquisition: false, control, limits);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        return await context.ExecuteAsync(plan, "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
+        var run = await context.ExecuteAsync(plan, "wait", null, null, new Observer(value => observe(context, value)), timeout.Token,
             "wait-run", (id, name, status, _, detail) => update?.Invoke(id, name, status, detail), (_, name) => name, null, null, null);
+        exported?.Invoke(Path.Combine(temp.Path, "runs", "wait-run", "opentap-results"));
+        return run;
     }
 
     [AllowAnyChild]

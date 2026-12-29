@@ -599,10 +599,12 @@ public sealed class OpenTapRunControlState : IDisposable
     private void ShowOpen_NoLock()
     {
         var shown = PendingInteraction;
-        // A reading from before the request was covered cannot authorize Continue, and the card must not offer it.
+        // A reading authorizes Continue only for the request that was on screen when it arrived, and only until another
+        // one covers that request. The card must not offer it afterwards.
         if (shown?.Id != _shownId)
         {
             _readoutPeriod++;
+            _readoutTimestamp = null;
             var covered = _open.FindIndex(request => request.Id == _shownId);
             if (covered >= 0 && _open[covered] is { Wait: null, Readout: { } reading } request)
                 _open[covered] = request with { Readout = reading with { Value = null } };
