@@ -1005,7 +1005,7 @@ async function run(browser, part) {
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
-        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs"];
+        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1099,8 +1099,14 @@ async function run(browser, part) {
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
             if (part === "tableref") suites[0].draft = "entries";
             const shared = part === "sharedtable";
-            const cellrefs = part === "cellrefs";
+            const cellrefs = part === "cellrefs" || part === "cellids";
             if (cellrefs) suites.push({ id: "spare", name: "Other", source: "other.json" }, { id: "batch", name: "Batch" });
+            if (part === "cellids") {
+                delete suites[0].draft;
+                delete suites[1].source;
+            }
+            if (part === "topref") suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
+                { id: "spare", name: "Other", source: "data" });
             if (shared) suites.splice(0, 1, { id: "slot", name: "Supply", source: "entries" },
                 { id: "spare", name: "Other", source: "entries" });
             const keys = ["fieldkeys", "fieldgaps", "fieldalias"].includes(part);
@@ -1124,6 +1130,12 @@ async function run(browser, part) {
                 } : part === "countwrapper" ? {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
                     backups: [second],
+                } : part === "topref" ? {
+                    custom: broken ? { data: { ...example, project: "expected" } } : expected,
+                    data: { ...example, project: "other" }, backups: [second],
+                } : part === "cellids" ? {
+                    batch: broken ? { slot: "{", spare: "{" } : { slot: expected, spare: { ...example, project: "auxiliary" } },
+                    drafts: [{ ...example, project: "batch" }], backups: [second],
                 } : cellrefs ? {
                     batch: { "expected.json": expected, "other.json": { ...example, project: "other" } },
                     drafts: [{ ...example, project: "batch" }], backups: [second],
@@ -1164,7 +1176,9 @@ async function run(browser, part) {
                     return [rows.map((s) => s.key), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
                 }), [[broken ? null : shared ? "supply" : "expected",
                     ...(keys || shared ? [keys && part !== "fieldkeys" && broken ? null : "other"] : []),
-                    ...(cellrefs ? ["other", "batch"] : []), "core"], ["Supply [core]"]]);
+                    ...(part === "topref" ? ["other"] : []),
+                    ...(cellrefs ? [part === "cellids" ? broken ? null : "auxiliary" : "other", "batch"] : []),
+                    "core"], ["Supply [core]"]]);
             }
             assert.deepEqual(errors, []);
             console.log("PASS · an unreadable reference cannot take an independent signed review · " + part);
@@ -2477,6 +2491,11 @@ async function run(browser, part) {
             await close();
             assert.equal(await p.innerText("h1"), "open");
         }
+        await click("Projects");
+        await inDialog("Delete open");
+        await inDialog("Delete project");
+        await p.waitForSelector("button.choice");
+        assert.equal((await p.evaluate(() => store.read())).length, 0);
         assert.deepEqual(errors, []);
         console.log("PASS · retry only the project list after deletion, cleanup and collection removal");
         return ctx.close();
@@ -4420,6 +4439,8 @@ async function run(browser, part) {
         await run(browser, "tableref");
         await run(browser, "sharedtable");
         await run(browser, "cellrefs");
+        await run(browser, "cellids");
+        await run(browser, "topref");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

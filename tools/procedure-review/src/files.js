@@ -504,6 +504,9 @@ const reviewFiles = (() => {
         };
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
         const damagedTables = new Set();
+        // A reference already naming a top-level entry tells us nothing
+        // about a property with the same spelling inside another entry.
+        const cellReference = (key) => references.has(key) && (known.includes(key) || !Object.hasOwn(data, key));
         // Decide whether an unmarked object is a table before reading
         // individual cells. Even when all cells are broken, a declared
         // table or keys matching real listings still identify each slot.
@@ -516,9 +519,19 @@ const reviewFiles = (() => {
                 const referring = suites.filter((s) => s.hints?.includes(field));
                 const array = Array.isArray(value);
                 const cells = Object.entries(value);
-                // Explicit entry keys are still meaningful if every cell
-                // was damaged. Keep a damaged outer record's own identity.
-                if (!array && !recordShape(value) && cells.some(([key]) => references.has(key))) return true;
+                // Resolve explicit keys before inspecting payloads. A
+                // dictionary can have two cut records, even under the
+                // literal keys "project" and "tests". The outer record's
+                // identity is retained below when both readings fit.
+                if (!array) {
+                    const slots = new Set();
+                    for (const [key] of cells) {
+                        if (cellReference(key)) return true;
+                        const id = [key, ...stems(key)].find((k) => suiteIds.has(k));
+                        if (id) slots.add(id);
+                        if (slots.size > 1) return true;
+                    }
+                }
                 const shared = referring.length > 1 && cells.filter(([, item]) => cell(item) !== "metadata").length > 1;
                 const listed = new Map(suites.filter((s) => s.id !== field && suiteIds.has(s.id) && typeof s.name === "string")
                     .map((s) => [s.id, plain(s.name)]));
@@ -527,9 +540,7 @@ const reviewFiles = (() => {
                 for (const [key, item] of cells) {
                     const record = recordCell(item, false, readable);
                     if (!record) continue;
-                    // Count damaged siblings in a shared table. Explicit
-                    // cell references also survive an unrelated outer ID.
-                    if (shared || (!array && references.has(key))) return true;
+                    if (shared) return true;
                     const projects = damagedKeys(record);
                     const matches = new Set(projects.filter((id) => listed.has(id)));
                     const labels = array ? [] : [key, ...stems(key)];
@@ -539,7 +550,7 @@ const reviewFiles = (() => {
                     const inside = [...projects, ...suiteNames(record.name)];
                     for (const name of inside) {
                         const normalized = plain(name);
-                        if (!matches.has(name) && !references.has(name) && !names.has(normalized)) continue;
+                        if (!matches.has(name) && !cellReference(name) && !names.has(normalized)) continue;
                         if (array || labels.some((label) => plain(label) === normalized || listed.get(label) === normalized))
                             return true;
                     }
@@ -594,6 +605,13 @@ const reviewFiles = (() => {
                 const single = table ? null : content(v, context, readable, literal && !tables.has(field));
                 if (single?.damaged) {
                     remember(field, single.data);
+                    // A lone cell can still be an unsupported wrapper.
+                    // Never load it as a table on its key alone, but
+                    // protect both possible listings from a name match.
+                    if (literal && v && typeof v === "object" && !Array.isArray(v))
+                        for (const key of Object.keys(v))
+                            if ([key, ...stems(key)].some((k) => suiteIds.has(k) || cellReference(k)))
+                                remember(key, undefined, field + "[" + key + "]", true);
                     return [];
                 }
                 // Top-level keys are literal references, never guessed filenames.

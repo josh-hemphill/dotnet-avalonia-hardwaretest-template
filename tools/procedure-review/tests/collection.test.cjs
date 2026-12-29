@@ -6756,6 +6756,74 @@ test("explicit cell references survive a custom table named after an unrelated s
         assert.equal(copy.project("PSU").tests[0].config, "new load");
     }
 });
+test("a top-level reference is not also a reference to a wrapper property", () => {
+    for (const key of ["data", "draft"]) for (const reverse of [false, true]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name: p.name, source: "custom" }, { id: "s2", name: "Other", source: key }];
+        const peer = { ...w.file(), suites, signed: [M.record(p)] };
+        for (const broken of [true, false]) {
+            const custom = broken ? { [key]: draft("psu") } : draft("psu");
+            const fields = reverse ? { custom, [key]: draft("other") } : { [key]: draft("other"), custom };
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, ...fields })));
+            const r = w.load([{ file: "wrapper.json", ...opened }]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "other", "core"]);
+            assert.deepEqual(r.without, broken ? [p.name] : []);
+            assert.deepEqual(r.problems.map((x) => x.file), r.without);
+            assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        }
+    }
+});
+for (const keyed of [true, false])
+test("custom table with an unrelated outer ID preserves " + (keyed ? "suite keys" : "referenced field names"), () => {
+    const cut = JSON.stringify(draft("dmm-cal")).slice(0, -1);
+    for (const keys of [["project", "tests"], ["name", "events"], ["s1", "s2"], ["meter", "psu"]])
+    for (const reverse of [false, true]) for (const bad of [cut, "{", "", null, false]) {
+        const w = world(), p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = keys.map((key, i) => ({ name: i ? "PSU" : p.name, ...(keyed ? { id: key } : { id: "row" + i, source: key }) }));
+        suites.push({ id: "batch", name: "Batch" });
+        const peer = { ...w.file(), level: 2, suites, drafts: [draft("batch")], signed: [M.record(p)] };
+        const load = (target, broken, change) => {
+            const pairs = [[keys[0], broken ? bad : draft("dmm-cal")], [keys[1], broken ? bad : draft("power-out", change)]];
+            const batch = Object.fromEntries(reverse ? pairs.reverse() : pairs);
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = target.load([{ file: "older.json", ...opened }]);
+            assert.deepEqual(target.col.suites.map((s) => s.key), [broken ? null : "dmm-cal", broken ? null : "power-out", "batch", "core"]);
+            assert.deepEqual(r.without, broken ? [p.name, "PSU"] : []);
+            assert.deepEqual(r.problems.map((x) => x.file), r.without);
+            assert.deepEqual(approvedSuites(target), ["Meter [core]"]);
+        };
+        load(w, true);
+        const copy = world();
+        assert.deepEqual(copy.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(copy), ["Meter [core]"]);
+        load(copy, false);
+        review(copy.project("PSU"));
+        load(copy, false, (d) => (d.tests[0].configuration = "revised"));
+        assert.equal(copy.project("PSU").tests[0].config, "revised");
+        load(world(), false);
+    }
+});
+test("one ambiguous key in a rejected wrapper cannot inherit a separate sign-off", () => {
+    for (const key of ["meter", "meter.json"]) for (const item of [draft("dmm-cal"), "{"]) {
+        const w = world(), p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "meter", name: p.name }, { id: "batch", name: "Batch" }];
+        const peer = { ...w.file(), suites, drafts: [draft("batch")], signed: [M.record(p)] };
+        for (const broken of [true, false]) {
+            const fields = broken ? { batch: { [key]: item } } : { entries: { meter: draft("dmm-cal") } };
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, ...fields })));
+            const r = w.load([{ file: "wrapper.json", ...opened }]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "dmm-cal", "batch", "core"]);
+            assert.deepEqual(r.without, broken ? [p.name] : []);
+            assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+        }
+    }
+});
 test("a wrapper property matching an unrelated suite ID cannot turn it into a custom table", () => {
     for (const byId of [false, true]) for (const loaded of [false, true])
     for (const key of ["data", "draft"]) for (const shape of ["plain", "filename", "unmarked"]) {
