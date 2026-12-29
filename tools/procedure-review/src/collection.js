@@ -2596,9 +2596,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (copied.has(from.project)) return [];
             copied.add(from.project);
             const name = s.unread ? from.name : s.name;
+            // An accepted pairing already identifies the owner. Otherwise
+            // a missing row reached only by name still needs confirmation.
+            const needsDraft = !s[fallbackId] && !!(s.needsDraft || s.unread || s.unreadReference);
             carried.push(name);
             return { id: s.id, name, project: M.record(projects.get(from.project)),
-                [carriedProject]: { ...from[copiedOwner], needsDraft: !!(s.needsDraft || s.unread || s.unreadReference) } };
+                [carriedProject]: { ...from[copiedOwner], needsDraft } };
         });
         return { data: { ...data, suites, [copyProblems]: problems }, carried };
     }
