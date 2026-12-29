@@ -701,9 +701,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const listed = new Map(data.suites.filter((s) => !s.loose).map((s) => [s.id, s]));
         const saved = new Set(col.suites.map((s) => s[copiedOwner]?.id ?? s.id));
         // A peer may use different IDs for the same collection. Reserve
-        // one unique label with agreeing history in both directions before
-        // a sibling with the same underlying project name can claim it.
-        const damaged = (s) => s.needsDraft || s.unreadReference || s.several;
+        // a unique match in both directions, even when its record is
+        // missing or has diverged from the local history.
+        const damaged = (s) => s.needsDraft || s.unreadReference || s.several || s.unread;
         const rows = [...listed.values()], matched = new Map(), paired = new Map();
         const manual = rows.filter((s) => listedHistory(s) && manualHistory(replayed(s.project)));
         const owners = manual.length && col.suites.some((s) => manualHistory(projects.get(s.project))) ? col.suites : [];
@@ -719,15 +719,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (peers.length === 1 && peers[0] === owner) paired.set(owner.id, row);
             const p = projects.get(owner.project);
             if (!manualHistory(p)) continue;
-            if (row && listedHistory(row)) {
-                const q = replayed(row.project);
-                const possible = peers.filter((s) => continuesManual(s, projects.get(s.project), row, q));
-                // Damage can hold back a label, never attach a review.
-                if (damaged(row) || (row.project && !q) ||
-                    (possible.length === 1 && possible[0] === owner)) {
-                    matched.set(owner.id, row.id);
-                    continue;
-                }
+            if (row && listedHistory(row) && (damaged(row) || paired.has(owner.id))) {
+                matched.set(owner.id, row.id);
+                continue;
             }
             // Several distinct labels can share the same early history.
             // Without a unique match none may replace this saved review.
@@ -744,10 +738,30 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (entry.id === owner.id || !listedHistory(entry)) return true;
             const peer = paired.get(owner.id);
             if (peer && peer.id !== entry.id && identified.has(entry.id)) return false;
+            // An empty alias can accompany a withdrawal, a disputed
+            // history or a first draft in the same collection. Never
+            // credit a new approval to an existing test on that basis.
+            if (peer && peer.id !== entry.id && !peer.needsDraft && !peer.several && !peer.unreadReference &&
+                !peer.project && !peer.draft && entry.project && data.id === col.id) {
+                const p = projects.get(owner.project), q = replayed(entry.project);
+                if (manualHistory(p) && manualHistory(q)) {
+                    if (peer.unread) return p.name === entry.name && q.name === entry.name &&
+                        startsWith(q.events, p.events) && !q.tests.some((t) => t.review) && lost(p, q);
+                    if (!startsWith(q.events, p.events)) return true;
+                    const approved = q.tests.some((t) => {
+                        if (!t.review) return false;
+                        const before = p.tests[t.id - 1];
+                        if (!before) return !t.key; // New draft tests have their own identity.
+                        return !before.review || M.canonical(before.review) !== M.canonical(t.review);
+                    });
+                    // Keep multiple candidates visible for the ambiguity warning.
+                    return !approved || manualOwners(col.suites, projects, entry, q).length > 1;
+                }
+            }
             if (matched.has(owner.id)) return matched.get(owner.id) === entry.id;
             const slot = listed.get(owner.id);
             if (!slot) return true;
-            return !(damaged(slot) || (listedHistory(slot) && (slot.project || slot.draft)));
+            return !damaged(slot) && !listedHistory(slot);
         };
     }
     // A reimport can have several owners of the same early history.
@@ -1432,6 +1446,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // For the same suite ID, take the latest edit of its name, even
         // when that edit accompanied an older version of the review.
         const replacements = new Map(), ancestors = new Map();
+        const omitted = (s) => rejected.has(s) || consumed.has(s);
         for (const [s, later] of continued) {
             if (later.explicit || rejected.has(later.entry)) continue;
             const prior = ancestors.get(later.entry);
@@ -1459,17 +1474,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                     if (!rejected.has(later.entry)) continue;
                 }
-                // Never create a placeholder beside the renamed review it
-                // already belongs to, even if both incoming histories failed.
+                // Omit a rejected alias unless a sibling still needs the
+                // reservation to avoid claiming that same stored review.
                 const p = replayed(s.project);
                 const stored = destination({ entry: s, p, key: keyOf(p), explicit: listedHistory(s), canOwn });
-                if (!s.looseFile && stored && stored.id !== s.id) continue;
+                if (!s.looseFile && stored && stored.id !== s.id &&
+                    !packed(input).some((other) => other !== s && listedHistory(other) && other.project &&
+                        !omitted(other) && !canOwn(other, stored))) continue;
                 // Keep a missing listing visible and allow a newer name to
                 // be retried. The refusal was already reported above.
                 replacements.set(s, { id: s.id, name: s.name, unread: [] });
             }
         }
-        const omitted = (s) => rejected.has(s) || consumed.has(s);
         return chosen.filter((x) => !omitted(x)).map((x) => {
             if (!packed(x).some(omitted)) return x;
             const suites = x.data.suites.flatMap((s) => {
@@ -2750,7 +2766,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const project = projects.get(s.project);
             if (project && imports(project).some((k) => keys.has(k))) provided.add(s.id);
         }
-        const available = manualOwnership(data, col, projects, replayed);
+        const available = manualOwnership(data, { ...col, suites: resolved }, projects, replayed);
         for (const { row, p } of supplied) {
             const candidates = manualOwners(resolved.filter((s) => available(row, s)), projects, row, p);
             if (candidates.length !== 1) continue;

@@ -1010,7 +1010,7 @@ async function run(browser, part) {
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
-        "partialforeign", "partialgap", "partialcase",
+        "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1119,7 +1119,7 @@ async function run(browser, part) {
             }
             const partial = part.startsWith("partial");
             const empty = part === "partialempty" || part === "partialforeign";
-            const peer = ["partialpeer", "partialgap", "partialcase"].includes(part);
+            const peer = ["partialpeer", "partialgap", "partialcase", "partialsource", "partialbatch"].includes(part);
             if (partial || ["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
                 const manual = part !== "statuslabels";
                 const retry = part.startsWith("manualretry");
@@ -1153,11 +1153,12 @@ async function run(browser, part) {
                         data.id = await p.evaluate(() => audit.data.id);
                         data.edited = await p.evaluate(() => audit.data.edited);
                         data.suites[1] = { id: "s2", name: "Second", project: original };
-                        if (part === "partialforeign" || part === "partialcase" || part === "partialgap") data.id = "peer";
+                        if (part === "partialforeign" || (peer && part !== "partialpeer")) data.id = "peer";
                         if (peer) {
                             data.suites[0].id = "s1";
                             if (part === "partialcase") data.suites[0].name = "Fi-rst";
                             if (part === "partialgap") data.suites[0] = { id: "s1", name: "FIRST", needsDraft: true };
+                            if (part === "partialsource") data.suites[0] = { id: "s1", name: "First", source: "missing.json" };
                             data.suites.reverse();
                         }
                         if (part === "partialdamage") delete before.format;
@@ -1200,7 +1201,20 @@ async function run(browser, part) {
                     await inDialog("Continue");
                 } else {
                     await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-                    await p.setInputFiles("[name=file]", pack(data));
+                    if (part === "partialbatch") {
+                        const inputs = [];
+                        for (const actor of ["Pat", "Lee"]) {
+                            const branch = await p.evaluate(({ data, actor }) => {
+                                const row = data.suites.find((s) => s.id === "s1");
+                                const project = M.replay(row.project);
+                                M.apply(project, { type: "evidence", kind: "Finding", id: 1, actor, text: actor });
+                                row.project = M.record(project);
+                                return data;
+                            }, { data, actor });
+                            inputs.push({ ...pack(branch), name: actor + ".json" });
+                        }
+                        await p.setInputFiles("[name=file]", inputs);
+                    } else await p.setInputFiles("[name=file]", pack(data));
                     await inDialog("Import");
                 }
                 if (manual) await inDialog("Load decisions");
@@ -1210,7 +1224,8 @@ async function run(browser, part) {
                     await inDialog("Use these matches");
                     await p.waitForFunction(() => !busy);
                 }
-                if (part === "partialdamage") assert.match(await p.innerText("dialog"), /Not loaded\s+First/);
+                if (part === "partialdamage" || part === "partialsource") assert.match(await p.innerText("dialog"), /Not loaded\s+First/);
+                else if (part === "partialbatch") assert.match(await p.innerText("dialog"), /Not loaded[\s\S]*Several histories/);
                 else assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
                 await close();
                 await p.reload();
@@ -4797,6 +4812,8 @@ async function run(browser, part) {
         await run(browser, "partialforeign");
         await run(browser, "partialgap");
         await run(browser, "partialcase");
+        await run(browser, "partialsource");
+        await run(browser, "partialbatch");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");

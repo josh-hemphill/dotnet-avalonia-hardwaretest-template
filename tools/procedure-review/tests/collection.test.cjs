@@ -7325,6 +7325,57 @@ test("manual approvals follow the peer's suite through similar names and indepen
         assert.deepEqual(approvedSuites(restored), ["Second"]);
     }
 });
+for (const kind of ["bare", "missing", "batch", "fork", "duplicate", "renamed"])
+test("a peer sign-off stays on its own row beside a " + kind + " history", () => {
+    const labels = kind === "renamed" ? ["Meter", "First — Bench"] : ["First"];
+    for (const name of labels) for (const id of ["u1", "s1"]) for (const reverse of [false, true])
+    for (const swap of ["batch", "bare"].includes(kind) ? [false, true] : [false]) {
+        const w = world(), signed = signedManual("Meter");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const edit = (actor) => {
+            const p = structuredClone(base);
+            M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor, text: actor });
+            return p;
+        };
+        const held = kind === "fork" ? edit("Lee") : base;
+        const suites = [{ id, name, project: M.record(held) }];
+        assert.deepEqual(w.load([file({ ...w.file(), suites }, "saved.json", "collection")]).problems, []);
+        const saved = w.file(), later = structuredClone(held);
+        review(later);
+        const peer = (actor) => {
+            const first = { id: "s1", name: "First" };
+            const second = { id: "s2", name: "Second", project: M.record(later) };
+            const data = { ...saved, id: "peer", suites: reverse ? [second, first] : [first, second] };
+            if (kind === "bare") data.id = swap ? saved.id : "peer";
+            else if (kind === "missing") first.source = "missing.json";
+            else if (kind === "duplicate") data.entries = { s1: draft("other"), other: draft("other") };
+            else first.project = M.record(kind === "renamed" ? base : edit(actor));
+            return { file: actor + ".json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
+        };
+        const verify = (target, r) => {
+            const messages = r.problems.map((p) => p.message).join(" ");
+            if (kind === "renamed" || kind === "bare") assert.deepEqual(r.problems, []);
+            else assert.match(messages, { missing: /source/, batch: /Several histories/, fork: /Both copies.*review work.*here was kept/,
+                duplicate: /more than one draft/ }[kind]);
+            assert.deepEqual(target.project(name).events, held.events);
+            assert.deepEqual(target.project("Second").events, later.events);
+            assert.deepEqual(approvedSuites(target), ["Second"]);
+            const distinct = kind === "renamed" && id === "u1";
+            assert.equal(target.col.suites.length, distinct ? 3 : 2);
+            if (distinct) assert.deepEqual(target.project("First").events, base.events);
+            const restored = world();
+            assert.deepEqual(restored.load([file(target.file(), "copy.json", "collection")]).problems, []);
+            assert.deepEqual(approvedSuites(restored), ["Second"]);
+        };
+        if (kind === "duplicate" || kind === "bare") {
+            const data = peer("Pat").data, copy = world({ ...C.read(data), id: "copy" });
+            verify(copy, copy.load([file(C.fill(data, w.col, w.projects).data, "peer.json", "collection")]));
+            assert.deepEqual(w.file(), saved);
+        }
+        const inputs = kind === "batch" ? [peer("Pat"), peer("Lee")] : [peer("Pat")];
+        verify(w, w.load(swap ? inputs.reverse() : inputs));
+    }
+});
 test("equally similar manual labels cannot assign either approval to a third suite", () => {
     for (const reverse of [true, false]) {
         const w = world(), signed = signedManual("Meter"), other = forkManual(signed);
