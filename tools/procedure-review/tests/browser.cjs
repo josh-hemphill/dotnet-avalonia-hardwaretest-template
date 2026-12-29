@@ -1882,13 +1882,57 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer", "sharedboth",
-        "backuptie", "backupfork"].includes(part)) {
+    if (part === "attachedboards") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const tied = ["sharedtie", "sharedlocal", "backuptie"].includes(part);
-        const fork = part === "sharedfork" || part === "backupfork";
-        const download = part === "backuptie" || part === "backupfork";
+        const incoming = await p.evaluate(async () => {
+            const local = C.expect(C.create("Local"), ["Board A", "Board D"]);
+            const t = M.project("Template (copy)");
+            M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
+            const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(t, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Test.cs" } });
+            const projects = new Map();
+            for (const [i, s] of local.suites.entries()) {
+                s.project = "local-" + i;
+                projects.set(s.project, structuredClone(t));
+                await store.put(s.project, 0, M.record(t));
+            }
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
+            const peer = C.record(local, projects);
+            Object.assign(peer.suites[1], { id: "new-c", name: "Board C" });
+            return peer;
+        });
+        for (let n = 0; n < 2; n++) {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(incoming));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            assert.match(await p.innerText("dialog"), n ? /0 new · 0 updated · 2 unchanged/ : /1 new · 0 updated · 1 unchanged/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
+            }), [["Board A", false], ["Board D", false], ["Board C", true]]);
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · independently attached template boards keep their own reviews");
+        return ctx.close();
+    }
+    if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer", "sharedboth",
+        "backuptie", "backupfork", "relistedtie", "relistedfork"].includes(part)) {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const tied = ["sharedtie", "sharedlocal", "backuptie", "relistedtie"].includes(part);
+        const fork = ["sharedfork", "backupfork", "relistedfork"].includes(part);
+        const download = part.startsWith("backup") || part.startsWith("relisted");
         const peer = part === "sharedpeer" || part === "sharedboth";
         const incoming = await p.evaluate(async ({ tied, fork, peer, part }) => {
             const local = C.expect(C.create("Local"), ["Board A", "Board B"]);
@@ -1921,6 +1965,11 @@ async function run(browser, part) {
             if (part === "backuptie" || part === "backupfork")
                 return M.record({ ...projects.get("local-0"), name: "Board B" });
             const copy = C.record(local, projects);
+            if (part.startsWith("relisted")) {
+                const project = M.record({ ...projects.get("local-0"), name: "Board B" });
+                copy.suites = [{ id: "new-b", name: "Board B", project }];
+                return copy;
+            }
             copy.id = "copy";
             copy.suites[0].name = "Board B";
             if (fork) copy.suites.pop();
@@ -5094,6 +5143,9 @@ async function run(browser, part) {
         await run(browser, "sharedboth");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
+        await run(browser, "relistedtie");
+        await run(browser, "relistedfork");
+        await run(browser, "attachedboards");
         await run(browser, "restoreddraft");
         await run(browser, "bareid");
         await run(browser, "baremanual");

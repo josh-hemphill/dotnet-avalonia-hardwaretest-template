@@ -805,7 +805,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             if (matched.has(owner.id)) return matched.get(owner.id) === entry.id;
             const slot = listed.get(owner.id);
-            if (!slot) return true;
+            if (!slot) {
+                // Two users can attach the same template independently.
+                // A shared internal name alone cannot merge two distinct
+                // named listings. Keep an explicit rename retry intact.
+                const pair = owner.pairedRow;
+                const retry = data.id === col.id && owner.pendingName &&
+                    (owner.pendingName.name === entry.name || (pair && (pair.loose || pair.id === entry.id) &&
+                        listed.get(pair.listing)?.name === owner.pendingName.name));
+                if (!peer && !retry && !saved.has(sourceId(entry)) && !owner.key && !packedKey(entry)) {
+                    const p = projects.get(owner.project), q = replayed(entry.project);
+                    if (manualHistory(p) && manualHistory(q) && p.name === q.name &&
+                        owner.name !== p.name && entry.name !== q.name && !similar([owner], [entry.name]).length)
+                        return false;
+                }
+                return true;
+            }
             return !damaged(slot) && !listedHistory(slot);
         };
     }
@@ -2270,12 +2285,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     change.priorProject = before.name;
                     if (name && name !== s.name) change.sourceSuite = name;
                 }
-                // A project download has a suite label but no collection
-                // ID. Check the same shared history as a returning copy.
-                // If another board even shares the next event, a name
-                // alone cannot justify moving that work to this board.
+                // Only an explicit target or the original collection's
+                // own suite ID establishes the destination. A re-added
+                // listing can have the same name but a different ID.
+                const originalListing = !input.foreignCollection && !input.inferred && input.listingId === s?.id;
                 if (target === null && continuesHistory && manualHistory(before) &&
-                    (input.foreignCollection || !input.listingId || input.inferred)) {
+                    !originalListing) {
                     const shared = col.suites.filter((other) => other.id !== s.id &&
                         current(other) && startsWith(current(other).events, before.events));
                     const n = before.events.length;
@@ -2287,10 +2302,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         throw Error("This backup shares more review history with " +
                             closer.map((other) => "“" + other.name + "”").join(", ") +
                             ". Compare the reviews and load the backup from the intended suite.");
-                    if (shared.length) {
+                    // The template can still bear one board's name.
+                    // A new listing with another label needs a choice
+                    // even if only one copy of that template is here.
+                    const moved = input.listingId && input.listingId !== s.id && name && plain(name) !== plain(s.name);
+                    if (shared.length || moved) {
                         change.confirmMatch = s.name;
                         change.sourceSuite = name;
-                        change.sharedSuites = shared.map((other) => other.name);
+                        if (shared.length) change.sharedSuites = shared.map((other) => other.name);
                     }
                 }
                 // A signed continuation can be packed under its draft ID

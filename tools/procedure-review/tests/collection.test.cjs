@@ -1609,6 +1609,63 @@ test("a local decision on another board cannot suppress a shared history check �
         }
     }
 });
+for (const action of ["sign", "withdraw", "fork", "older", "same"])
+test("independent boards attached from the same manual template keep separate reviews · " + action, () => {
+    for (const foreign of [false, true]) for (const extra of [false, true]) for (const newer of [false, true])
+    for (const reverse of [false, true]) for (const keyed of [false, true]) {
+        const w = world(), signed = signedManual("Template (copy)");
+        const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const d = structuredClone(base), c = structuredClone(["same", "older"].includes(action) ? base : signed);
+        if (action === "withdraw") M.apply(c, { type: "reopen", id: 1 });
+        if (action === "fork" || action === "older")
+            M.apply(d, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board D only" });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const common = extra ? [{ id: "a", name: "Board A", project: M.record(base) }] : [];
+        const suites = [...common, { id: "d", name: "Board D", project: M.record(d) }];
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const saved = w.file();
+        const data = { ...saved, id: foreign ? "peer" : saved.id,
+            edited: new Date(Date.parse(saved.edited) + (newer ? 60000 : -60000)).toISOString(),
+            suites: [...common, { id: "c", name: "Board C", project: M.record(c) }] };
+        if (keyed) for (const row of data.suites) {
+            (data.entries ??= {})[row.id] = row.project;
+            delete row.project;
+        }
+        if (reverse) data.suites.reverse();
+        const check = (target, r) => {
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(target.col.suites.map((s) => s.id), extra ? ["a", "d", "c"] : ["d", "c"]);
+            assert.deepEqual(target.project("Board D").events, d.events);
+            assert.deepEqual(target.project("Board C").events, c.events);
+            assert.deepEqual(approvedSuites(target), action === "withdraw" ? (extra ? ["Board A", "Board D"] : ["Board D"]) :
+                c.tests[0].review ? ["Board C"] : []);
+        };
+        check(w, w.load([input(data)]));
+        check(w, w.load([input(data)]));
+        const restored = world();
+        check(restored, restored.load([input(w.file())]));
+    }
+});
+test("a new listing must confirm a different label even if one board kept the template name", () => {
+    for (const name of ["Board C", "Board D"]) for (const foreign of [true, false]) for (const withdraw of [true, false]) {
+        const w = world(), q = signedManual(name);
+        const p = withdraw ? structuredClone(q) : M.replay({ ...M.record(q), events: q.events.slice(0, -1) });
+        if (withdraw) M.apply(q, { type: "reopen", id: 1 });
+        const row = (id, label, project) => ({ id, name: label, project: M.record(project) });
+        const input = (data) => file(data, "boards.json", "collection");
+        w.load([input({ ...w.file(), suites: [row("d", "Board D", p)] })]);
+        const saved = w.file();
+        const incoming = input({ ...saved, id: foreign ? "peer" : saved.id, suites: [row("c", "Board C", q)] });
+        const result = C.plan(w.col, w.projects, [incoming]);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes[0].confirmMatch, "Board D");
+        assert.equal(result.changes[0].sourceSuite, "Board C");
+        assert.deepEqual(w.file(), saved);
+        w.load([incoming]);
+        assert.deepEqual(w.project("Board D").events, q.events);
+        assert.equal(w.load([incoming]).changes[0].confirmMatch, undefined);
+    }
+});
 test("a longer matching board history outranks two IDs at the common template", () => {
     for (const reverse of [true, false]) for (const keyed of [true, false]) {
         const w = world(), signed = signedManual("Template");
@@ -4754,7 +4811,8 @@ const looseManual = (...projects) => {
 };
 for (const action of ["sign", "withdraw"])
 test("a renamed project download cannot silently extend a shorter template · " + action, () => {
-    for (const mode of ["standalone", "loose", "peer"]) for (const state of ["same", "local", "longer", "fork"]) {
+    for (const mode of ["standalone", "loose", "peer", "relisted", "keyed", "template", "original"])
+    for (const state of ["same", "local", "longer", "fork"]) {
         const w = world(), signed = signedManual("Template");
         const base = action === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
         const p = structuredClone(base);
@@ -4781,10 +4839,20 @@ test("a renamed project download cannot silently extend a shorter template · " 
             assert.deepEqual(w.file(), saved);
             continue;
         }
-        p.name = "Board B";
-        const backup = mode === "standalone" ? manualBackup(p) : looseManual(p);
+        if (mode !== "template") p.name = "Board B";
+        const row = { id: mode === "original" ? "s2" : "new-b", name: "Board B" };
+        const returned = { ...saved, suites: [row] };
+        if (mode === "keyed") returned.entries = { [row.id]: M.record(p) };
+        else row.project = M.record(p);
+        const backup = mode === "standalone" ? manualBackup(p) : mode === "loose" ? looseManual(p) : input(returned);
         const plan = C.plan(w.col, w.projects, [backup]);
         assert.deepEqual(w.file(), saved);
+        if (mode === "original") {
+            assert.deepEqual(plan.problems, []);
+            assert.equal(plan.changes[0].confirmMatch, undefined);
+            assert.equal(plan.changes[0].name, "Board B");
+            continue;
+        }
         if (stronger) {
             assert.equal(plan.problems.length, 1);
             assert.match(plan.problems[0].message, /more review history with “Board A”.*intended suite/);
