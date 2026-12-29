@@ -440,19 +440,29 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
         for (const { label } of detailChanges(result.next, source))
             if (!updated.has(label)) retained.add(label);
     }
-    const show = async () => {
-        await openCollection(result.next.id, { projects, versions });
-        report({ ...result, updated: [...updated], retained: [...retained] }, [...shown, ...result.problems],
-            problems.length - shown.length, bare, carried, kept, versions);
-    };
+    return showSavedCollection(result.next, {
+        cache: { projects, versions },
+        saved: changed,
+        title: "Import saved",
+        afterOpen: () => report({ ...result, updated: [...updated], retained: [...retained] }, [...shown, ...result.problems],
+            problems.length - shown.length, bare, carried, kept, versions),
+    });
+}
+// Retry only the read. Repeating a successful save can create another
+// collection or report a version conflict with the user's own change.
+async function showSavedCollection(data, { cache, saved = true, title = "Collection saved", afterOpen } = {}) {
+    const open = () => openCollection(data.id, cache);
     try {
-        await show();
+        await open();
     } catch (err) {
-        if (!changed) throw err;
-        // Retry the read only. Repeating the import could create a second copy.
-        modal("Import saved", "<p>Saved “" + esc(result.next.name) + "” but could not open it. " +
-            esc(err.message) + "</p>", "Open saved collection", show);
+        if (!saved) throw err;
+        return modal(title, "<p>Saved “" + esc(data.name) + "” but could not open it. " +
+            esc(err.message) + "</p>", "Open saved collection", async () => {
+                await open();
+                afterOpen?.();
+            });
     }
+    afterOpen?.();
 }
 // Drafts from the last import that were not loaded because their suite held them before,
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
@@ -559,8 +569,7 @@ function newCollection() {
             const skipped = [];
             const data = C.expect(C.create(name, auditor, ""), listNames(names), skipped);
             await saveCollection(data, [], { version: 0 });
-            await openCollection(data.id);
-            sayIfSkipped(skipped);
+            await showSavedCollection(data, { afterOpen: () => sayIfSkipped(skipped) });
         },
     );
 }
@@ -602,8 +611,7 @@ async function addSuites() {
             return confirmMatches(placements, async () => {
                 const projects = new Map([...base.projects, ...chosen]);
                 await saveCollection(data, added, base, room(data, projects, base, added, "Nothing was added."));
-                await openCollection(data.id);
-                sayIfSkipped(skipped);
+                await showSavedCollection(data, { afterOpen: () => sayIfSkipped(skipped) });
             });
         },
     );
@@ -645,7 +653,7 @@ async function suiteAction(action, index) {
         change(suites);
         const data = edited({ suites });
         await saveCollection(data, records, audit, also?.(data));
-        await openCollection(data.id);
+        await showSavedCollection(data);
     };
     if (action === "suitefile")
         return modal(
@@ -694,7 +702,7 @@ function describeCollection() {
         async (d) => {
             const data = edited(C.details(d.name, d.auditor, d.summary));
             await saveCollection(data, [], audit, room(data, audit.projects, audit, [], "Nothing was saved."));
-            await openCollection(data.id);
+            await showSavedCollection(data);
         },
     );
 }

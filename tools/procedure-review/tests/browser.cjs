@@ -2393,6 +2393,72 @@ async function run(browser, part) {
         const [file] = await Promise.all([page.waitForEvent("download"), click(kind, page)]);
         return [file.suggestedFilename(), fs.readFileSync(await file.path(), "utf8")];
     };
+    if (part === "createread") {
+        await p.goto(url);
+        await p.locator("[data-action=newcollection]").click();
+        await fill("name", "Saved rack");
+        await fill("names", "Meter");
+        await p.evaluate(() => {
+            const group = store.group;
+            store.group = async () => {
+                store.group = group;
+                throw new DOMException("Collection read interrupted", "AbortError");
+            };
+        });
+        await click("Create collection");
+        await p.waitForFunction(() => !busy);
+        assert.match(await p.innerText("dialog"), /Saved “Saved rack”.*Collection read interrupted/);
+        const committed = await p.evaluate(() => store.collections());
+        assert.equal(committed.length, 1);
+        await submit("Open saved collection");
+        assert.equal(await p.innerText("h1"), "Saved rack");
+        assert.match(await p.innerText(".suites"), /Meter/);
+        assert.deepEqual(await p.evaluate(() => store.collections()), committed);
+        assert.deepEqual(errors, []);
+        console.log("PASS · recovering a newly saved collection retries the read without creating another collection");
+        return ctx.close();
+    }
+    if (part === "switchread") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async (data) => {
+            const own = M.project("Original");
+            M.apply(own, { type: "import", data });
+            await store.put("own", 0, M.record(own));
+            await store.put("broken", 0, { ...M.record(M.project("Broken")), events: [{}] });
+            await store.put("future", 0, { ...M.record(M.project("Future")), level: M.level + 1 });
+            const rack = C.create("Rack", "A. Auditor", "Scope of rack", "rack");
+            rack.suites.push({ id: "s", name: "Listed name", key: data.project, project: "own" });
+            await saveCollection(rack, [], { version: 0 });
+        }, { ...example, project: "supply" });
+        for (const suite of [true, false]) {
+            await p.evaluate(async (suite) => {
+                await openCollection("rack");
+                if (suite) await loadProject("own");
+            }, suite);
+            for (const [name, message] of [["Broken", "Missing review timestamp"], ["Future", "This needs version 4"]]) {
+                await click("Projects");
+                await p.locator("dialog .saved .item", { hasText: name }).click();
+                await p.locator(".dialogError", { hasText: message }).waitFor();
+                await close();
+                const [file, book] = await exported(p, "Download Excel workbook");
+                assert.equal(file, suite ? "Listed_name.review.xlsx" : "Rack.review.xlsx");
+                assert.match(book, /A\. Auditor/);
+                assert.match(book, /Scope of rack/);
+                assert.equal(await p.evaluate(() => store.recall("collection")), "rack");
+                if (suite) await assert.rejects(
+                    p.evaluate((data) => commit({ type: "import", data }, "list"), { ...example, project: "meter" }),
+                    /project ID meter but the suite uses supply/,
+                );
+                await p.reload();
+                await p.waitForSelector(suite ? ".row" : ".suites");
+                assert.deepEqual(await p.evaluate(() => [audit.data.id, projectId ?? null]), ["rack", suite ? "own" : null]);
+            }
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · failed project switch preserves the overview, workbook metadata and suite ID checks");
+        return ctx.close();
+    }
     if (part === "importread") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -4122,6 +4188,8 @@ async function run(browser, part) {
         await run(browser, "storage");
         await run(browser, "firstsave");
         await run(browser, "importread");
+        await run(browser, "switchread");
+        await run(browser, "createread");
         await run(browser, "drafts");
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");

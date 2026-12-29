@@ -360,7 +360,13 @@ const reviewFiles = (() => {
     const shorten = (name, limit) =>
         name.trim().toWellFormed().slice(0, limit).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
     const suiteLabel = (name) => shorten(name, 160);
-    const suiteNames = (name) => typeof name !== "string" ? [] : name.length > 160 ? [name, suiteLabel(name)] : [name];
+    // Replay trims a backup's name. Include the display label when a
+    // collection has less room for it than the original project.
+    function suiteNames(name) {
+        if (typeof name !== "string") return [];
+        const full = name.trim();
+        return full.length > 160 ? [full, suiteLabel(full)] : [full];
+    }
     const copyName = (name, limit) => shorten(name, limit) + " (copy)";
     // The names a file could stand for, most exact first. Only the endings this app and its
     // commands use are dropped, because "DMM.A" can be the name of a suite.
@@ -426,7 +432,10 @@ const reviewFiles = (() => {
             "draftId", "projectId", "draftFile", "backupFile", "projectFile"]);
         const unsupported = [];
         const suites = data.suites.map((s) => {
-            const kept = { id: s.id, name: s.name };
+            // Collection validation trims each display name. Match that
+            // same name here so padding cannot bypass a damaged entry.
+            const name = typeof s.name === "string" ? s.name.trim() : s.name;
+            const kept = { id: s.id, name };
             // Names and IDs are metadata even when the label is JSON.
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
             const skipped = [];
@@ -452,8 +461,8 @@ const reviewFiles = (() => {
             } else if (found.length) {
                 // A scalar flag is not a second draft. Report the field
                 // while keeping the one readable record available.
-                for (const k of skipped) if (typeof s.name === "string") unsupported.push(s.name + " · " + k);
-                return { id: s.id, name: s.name, [found[0].field]: found[0].data };
+                for (const k of skipped) if (typeof name === "string") unsupported.push(name + " · " + k);
+                return { id: s.id, name, [found[0].field]: found[0].data };
             }
             const unread = fields.filter((k) => s[k] !== null && s[k] !== "");
             // Keep each hint aligned with the field it came from so a
@@ -583,8 +592,10 @@ const reviewFiles = (() => {
                 // A healthy dictionary sharing that ID is still a table.
                 if (literal && !outerRecord && !entries.some((x) => x.label === field)) {
                     if (!container && references.has(field)) remember(field, v);
-                    else if (references.has(field) || (!entries.length && damagedCell))
-                        remember(field, undefined, field, true);
+                    else {
+                        const broken = damagedCell || unknown.some((x) => x.kind !== "metadata");
+                        if (broken && (references.has(field) || !entries.length)) remember(field, undefined, field, true);
+                    }
                 }
                 const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
                 for (const { label, item, kind, location } of unknown) {

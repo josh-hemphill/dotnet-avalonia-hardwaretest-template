@@ -182,8 +182,7 @@ async function loadProject(id) {
     const homes = (await store.collections()).filter((x) => x.data.suites.some((s) => s.project === id));
     // Stay in the open collection while it still lists the project, in case another one does too.
     const home = homes.find((x) => x.data.id === audit?.data.id) ?? homes[0];
-    if (!home) leaveCollection();
-    else {
+    if (home) {
         // Per-suite reviews can change without changing the collection
         // version. Open the suite and its progress from the same snapshot.
         const latest = await readCollection(home.data.id);
@@ -193,7 +192,11 @@ async function loadProject(id) {
         store.remember("collection", home.data.id);
         return install(id, audit.versions.get(id), audit.projects.get(id), store.recall(id));
     }
-    install(id, saved.version, M.replay(saved.data), store.recall(id));
+    // A failed replay must leave the visible collection and its ID checks
+    // intact. On success even a stale listing here must release the project.
+    const next = M.replay(saved.data);
+    leaveCollection();
+    install(id, saved.version, next, store.recall(id));
 }
 async function welcome() {
     // No project is open here. Nothing is stored until the reviewer picks one.
