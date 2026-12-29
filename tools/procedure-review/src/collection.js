@@ -1949,6 +1949,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // setup beyond a coincidental first action, or a complete prefix.
     const sharesReview = (relation, incomingWork) => relation.reviewWork ||
         (incomingWork && (relation.shared || relation.common > 1));
+    // Two suites may have the same display name. Report the stronger
+    // relationship when either of them shares decisions with the backup.
+    function sharedLabels() {
+        const setups = new Set(), reviewed = new Set();
+        return {
+            add(name, reviewWork) {
+                if (reviewWork) reviewed.add(name);
+                else setups.add(name);
+            },
+            describe(change) {
+                const onlySetup = [...setups].filter((name) => !reviewed.has(name));
+                if (onlySetup.length) change.sharedSetups = onlySetup;
+            },
+        };
+    }
     function manualRelation(p, incoming, byLabel = false) {
         const events = incoming?.events;
         if (!manualHistory(p) || (!byLabel && p.name !== manualName(incoming)) ||
@@ -2633,13 +2648,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (name && name !== s.name) change.sourceSuite = name;
                 }
                 // An inline project can be packed under the wrong original
-                // ID. Only trust that ID without a comparison when the
-                // project and listing both name the destination.
+                // ID. Compare histories before breaking ties by name and ID.
                 const originalListing = !input.foreignCollection && !input.inferred &&
                     (input.origin ?? input.listingId) === s?.id;
-                if (target === null && continuesHistory && manualHistory(before) &&
-                    !(originalListing && restored.name === s.name && name === s.name)) {
-                    const shared = [], closer = [], setups = [];
+                if (target === null && continuesHistory && manualHistory(before)) {
+                    const shared = new Set(), closer = new Set(), labels = sharedLabels();
                     const n = before.events.length;
                     for (const other of col.suites) {
                         const saved = current(other);
@@ -2649,16 +2662,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         // any later decisions it shares with the backup.
                         const { common, reviewWork } = manualRelation(saved, restored, true);
                         if (!common || common < n) continue;
-                        shared.push(other.name);
-                        if (common > n) closer.push(other.name);
-                        if (!reviewWork) setups.push(other.name);
+                        shared.add(other.name);
+                        if (common > n) closer.add(other.name);
+                        labels.add(other.name, reviewWork);
                     }
-                    // The original ID still gives a reviewer a way to
-                    // distinguish intentional copies of the same history.
-                    if (closer.length && !originalListing)
+                    if (closer.size)
                         throw Error("This backup shares more review history with " +
-                            closer.map((label) => "“" + label + "”").join(", ") +
+                            [...closer].map((label) => "“" + label + "”").join(", ") +
                             ". Compare the reviews and load the backup from the intended suite.");
+                    const direct = originalListing && restored.name === s.name && name === s.name;
                     // A separate collection can retain the suite ID while
                     // its owner renames the board. Check the first new
                     // review work even if there is no second board here.
@@ -2672,11 +2684,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const renamedCopy = input.foreignCollection && input.listingId === s.id && name &&
                         name.trim() !== s.name && !accepted && (change.reopened ||
                             restored.events.slice(n).some(({ cmd }) => cmd.type !== "import"));
-                    if (shared.length || moved || renamedCopy) {
+                    if ((shared.size && !direct) || moved || renamedCopy) {
                         change.confirmMatch = s.name;
                         change.sourceSuite = name;
-                        if (shared.length) change.sharedSuites = shared;
-                        if (setups.length) change.sharedSetups = setups;
+                        if (shared.size) change.sharedSuites = [...shared];
+                        labels.describe(change);
                     }
                 }
                 // A signed continuation can be packed under its draft ID
@@ -2734,14 +2746,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // after both its project and suite were renamed.
                     if (manualHistory(restored)) {
                         const incomingWork = hasReviewWork(restored);
-                        const setups = new Set();
+                        const labels = sharedLabels();
                         for (const other of listed) {
                             const relation = manualRelation(current(other), restored, true);
                             if (!sharesReview(relation, incomingWork)) continue;
                             related.push(other.name);
-                            if (!relation.reviewWork) setups.add(other.name);
+                            labels.add(other.name, relation.reviewWork);
                         }
-                        if (setups.size) change.sharedSetups = [...setups];
+                        labels.describe(change);
                         // Matching names and reused IDs do not establish
                         // ownership of work on an existing empty destination.
                         // A new suite brought in by the file has no local match to confirm.

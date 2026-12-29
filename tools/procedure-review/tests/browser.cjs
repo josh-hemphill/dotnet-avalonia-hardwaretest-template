@@ -2115,6 +2115,7 @@ async function run(browser, part) {
                 incoming.suites = [{ id: "peer-d", name: "Board D" }];
                 incoming.entries = { "peer-d": backup };
             }
+            const beforeMatch = part === "inlinefirst" && await p.evaluate(() => store.read());
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(incoming));
             await inDialog("Import");
@@ -2126,6 +2127,17 @@ async function run(browser, part) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 assert.match(await p.innerText("dialog"), /Also shares review history with “Board B” and its setup with “Bench A”[\s\S]*Expected suite · Board D/);
                 await inDialog("Cancel");
+                assert.deepEqual(await p.evaluate(() => store.read()), beforeMatch);
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(incoming));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.locator("#dialogTitle", { hasText: "Confirm suite matches" }).waitFor();
+                assert.deepEqual(await p.evaluate(() => store.read()), beforeMatch);
+                await inDialog("Use these matches");
+                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                assert.match(await p.innerText("dialog"),
+                    /shares review history with “Board B” and its setup with “Bench A”[\s\S]*To update the original/);
             } else if (part === "firstsetup" || part === "firstfinding") {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 assert.match(await p.innerText("dialog"), /Also shares its setup with “Bench A”, “Board B”[\s\S]*Expected suite · Board D/);
@@ -2147,7 +2159,7 @@ async function run(browser, part) {
                     "file name fits “Board D” but its contents fit “";
                 assert.ok((await p.innerText("dialog")).includes(warning + (deep ? "Board B" : first) + "”"));
             }
-            if (part !== "inlinefirst") await close();
+            await close();
             await p.reload();
             await p.waitForSelector(".suites");
             const approvals = () => p.evaluate(() => {
@@ -2155,7 +2167,7 @@ async function run(browser, part) {
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
             });
-            assert.deepEqual(await approvals(), firstApproval ? [] :
+            assert.deepEqual(await approvals(), part === "inlinefirst" ? ["Board D"] : firstApproval ? [] :
                 part === "sharedtemplate" ? ["Board A"] : part === "partialtemplate" ? ["Board A", "Board B"] :
                 deep ? [first, "Board B"] : part === "emptyreference" ? [first] : [first, "Board D"]);
             if (["firstblank", "firstempty", "firstsetup"].includes(part)) {
@@ -2305,11 +2317,11 @@ async function run(browser, part) {
         console.log("PASS · independently attached template boards keep their own reviews · " + part);
         return ctx.close();
     }
-    if (part === "originalsign" || part === "originalwithdraw") {
+    if (["originalsign", "originalwithdraw", "originaltie"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const withdraw = part === "originalwithdraw";
-        const incoming = await p.evaluate(async (withdraw) => {
+        const incoming = await p.evaluate(async ({ withdraw, tie }) => {
             const local = C.expect(C.create("Original"), ["Board A", "Board B"]);
             const t = M.project("Template");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -2321,7 +2333,7 @@ async function run(browser, part) {
             const [a, b] = local.suites;
             b.project = "b";
             await store.put(b.project, 0, M.record(t));
-            M.apply(t, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+            if (!tie) M.apply(t, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
             a.project = "a";
             await store.put(a.project, 0, M.record(t));
             await saveCollection(local, [], { version: 0 });
@@ -2331,7 +2343,7 @@ async function run(browser, part) {
             const project = M.record({ ...t, name: withdraw ? "Board A" : "Template" });
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: b.name, project }] };
-        }, withdraw);
+        }, { withdraw, tie: part === "originaltie" });
         const saved = await p.evaluate(() => store.read());
         const approvals = async () => {
             await p.reload();
@@ -2347,9 +2359,14 @@ async function run(browser, part) {
         await inDialog("Import");
         await inDialog("Load decisions");
         await p.waitForFunction(() => !busy);
-        assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-        assert.match(await p.innerText("dialog"), /Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
-        await inDialog("Cancel");
+        if (part === "originaltie") {
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            assert.match(await p.innerText("dialog"), /Also shares its setup with “Board A”[\s\S]*Expected suite · Board B/);
+            await inDialog("Cancel");
+        } else {
+            assert.match(await p.innerText("dialog"), /Not loaded[\s\S]*more review history with “Board A”[\s\S]*intended suite/);
+            await close();
+        }
         assert.deepEqual(await p.evaluate(() => store.read()), saved);
         assert.deepEqual(await approvals(), withdraw ? ["Board A", "Board B"] : []);
         await click("Actions for Board A");
@@ -2362,7 +2379,7 @@ async function run(browser, part) {
         await close();
         assert.deepEqual(await approvals(), [withdraw ? "Board B" : "Board A"]);
         assert.deepEqual(errors, []);
-        console.log("PASS · cancel a conflicting inline match and correct it through the suite menu · " + part);
+        console.log("PASS · prevent a conflicting inline match and correct it through the suite menu · " + part);
         return ctx.close();
     }
     if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer", "sharedboth",
@@ -5615,6 +5632,7 @@ async function run(browser, part) {
         await run(browser, "sharedboth");
         await run(browser, "originalsign");
         await run(browser, "originalwithdraw");
+        await run(browser, "originaltie");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");

@@ -494,7 +494,8 @@ function report({ changes, without, updated, retained }, problems, ignored, bare
             c.sourceSuite && c.sourceSuite !== c.name && "Saved suite · " + c.sourceSuite,
             revision(c),
             c.related && "This copy shares " + sharedWorkText(c.related, c.sharedSetups) +
-                ". It was kept separate." + (c.sharedSetups ? "" : " To update the original, load the backup from that suite."),
+                ". It was kept separate." + (c.related.every((name) => c.sharedSetups?.includes(name)) ? "" :
+                    " To update the original, load the backup from that suite."),
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
             c.offered && older,
