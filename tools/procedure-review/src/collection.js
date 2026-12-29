@@ -263,8 +263,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
-    function misfiled({ filed, meant, referenced, backup }, embedded = false) {
-        const detail = referenced ? "The reference is for “" + filed + "” but the backup fits “" + meant + "”. " :
+    function misfiled({ filed, meant, referenced, backup, alternatives }, embedded = false) {
+        const detail = alternatives ? "The " + (referenced ? "reference" : "entry") + " is for “" + filed +
+            "” but the backup shares review history with " + alternatives.map((n) => "“" + n + "”").join(", ") + ". " :
+            referenced ? "The reference is for “" + filed + "” but the backup fits “" + meant + "”. " :
             "The file name fits “" + filed + "” but its contents fit “" + meant + "”. ";
         if (backup) return Error(detail + "Project “" + backup + "” may share a template. " +
             "Compare the reviews. If the backup is inside a collection, save its complete record as a separate JSON file. " +
@@ -910,7 +912,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // An unrelated exact namesake must not hide a case or spacing
         // variant with the shared review. Rank only eligible histories.
         const name = plain(q.name);
-        let best, bestDepth = 0, bestLabel = 0, shared = false;
+        let bestDepth = 0, bestLabel = 0, named = false;
+        const best = [];
         for (const other of col.suites) {
             const saved = projects.get(other.project);
             if (other === row || !manualHistory(saved)) continue;
@@ -931,7 +934,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!board && plain(saved.name) !== name) continue;
             const relation = manualRelation(saved, q, true);
             const common = relation.common ?? 0;
-            if (common < depth || common < bestDepth || (!p && !relation.signed)) continue;
+            if (common < depth || (!p && !relation.reviewWork)) continue;
             // The saved project name supports its own listing on a tie.
             // A longer shared history can still identify a misplaced fork.
             if (sameProjectName && common === depth) continue;
@@ -952,20 +955,30 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // added after copying the template can distinguish its owner.
             // A label breaks a tie, never a longer shared history.
             const label = labels.includes(q.name) ? 2 : board ? 1 : 0;
+            if (board) named = true;
+            if (common < bestDepth || (common === bestDepth && label < bestLabel)) continue;
             if (common > bestDepth || label > bestLabel) {
-                best = other;
+                best.length = 0;
                 bestDepth = common;
                 bestLabel = label;
-                shared = false;
-            } else if (!label && !bestLabel) shared = true;
+            }
+            best.push(other);
         }
+        // Several copies of a longer history can obscure a conflicting
+        // board label. Report the tie without choosing a board for retry.
+        if (best.length > 1 && named) return best.map((x) => x.name);
         // Respect an independently listed original beside an empty board.
         // Check this after ranking so an omitted, shorter copy cannot
         // take its place in the warning.
-        if (!p && best && !bestLabel &&
-            data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(best.name))) return;
-        if (best && !shared) return best;
-        if (p && !sameProjectName) return similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0];
+        if (best.length === 1) {
+            if (!p && !named &&
+                data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(best[0].name))) return;
+            return [best[0].name];
+        }
+        if (p && !sameProjectName) {
+            const other = similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0];
+            if (other) return [other.name];
+        }
     }
     // A reimport can have several owners of the same early history.
     // Honor the exact saved listing only when the history still agrees.
@@ -981,7 +994,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const row = matches[0], saved = projects.get(row.project);
         const p = saved?.events.length ? saved : undefined;
         const conflict = competingListing(data, s, q, col, projects, row, p, replayed);
-        if (conflict) return { clash: { filed: s.name, meant: conflict.name,
+        if (conflict) return { clash: { filed: s.name, meant: conflict[0], alternatives: conflict.length > 1 && conflict,
             backup: q.name, referenced: s.referenced && s.looseFile !== sourceId(s) } };
         if (!direct || !p) return;
         // Route a divergence to the normal conflict check as well.
@@ -1932,12 +1945,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (!manualHistory(p) || (!byLabel && p.name !== manualName(incoming)) ||
             !Array.isArray(events) || !events.length) return {};
         const common = Math.min(p.events.length, events.length);
-        let signed = false;
+        // An unsigned setup can be copied freely. Findings, questions and
+        // answers can identify a review even before the first sign-off.
+        let signed = false, reviewWork = false;
         for (let i = 0; i < common; i++) {
-            if (!events[i]?.cmd || !sameEvent(p.events[i], events[i])) return { signed, common: i };
-            if (p.events[i].cmd.type === "review") signed = true;
+            if (!events[i]?.cmd || !sameEvent(p.events[i], events[i])) return { signed, reviewWork, common: i };
+            const type = p.events[i].cmd.type;
+            if (type === "review") signed = true;
+            if (signed || type === "flag" || type === "resolve" || type === "evidence" || type === "amend") reviewWork = true;
         }
-        return { signed, shared: true, common };
+        return { signed, reviewWork, shared: true, common };
     }
     // Independently numbered collections can reuse a local manual ID
     // for another suite. A co-listed namesake takes precedence over
@@ -2694,11 +2711,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (restored && !before?.events.length) {
                     const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
                     // Portable exports do not carry local matches. A
-                    // separate listing can still share a signed review
+                    // separate listing can still share a review
                     // after both its project and suite were renamed.
-                    if (manualHistory(restored) && restored.events.some(({ cmd }) => cmd.type === "review"))
+                    if (manualHistory(restored))
                         for (const other of listed)
-                            if (manualRelation(current(other), restored, true).signed) related.push(other.name);
+                            if (manualRelation(current(other), restored, true).reviewWork) related.push(other.name);
                     if (related.length) change.related = [...new Set(related)];
                 }
                 change.absent = absent(result, drafts);

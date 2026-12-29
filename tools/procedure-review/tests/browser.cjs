@@ -1905,7 +1905,7 @@ async function run(browser, part) {
     }
     const keyedBoards = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel",
         "sharedtemplate", "localrename", "emptyreference", "partialtemplate", "namesonly",
-        "deeptemplate", "blanktemplate", "formertemplate"].includes(part);
+        "deeptemplate", "blanktemplate", "formertemplate", "firstblank", "firstempty"].includes(part);
     if (keyedBoards || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
         "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename"].includes(part)) {
         const collision = part === "signedcollision";
@@ -1932,15 +1932,17 @@ async function run(browser, part) {
                 projects.set(s.project, structuredClone(t));
                 await store.put(s.project, 0, M.record(t));
             }
-            M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
+            const firstApproval = mode === "firstblank" || mode === "firstempty";
+            const approve = () => M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
+            if (!firstApproval) approve();
             if (keyedBoards) {
                 const signed = projects.get("local-1");
-                const deep = ["deeptemplate", "blanktemplate", "formertemplate"].includes(mode);
+                const deep = firstApproval || ["deeptemplate", "blanktemplate", "formertemplate"].includes(mode);
                 if (mode === "partialtemplate" || deep) local.suites.push({ id: "b", name: "Board B", key: null });
                 for (const row of local.suites) {
                     if ((mode === "emptyreference" || deep) && row.name === "Board D") {
                         row.project = null;
-                        if (mode === "blanktemplate") {
+                        if (mode === "blanktemplate" || mode === "firstblank") {
                             row.project = "blank";
                             await store.put(row.project, 0, M.record(M.project("Template")));
                         }
@@ -1977,11 +1979,12 @@ async function run(browser, part) {
                     return { ...C.record(C.create("Peer"), new Map()), id: "peer",
                         suites: local.suites.map(({ name }, i) => ({ id: i ? "peer-d" : "peer-a",
                             name, project: M.record({ ...signed, name: "Template" }) })) };
+                if (firstApproval) approve();
                 if (mode !== "emptyreference" && !deep) M.apply(signed, { type: "reopen", id: 1 });
                 const id = mode === "peerkey" ? "peer-d" : local.suites[1].id;
                 const backup = M.record({ ...signed, name: mode === "shadowkey" ? "BOARD A" : "Board A" });
                 if (mode === "partialtemplate" || deep) backup.name = "Template";
-                if (["namesonly", "blanktemplate", "formertemplate"].includes(mode))
+                if (["namesonly", "blanktemplate", "formertemplate", "firstblank"].includes(mode))
                     return { ...C.record(C.create("Local"), new Map()), id: local.id,
                         suites: [{ id, name: "Board D", file: "x17.json" }], files: { "x17.json": backup } };
                 if (deep || ["wrongreference", "emptyreference", "partialtemplate"].includes(mode))
@@ -2028,7 +2031,8 @@ async function run(browser, part) {
         }, { mode: part, keyedBoards });
         if (keyedBoards) {
             const first = part === "wrongkey" ? "Board A" : "Bench A";
-            const deep = ["deeptemplate", "blanktemplate", "formertemplate"].includes(part);
+            const firstApproval = part === "firstblank" || part === "firstempty";
+            const deep = firstApproval || ["deeptemplate", "blanktemplate", "formertemplate"].includes(part);
             if (part === "namesonly") {
                 const labels = await p.evaluate(() => {
                     const { id, name, edited, suites } = audit.data;
@@ -2095,12 +2099,32 @@ async function run(browser, part) {
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
-            assert.deepEqual(await p.evaluate(() => {
+            const approvals = () => p.evaluate(() => {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
-            }), part === "sharedtemplate" ? ["Board A"] : part === "partialtemplate" ? ["Board A", "Board B"] :
+            });
+            assert.deepEqual(await approvals(), firstApproval ? [] :
+                part === "sharedtemplate" ? ["Board A"] : part === "partialtemplate" ? ["Board A", "Board B"] :
                 deep ? [first, "Board B"] : part === "emptyreference" ? [first] : [first, "Board D"]);
+            if (firstApproval) {
+                incoming.suites = [{ id: part === "firstblank" ? "b" : "peer-b", name: "Board B", file: "x17.json" }];
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(incoming));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                if ((await p.innerText("#dialogTitle")) === "Confirm suite matches") {
+                    assert.match(await p.innerText("dialog"), /Expected suite · Board B/);
+                    await inDialog("Use these matches");
+                    await p.waitForFunction(() => !busy);
+                }
+                assert.match(await p.innerText("dialog"), /1 updated/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await approvals(), ["Board B"]);
+            }
             assert.deepEqual(errors, []);
             console.log("PASS · keyed reviews keep the right board's approval · " + part);
             return ctx.close();
@@ -5505,6 +5529,8 @@ async function run(browser, part) {
         await run(browser, "deeptemplate");
         await run(browser, "blanktemplate");
         await run(browser, "formertemplate");
+        await run(browser, "firstblank");
+        await run(browser, "firstempty");
         await run(browser, "partialtemplate");
         await run(browser, "omitted");
         await run(browser, "relayed");

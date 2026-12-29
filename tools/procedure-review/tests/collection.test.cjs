@@ -2255,6 +2255,46 @@ test("a longer shared review distinguishes similar former board labels", () => {
         assert.deepEqual(r.without, ["Board D"]);
     }
 });
+for (const kind of ["finding", "answer", "tie"])
+test("a first sign-off follows review work recorded before approval · " + kind, () => {
+    for (const blank of [true, false]) for (const reverse of [false, true])
+    for (const peer of [true, false]) for (const ref of [true, false]) {
+        const w = world(), tied = kind === "tie";
+        const signed = signedManual(tied ? "Board A" : "Template");
+        const base = tied ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const b = structuredClone(base);
+        if (kind === "answer") {
+            M.apply(b, { type: "flag", id: 1, owner: "Lee", text: "Which input?" });
+            M.apply(b, { type: "resolve", id: 1, index: 0, actor: "Lee", answer: "B1" });
+        } else M.apply(b, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "B1" });
+        const suites = [{ id: "a", name: "Board A", project: M.record(base) },
+            { id: "b", name: "Board B", project: M.record(b) }];
+        if (tied) suites.push({ id: "c", name: "Board C", project: M.record(b) });
+        if (reverse) suites.reverse();
+        const d = { id: "d", name: "Board D" };
+        suites.push(blank ? { ...d, project: M.record(M.project(base.name)) } : d);
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const before = w.file(), row = { ...d }, q = structuredClone(b);
+        if (!tied) review(q);
+        if (ref) row.file = "x17.json";
+        if (peer) row.id = "peer-d";
+        const data = { ...before, id: peer ? "peer" : before.id, suites: [row], files: { [row.file ?? row.id]: M.record(q) } };
+        const r = w.load([input(data)]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /Board D.*Board B/);
+        if (tied) assert.match(r.problems[0].message, /Board C/);
+        if (!blank) before.suites.at(-1).needsDraft = true;
+        assert.deepEqual(w.file().suites, before.suites);
+        assert.deepEqual(approvedSuites(w).sort(), tied ? ["Board A", "Board B", "Board C"] : []);
+        if (!tied) {
+            const corrected = { id: peer ? "peer-b" : "b", name: "Board B" };
+            const files = { [corrected.id]: M.record(q) };
+            assert.deepEqual(w.load([input({ ...data, suites: [corrected], files })]).problems, []);
+            assert.deepEqual(approvedSuites(w), ["Board B"]);
+        }
+    }
+});
 for (const kind of ["empty", "blank", "diverged", "diverged template", "former template", "former label", "separately listed"])
 test("a deeper template history identifies the misplaced backup · " + kind, () => {
     for (const reverse of [true, false]) for (const peer of [true, false]) for (const ref of [true, false]) {
