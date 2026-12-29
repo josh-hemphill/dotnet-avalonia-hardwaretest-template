@@ -1006,7 +1006,7 @@ async function run(browser, part) {
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
-        "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext"];
+        "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1100,6 +1100,9 @@ async function run(browser, part) {
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
             if (part === "tableref") suites[0].draft = "entries";
             const shared = part === "sharedtable";
+            const separate = part === "blankfile";
+            if (separate) suites.splice(0, 1, { id: "slot", name: "Supply" }, { id: "spare", name: "Other" },
+                { id: "batch", name: "Batch" });
             if (part === "badtext") suites.splice(0, 1, { id: "slot", name: "Supply" });
             const refused = part === "namedcell" || part === "encodedcell";
             if (refused) suites.splice(0, 1, { id: "slot", name: "Supply" }, { id: "batch", name: "Batch" });
@@ -1146,6 +1149,8 @@ async function run(browser, part) {
                 } : part === "topref" ? {
                     custom: broken ? { data: { ...example, project: "expected" } } : expected,
                     data: { ...example, project: "other" }, backups: [second],
+                } : separate ? {
+                    batch: { slot: broken ? null : expected, spare: { ...example, project: "other" } },
                 } : part === "badtext" ? {
                     slot: broken ? "{'format': 'procedure-review/1', 'project': 'expected'}" : expected, backups: [second],
                 } : refused ? {
@@ -1179,7 +1184,9 @@ async function run(browser, part) {
                     part === "filewrapper" ? { intended: broken ? { data: example, filename: "psu.json" } : expected, backups: [second] } :
                     part === "topfield" ? { intended: expected, backups: [second] } :
                     split ? { files: { intended: expected }, backups: [second] } : { entries };
-                await p.setInputFiles("[name=file]", [pack({ ...signed, suites, ...fields })]);
+                const inputs = [pack({ ...signed, suites, ...fields })];
+                if (separate) inputs.push({ ...pack(second), name: "Supply.project.json" });
+                await p.setInputFiles("[name=file]", inputs);
                 await inDialog("Import");
                 await inDialog("Load decisions");
                 if (byName && !broken) await inDialog("Use these matches");
@@ -1188,6 +1195,10 @@ async function run(browser, part) {
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
                     assert.match(report, /cannot read/);
+                    if (separate) assert.match(report, /batch\[slot\]/);
+                } else if (separate) {
+                    assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
+                    assert.match(report, /Still without a draft\s+Batch/);
                 } else if (metaKey) {
                     assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
                     assert.match(report, /Still without a draft\s+Data/);
@@ -1204,6 +1215,7 @@ async function run(browser, part) {
                     ...(part === "topref" ? ["other"] : []),
                     ...(metaKey ? [null, metaKey] : []),
                     ...(refused ? ["batch"] : []),
+                    ...(separate ? [broken ? null : "other", null] : []),
                     ...(cellrefs ? [part === "cellids" ? broken ? null : "auxiliary" : "other", "batch"] : []),
                     "core"], ["Supply [core]"]]);
             }
@@ -4475,6 +4487,7 @@ async function run(browser, part) {
         await run(browser, "zerometa");
         await run(browser, "formatmeta");
         await run(browser, "badtext");
+        await run(browser, "blankfile");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

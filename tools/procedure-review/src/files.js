@@ -77,7 +77,7 @@ const reviewFiles = (() => {
     // start of an encoded review is evidence of a truncated record.
     const recordField = (text) => /(?:\{|,)\s*["']?(?:format|project|events|tests)["']?\s*:/.test(text);
     const truncated = (text) => /^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*(?:$|"\s*[\[{]))/.test(text) ||
-        (/^\s*(?:\[\s*)*\{/.test(text) && recordField(text));
+        (/^\s*[\[{]/.test(text) && recordField(text));
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
     function wrappedRecords(value, readable, declared, descriptive) {
@@ -441,6 +441,7 @@ const reviewFiles = (() => {
             const name = typeof s.name === "string" ? s.name.trim() : s.name;
             const kept = { id: s.id, name };
             // Names and IDs are metadata even when the label is JSON.
+            if (s.needsDraft === true) kept.needsDraft = true;
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
             const skipped = [];
             const found = fields.flatMap((k) => {
@@ -601,7 +602,8 @@ const reviewFiles = (() => {
         function summary(item) {
             if (Object.hasOwn(item, "format")) return false;
             if (Object.hasOwn(item, "tests") || Object.hasOwn(item, "events")) return tally(item);
-            return typeof item.owner === "string" && typeof item.project === "string";
+            return typeof item.project === "string" &&
+                ["owner", "name", "author", "revision", "path"].some((key) => typeof item[key] === "string");
         }
         function cell(item, checkNested = false) {
             if (typeof item === "string" && /^\s*[\[{]/.test(item)) {
@@ -724,18 +726,18 @@ const reviewFiles = (() => {
         // A broken value can have lost even its format marker. A row
         // pointing at that key must not take another review by name.
         const damaged = (key) => damagedLabels.get(key) ?? damagedIds.get(key);
-        // A blank can be wrapper metadata. Allow independent drafts,
-        // but never use a name alone to transfer a backup's decisions.
-        const backupNames = blanks.size && new Set(loose.filter((x) => x.field === "project")
-            .flatMap((x) => suiteNames(x.data.name)).map(plain));
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
             // Use the same precedence as place, even if both records are broken.
             const blank = blanks.get(s.id) ?? s.hints?.map((hint) => blanks.get(hint)).find(Boolean) ?? blanks.get(s.name);
-            if (blank && typeof s.name === "string" && backupNames.has(plain(s.name)) && !damaged(s.id))
-                remember(s.id, undefined, blank, true);
             const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(s.name);
             if (!item) {
+                // An independent draft can resolve a blank. Keep the
+                // reservation for backups even if they arrive later.
+                if (blank) {
+                    s.needsDraft = true;
+                    s.unreadBlank = blank;
+                }
                 // Unassigned damage is weaker than a specific broken
                 // cell. Try healthy entries from the named table first.
                 const field = s.hints?.find((hint) => damagedTables.has(hint));
@@ -870,7 +872,9 @@ const reviewFiles = (() => {
             }
             const pairs = loose
                 .filter((x) => !x.placed)
-                .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
+                .flatMap((x) => free.filter((s) => matches(s, x) &&
+                    (!s.needsDraft || x.field === "draft" || matches === byId || matches === byLabel || matches === referenced))
+                    .map((s) => ({ s, x })));
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);
             if (matches !== bySimilarity)
@@ -898,7 +902,8 @@ const reviewFiles = (() => {
                     // Remember literal keys for drafts and backups on retry.
                     // A filename with only a matching stem is still a hint.
                     if (byLabel(s, x) || referenced(s, x)) s.referenced = true;
-                    if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints,
+                    if (s.unread || s.needsDraft) s.beforePlacement = { unread: s.unread, hints: s.hints,
+                        needsDraft: s.needsDraft, unreadBlank: s.unreadBlank,
                         unreadReference: s.unreadReference, unreadKeys: s.unreadKeys, unreadLabel: s.unreadLabel,
                         unreadManual: s.unreadManual, unreadTable: s.unreadTable };
                     delete s.unreadTable;

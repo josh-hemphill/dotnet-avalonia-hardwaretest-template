@@ -3508,6 +3508,7 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["status", { project: "power-supply", tests: 12, reviewed: 3 }], ["status", { name, events: 3 }],
         ["owners", { name, events: "3" }], ["counts", { project: "power-supply", tests: 0 }],
         ["assignments", { owner: "Lee", project: "Rack 4" }], ["owners", { name: "Lee", events: 3 }],
+        ["assignments", { name: "Lee", project: "Rack 4" }], ["assignments", { project: "psu", revision: "B" }],
         ["counts", JSON.stringify({ project: "power-supply", tests: 12 })],
         ["assignments", JSON.stringify({ project: "Rack 4", owner: "Lee" })],
         ["status", { project: "power-supply", tests: "12/14" }], ["status", { project: "power-supply", tests: { passed: 12, failed: 2 } }],
@@ -6857,6 +6858,52 @@ test("a blank beside a keyed draft cannot give its suite a signed namesake", () 
         }
     }
 });
+test("a separate draft can still fill a blank metadata namesake", () => {
+    for (const reverse of [true, false]) {
+        const w = world();
+        const suites = [{ id: "s1", name: "Supply", source: "custom" }, { id: "data", name: "Data" },
+            { id: "size", name: "File Check" }];
+        const peer = { ...w.file(), suites, custom: { data: draft("psu"), size: 0 } };
+        const group = { file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(peer)), M.readable) };
+        const other = file(draft("file-check"), "file-check.draft.json");
+        const result = w.load(reverse ? [other, group] : [group, other]);
+        assert.deepEqual(result.without, ["Supply", "Data"]);
+        assert.ok(!result.problems.some((x) => x.file === "File Check"));
+        assert.equal(w.col.suites[2].key, "file-check");
+        assert.equal(w.file().suites[2].needsDraft, undefined);
+    }
+});
+for (const route of ["first", "last", "later", "reopened", "Meter.json", "s1.json"])
+test("a rejected blank cannot inherit a separate backup · " + route, () => {
+    for (const blank of [null, false, "", 0]) {
+        let w = world();
+        const embedded = route.endsWith(".json"), p = M.project(embedded ? "Bench" : "Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name: "Meter" }, { id: "s2", name: "PSU" }, { id: "batch", name: "Batch" }];
+        const peer = { ...w.file(), suites };
+        const manifest = (broken) => {
+            const batch = { s1: broken ? blank : draft("dmm-cal"), s2: draft("power-out") };
+            const data = { ...peer, batch, ...(broken && embedded && { signed: { [route]: M.record(p) } }) };
+            return { file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
+        };
+        const backup = file(M.record(p), "Meter.project.json", "backup");
+        const r = w.load(route === "first" ? [backup, manifest(true)] :
+            route === "last" ? [manifest(true), backup] : [manifest(true)]);
+        if (route === "reopened") {
+            const copy = world();
+            copy.load([{ file: "saved.json", ...files.open(Buffer.from(JSON.stringify(w.file())), M.readable) }]);
+            w = copy;
+        }
+        if (route === "reopened" || route === "later") w.load([backup]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, null, null, "core"]);
+        assert.ok(r.problems.some((x) => x.file === "Meter" && x.message.includes("batch[s1]")));
+        assert.deepEqual(approvedSuites(w), [embedded ? "Bench" : "Meter [core]"]);
+        w.load([manifest(false)]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["dmm-cal", "power-out", null, "core"]);
+        assert.deepEqual(approvedSuites(w), [embedded ? "Bench" : "Meter [core]"]);
+    }
+});
 for (const key of ["slot", "Meter.json", "Meter"]) for (const encoded of [false, true])
 test("a refused group reserves its listed cell " + key + (encoded ? " in JSON" : ""), () => {
     const w = world(), p = M.project("Meter");
@@ -6883,6 +6930,7 @@ test("a refused group reserves its listed cell " + key + (encoded ? " in JSON" :
 test("one ambiguous key in a rejected wrapper cannot inherit a separate sign-off", () => {
     const d = draft("dmm-cal");
     for (const key of ["meter", "meter.json"]) for (const item of [d, "{", { data: d }, { data: "{" }, [d],
+        '["note", {"format":"procedure-review/1","project":"dmm-cal"',
         { nested: { data: JSON.stringify(d) } }, { project: "rack", tests: 2, data: [d] },
         JSON.stringify({ project: "rack", tests: 2, data: [d] })]) {
         const w = world(), p = M.project("Meter");
@@ -6980,6 +7028,7 @@ test("wrapper metadata named after another suite does not count as a second entr
         ["size", 0], ["ready", false], ["ready", true], ["note", ""], ["error", null], ["tags", []],
         ["meta", {}], ["owner", '{"name":"Author"}'], ["tags", '["a","b"]'],
         ["meta", { format: "json", path: "psu.json" }], ["meta", { project: "rack", revision: "B" }],
+        ["owner", { name: "Author", project: "Rack 4" }], ["owner", '{"name":"Author","project":"Rack 4"}'],
         ["meta", '{"project":"rack","revision":"B"}']])
     for (const reverse of [false, true]) for (const byId of [false, true]) for (const byName of [false, true]) {
         const w = world(), p = M.project("Supply");

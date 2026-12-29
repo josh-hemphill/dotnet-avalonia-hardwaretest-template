@@ -324,7 +324,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // An exact file name narrows a similar match inside the file.
             // It cannot also reserve a sibling that only looks like that name.
             const candidates = fits.length ? fits : similar(listed, c.label);
-            for (const s of closest(listed, candidates, [...c.own, ...c.label])) found.get(s.id).push(c);
+            for (const s of closest(listed, candidates, [...c.own, ...c.label]))
+                if (!backup || !s.needsDraft) found.get(s.id).push(c);
         }
         // The exact name inside a file says more than its file name, and that more than a similar one.
         const rank = (c, s) => (c.own.includes(s.name) ? 3 : c.label.includes(s.name) ? 2 : 1);
@@ -1733,7 +1734,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // The backup of a suite made by hand has no project ID, so its name finds that suite.
                     const loaded = restored && !key
                         ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
-                    const free = listed.filter((x) => (current(x) ? loaded.includes(x) : !touched.has(x)) && !leaves(x, input));
+                    const free = listed.filter((x) => (!restored || !x.needsDraft) &&
+                        (current(x) ? loaded.includes(x) : !touched.has(x)) && !leaves(x, input));
                     const meant = similar(free, own),
                         filed = similar(free, label);
                     const both = meant.filter((x) => filed.includes(x));
@@ -1972,6 +1974,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     next.suites.push(suite(input.replacement.name));
                 }
                 s.key = keyOf(result);
+                delete s.needsDraft;
                 held.set(s, imports(result));
                 touched.set(s, { file, kind, key, sourceFile: input.sourceFile ?? file,
                     same: same(kind, data), listingId: input.listingId });
@@ -2012,6 +2015,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             next.suites = previous.filter((s) => !aliases.has(s.id) || s.project || touched.has(s));
             for (const change of changes) change.suite = next.suites.indexOf(previous[change.suite]);
         }
+        // All files have competed for the listing. A draft supplied in
+        // this batch clears the blank without a spurious error.
+        for (const s of next.suites) {
+            if (s.unreadBlank && s.needsDraft) problems.push({ file: s.name, message: unreadMessage([s.unreadBlank]) });
+            delete s.unreadBlank;
+        }
         const without = next.suites.filter((s) => !touched.has(s) && !current(s)).map((s) => s.name);
         return { next, changes, problems, without };
     }
@@ -2024,7 +2033,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             ...details(col.name, col.auditor, col.summary),
             suites: col.suites.map((s) => {
                 const p = s.project && projects.get(s.project);
-                return { id: s.id, name: s.name, ...(p ? { project: M.record(p) } : {}) };
+                return { id: s.id, name: s.name, ...(p ? { project: M.record(p) } : s.needsDraft ? { needsDraft: true } : {}) };
             }),
         };
     }
@@ -2354,7 +2363,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A similar name that the file lists as a suite of its own is not this one.
                 const near = closest(
                     next.suites,
-                    free.filter((x) => open(x) && (x.name === s.name || !names.has(x.name)) && !leaves(x, s)),
+                    free.filter((x) => !(x.needsDraft && s.loose && s.project) && open(x) &&
+                        (x.name === s.name || !names.has(x.name)) && !leaves(x, s)),
                     [s.name],
                 );
                 if (near.length > 1) {
@@ -2426,6 +2436,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!deferred) next.suites.push(known);
             }
             used.add(known);
+            if (!known.project && !readable && (s.needsDraft || s.unreadReference)) {
+                known.needsDraft = true;
+                if (s.unreadBlank) known.unreadBlank = s.unreadBlank;
+            }
             const reference = s.referenced && (s.looseFile || s.entryKey);
             if (packed)
                 queued.push({
