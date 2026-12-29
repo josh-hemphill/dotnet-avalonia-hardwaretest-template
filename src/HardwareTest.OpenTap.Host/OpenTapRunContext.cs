@@ -346,7 +346,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     {
         lock (_announceSync)
         {
-            if (closed is not null) _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closed });
+            if ((closed ?? answered) is not null)
+                _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closed, AnsweredInteractionId = answered });
             // A step of another branch can already have asked again with the same ID.
             if (answered is not null && _announcedId == answered) _announcedId = null;
             var shown = Control.PendingInteraction;

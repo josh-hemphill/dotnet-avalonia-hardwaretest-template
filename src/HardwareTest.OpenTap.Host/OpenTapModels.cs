@@ -86,6 +86,9 @@ public sealed class OpenTapProgress
     public bool IsInteractionUpdate { get; init; }
     /// The host closed this prompt itself because its timed wait elapsed.
     public string? ClosedInteractionId { get; init; }
+    /// The host accepted an answer to this prompt, which also ended a pause. Sent before the next request,
+    /// because the reply to the client can arrive later or get lost.
+    public string? AnsweredInteractionId { get; init; }
     public RunResult? Result { get; init; }
     public MeasurementSampleEvent? Sample { get; init; }
     public MeasurementSampleEvent[]? CaptureSamples { get; init; }

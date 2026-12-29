@@ -8,6 +8,8 @@ public partial class RunTestViewModel
 {
     private bool _submittingOperatorResponse;
     private int _pauseChanges;
+    // The prompt that the operator answered last, and the count of pause changes at that moment.
+    private (string Id, int PauseChanges)? _answer;
 
     /// Starts Continue from desktop automation that lets the UI process the acknowledgement.
     public void ContinueOperatorAttention() => _ = ContinueOperatorAttentionAsync();
@@ -59,9 +61,17 @@ public partial class RunTestViewModel
         StepTree.JumpToCurrent(changeScope: true);
     }
 
-    /// The host clock finished a timed wait. Dismiss its card without touching a manual pause.
-    private void CloseElapsedWait(string requestId)
+    /// The host's own word that a request is over. For an answer it can come before the reply or instead of it.
+    /// If the host clock finished a timed wait, dismiss its card without touching a manual pause.
+    private void FinishRequest(string requestId, bool answered)
     {
+        if (answered)
+        {
+            EndPause(requestId);
+            Interaction.Forget(requestId);
+            return;
+        }
+
         CompleteOperatorResponse(requestId);
         ReportPauseAfterWait();
         RefreshHero();
@@ -80,10 +90,11 @@ public partial class RunTestViewModel
         if (OpenWaitStatus() is { } waiting) Status = waiting;
         // No progress arrives while a countdown is frozen or covered, so its row follows the pause here.
         var open = _runSession.PendingInteraction;
-        foreach (var step in open is null ? [] : Interaction.FreezingSteps)
+        foreach (var (step, request) in Interaction.OpenRequests)
         {
-            if (step != open!.ProducerStepId && StepTree.FindStepById(step.ToString()) is { } covered && StatusChip.IsTerminal(covered.ChipText)) continue;
-            _ = StepTree.ApplyLiveStep(step.ToString(), null, _runControl.IsPaused ? "Paused" : "Running", null, null);
+            if (open is null || request.Wait is not { Running: true, Pause: WaitPausePolicy.FreezeCountdown }) continue;
+            if (step != open.ProducerStepId && StepTree.FindStepById(step.ToString()) is { } covered && StatusChip.IsTerminal(covered.ChipText)) continue;
+            _ = StepTree.ApplyLiveStep(step.ToString(), null, OpenRowStatus(request), null, null);
             StepTree.RollupParentStatuses();
         }
 
@@ -128,26 +139,30 @@ public partial class RunTestViewModel
     private string? StepStatus(StepUpdate update)
     {
         if (update.Status != "Running" || _runSession.PendingInteraction is not { } open) return update.Status;
-        if (open.Wait is { Running: false } && open.ProducerStepId?.ToString() == update.Id) return "Awaiting operator";
-        return _runControl.IsPaused && Interaction.FreezingSteps.Any(step => step.ToString() == update.Id) ? "Paused" : update.Status;
+        if (open.ProducerStepId?.ToString() == update.Id) return OpenRowStatus(open);
+        return Guid.TryParse(update.Id, out var step) && Interaction.OpenRequests.TryGetValue(step, out var covered) ? OpenRowStatus(covered) : update.Status;
     }
 
-    private void TrackCountdown(OperatorInteractionRequest started)
-    {
-        Interaction.Track(started);
-        if (_runControl.IsPaused) RefreshPauseState(); // Its row can already say Running.
-    }
+    private string OpenRowStatus(OperatorInteractionRequest open)
+        => open.Wait is not { Running: true } wait ? "Awaiting operator"
+            : _runControl.IsPaused && wait.Pause == WaitPausePolicy.FreezeCountdown ? "Paused" : "Running";
 
     /// A request that another one covers from the start has a row, but no card yet.
-    private void IngestCovered(OpenTapProgress opened)
+    private void TrackOpenRequest(OperatorInteractionRequest opened)
     {
-        lock (_progressSync)
-        {
-            RememberStepUpdate(opened);
-            _pendingForceFlush = true;
-        }
+        Interaction.Track(opened);
+        if (opened.ProducerStepId?.ToString() is not { } id || StepTree.FindStepById(id) is not { } row || StatusChip.IsTerminal(row.ChipText)) return;
+        _ = StepTree.ApplyLiveStep(id, null, OpenRowStatus(opened), null, null);
+        StepTree.RollupParentStatuses();
+        SyncShownDetail();
+    }
 
-        ScheduleUiFlush();
+    /// An answered prompt ends a pause, as it does in the host. The host keeps a pause requested during a wait, or after the answer.
+    private void EndPause(string requestId)
+    {
+        if (_answer is not { } answer || answer.Id != requestId) return;
+        _answer = null;
+        if (answer.PauseChanges == Volatile.Read(ref _pauseChanges)) _runControl.Resume();
     }
 
     private async Task ContinueOperatorAsync(bool skipWait = false)
@@ -181,7 +196,7 @@ public partial class RunTestViewModel
         }
 
         var acknowledged = false;
-        var pauseChanges = Volatile.Read(ref _pauseChanges);
+        _answer = request.Wait is null ? (request.Id, Volatile.Read(ref _pauseChanges)) : null;
         _submittingOperatorResponse = true;
         Interaction.Submit(request.Id);
         try
@@ -197,18 +212,11 @@ public partial class RunTestViewModel
             {
                 _submittingOperatorResponse = false;
                 if (!acknowledged) Interaction.AnswerRefused();
-                // An answered prompt ends a pause, as it does in the host. The host keeps a pause requested during
-                // a wait, or after the answer.
-                void EndPause()
-                {
-                    if (request.Wait is null && pauseChanges == Volatile.Read(ref _pauseChanges)) _runControl.Resume();
-                }
-
                 if (!Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id)
                 {
                     // The program moved on before the reply arrived, for example back to a covered countdown.
                     if (!acknowledged) return;
-                    EndPause();
+                    EndPause(request.Id);
                     Interaction.Forget(request.Id);
                     return;
                 }
@@ -217,7 +225,7 @@ public partial class RunTestViewModel
                 if (pending is not null && pending.Id != request.Id)
                 {
                     // Another request came or came back.
-                    if (acknowledged) EndPause();
+                    if (acknowledged) EndPause(request.Id);
                     RevealWaitingOperatorRequest();
                     if (acknowledged) Interaction.Forget(request.Id);
                     return;
@@ -236,7 +244,7 @@ public partial class RunTestViewModel
                     return;
                 }
 
-                EndPause();
+                EndPause(request.Id);
                 CompleteOperatorResponse(request.Id);
                 ReportPauseAfterWait();
             }).ConfigureAwait(false);

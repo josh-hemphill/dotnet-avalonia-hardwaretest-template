@@ -499,6 +499,8 @@ public sealed class ParallelInteractionTests
         var running = RunBranches(context, early, late, value =>
         {
             worker.ApplyFromProgress(value);
+            if (value.AnsweredInteractionId is { } answered)
+                lock (frames) frames.Add(("Answered", answered, false));
             if (value.InteractionRequest is not { } request || value.StatusText is null) return;
             lock (frames) frames.Add((request.Message, value.StatusText, value.IsInteractionUpdate));
             if (request.Id == second.Id) covered.Set();
@@ -509,10 +511,23 @@ public sealed class ParallelInteractionTests
         Assert.Equal(second.Id, worker.PendingInteraction?.Id);
         Assert.True(Answer(control, second));
         await Until(() => worker.PendingInteraction?.Id == first.Id);
-        if (countdown) time.Advance(60);
-        else Assert.True(Answer(control, first));
+        if (countdown)
+        {
+            // Its card can return before its clock has started.
+            await time.Counting.WaitAsync(Limit);
+            time.Advance(60);
+        }
+        else
+        {
+            Assert.True(Answer(control, first));
+        }
+
         Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);
-        Assert.Equal([(second.Message, "Awaiting operator", false), (first.Message, status, true), (first.Message, status, false)], frames);
+        // The client learns that its answer counted before it shows the next card.
+        List<(string, string?, bool)> expected = [(second.Message, "Awaiting operator", false), (first.Message, status, true),
+            ("Answered", second.Id, false), (first.Message, status, false)];
+        if (!countdown) expected.Add(("Answered", first.Id, false));
+        Assert.Equal(expected, frames);
     }
 
     [Fact]

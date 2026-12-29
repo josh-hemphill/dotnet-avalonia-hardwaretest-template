@@ -45,17 +45,17 @@ public partial class RunTestViewModel
 
     public void IngestProgress(OpenTapProgress progress)
     {
-        if (progress.InteractionRequest is { Wait.Running: true, ReadoutSequence: 0 }) PostToUi(() => TrackCountdown(progress.InteractionRequest));
+        var announced = progress is { InteractionRequest: not null, StatusText: not null };
+        if (announced) PostToUi(() => TrackOpenRequest(progress.InteractionRequest!));
         if (progress.IsInteractionUpdate)
         {
-            if (progress.StatusText is not null) IngestCovered(progress);
-            else IngestReadout(progress.InteractionRequest);
+            if (!announced) IngestReadout(progress.InteractionRequest);
             return;
         }
 
-        if (progress.ClosedInteractionId is { } closed)
+        if ((progress.ClosedInteractionId ?? progress.AnsweredInteractionId) is { } over)
         {
-            PostToUi(() => CloseElapsedWait(closed));
+            PostToUi(() => FinishRequest(over, answered: progress.ClosedInteractionId is null));
             return;
         }
 

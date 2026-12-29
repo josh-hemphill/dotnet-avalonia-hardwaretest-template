@@ -172,7 +172,7 @@ internal sealed class WorkerProgressRecovery(string runId, long generation, long
     {
         if (p.Message is null) throw new InvalidDataException("Missing progress message.");
         var interaction = p.AwaitingOperator || p.IsInteractionUpdate || p.InteractionRequest is not null
-            || p.OperatorPromptMessage is not null || p.ClosedInteractionId is not null;
+            || p.OperatorPromptMessage is not null || p.ClosedInteractionId is not null || p.AnsweredInteractionId is not null;
         return new(sequence, interaction ? "Operator interaction" : p.Message, p.StepName, p.StepPath, p.StepId,
             p.Verdict, p.StatusText, interaction ? null : p.KeyValue, p.OverallPercent, p.IsCompleted, p.Result,
             p.IterationIndex, p.IterationTotal, p.IterationText, p.Sample is null ? null : ProjectSample(p.Sample),

@@ -2241,9 +2241,13 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Countdown_that_returns_before_the_reply_shows_the_pause_that_the_host_has(bool pausedAgain)
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    public async Task Countdown_that_returns_before_the_reply_shows_the_pause_that_the_host_has(bool announced, bool pausedAgain, bool replied)
     {
         var session = new FakeOpenTapSession();
         var control = new FakeRunControl();
@@ -2263,14 +2267,17 @@ public sealed class RunTestViewModelTests
         session.AcknowledgeOperatorResponse = async response =>
         {
             session.Resume(response);
+            if (announced) vm.IngestProgress(new OpenTapProgress { Message = string.Empty, AnsweredInteractionId = door.Id });
             vm.IngestProgress(new OpenTapProgress { Message = soak.Message, AwaitingOperator = true, InteractionRequest = soak });
             for (var tries = 0; vm.Interaction.RequestId != soak.Id && tries < 200; tries++) await Task.Delay(10);
             Assert.Equal(soak.Id, vm.Interaction.RequestId);
-            if (!pausedAgain) return true;
-            // The card still shows the old pause, so the operator resumes and pauses again before the reply arrives.
+            // The countdown runs again, so the card must not wait for the reply to say so.
+            Assert.Equal((!announced, !announced), (control.IsPaused, vm.Interaction.IsWaitFrozen));
+            if (!pausedAgain) return replied;
+            // Without the host's word the card still shows the old pause, so the operator resumes first.
+            if (!announced) await vm.PauseWaitCommand.ExecuteAsync();
             await vm.PauseWaitCommand.ExecuteAsync();
-            await vm.PauseWaitCommand.ExecuteAsync();
-            return true;
+            return replied;
         };
         await vm.ContinueOperatorCommand.ExecuteAsync();
 
@@ -2396,6 +2403,68 @@ public sealed class RunTestViewModelTests
         control.Resume();
         Draw();
         Assert.Equal(("Running", "Awaiting"), Rows());
+        session.Abort();
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void Row_of_a_covered_request_that_needs_an_answer_ignores_a_late_step_start(bool offer, bool drawnBetween)
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        var drawing = new Queue<Action>();
+        vm.UiScheduler = drawing.Enqueue;
+        void Draw()
+        {
+            while (drawing.TryDequeue(out var action)) action();
+        }
+
+        vm.IsRunning = true;
+        session.Tree.Clear();
+        Guid soak = Guid.NewGuid(), door = Guid.NewGuid();
+        session.Tree.Add(new() { Id = soak.ToString(), Name = "Soak", Path = "Soak" });
+        session.Tree.Add(new() { Id = door.ToString(), Name = "Door", Path = "Door" });
+        vm.StepTree.RebuildFromHost();
+        var covered = (offer ? OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false)
+            : OperatorInteractionRequest.ConfirmOnly("Open the valve")) with
+        { ProducerStepId = soak };
+        var question = OperatorInteractionRequest.ConfirmOnly("Close the door") with { ProducerStepId = door };
+        string Row()
+        {
+            return vm.StepTree.FindStepById(soak.ToString())!.ChipText;
+        }
+
+        session.BeginInteraction(question);
+        vm.IngestProgress(new() { Message = question.Message, StepId = door.ToString(), AwaitingOperator = true, InteractionRequest = question, StatusText = "Awaiting operator" });
+        if (drawnBetween)
+        {
+            Draw();
+            vm.StepTree.SelectedStep = vm.StepTree.FindStepById(soak.ToString());
+            vm.OpenSelectedStepDetail();
+            Draw();
+        }
+
+        vm.IngestProgress(new() { Message = "", StepId = soak.ToString(), AwaitingOperator = true, InteractionRequest = covered, IsInteractionUpdate = true, StatusText = "Awaiting operator" });
+        if (drawnBetween)
+        {
+            Draw();
+            Assert.Equal("Soak", vm.StepDetail.DetailStep?.Name);
+            Assert.Equal(("Awaiting", "Awaiting", "Awaiting operator"), (vm.StepDetail.DetailStep!.ChipText, vm.StepDetail.DetailChipText, vm.StepDetail.DetailPrimaryLine));
+        }
+
+        var start = new OpenTapProgress { Message = "Running Soak", StepId = soak.ToString(), StepName = "Soak", StepPath = "Soak", StatusText = "Running", Verdict = "NotSet" };
+        vm.IngestProgress(start);
+        Draw();
+        Assert.Equal((question.Id, "Awaiting"), (vm.Interaction.RequestId, Row()));
+
+        // Once the host has its answer, the step runs, also while the other question stays open.
+        vm.IngestProgress(new() { Message = "", AnsweredInteractionId = covered.Id });
+        vm.IngestProgress(start);
+        Draw();
+        Assert.Equal("Running", Row());
         session.Abort();
     }
 

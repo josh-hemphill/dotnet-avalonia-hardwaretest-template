@@ -72,9 +72,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     // Entries of a prompt that another one covered, by request. A Safety prompt starts over when it returns.
     private readonly Dictionary<string, InteractionFieldViewModel[]> _coveredFields = new(StringComparer.Ordinal);
 
-    /// Steps whose countdown a pause freezes, by request, also while another card covers them.
-    private readonly Dictionary<string, Guid> _freezingSteps = new(StringComparer.Ordinal);
-    internal IReadOnlyCollection<Guid> FreezingSteps => _freezingSteps.Values;
+    /// The open request of each step, also while another card covers it.
+    private readonly Dictionary<Guid, OperatorInteractionRequest> _openRequests = [];
+    internal IReadOnlyDictionary<Guid, OperatorInteractionRequest> OpenRequests => _openRequests;
 
     internal string? RequestId { get; private set; }
     /// The request that the operator has answered. What follows it does not cover it.
@@ -164,25 +164,24 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         RequestFocusFirstField?.Invoke(this, EventArgs.Empty);
     }
 
-    /// A pause also freezes a countdown that another request covers before its card has been drawn.
+    /// Its row must show its state, also if another request covers it before its card has been drawn.
     internal void Track(OperatorInteractionRequest? request)
     {
-        if (request is { ProducerStepId: { } step, Wait: { Running: true, Pause: WaitPausePolicy.FreezeCountdown } })
-            _freezingSteps[request.Id] = step;
+        if (request?.ProducerStepId is { } step) _openRequests[step] = request;
     }
 
     /// A request that is over does not return, so its entries must not fill a later one with the same ID.
     internal void Forget(string requestId)
     {
         _ = _coveredFields.Remove(requestId);
-        _ = _freezingSteps.Remove(requestId);
+        foreach (var step in _openRequests.Where(open => open.Value.Id == requestId).Select(open => open.Key).ToArray()) _ = _openRequests.Remove(step);
     }
 
     /// For a new or finished run, which has no covered requests.
     public void Clear()
     {
         _coveredFields.Clear();
-        _freezingSteps.Clear();
+        _openRequests.Clear();
         CloseCard();
     }
 
