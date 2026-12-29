@@ -2397,6 +2397,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
+        function* siblingHistories(input, destination) {
+            for (const row of col.suites) {
+                const saved = current(row);
+                if (saved && row.id !== destination?.id) yield [row.name, saved];
+            }
+            // A fresh restore has no local assignments to confirm. Existing
+            // listings, even empty ones, can conflict with incoming siblings.
+            if (!listed.includes(destination)) return;
+            for (const row of histories)
+                if (row !== input && row.id !== destination.id) yield [row.name, replayed(row.data)];
+        }
         const { leaves } = claims(next.suites, projects, inputs, brought, loads, replayed);
         for (const input of inputs) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
@@ -2659,20 +2670,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (target === null && continuesHistory && manualHistory(before)) {
                     const shared = new Set(), closer = new Set(), labels = sharedLabels();
                     const n = before.events.length;
-                    const compare = (other, saved) => {
-                        if (other.id === s.id || !saved || saved.events.length < n) return;
+                    for (const [label, saved] of siblingHistories(input, s)) {
+                        if (saved.events.length < n) continue;
                         // The incoming history already contains all n events
                         // on this board. Compare the sibling once, including
                         // any later decisions it shares with the backup.
                         const { common, reviewWork } = manualRelation(saved, restored, true);
-                        if (!common || common < n) return;
-                        shared.add(other.name);
-                        if (common > n) closer.add(other.name);
-                        labels.add(other.name, reviewWork);
-                    };
-                    for (const other of col.suites) compare(other, current(other));
-                    for (const other of histories)
-                        if (other !== input) compare(other, replayed(other.data));
+                        if (!common || common < n) continue;
+                        shared.add(label);
+                        if (common > n) closer.add(label);
+                        labels.add(label, reviewWork);
+                    }
                     if (closer.size) {
                         const names = [...closer];
                         const common = names.every(labels.setupOnly) ? "of its setup" :
@@ -2758,11 +2766,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (manualHistory(restored)) {
                         const incomingWork = hasReviewWork(restored);
                         const labels = sharedLabels();
-                        for (const other of listed) {
-                            const relation = manualRelation(current(other), restored, true);
+                        for (const [label, saved] of siblingHistories(input, s)) {
+                            const relation = manualRelation(saved, restored, true);
                             if (!sharesReview(relation, incomingWork)) continue;
-                            related.push(other.name);
-                            labels.add(other.name, relation.reviewWork);
+                            related.push(label);
+                            labels.add(label, relation.reviewWork);
                         }
                         labels.describe(change);
                         // Matching names and reused IDs do not establish

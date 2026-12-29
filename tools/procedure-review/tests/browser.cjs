@@ -2318,12 +2318,13 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
-        "batchsign", "batchwithdraw"].includes(part)) {
+        "batchsign", "batchwithdraw", "batchempty", "batchblank"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
         const withdraw = part.endsWith("withdraw");
-        const incoming = await p.evaluate(async ({ withdraw, tie, batch }) => {
+        const emptyBoard = part === "batchempty" || part === "batchblank";
+        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank }) => {
             const local = C.expect(C.create("Original"), ["Board A", "Board B"]);
             const t = M.project("Template");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -2333,12 +2334,16 @@ async function run(browser, part) {
             const sign = () => M.apply(t, { type: "review", id: 1, actor: "Mel" });
             if (withdraw) sign();
             const [a, b] = local.suites;
-            b.project = "b";
-            await store.put(b.project, 0, M.record(t));
+            if (!emptyBoard || blank) {
+                b.project = "b";
+                await store.put(b.project, 0, M.record(blank ? M.project("Template") : t));
+            }
             const finding = () => M.apply(t, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
             if (!tie && !batch) finding();
-            a.project = "a";
-            await store.put(a.project, 0, M.record(t));
+            if (!emptyBoard) {
+                a.project = "a";
+                await store.put(a.project, 0, M.record(t));
+            }
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             if (batch) finding();
@@ -2348,7 +2353,8 @@ async function run(browser, part) {
             const project = M.record({ ...t, name: batch ? "Board B" : withdraw ? "Board A" : "Template" });
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: b.name, project }, ...(batch ? [sibling] : [])] };
-        }, { withdraw, tie: part === "originaltie" || stale, batch: part.startsWith("batch") });
+        }, { withdraw, tie: part === "originaltie" || stale, batch: part.startsWith("batch"),
+            emptyBoard, blank: part === "batchblank" });
         if (stale) {
             // The decision changes A's version without updating the collection.
             // Use its actual events under B's ID and name in the stale tab.
@@ -2396,7 +2402,12 @@ async function run(browser, part) {
             console.log("PASS · a decision in another tab stops a stale match · " + part);
             return ctx.close();
         }
-        if (part === "originaltie") {
+        if (emptyBoard) {
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            assert.match(await p.innerText("dialog"),
+                /Project · Board B[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
+            await inDialog("Cancel");
+        } else if (part === "originaltie") {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             assert.match(await p.innerText("dialog"), /Also shares its setup with “Board A”[\s\S]*Expected suite · Board B/);
             await inDialog("Cancel");
@@ -2407,12 +2418,12 @@ async function run(browser, part) {
         assert.deepEqual(await p.evaluate(() => store.read()), saved);
         assert.deepEqual(await approvals(), withdraw ? ["Board A", "Board B"] : []);
         await click("Actions for Board A");
-        await inDialog("Load a newer draft or backup");
+        await inDialog(emptyBoard ? "Load its draft" : "Load a newer draft or backup");
         await p.setInputFiles("[name=file]", pack(incoming.suites[0].project));
         await inDialog("Load");
         await inDialog("Load decisions");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-        assert.match(await p.innerText("dialog"), /1 updated/);
+        assert.match(await p.innerText("dialog"), emptyBoard ? /1 new[\s\S]*New\s+Board A/ : /1 updated/);
         await close();
         assert.deepEqual(await approvals(), [withdraw ? "Board B" : "Board A"]);
         assert.deepEqual(errors, []);
@@ -5674,6 +5685,8 @@ async function run(browser, part) {
         await run(browser, "stalewithdraw");
         await run(browser, "batchsign");
         await run(browser, "batchwithdraw");
+        await run(browser, "batchempty");
+        await run(browser, "batchblank");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");

@@ -6083,6 +6083,38 @@ test("a longer setup alone does not imply a shared decision", () => {
     assert.match(r.problems[0].message, /more of its setup with “Board A”.*intended suite/);
     assert.deepEqual(w.file().suites, saved.suites);
 });
+for (const state of ["empty", "blank", "new sibling", "fresh"])
+test("compare incoming siblings before assigning an empty board · " + state, () => {
+    for (const reverse of [true, false]) for (const peer of [false, true])
+    for (const name of ["Template", "Board A", "Board B"]) for (const finding of [false, true]) {
+        const w = world(), signed = signedManual("Template");
+        const p = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const a = { id: "a", name: "Board A" }, b = { id: "b", name: "Board B" };
+        if (state === "blank") b.project = M.record(M.project("Template"));
+        if (state !== "fresh") {
+            const suites = state === "new sibling" ? [b] : [a, b];
+            assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        }
+        if (finding) M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Board A only" });
+        const q = structuredClone(p);
+        review(q);
+        const rows = [{ ...a, project: M.record(p) }, { ...b, project: M.record({ ...q, name }) }];
+        const saved = w.file();
+        const data = input({ ...saved, id: peer ? "peer" : saved.id, suites: reverse ? rows.reverse() : rows });
+        const plan = C.plan(w.col, w.projects, [data]);
+        assert.deepEqual(w.file(), saved);
+        assert.deepEqual(plan.problems, []);
+        const change = plan.changes.find((c) => c.name === "Board B");
+        if (state === "fresh") assert.equal(change.confirmMatch, undefined);
+        else {
+            assert.equal(change.confirmMatch, "Board B");
+            assert.deepEqual(change.related, ["Board A"]);
+            assert.deepEqual(change.sharedSetups, finding ? undefined : ["Board A"]);
+        }
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
 for (const action of ["sign", "withdraw", "finding"])
 test("compare listed histories from the same import before updating a shorter board · " + action, () => {
     for (const state of ["absent", "empty", "behind"]) for (const reverse of [true, false])
