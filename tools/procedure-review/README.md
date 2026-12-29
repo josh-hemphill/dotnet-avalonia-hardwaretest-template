@@ -165,7 +165,7 @@ Review the plan's paths first. Point the extractor only at a curated read-only d
 
 Open `draft.json`, not the plan. **Open a file** starts a new project from it. **Import agent draft** inside a project asks whether to add to that project or start a new one, and defaults to a new one while the example is open. Drafts use the [review format](review.schema.json). The app also opens UTF-16 files from Windows PowerShell 5.1, but that shell can garble symbols such as Ω. Run `--verify` on those files first. Stable project and test IDs refresh matching tests. Unchanged drafts retain reviews. Changed inputs, including changed full-file digests, reopen affected reviews. Existing questions remain tracked even if a new draft omits them. Missing tests are retained. Imported code is read-only. Regenerate the draft to supply missing target code. The extractor limits individual source files to 8 MiB, total input to 32 MiB, individual excerpts to 300 lines and 30,000 characters, and drafts to 4 MiB.
 
-When you import a draft through the collection overview, the import report flags tests the draft omits. Refreshing a draft directly inside a project keeps omitted tests without listing them. In both cases the workbook still includes each test and any sign-off for its last reviewed revision. To document an omission before exporting, use **••• → Record a finding** on the test.
+When a draft omits tests, the collection import report shows how many were kept. If you refresh a draft inside a project, the save message shows the count for that draft, even if nothing else changed. The workbook still includes each test and any sign-off for its last reviewed revision. To document an omission before exporting, use **••• → Record a finding** on the test.
 
 ## Verify the build
 

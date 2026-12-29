@@ -250,9 +250,12 @@ async function commit(cmd, after = "stay") {
     // Work on a detached copy. Publish the new state only after the transaction commits.
     const next = structuredClone(project);
     const oldOrder = after === "advance" ? scope() : [];
-    if (!M.apply(next, cmd)) {
+    const changed = M.apply(next, cmd);
+    const omitted = cmd.type === "import" ? C.absent(next, [cmd.data], cmd.data.project) : 0;
+    const kept = omitted ? " · " + plural(omitted, "test") + " missing from this draft, kept here" : "";
+    if (!changed) {
         dialog.close();
-        toast("Already up to date. No decisions changed.");
+        toast("Already up to date. No decisions changed." + kept);
         return;
     }
     const data = M.record(next);
@@ -299,7 +302,7 @@ async function commit(cmd, after = "stay") {
         dialog.close();
         redrawReader(opener);
     } else navigate(view.id);
-    toast(offline ? "Updated in memory · export before closing" : "Saved locally");
+    toast((offline ? "Updated in memory · export before closing" : "Saved locally") + kept);
 }
 async function download(backup) {
     await upToDate();

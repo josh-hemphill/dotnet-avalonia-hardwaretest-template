@@ -546,6 +546,27 @@ async function run(browser, part) {
         await p.waitForSelector("button.choice");
         assert.equal((await p.evaluate(() => store.read())).length, 0);
     }
+    if (part === "omitted") {
+        await p.goto(url);
+        await p.locator("[data-action=openfile]").click();
+        await p.setInputFiles("[name=file]", pack(example));
+        await submit("Open");
+        const partial = structuredClone(example);
+        partial.tests.pop();
+        for (const changed of [false, true]) {
+            if (changed) partial.tests[0].name += " revised";
+            await refresh(partial);
+            const message = await p.innerText("#toast");
+            assert.match(message, changed ? /Saved locally/ : /No decisions changed/);
+            assert.match(message, /1 test missing from this draft, kept here/);
+            assert.equal(await p.locator(".row").count(), 2);
+        }
+        await refresh({ ...example, project: example.project + "-other" });
+        assert.equal(await p.innerText("#toast"), "Saved locally");
+        assert.deepEqual(errors, []);
+        console.log("PASS · refreshing one project reports only its omitted tests");
+        return ctx.close();
+    }
     if (part === "large") {
         const suites = Array.from({ length: 30 }, (_, n) => {
             const data = structuredClone(example);
@@ -1883,10 +1904,11 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
-        "backupfirst", "peeroccupies", "relayed"].includes(part)) {
+        "backupfirst", "peeroccupies", "relayed", "renumberedreturn"].includes(part)) {
         const collision = part === "signedcollision";
         const occupied = part === "peeroccupies";
-        const identical = part === "unchangedreturn" || part === "backupfirst" || occupied || part === "relayed";
+        const renumbered = part === "renumberedreturn";
+        const identical = part === "unchangedreturn" || part === "backupfirst" || occupied || part === "relayed" || renumbered;
         const returning = part === "renamedreturn" || identical || collision;
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1914,7 +1936,8 @@ async function run(browser, part) {
                 local.suites.push({ id: "new-c", name: "Supply", key: null, project: null });
                 peer.id = "peer";
             }
-            if (["unchangedreturn", "backupfirst", "peeroccupies", "relayed"].includes(mode)) {
+            if (mode === "renumberedreturn") peer.suites[0].id = "peer-a";
+            if (["unchangedreturn", "backupfirst", "peeroccupies", "relayed", "renumberedreturn"].includes(mode)) {
                 local.suites.push({ id: "local-c", name: "Board C", key: null, project: "signed-c" });
                 const backup = structuredClone(peer.suites[1].project);
                 if (mode === "backupfirst") backup.name = "Board C";
@@ -1962,6 +1985,11 @@ async function run(browser, part) {
                 return M.record(q);
             }, incoming.suites[1].project);
             if (part === "relayed" && n === 2) incoming.suites[1].project.name = "Board C";
+            if (renumbered && n === 1) {
+                incoming.suites[0].id = "newer-a";
+                Object.assign(incoming.suites[1], { id: "peer-a", name: "BOARD C" });
+                incoming.suites.push({ id: "new-c", name: "Board B", project: incoming.suites[0].project });
+            }
             await click("Import files");
             const batch = n && collision ? { ...incoming, suites: incoming.suites.slice(1) } : incoming;
             if (occupied && n === 1)
@@ -1977,7 +2005,9 @@ async function run(browser, part) {
             }
             if (n === 2) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-                assert.match(await p.innerText("dialog"), /Saved suite · Board C[\s\S]*Expected suite · Bench C/);
+                assert.match(await p.innerText("dialog"), renumbered ?
+                    /Saved suite · BOARD C[\s\S]*Expected suite · Bench C/ :
+                    /Saved suite · Board C[\s\S]*Expected suite · Bench C/);
                 if (part === "backupfirst") {
                     const saved = () => p.evaluate(() => store.read("signed-c"));
                     const before = await saved();
@@ -1996,7 +2026,7 @@ async function run(browser, part) {
                 await p.waitForFunction(() => !busy);
             }
             assert.equal(await p.innerText("#dialogTitle"), "Import results");
-            assert.match(await p.innerText("dialog"), n && occupied ?
+            assert.match(await p.innerText("dialog"), n && (occupied || renumbered) ?
                 (n === 2 ? /0 new · 1 updated · 2 unchanged/ : /1 new · 0 updated · 2 unchanged/) :
                 n && collision ?
                 (n === 2 ? /0 new · 1 updated · 0 unchanged/ : /0 new · 0 updated · 1 unchanged/) :
@@ -2011,7 +2041,8 @@ async function run(browser, part) {
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
             }), [["Board A", collision], ["Board D", false], [n && returning ? "Bench C" : "Board C", n !== 2],
-                ...(n && occupied ? [["Board E", false]] : [])]);
+                ...(n && occupied ? [["Board E", false]] : []),
+                ...(n && renumbered ? [["Board B", false]] : [])]);
         }
         assert.deepEqual(errors, []);
         console.log("PASS · independently attached template boards keep their own reviews · " + part);
@@ -5275,6 +5306,8 @@ async function run(browser, part) {
         await run(browser, "signedcollision");
         await run(browser, "backupfirst");
         await run(browser, "peeroccupies");
+        await run(browser, "renumberedreturn");
+        await run(browser, "omitted");
         await run(browser, "relayed");
         await run(browser, "solocopy");
         await run(browser, "restoreddraft");

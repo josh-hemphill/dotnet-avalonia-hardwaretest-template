@@ -224,12 +224,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Tests that the newest draft they came from no longer has. They stay in the project.
     // The history has no entry for a draft whose only change was leaving tests out, so
     // `drafts` lists the ones that were just loaded.
-    function absent(p, drafts) {
+    function absent(p, drafts, onlyProject) {
         const newest = new Map();
-        for (const e of p.events) if (e.cmd.type === "import") newest.set(e.cmd.data.project, e.cmd.data);
+        if (!onlyProject)
+            for (const e of p.events) if (e.cmd.type === "import") newest.set(e.cmd.data.project, e.cmd.data);
         for (const d of drafts) newest.set(d.project, d);
         const present = new Set([...newest].flatMap(([id, d]) => d.tests.map((t) => id + "/" + t.id)));
-        return p.tests.filter((t) => t.key && !present.has(t.key)).length;
+        return p.tests.filter((t) => t.key && (!onlyProject || t.key.startsWith(onlyProject + "/")) &&
+            !present.has(t.key)).length;
     }
 
     // Whether a draft only takes tests back to what the project held for them before.
@@ -710,6 +712,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         // Two reviewers may exchange an identical backup first. That
         // establishes an origin without approving a later label change.
+        // Peer renumbering replaces the former association. Keeping
+        // both would let a new board reuse the old ID on the next load.
+        if (collection !== col.id && owner.manualOrigins)
+            owner.manualOrigins = owner.manualOrigins.filter((x) => x.collection !== collection || x.listing === listing);
         let link = manualOrigin(owner, collection, listing);
         if (!link) {
             if (collection === col.id && listing === owner.id && project === local) return;
@@ -871,6 +877,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const p = projects.get(row?.project);
         // Route a divergence to the normal conflict check as well.
         if (p && rememberedHistory(row, data.id, s, p, q)) return row;
+        // A suite-labelled download may have changed the project name
+        // on the other copy. With the same collection and listing, route
+        // both continuations and forks through the inline history check.
+        if (p && data.id === col.id && sourceId(s) === row.id && [s.name.trim(), row.name].includes(q.name) &&
+            !manualCopy(row, p, s, q) && manualRelation(p, q, true).common) return row;
         // A project download can retain the old suite label even when
         // the local suite was renamed before its first exchange. An
         // explicit key has the same placement checks as an inline row.
@@ -1996,23 +2007,44 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         // A renumbered file can reuse a remembered ID for a fresh
         // template. Compare both ends before assigning the destination.
-        // Never take a row already identified by another association.
-        const claimed = new Set(claims.values());
-        const preferred = new Map();
+        // A remembered ID alone is provisional. Resolve all matching
+        // labels together so shifts and swaps do not depend on row order.
+        const settled = new Set(), alternatives = new Map();
         for (const owner of owners) {
+            if (collection === col.id) break;
             const entry = claims.get(owner.id);
-            if (!entry || collection === col.id) continue;
-            const link = manualOrigin(owner, collection, sourceId(entry));
-            const labels = [owner.name, link.label ?? link.name];
-            if (labels.includes(entry.name.trim())) continue;
+            const links = owner.manualOrigins.filter((x) => x.collection === collection);
+            if (!links.length) continue;
+            const previous = links.map((x) => x.label ?? x.name).filter(Boolean);
+            // Without an ID claim, normal placement already handles
+            // the current name, including explicitly carried copies.
+            // Only a former name adds evidence after a local rename.
+            const labels = entry ? [owner.name, ...previous] : previous.filter((name) => name !== owner.name);
+            if (!labels.length) continue;
+            // Use the same exact-first, unit-aware comparison as initial
+            // placement. A case or spacing edit can accompany renumbering.
+            const named = similar(suites, labels);
+            if (named.includes(entry)) settled.add(entry);
+            else if (named.length || entry) alternatives.set(owner, named);
+        }
+        const preferred = new Map();
+        for (const [owner, named] of alternatives) {
+            const entry = claims.get(owner.id);
             const p = projects.get(owner.project);
-            const depth = manualRelation(p, replayed(entry.project), true).common;
-            const candidates = suites.filter((other) => {
-                if (claimed.has(other) || !other.project || !listedHistory(other) || !labels.includes(other.name.trim()))
-                    return false;
+            const depth = entry ? manualRelation(p, replayed(entry.project), true).common : 0;
+            const candidates = (named.length ? named : suites).filter((other) => {
+                if (settled.has(other) || !other.project || !listedHistory(other)) return false;
                 const q = replayed(other.project);
-                const common = manualRelation(p, q, true).common;
+                const { common, shared } = manualRelation(p, q, true);
                 if (!common || common < depth) return false;
+                const direct = col.suites.find((x) => x.id === other.id);
+                if (direct && manualRelation(projects.get(direct.project), q, true).common > common) return false;
+                // When both the ID and label changed, require a strictly
+                // longer continuation, unique to this board. A shared
+                // template alone cannot displace a remembered assignment.
+                if (!named.length) return shared && common > depth && !manualCopy(owner, p, other, q) &&
+                    !col.suites.some((x) => x !== owner &&
+                        manualRelation(projects.get(x.project), q, true).common >= common);
                 // A second board can already own the old label, even
                 // when it has not exchanged a file with this peer yet.
                 return !similar(col.suites, [other.name.trim()]).some((x) => x !== owner &&
@@ -2022,6 +2054,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const [better] = candidates;
             preferred.set(better, preferred.has(better) ? null : owner.id);
         }
+        for (const [id, entry] of claims) if (preferred.get(entry)) claims.delete(id);
         for (const [entry, id] of preferred) if (id) claims.set(id, entry);
         const assigned = new Map();
         for (const [id, entry] of claims) if (entry) assigned.set(entry, id);
@@ -3480,6 +3513,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         states,
         state,
         plan,
+        absent,
         keyOf,
         accepts,
         read,
