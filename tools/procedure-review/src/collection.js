@@ -675,6 +675,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const resolvedLoose = Symbol("resolvedLoose");
     const keyedHistory = Symbol("keyedHistory");
     const matchedListing = Symbol("matchedListing");
+    const packedLabel = Symbol("packedLabel");
     // Only a complete history prefix can identify a continuation. A
     // shared first action alone can also be a fork or a coincidence.
     const manualHistory = (p) => p?.events.length && p.events[0].cmd.type !== "import";
@@ -697,18 +698,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Preserve a signed snapshot, a withdrawal or the transition to
     // a first draft under its own project ID. A shared prefix alone
     // cannot justify moving a sibling's new work onto an empty row.
-    function manualAlias(peer, p, entry, q, ambiguous) {
-        if (peer.unread && (p.name !== entry.name || q.name !== entry.name)) return false;
+    function manualAlias(owner, peer, p, entry, q, ambiguous, newer) {
+        const former = p.name === entry.name && q.name === p.name;
+        const paired = owner.pairedRow?.listing === peer.id && owner.pairedRow?.id === entry.id;
+        const rename = peer.name !== owner.name && (newer || peer.name === owner.pendingName?.name);
+        const alias = former || (!peer.unread && q.name === p.name && (paired || rename));
         // Keep forks and competing owners visible for the conflict report.
-        if (!startsWith(q.events, p.events)) return !peer.unread;
-        if (!peer.unread && ambiguous(entry, q)) return true;
+        if (!startsWith(q.events, p.events)) return !peer.unread && alias;
+        if (alias && !peer.unread && ambiguous(entry, q)) return true;
         if (!p.tests.some((t) => t.review)) return false;
         const added = q.events.slice(p.events.length);
-        if (!added.length) return !peer.unread;
+        if (!added.length) return alias && !peer.unread;
         const firstDraft = !keyOf(p) && added[0].cmd.type === "import";
         const changes = firstDraft ? added.slice(1) : added;
-        if (changes.every(({ cmd }) => cmd.type === "reopen") && lost(p, q)) return true;
-        return !peer.unread && firstDraft && entry.name === keyOf(q) &&
+        if (alias && changes.every(({ cmd }) => cmd.type === "reopen") && lost(p, q)) return true;
+        return !peer.unread && firstDraft && entry.name === keyOf(q) && peer.name === p.name && q.name === p.name &&
             changes.every(({ cmd }) => cmd.id > p.tests.length && q.tests[cmd.id - 1]?.key);
     }
     // An empty alias can identify the saved owner of a separately
@@ -766,6 +770,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return row && (row.id === owner.id || (!owner.key && !owner.project)) ? [row.id] : [];
         }));
         const destinations = new Set([...paired.values()].map((row) => row.id));
+        const newer = Date.parse(data.edited) > Date.parse(col.edited);
         return (entry, owner) => {
             if (entry.id === owner.id || !listedHistory(entry)) return true;
             const peer = paired.get(owner.id);
@@ -777,7 +782,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!peer.needsDraft && !peer.several && !peer.unreadReference &&
                     !peer.project && !peer.draft && entry.project && data.id === col.id) {
                     const p = projects.get(owner.project), q = replayed(entry.project);
-                    if (manualHistory(p) && manualHistory(q)) return manualAlias(peer, p, entry, q, ambiguous);
+                    if (manualHistory(p) && manualHistory(q)) return manualAlias(owner, peer, p, entry, q, ambiguous, newer);
                 }
             }
             if (matched.has(owner.id)) return matched.get(owner.id) === entry.id;
@@ -1614,7 +1619,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // The stored ID owns the update. A copy instead keeps
                 // the supplied row and leaves the omitted suite empty.
                 omitted.add(row);
-                replacements.set(slot, { ...slot, id: stored.id, project: row.project,
+                replacements.set(slot, { ...slot, id: stored.id, project: row.project, [packedLabel]: row.name,
                     [matchedListing]: { listing: slot.id, id: row.id, key: keyOf(q), manual: true } });
             }
         }
@@ -2136,6 +2141,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     change.confirmMatch = s.name;
                     change.priorProject = before.name;
                     if (name && name !== s.name) change.sourceSuite = name;
+                }
+                // A signed continuation can be packed under its draft ID
+                // beside an empty listing. Show both labels before using
+                // that pairing for the first time.
+                if (target === null && change.action === "updated" && input.pair?.manual && input.packedLabel &&
+                    input.packedLabel !== s.name && (s.pairedRow?.listing !== input.pair.listing ||
+                        s.pairedRow?.id !== input.pair.id)) {
+                    change.confirmMatch = s.name;
+                    change.sourceSuite = input.packedLabel;
                 }
                 // Hand-built tests alone do not identify an incoming draft.
                 // Only a shared history, a bound ID or an explicit target
@@ -2702,6 +2716,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     deferred: deferred ? known : undefined,
                     shared: sharedListings.get(s),
                     listingId: s.id,
+                    packedLabel: s[packedLabel],
                     matchedName,
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && (!s.referenced || !!s.project),
                     entryFile: s.looseFile ?? s[copiedFile],

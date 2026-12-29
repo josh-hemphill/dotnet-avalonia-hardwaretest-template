@@ -1011,7 +1011,8 @@ async function run(browser, part) {
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
-        "partialthird", "partialspare", "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
+        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal",
+        "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1118,6 +1119,7 @@ async function run(browser, part) {
                 return ctx.close();
             }
             const partial = part.startsWith("partial");
+            const signedBase = part === "partialclone" || part === "partialalias";
             const empty = part === "partialempty" || part === "partialforeign";
             const peer = ["partialpeer", "partialgap", "partialcase", "partialsource", "partialbatch"].includes(part);
             if (partial || ["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
@@ -1138,8 +1140,14 @@ async function run(browser, part) {
                         return M.record(own);
                     });
                     if (partial) {
-                        const before = { ...original, events: original.events.slice(0, -1) };
+                        if (signedBase) original.name = "First";
+                        const before = signedBase ? original : { ...original, events: original.events.slice(0, -1) };
                         data.suites = [{ id: peer ? "u1" : "s1", name: "First", project: before }];
+                        if (part === "partiallocal") data.suites[0].project = await p.evaluate((before) => {
+                            const p = M.replay(before);
+                            M.apply(p, { type: "evidence", id: 1, kind: "Finding", actor: "Lee", text: "Local only" });
+                            return M.record(p);
+                        }, before);
                         if (empty) data.suites.push({ id: "s2", name: "Second" });
                         if (part === "partialthird") data.suites.push({ id: "s3", name: "Third", project: before });
                         if (part === "partialspare") data.suites.push({ id: "s3", name: "Power Supply" });
@@ -1179,22 +1187,24 @@ async function run(browser, part) {
                             data.suites[0].id = "s2";
                             data.suites[1].id = "s1";
                         }
-                        if (part === "partialfinding" || part === "partialdraft") {
+                        if (part === "partiallocal") delete data.suites[0].project;
+                        if (part === "partialfinding" || part === "partialdraft" || signedBase) {
                             delete data.suites[0].project;
-                            data.suites[1].project = await p.evaluate(({ before, example, part }) => {
+                            data.suites[1].project = await p.evaluate(({ before, example, part, signedBase }) => {
                                 const project = M.replay(before);
+                                if (part === "partialclone") project.name = "Second";
                                 if (part === "partialfinding")
                                     M.apply(project, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Second only" });
                                 else {
-                                    M.apply(project, { type: "import", data: { ...example, project: "psu" } });
+                                    M.apply(project, { type: "import", data: { ...example, project: signedBase ? "Second" : "psu" } });
                                     const test = project.tests[1];
                                     while (test.questions.some((q) => !q.answer))
                                         M.apply(project, { type: "resolve", id: test.id,
                                             index: test.questions.findIndex((q) => !q.answer), actor: "Mel", answer: "CR-1" });
-                                    M.apply(project, { type: "review", id: test.id, actor: "Mel" });
+                                    M.apply(project, { type: "review", id: test.id, actor: signedBase ? "Pat" : "Mel" });
                                 }
                                 return M.record(project);
-                            }, { before, example, part });
+                            }, { before, example, part, signedBase });
                         }
                         if (empty) delete data.suites[0].project;
                         if (part === "partialkeys") {
@@ -1253,6 +1263,19 @@ async function run(browser, part) {
                 }
                 if (manual) await inDialog("Load decisions");
                 await p.waitForFunction(() => !busy);
+                if (part === "partialalias") {
+                    assert.match(await p.innerText("dialog"), /Draft ID · Second[\s\S]*Saved suite · Second[\s\S]*Expected suite · First/);
+                    await inDialog("Cancel");
+                    await p.reload();
+                    await p.waitForSelector(".suites");
+                    assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => audit.projects.get(s.project).tests.length)), [1]);
+                    await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                    await p.setInputFiles("[name=file]", pack(data));
+                    await inDialog("Import");
+                    await inDialog("Load decisions");
+                    await inDialog("Use these matches");
+                    await p.waitForFunction(() => !busy);
+                }
                 if (part === "partialkeys") {
                     assert.match(await p.innerText("dialog"), /Includes sign-offs[\s\S]*s2\s+Expected suite · Second/);
                     await inDialog("Use these matches");
@@ -1270,7 +1293,15 @@ async function run(browser, part) {
                 await p.waitForSelector(".suites");
                 const rows = await p.evaluate(() => audit.data.suites.map((s) =>
                     [s.name, !!s.needsDraft, !!audit.projects.get(s.project)?.tests[0]?.review]));
-                if (partial) {
+                if (signedBase) {
+                    const separate = part === "partialclone";
+                    assert.deepEqual(rows, separate ? [["First", false, true], ["Second", false, true]] : [["First", false, true]]);
+                    assert.deepEqual(await p.evaluate(() => {
+                        const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                        const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                        return tests.filter((r) => r.includes("Pat")).map((r) => r[0]);
+                    }), [separate ? "Second" : "First"]);
+                } else if (partial) {
                     const finding = part === "partialfinding";
                     const ids = await p.evaluate(() => audit.data.suites.map((s) => s.id));
                     if (part === "partialthird" || part === "partialspare") {
@@ -4866,6 +4897,9 @@ async function run(browser, part) {
         await run(browser, "partialcross");
         await run(browser, "partialthird");
         await run(browser, "partialspare");
+        await run(browser, "partialclone");
+        await run(browser, "partialalias");
+        await run(browser, "partiallocal");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");

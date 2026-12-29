@@ -74,6 +74,8 @@ For a draft assigned by name, the page also asks if the suite name contains `&`,
 
 A blank project with no history cannot establish ownership. After confirmation, updates using the same draft ID or continuing the same history do not need another match check. Within the same collection, confirm a suite rename once under **Replace saved details**. Different collections can reuse a suite ID. When the names differ, check the saved and expected suite before accepting the first assignment. This includes a first draft added to a hand-built project with existing tests or sign-offs.
 
+Some collections list a hand-built suite without its project and store its continuation under the first draft’s ID. When **Confirm suite matches** shows both labels, check the saved suite, draft ID and expected suite before choosing **Use these matches**. If the two labels represent separate suites, cancel and load the backup from the intended suite’s menu.
+
 When another collection lists a suite without a draft or project, a reused ID alone cannot replace a different name. The page looks for the listed name and adds it to the missing suites if it finds no match. A file must list a suite for its suite ID to count. To place an unlisted draft in a specific suite, load it from that suite’s menu.
 
 If a collection lists two suites with the same project ID, the page keeps both names. A standalone file that could belong to either suite may be refused. This includes IDs from earlier drafts in a backup. A second collection can also list a suite of its own for that ID. Check **Still without a draft** for the other suites. Give the drafts distinct project IDs and load each from its intended suite.
