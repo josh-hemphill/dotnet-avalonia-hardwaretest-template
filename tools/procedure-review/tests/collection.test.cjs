@@ -2204,6 +2204,48 @@ test("renumbered peer cannot infer an owner from a different unit or tied histor
         assert.deepEqual(w.project("10 MΩ").events, q.events);
     }
 });
+for (const action of ["sign", "withdraw", "finding"])
+test("separately listed boards can return under a common template name · " + action, () => {
+    for (const route of ["local", "peer", "independent"]) for (const reverse of [true, false])
+    for (const keyed of [true, false]) for (const both of [true, false]) {
+        const w = world(), signed = signedManual("Template");
+        const p = action === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const a = { id: "a", name: "Board A" }, d = { id: "d", name: "Board D" };
+        const saved = [{ ...a, project: M.record(p) }, { ...d, project: M.record({ ...p, name: d.name }) }];
+        assert.deepEqual(w.load([input({ ...w.file(), suites: saved })]).problems, []);
+        const before = w.file().suites;
+        const q = structuredClone(p);
+        if (action === "sign") review(q);
+        if (action === "withdraw") M.apply(q, { type: "reopen", id: 1 });
+        if (action === "finding") M.apply(q, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "D only" });
+        const suites = both ? [a, d] : [d], entries = {};
+        if (reverse) suites.reverse();
+        for (const row of suites) {
+            if (route === "independent") row.id = "peer-" + row.id;
+            const record = M.record(row === d ? q : p);
+            if (keyed) entries[row.id] = record;
+            else row.project = record;
+        }
+        const data = { ...w.file(), suites, entries };
+        if (route !== "local") data.id = "peer";
+        const r = w.load([input(data)]);
+        if (keyed && !both) {
+            // The same partial file could be a misplaced withdrawal.
+            // Don't suggest changing a valid key on this evidence.
+            assert.equal(r.problems.length, 1);
+            assert.equal(r.problems[0].file, d.id);
+            assert.match(r.problems[0].message, /Board D.*Board A.*Template.*intended suite/);
+            assert.doesNotMatch(r.problems[0].message, /Correct the entry/);
+            assert.deepEqual(w.file().suites, before);
+            assert.deepEqual(w.load([file(M.record(q), "backup.json", "backup")], 1).problems, []);
+        } else assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.file().suites[0], before[0]);
+        assert.deepEqual(w.project("Board D").events, q.events);
+        assert.deepEqual(approvedSuites(w), action === "sign" ? ["Board D"] :
+            action === "withdraw" ? ["Board A"] : ["Board A", "Board D"]);
+    }
+});
 for (const route of ["local", "peer", "remembered"])
 test("a misfiled keyed manual backup cannot change a sibling with shared history · " + route, () => {
     for (const both of [false, true]) for (const reverse of [false, true]) for (const fork of [false, true]) {

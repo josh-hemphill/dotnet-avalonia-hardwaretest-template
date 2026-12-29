@@ -255,12 +255,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
-    const misfiled = ({ filed, meant, referenced }, embedded = false) =>
-        referenced ? Error("The reference is for “" + filed + "” but the backup fits “" + meant +
-            "”. Correct the reference in the collection and import it again.") :
-        Error("The file name fits “" + filed + "” but its contents fit “" + meant + "”. " +
-            (embedded ? "Correct the entry name in the collection and import it again." :
-                "Load the file from the suite it belongs to."));
+    function misfiled({ filed, meant, referenced, backup }, embedded = false) {
+        const detail = referenced ? "The reference is for “" + filed + "” but the backup fits “" + meant + "”. " :
+            "The file name fits “" + filed + "” but its contents fit “" + meant + "”. ";
+        if (backup) return Error(detail + "Project “" + backup + "” may share a template. " +
+            "Compare the reviews and load the backup from the intended suite’s menu.");
+        return Error(detail + (embedded ? "Correct the entry name in the collection and import it again." :
+            "Load the file from the suite it belongs to."));
+    }
     // The files and packed suites that fit each suite, whatever their order. One that the ID
     // settles only fits its own, unless that suite is `brought`: a file added it because the
     // listed ones did not fit. The file name counts when the contents fit no suite. One that
@@ -876,9 +878,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return !damaged(slot) && !listedHistory(slot);
         };
     }
+    // A matching ID or two unique labels can identify a peer's record.
+    // Don't use a name to displace an explicit or ambiguous listing.
+    function peerRecord(owner, data, col) {
+        const rows = data.suites.filter((x) => !x.loose);
+        const direct = rows.find((x) => x.id === owner.id);
+        if (direct) return direct.name === owner.name ? direct : undefined;
+        const matches = rows.filter((x) => x.name === owner.name);
+        if (matches.length !== 1 || col.suites.some((x) => x.id === matches[0].id ||
+            (x !== owner && x.name === owner.name))) return;
+        return matches[0];
+    }
     // Renaming a suite leaves its project name intact. Check both names
     // before a keyed backup can change another board with the same history.
-    function competingListing(data, s, q, col, projects, row, p) {
+    function competingListing(data, s, q, col, projects, row, p, replayed) {
         if ([s.name.trim(), row.name, p.name].includes(q.name)) return;
         const depth = Math.max(1, manualRelation(p, q, true).common ?? 0);
         // An unrelated exact namesake must not hide a case or spacing
@@ -890,15 +903,27 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (other === row || !manualHistory(saved)) continue;
             // Two boards may still carry the template's project name
             // after a local rename. Only this peer knew the old label.
-            const labels = [other.name, saved.name];
+            const labels = [other.name];
             for (const link of other.manualOrigins ?? []) {
                 if (link.collection !== data.id) continue;
                 if (link.label) labels.push(link.label);
                 if (link.name && link.name !== link.label) labels.push(link.name);
             }
-            const exact = labels.includes(q.name);
-            if (!exact && !labels.some((label) => plain(label) === name)) continue;
-            if ((manualRelation(saved, q, true).common ?? 0) < depth) continue;
+            const board = labels.some((label) => plain(label) === name);
+            if (!board && plain(saved.name) !== name) continue;
+            const common = manualRelation(saved, q, true).common ?? 0;
+            if (common < depth) continue;
+            // Two separately listed boards can carry the same template
+            // name. A suite-labelled download may have replaced that name
+            // on just one local board. Require both records to corroborate
+            // the pairing before setting the template name aside.
+            if (!board && common === depth && peerRecord(row, data, col) === s &&
+                continuesManual(row, p, s, q)) {
+                const sibling = peerRecord(other, data, col);
+                const record = sibling && listedHistory(sibling) && replayed(sibling.project);
+                if (record?.name === q.name && continuesManual(other, saved, sibling, record)) continue;
+            }
+            const exact = labels.includes(q.name) || saved.name === q.name;
             if (exact) return other;
             near ??= other;
         }
@@ -906,7 +931,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // A reimport can have several owners of the same early history.
     // Honor the exact saved listing only when the history still agrees.
-    function listedOwner(data, s, q, col, projects) {
+    function listedOwner(data, s, q, col, projects, replayed) {
         if (!listedHistory(s) || !manualHistory(q)) return;
         const direct = col.suites.find((x) => x.id === s.id);
         // Independently numbered peers can reach a saved board by name.
@@ -915,9 +940,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (matches.length !== 1) return;
         const row = matches[0], p = projects.get(row.project);
         if (!p) return;
-        const conflict = competingListing(data, s, q, col, projects, row, p);
+        const conflict = competingListing(data, s, q, col, projects, row, p, replayed);
         if (conflict) return { clash: { filed: s.name, meant: conflict.name,
-            referenced: s.referenced && s.looseFile !== sourceId(s) } };
+            backup: q.name, referenced: s.referenced && s.looseFile !== sourceId(s) } };
         if (!direct) return;
         // Route a divergence to the normal conflict check as well.
         if (rememberedHistory(row, data.id, s, p, q)) return { owner: row };
@@ -1257,7 +1282,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const { label, picks } = entryLabels(s, s.project ? inside : "", names, suiteIds);
                 let owners;
                 try {
-                    const listed = listedOwner(data, s, replayed(s.project), col, projects);
+                    const listed = listedOwner(data, s, replayed(s.project), col, projects, replayed);
                     // An explicit reference is evidence even when its
                     // filename alone would not identify either suite.
                     if (listed?.clash) {
@@ -1498,7 +1523,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const { label: filed, picks } = x.entry === x.input
                     ? labels(x.input, expectedNames)
                     : entryLabels(x.entry, x.p.name, references, suiteIds);
-                const listed = x.entry.looseFile && listedOwner(x.input.data, x.entry, x.p, col, projects);
+                const listed = x.entry.looseFile && listedOwner(x.input.data, x.entry, x.p, col, projects, replayed);
                 if (listed?.clash) {
                     rejected.set(x.entry, { file, message: misfiled(listed.clash, true).message });
                     continue;

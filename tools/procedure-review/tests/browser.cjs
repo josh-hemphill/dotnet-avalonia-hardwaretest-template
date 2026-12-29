@@ -1903,8 +1903,8 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    const misplaced = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel"].includes(part);
-    if (misplaced || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
+    const keyedBoards = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel", "sharedtemplate"].includes(part);
+    if (keyedBoards || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
         "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename"].includes(part)) {
         const collision = part === "signedcollision";
         const twoLabels = part === "twolabels";
@@ -1917,7 +1917,7 @@ async function run(browser, part) {
         const returning = part === "renamedreturn" || identical || collision;
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async ({ mode, misplaced }) => {
+        const incoming = await p.evaluate(async ({ mode, keyedBoards }) => {
             const local = C.expect(C.create("Local"), ["Board A", "Board D"]);
             const t = M.project("Template (copy)");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -1931,19 +1931,27 @@ async function run(browser, part) {
                 await store.put(s.project, 0, M.record(t));
             }
             M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
-            if (misplaced) {
+            if (keyedBoards) {
                 const signed = projects.get("local-1");
                 for (const row of local.suites) {
                     row.project = "signed-" + row.id;
-                    await store.put(row.project, 0, M.record({ ...signed, name: mode === "oldlabel" ? "Template" : row.name }));
+                    const template = mode === "oldlabel" || (mode === "sharedtemplate" && row.name === "Board A");
+                    await store.put(row.project, 0, M.record({ ...signed, name: template ? "Template" : row.name }));
                 }
-                if (mode !== "wrongkey" && mode !== "oldlabel") local.suites[0].name = "Bench A";
+                if (!["wrongkey", "oldlabel", "sharedtemplate"].includes(mode)) local.suites[0].name = "Bench A";
                 if (mode === "shadowkey") {
                     local.suites.push({ id: "spare", name: "Spare", key: null, project: "template" });
                     await store.put("template", 0, M.record({ ...t, name: "BOARD A" }));
                 }
                 await saveCollection(local, [], { version: 0 });
                 await openCollection(local.id);
+                if (mode === "sharedtemplate") {
+                    const suites = local.suites.map(({ id, name }) => ({ id, name }));
+                    const original = structuredClone(M.record({ ...signed, name: "Template" }));
+                    M.apply(signed, { type: "reopen", id: 1 });
+                    return { ...C.record(C.create("Local"), new Map()), id: local.id, suites,
+                        entries: { [suites[0].id]: original, [suites[1].id]: M.record({ ...signed, name: "Template" }) } };
+                }
                 if (mode === "oldlabel")
                     return { ...C.record(C.create("Peer"), new Map()), id: "peer",
                         suites: local.suites.map(({ name }, i) => ({ id: i ? "peer-d" : "peer-a",
@@ -1992,8 +2000,8 @@ async function run(browser, part) {
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             return peer;
-        }, { mode: part, misplaced });
-        if (misplaced) {
+        }, { mode: part, keyedBoards });
+        if (keyedBoards) {
             const first = part === "wrongkey" ? "Board A" : "Bench A";
             if (part === "oldlabel") {
                 await click("Import files");
@@ -2023,9 +2031,17 @@ async function run(browser, part) {
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
-            const warning = part === "wrongreference" ? "reference is for “Board D” but the backup fits “" :
-                "file name fits “Board D” but its contents fit “";
-            assert.ok((await p.innerText("dialog")).includes(warning + first + "”"));
+            if (part === "sharedtemplate") {
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                assert.match(await p.innerText("dialog"), /Project · Template[\s\S]*Expected suite · Board D/);
+                await inDialog("Use these matches");
+                await p.waitForFunction(() => !busy);
+                assert.match(await p.innerText("dialog"), /1 updated · 1 unchanged/);
+            } else {
+                const warning = part === "wrongreference" ? "reference is for “Board D” but the backup fits “" :
+                    "file name fits “Board D” but its contents fit “";
+                assert.ok((await p.innerText("dialog")).includes(warning + first + "”"));
+            }
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
@@ -2033,9 +2049,9 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
-            }), [first, "Board D"]);
+            }), part === "sharedtemplate" ? ["Board A"] : [first, "Board D"]);
             assert.deepEqual(errors, []);
-            console.log("PASS · a partial collection cannot withdraw another board's review · " + part);
+            console.log("PASS · keyed reviews keep the right board's approval · " + part);
             return ctx.close();
         }
         if (part === "renamedboards") {
@@ -5431,6 +5447,7 @@ async function run(browser, part) {
         await run(browser, "shadowkey");
         await run(browser, "wrongreference");
         await run(browser, "oldlabel");
+        await run(browser, "sharedtemplate");
         await run(browser, "omitted");
         await run(browser, "relayed");
         await run(browser, "solocopy");

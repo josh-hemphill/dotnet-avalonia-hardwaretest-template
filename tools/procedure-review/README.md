@@ -106,7 +106,7 @@ When preparing a collection by hand, put draft and backup records directly under
 
 For older files, keep one draft or backup per suite. A reference can identify a record by its exact key at the top level or inside an entry table. Use a separate field for source paths and descriptive notes. Two records on one row are refused together, including a recognizable backup that lost its format marker. If a row also has an unsupported flag or number in a draft or backup field, the report identifies that field and keeps the readable record. An entry such as `drafts[0]` in the report identifies the first item in the list.
 
-If a backup’s entry key or file reference points to one suite and its name and review history point to another, the import report names both suites. Check the project name from before any suite rename. Correct the key or reference and import again, or load the backup from the intended suite’s menu.
+If a backup’s entry key or file reference points to one suite and its name and review history point to another, the import report names both suites. Check the project name from before any suite rename. Two boards can share a template name. Include both boards with their own records when exchanging a collection. If you have only one backup, compare the reviews and load it from the intended suite’s menu. Change a key or reference only if you’ve verified that it’s wrong.
 
 If the entry filename and contents point to different suites, check the draft ID and load the draft from the intended suite’s menu. In an older collection with a reference to the draft ID, you can also put that draft in the `entries` array without a filename.
 
