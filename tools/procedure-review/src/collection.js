@@ -902,9 +902,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Renaming a suite leaves its project name intact. Check both names
     // before a keyed backup can change another board with the same history.
     function competingListing(data, s, q, col, projects, row, p, replayed) {
-        if ([s.name.trim(), row.name, p?.name].includes(q.name)) return;
+        if ([s.name.trim(), row.name].includes(q.name)) return;
         const origin = manualOrigin(row, data.id, sourceId(s));
         const knownProject = origin?.project === q.name && origin.label === s.name.trim();
+        const sameProjectName = p?.name === q.name;
         const depth = Math.max(1, manualRelation(p, q, true).common ?? 0);
         // An unrelated exact namesake must not hide a case or spacing
         // variant with the shared review. Rank only eligible histories.
@@ -930,12 +931,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!board && plain(saved.name) !== name) continue;
             const relation = manualRelation(saved, q, true);
             const common = relation.common ?? 0;
-            if (common < depth || (!p && !relation.signed)) continue;
-            if (common < bestDepth) continue;
-            // A peer can explicitly list the original alongside a new
-            // empty board. Keep those independent even if the original
-            // has no record yet. A template name cannot join the rows.
-            if (!board && !p && data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(other.name))) continue;
+            if (common < depth || common < bestDepth || (!p && !relation.signed)) continue;
+            // The saved project name supports its own listing on a tie.
+            // A longer shared history can still identify a misplaced fork.
+            if (sameProjectName && common === depth) continue;
             // A template project name shared by several boards does
             // not distinguish them. Keep checking for a board label.
             if (!board && knownProject && common === depth) continue;
@@ -960,8 +959,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 shared = false;
             } else if (!label && !bestLabel) shared = true;
         }
-        return (shared ? undefined : best) ??
-            (p && similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0]);
+        // Respect an independently listed original beside an empty board.
+        // Check this after ranking so an omitted, shorter copy cannot
+        // take its place in the warning.
+        if (!p && best && !bestLabel &&
+            data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(best.name))) return;
+        if (best && !shared) return best;
+        if (p && !sameProjectName) return similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0];
     }
     // A reimport can have several owners of the same early history.
     // Honor the exact saved listing only when the history still agrees.

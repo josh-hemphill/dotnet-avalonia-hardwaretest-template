@@ -2255,7 +2255,7 @@ test("a longer shared review distinguishes similar former board labels", () => {
         assert.deepEqual(r.without, ["Board D"]);
     }
 });
-for (const kind of ["empty", "blank", "diverged", "former template", "former label"])
+for (const kind of ["empty", "blank", "diverged", "diverged template", "former template", "former label", "separately listed"])
 test("a deeper template history identifies the misplaced backup · " + kind, () => {
     for (const reverse of [true, false]) for (const peer of [true, false]) for (const ref of [true, false]) {
         const w = world(), base = signedManual("Template");
@@ -2271,8 +2271,9 @@ test("a deeper template history identifies the misplaced backup · " + kind, () 
         const suites = [{ id: "a", name: first, project: M.record(a) },
             { id: "b", name: "Board B", project: M.record(b) }];
         if (reverse) suites.reverse();
-        const diverged = kind === "diverged", blank = kind === "blank";
-        const local = diverged ? branch("Board D", "D1") : blank ? M.project("Template") : null;
+        const diverged = kind.startsWith("diverged"), blank = kind === "blank";
+        const local = diverged ? branch(kind === "diverged" ? "Board D" : "Template", "D1") :
+            blank ? M.project("Template") : null;
         suites.push(local ? { ...d, project: M.record(local) } : d);
         assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
         if (first === "Template") C.renameSuite(w.col.suites.find((x) => x.id === "a"), "Board A", w.project(first));
@@ -2281,6 +2282,17 @@ test("a deeper template history identifies the misplaced backup · " + kind, () 
         if (peer) row.id = "peer-d";
         if (ref) row.file = "x17.json";
         const data = { ...before, id: peer ? "peer" : before.id, suites: [row], files: { [row.file ?? row.id]: M.record(q) } };
+        if (kind === "separately listed") {
+            data.suites.push({ id: peer ? "peer-b" : "b", name: "Board B" });
+            if (reverse) data.suites.reverse();
+            const plan = C.plan(w.col, w.projects, [input(data)]);
+            assert.deepEqual(plan.problems, []);
+            const placement = plan.changes.find((c) => c.name === "Board D");
+            assert.equal(placement.confirmMatch, "Board D");
+            assert.ok(placement.related.includes("Board B"));
+            assert.deepEqual(w.file().suites, before.suites);
+            continue;
+        }
         const r = w.load([input(data)]);
         assert.equal(r.problems.length, 1);
         assert.match(r.problems[0].message, /Board D.*Board B/);
