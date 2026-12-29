@@ -1762,8 +1762,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const competing = (owner, row) => {
             const p = projects.get(owner.project);
             const match = manualRelation(p, row.project, true);
-            if (!match.shared && !match.signed) return false;
+            if (!match.common) return false;
             const a = byId(owner.id), b = byId(row.id);
+            // A peer can list this board's divergent work alongside
+            // another board still at the common template. Reserve the
+            // matching label so the unchanged template cannot hide it.
+            if (!match.shared && !match.signed && !a.shared) return false;
             // A longer history still identifies its owner when the
             // copies diverged. Report that conflict on the original
             // review instead of extending a sibling's shorter template.

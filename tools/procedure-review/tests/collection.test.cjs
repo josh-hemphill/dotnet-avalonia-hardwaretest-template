@@ -1567,7 +1567,8 @@ test("a returning separate copy keeps shared template histories when labels are 
 });
 for (const local of ["finding", "approval"])
 test("a local decision on another board cannot suppress a shared history check Â· " + local, () => {
-    for (const removed of [true, false]) for (const reverse of [true, false]) for (const keyed of [true, false]) {
+    for (const sibling of ["removed", "template", "unrelated"]) for (const reverse of [true, false])
+    for (const keyed of [true, false]) {
         const w = world(), signed = signedManual("Template");
         const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
         const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "copy.json" });
@@ -1580,8 +1581,15 @@ test("a local decision on another board cannot suppress a shared history check Â
         const saved = w.file();
         copy.suites[0].project = M.record(signed);
         copy.suites[0].name = "Board B";
-        if (removed) copy.suites.pop();
-        else copy.suites[1].name = "Board C";
+        if (sibling === "removed") copy.suites.pop();
+        else {
+            copy.suites[1].name = "Board C";
+            if (sibling === "unrelated") {
+                const c = M.project("Board C");
+                M.apply(c, { type: "add", names: ["Sensor"], group: "Own" });
+                copy.suites[1].project = M.record(c);
+            }
+        }
         if (keyed) for (const row of copy.suites) {
             (copy.entries ??= {})[row.id] = row.project;
             delete row.project;
@@ -1598,6 +1606,37 @@ test("a local decision on another board cannot suppress a shared history check Â
             assert.deepEqual(w.project("Board A").events, signed.events);
             assert.deepEqual(w.project("Board B").events, saved.suites[1].project.events);
             assert.deepEqual(approvedSuites(w), ["Board A"]);
+        }
+    }
+});
+for (const local of ["finding", "approval"])
+test("a peer template cannot conceal the co-listed board's divergent work Â· " + local, () => {
+    for (const reverse of [true, false]) for (const keyed of [true, false]) {
+        const w = world(), signed = signedManual("Template");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const a = structuredClone(base);
+        if (local === "approval") review(a, 1, "Lee");
+        else M.apply(a, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Local only" });
+        const saved = { id: "s1", name: "Board A", project: M.record(a) };
+        assert.deepEqual(w.load([input({ ...w.file(), suites: [saved] })]).problems, []);
+        const suites = [{ id: "s1", name: "Board B", project: M.record(base) },
+            { id: "s2", name: "Board A", project: M.record(signed) }];
+        const copy = { ...w.file(), id: "peer", suites };
+        if (keyed) for (const row of suites) {
+            (copy.entries ??= {})[row.id] = row.project;
+            delete row.project;
+        }
+        if (reverse) suites.reverse();
+        for (let i = 0; i < 2; i++) {
+            const result = w.load([input(copy)]);
+            assert.equal(result.problems.length, 1);
+            assert.equal(result.problems[0].file, keyed ? "s2" : "Board A");
+            assert.match(result.problems[0].message, /Both copies.*review work\. The one here was kept/);
+            assert.deepEqual(w.col.suites.map((s) => s.name), ["Board A", "Board B"]);
+            assert.deepEqual(w.project("Board A").events, a.events);
+            assert.deepEqual(w.project("Board B").events, base.events);
+            assert.deepEqual(approvedSuites(w), []);
         }
     }
 });
