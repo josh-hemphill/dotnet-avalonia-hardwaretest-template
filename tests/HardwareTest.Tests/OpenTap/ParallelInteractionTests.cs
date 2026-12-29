@@ -21,6 +21,37 @@ public sealed class ParallelInteractionTests
     private static bool Answer(OpenTapRunControlState control, OperatorInteractionRequest request)
         => control.TryResume(OperatorInteractionResponse.Continue(request.Id), transportOnly: false);
 
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData(20, true)]
+    [InlineData(60, false)]
+    public async Task Branch_that_the_engine_ends_takes_only_its_own_wait_along(int seconds, bool paused)
+    {
+        var time = new ManualTime();
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState(time);
+        control.BeginRun(stop.Token);
+        OperatorInteractionRequest other = Wait("Oven", 90), soak = Wait("Soak", 60);
+        control.BeginPendingInteraction(other);
+        control.BeginPendingInteraction(soak);
+        var waiting = Task.Run(() => control.WaitForElapsed(soak.Id, TimeSpan.FromSeconds(60), _ => { }, freezes: true));
+        await time.Counting.WaitAsync(Limit);
+        time.Advance(seconds);
+        if (paused) control.Pause();
+        // A wait whose time is up stays complete.
+        Assert.Equal(seconds < 60, control.EndWait(soak.Id));
+        var ended = await waiting.WaitAsync(Limit);
+        Assert.Equal((seconds < 60, seconds >= 60, seconds), (ended.Cancelled, ended.WaitElapsed, ended.WaitedSeconds));
+        Assert.Equal((other.Id, other.Message, true), (control.PendingInteraction?.Id, control.OperatorPromptMessage, control.IsPaused));
+        Assert.False(control.EndWait(soak.Id));
+
+        // Stop Run decides its waits itself, also when the engine ends the branches first.
+        bool? overruled = null;
+        control.StopArrived = () => overruled = control.EndWait(other.Id);
+        stop.Cancel();
+        Assert.False(overruled);
+    }
+
     [Fact]
     public void Newest_question_shows_first_and_the_covered_one_returns()
     {

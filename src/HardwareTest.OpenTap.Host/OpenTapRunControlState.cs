@@ -563,6 +563,19 @@ public sealed class OpenTapRunControlState : IDisposable
         };
     }
 
+    /// The engine ended only the branch of this wait, for example when a Time Guard ran out. A stop of the run
+    /// decides its waits itself. Returns false when it did, or when the wait was already over.
+    internal bool EndWait(string requestId)
+    {
+        lock (_sync)
+        {
+            if (_stopping || !_interactions.TryGetValue(requestId, out var completion) || completion.Task.IsCompleted) return false;
+            var response = CompleteInteraction_NoLock(OperatorInteractionResponse.Cancel(requestId));
+            ShowOpen_NoLock();
+            return response.Cancelled;
+        }
+    }
+
     /// Milliseconds until the remaining whole seconds change, which is all that a countdown shows.
     internal static int UntilNextSecond(TimeSpan remaining)
         => Math.Max((int)Math.Ceiling(remaining.TotalMilliseconds - ((Math.Ceiling(remaining.TotalSeconds) - 1) * 1_000)), 1);

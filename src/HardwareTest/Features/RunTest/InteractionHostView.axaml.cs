@@ -184,7 +184,7 @@ public partial class InteractionHostView : UserControl
         vm.Interaction.RequestFocusField += OnRequestFocusField;
         if (vm.Interaction.IsAwaitingOperator)
         {
-            ScheduleFocusFirstField();
+            ScheduleFocusFirstField(unlessInUse: vm.Interaction.IsWaitRunning);
         }
     }
 
@@ -206,14 +206,21 @@ public partial class InteractionHostView : UserControl
 
     private void OnRequestFocusFirstField(object? sender, EventArgs e)
     {
-        if (_subscribed!.Interaction.RequestId is var id && id != _readRequestId)
+        var opened = _subscribed!.Interaction.RequestId is var id && id != _readRequestId;
+        if (opened)
         {
             _readRequestId = id;
             PromptBodyScroller.Offset = default; // Another request is read from its first line.
         }
 
-        ScheduleFocusFirstField();
+        // A countdown needs no answer, so it leaves the keyboard with a control in use, such as the step search.
+        ScheduleFocusFirstField(unlessInUse: opened && _subscribed.Interaction.IsWaitRunning);
     }
+
+    /// The step name in the header only keeps the place of a card that closed.
+    private bool IsKeyboardInUse()
+        => TopLevel.GetTopLevel(this) is { } top && top.FocusManager?.GetFocusedElement() is Control focused
+            && focused != top && focused.Name != "HeroStepNameText" && !this.IsVisualAncestorOf(focused);
 
     private void OnRequestFocusField(string id)
     {
@@ -231,14 +238,15 @@ public partial class InteractionHostView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
-    private void ScheduleFocusFirstField()
+    private void ScheduleFocusFirstField(bool unlessInUse)
     {
         var owner = _subscribed;
         var requestId = owner?.Interaction.RequestId;
         void FocusFirst()
         {
             if (owner is null || !ReferenceEquals(owner, _subscribed) || !owner.Interaction.IsAwaitingOperator
-                || owner.Interaction.RequestId != requestId || !IsEffectivelyVisible || _zoom is not null)
+                || owner.Interaction.RequestId != requestId || !IsEffectivelyVisible || _zoom is not null
+                || (unlessInUse && IsKeyboardInUse())) // Checked now, because a control that the card hides has lost the keyboard.
             {
                 return;
             }

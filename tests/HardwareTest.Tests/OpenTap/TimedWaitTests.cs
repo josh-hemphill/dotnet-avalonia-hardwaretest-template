@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
@@ -445,6 +446,40 @@ public sealed class TimedWaitTests
     }
 
     [Theory]
+    [InlineData(WaitSkipPolicy.Never)]
+    [InlineData(WaitSkipPolicy.BeforeStart)]
+    public async Task Time_Guard_that_runs_out_ends_the_wait_and_the_program_goes_on(WaitSkipPolicy skip)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var guard = EngineStep("TimeGuardStep");
+        guard.Name = "Guard";
+        void Set(string property, object value)
+        {
+            guard.GetType().GetProperty(property)!.SetValue(guard, value);
+        }
+
+        Set("Timeout", 1.0);
+        Set("StopOnTimeout", false);
+        Set("TimeoutVerdict", Verdict.Inconclusive); // An error would end the plan by its default break condition.
+        guard.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip });
+        using var control = new OpenTapRunControlState();
+        var ids = new ConcurrentBag<string>();
+        var closed = new ConcurrentBag<string>();
+        var open = true;
+        var run = await RunPlanAsync(Plan(guard, new QuietStep { Name = "Next", Act = () => open = control.PendingInteraction is not null || control.IsPaused }), (_, value) =>
+        {
+            if (value.InteractionRequest is { } request && !value.IsInteractionUpdate) ids.Add(request.Id);
+            if (value.ClosedInteractionId is { } id) closed.Add(id);
+        }, control: control);
+        Assert.False(open);
+        Assert.Equal(Assert.Single(ids), Assert.Single(closed));
+        var wait = run.Steps.Single(step => step.StepType == "Soak");
+        Assert.Equal((TimedWaitResult.Stopped, "Cancelled"), (wait.TimedWait!.Outcome, wait.OutcomeLabel));
+        if (skip == WaitSkipPolicy.Never) Assert.InRange(wait.TimedWait.WaitedSeconds, 0.5, 30);
+        else Assert.Equal(0, wait.TimedWait.WaitedSeconds);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Group_that_the_station_emptied_does_not_make_a_skipped_run_pass(bool measured)
@@ -479,6 +514,18 @@ public sealed class TimedWaitTests
         Assert.True(control.TryResume(OperatorInteractionResponse.Skip(id), transportOnly: false));
         var wait = Assert.Single((await running).Steps).TimedWait!;
         Assert.Equal((59.999, "Skipped after 59.999 of 60 s"), (wait.WaitedSeconds, wait.Describe()));
+    }
+
+    [Fact]
+    public async Task Full_wait_with_more_decimals_than_the_record_does_not_read_as_cut_short()
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        var running = RunPlanAsync(Plan(new TimedWaitStep { Name = "Soak", DurationSeconds = 1.0004 }), (_, _) => { }, control: control);
+        await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+        time.Advance(1.0004);
+        var wait = Assert.Single((await running).Steps).TimedWait!;
+        Assert.Equal((TimedWaitResult.Completed, 1.0004), (wait.Outcome, wait.WaitedSeconds));
     }
 
     [Fact]

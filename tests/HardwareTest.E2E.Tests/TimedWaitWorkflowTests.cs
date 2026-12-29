@@ -403,6 +403,82 @@ public sealed class TimedWaitWorkflowTests
         card.IsAwaitingOperator = false;
     }
 
+    [AvaloniaFact]
+    public async Task Countdown_leaves_the_keyboard_with_the_control_in_use()
+    {
+        var programs = Path.Combine(AppContext.BaseDirectory, "Programs");
+        _ = Directory.CreateDirectory(programs);
+        var path = Path.Combine(programs, "timed-wait-keyboard.TapPlan");
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
+        plan.Save(path);
+        try
+        {
+            using var shown = E2EHarness.ShowMainWindow();
+            var window = shown.Window;
+            (window.Width, window.Height) = (1280, 800);
+            var card = (await LoadAsync(shown.Main, "timed-wait-keyboard")).Interaction;
+            card.SettleDelay = _ => Task.CompletedTask;
+            await E2EHarness.PumpUiAsync();
+            string? Focused()
+            {
+                return (window.FocusManager?.GetFocusedElement() as Control)?.Name;
+            }
+
+            async Task OpenAsync(bool running)
+            {
+                card.IsAwaitingOperator = true;
+                card.Apply(OperatorInteractionRequest.ForWait("Soaking.", "Soak", 90, canSkip: true, running), null);
+                await E2EHarness.PumpUiAsync();
+            }
+
+            async Task CloseAsync()
+            {
+                card.Clear();
+                card.IsAwaitingOperator = false;
+                await E2EHarness.PumpUiAsync();
+            }
+
+            var search = window.GetVisualDescendants().OfType<TextBox>().Single(box => box is { Name: "StepSearchBox", IsEffectivelyVisible: true });
+            Assert.True(search.Focus());
+            await OpenAsync(running: true);
+            Assert.Equal("StepSearchBox", Focused());
+            // "View wait" asks for the card.
+            card.RequestAttention();
+            await E2EHarness.PumpUiAsync();
+            Assert.Equal("PromptTitle", Focused());
+
+            // The step name keeps the place between two waits, so the next countdown takes it from there.
+            await CloseAsync();
+            Assert.Equal("HeroStepNameText", Focused());
+            await OpenAsync(running: true);
+            Assert.Equal("PromptTitle", Focused());
+            await CloseAsync();
+
+            // In a small window the card hides the filters, so a focused one cannot keep the keyboard.
+            (window.Width, window.Height) = (900, 600);
+            await E2EHarness.PumpUiAsync();
+            var filter = window.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().Single(chip => chip is { Content: "All", IsEffectivelyVisible: true });
+            Assert.True(filter.Focus());
+            await OpenAsync(running: true);
+            Assert.False(filter.IsEffectivelyVisible);
+            Assert.Equal("PromptTitle", Focused());
+            await CloseAsync();
+            (window.Width, window.Height) = (1280, 800);
+            await E2EHarness.PumpUiAsync();
+
+            // An offer needs an answer, like any prompt.
+            Assert.True(search.Focus());
+            await OpenAsync(running: false);
+            Assert.Equal("PromptTitle", Focused());
+            await CloseAsync();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(WaitPausePolicy.Never)]
     [InlineData(WaitPausePolicy.FreezeCountdown)]

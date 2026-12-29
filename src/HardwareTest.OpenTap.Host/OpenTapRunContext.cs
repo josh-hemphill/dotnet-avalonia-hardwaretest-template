@@ -266,7 +266,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         }
         Control.BeginPendingInteraction(request);
         Announce();
-        if (request.Wait is { Running: true } wait) return CountDown(request, wait);
+        if (request.Wait is { } wait) return PresentWait(request, wait);
         var update = request;
         var response = Control.WaitForInteractionResponse(request.Id, read is null ? null : () =>
         {
@@ -304,10 +304,22 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         return response;
     }
 
+    private OperatorInteractionResponse PresentWait(OperatorInteractionRequest request, OperatorWait wait)
+    {
+        var ended = false;
+        OperatorInteractionResponse response;
+        // Disposing the registration waits for its callback, so the flag is settled afterwards.
+        using (TapThread.Current.AbortToken.Register(() => ended = Control.EndWait(request.Id)))
+            response = wait.Running ? CountDown(request, wait) : Control.WaitForInteractionResponse(request.Id);
+        // Nobody answered, so no reply tells the client that this prompt is gone.
+        Announce(closed: response.WaitElapsed || ended ? request.Id : null);
+        return response;
+    }
+
     private OperatorInteractionResponse CountDown(OperatorInteractionRequest request, OperatorWait wait)
     {
         var update = request;
-        var response = Control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(wait.Seconds), remaining =>
+        return Control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(wait.Seconds), remaining =>
         {
             var seconds = Math.Ceiling(remaining.TotalSeconds);
             if (seconds == update.Readout?.Value) return;
@@ -326,9 +338,6 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 IsInteractionUpdate = true,
             });
         }, freezes: wait.Pause == WaitPausePolicy.FreezeCountdown);
-        // Nobody answered an elapsed wait, so no reply tells the client that this prompt is gone.
-        Announce(closed: response.WaitElapsed ? request.Id : null);
-        return response;
     }
 
     /// Tells the client which request is on screen now, also when one returns after a parallel prompt covered it.

@@ -119,6 +119,8 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
     {
         // Rounding up would make a wait that was cut short at the last moment read as a full one.
         elapsed = (double)decimal.Round((decimal)elapsed, 3, outcome == CompletedOutcome ? MidpointRounding.ToEven : MidpointRounding.ToZero);
+        // Nor may a full one read as cut short when its duration has more decimals.
+        if (outcome == CompletedOutcome) elapsed = Math.Max(elapsed, DurationSeconds);
         Results.Publish(ResultName, ["Outcome", "PlannedSeconds", "WaitedSeconds"], outcome, DurationSeconds, elapsed);
         switch (outcome)
         {

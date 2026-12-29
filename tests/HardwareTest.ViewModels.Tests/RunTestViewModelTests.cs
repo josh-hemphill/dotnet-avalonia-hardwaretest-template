@@ -1870,8 +1870,10 @@ public sealed class RunTestViewModelTests
         Assert.Null(session.PendingInteraction);
     }
 
-    [Fact]
-    public async Task Wait_card_ignores_answers_until_it_settles_and_so_does_the_card_after_it()
+    [Theory]
+    [InlineData(999, true)]
+    [InlineData(1000, false)]
+    public async Task Wait_card_ignores_answers_until_it_settles_and_so_does_the_card_after_it(long gap, bool settles)
     {
         var session = new FakeOpenTapSession();
         var control = new FakeRunControl();
@@ -1881,6 +1883,8 @@ public sealed class RunTestViewModelTests
         vm.UiScheduler = action => action();
         var settled = new Queue<TaskCompletionSource>();
         vm.Interaction.SettleDelay = _ => { var next = new TaskCompletionSource(); settled.Enqueue(next); return next.Task; };
+        long now = 5_000;
+        vm.Interaction.Milliseconds = () => now;
         async Task SettleAsync()
         {
             settled.Dequeue().SetResult();
@@ -1902,10 +1906,16 @@ public sealed class RunTestViewModelTests
         // The second click of a double-click on Skip must not acknowledge the next instruction either.
         var prompt = OperatorInteractionRequest.ConfirmOnly("Remove the shorting bar") with { Severity = OperatorPromptSeverity.Safety };
         session.BeginInteraction(prompt);
+        now += gap;
         vm.RevealWaitingOperatorRequest();
-        await vm.ContinueOperatorCommand.ExecuteAsync();
-        Assert.Equal(prompt.Id, session.PendingInteraction?.Id);
-        await SettleAsync();
+        Assert.Equal(!settles, vm.Interaction.ActionsReady);
+        if (settles)
+        {
+            await vm.ContinueOperatorCommand.ExecuteAsync();
+            Assert.Equal(prompt.Id, session.PendingInteraction?.Id);
+            await SettleAsync();
+        }
+
         await vm.ContinueOperatorCommand.ExecuteAsync();
         Assert.Null(session.PendingInteraction);
         Assert.Empty(settled);
@@ -2418,6 +2428,36 @@ public sealed class RunTestViewModelTests
         Assert.True(vm.Interaction.ReadoutReady);
         await vm.ContinueOperatorAttentionAsync();
         Assert.Equal(3, session.LastInteractionResponse!.ReadoutSequence);
+    }
+
+    [Fact]
+    public async Task Prompt_that_covers_a_repeated_request_ID_waits_before_it_takes_an_answer()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        TaskCompletionSource settle = new();
+        vm.Interaction.SettleDelay = _ => settle.Task;
+        var valve = OperatorInteractionRequest.ConfirmOnly("Open the valve");
+        session.BeginInteraction(valve);
+        vm.RevealWaitingOperatorRequest();
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Null(session.PendingInteraction);
+
+        // The first answer to this ID says nothing about the request that is open now.
+        session.BeginInteraction(valve);
+        vm.RevealWaitingOperatorRequest();
+        Assert.True(vm.Interaction.ActionsReady);
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door") with { Severity = OperatorPromptSeverity.Safety };
+        session.BeginInteraction(door);
+        vm.RevealWaitingOperatorRequest();
+        Assert.False(vm.Interaction.ActionsReady);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Null(session.LastInteractionResponse);
+        settle.SetResult();
+        await WaitUntilAsync(() => vm.Interaction.ActionsReady);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Equal(door.Id, session.LastInteractionResponse!.RequestId);
     }
 
     [Theory]

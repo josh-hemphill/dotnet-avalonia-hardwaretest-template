@@ -43,8 +43,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
 
     /// Longer than the slowest usual double-click setting.
     private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(1);
-    /// Replaced by tests.
+    /// Both are replaced by tests.
     internal Func<TimeSpan, Task> SettleDelay { get; set; } = static time => Task.Delay(time);
+    internal Func<long> Milliseconds { get; set; } = static () => Environment.TickCount64;
     private int _settleGeneration;
     private long? _waitCardClosedAt;
     /// Off for a moment after a wait card opens or closes, so the second click of a double-click
@@ -77,6 +78,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
 
     internal string? RequestId { get; private set; }
     /// The request that the operator has answered. What follows it does not cover it.
+    /// Cleared when the card changes, because a later request can have the same ID.
     internal string? SubmittedId { get; set; }
     internal Guid? ProducerStepId { get; private set; }
     internal string? ProducerStepName { get; private set; }
@@ -266,11 +268,12 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
 
     private void SettleActions(OperatorInteractionRequest? next)
     {
-        if (IsWait) _waitCardClosedAt = Environment.TickCount64;
+        if (IsWait) _waitCardClosedAt = Milliseconds();
         var generation = ++_settleGeneration;
         // A card that covers an unanswered one can come up under a click that was meant for the other.
         var covers = RequestId is not null && RequestId != SubmittedId;
-        if (next is null || (next.Wait is null && !covers && !(Environment.TickCount64 - _waitCardClosedAt < SettleTime.TotalMilliseconds)))
+        SubmittedId = null;
+        if (next is null || (next.Wait is null && !covers && !(Milliseconds() - _waitCardClosedAt < SettleTime.TotalMilliseconds)))
         {
             ActionsReady = true;
             return;
