@@ -6702,6 +6702,31 @@ test("a custom source shared by ordinal suite IDs accepts direct drafts by name"
         assert.deepEqual(approvedSuites(w), ["Meter"]);
     }
 });
+test("a wrapper property matching an unrelated suite ID cannot turn it into a custom table", () => {
+    for (const byId of [false, true]) for (const loaded of [false, true])
+    for (const key of ["data", "draft"]) for (const shape of ["plain", "filename", "unmarked"]) {
+        const w = world(), p = M.project("Supply"), intended = draft("psu");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const slot = byId ? { id: "custom", name: p.name } : { id: "s1", name: p.name, source: "custom" };
+        const suites = [slot, { id: key, name: "Data" }];
+        const peer = { ...w.file(), suites, signed: [M.record(p)], drafts: loaded ? [draft(key)] : [] };
+        const load = (custom) => {
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, custom })));
+            return w.load([{ file: "wrapper.json", ...opened }]);
+        };
+        const cell = { ...intended };
+        if (shape === "unmarked") delete cell.format;
+        const r = load({ ...(shape === "filename" && { file: "psu.json" }), [key]: cell });
+        assert.deepEqual(r.without, loaded ? [p.name] : [p.name, "Data"]);
+        assert.ok(r.problems.some((x) => x.file === p.name));
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, loaded ? key : null, "core"]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        assert.deepEqual(load(intended).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", loaded ? key : null, "core"]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+    }
+});
 test("a healthy table referenced by name fills and refreshes its listed suite", () => {
     for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
     for (const ref of ["source", "draft"]) for (const array of [false, true]) {
@@ -6725,7 +6750,7 @@ test("a healthy table referenced by name fills and refreshes its listed suite", 
 test("healthy drafts in a shared table survive unassigned damage and a signed namesake", () => {
     for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
     for (const ref of ["source", "draft"]) for (const array of [false, true])
-    for (const bad of ["{", { ...draft("meter"), tests: 1 },
+    for (const bad of ["{", { ...draft("meter"), tests: 1 }, { ...draft("dmm-cal"), tests: 1 },
         { format: "procedure-review/1", tests: [] }, { format: "hardwaretest-review/1", events: [{}] }]) {
         const w = world(), name = "Power Supply", p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });

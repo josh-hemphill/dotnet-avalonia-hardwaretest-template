@@ -513,16 +513,21 @@ const reviewFiles = (() => {
                 // Older tables may identify suites by filename or by
                 // distinct project IDs in separate records. A lone
                 // record under an arbitrary wrapper key is ambiguous.
-                const otherSuite = (id) => id !== field && suiteIds.has(id);
-                const shared = suites.filter((s) => s.hints?.includes(field)).length > 1;
+                const referring = suites.filter((s) => s.hints?.includes(field));
+                const candidates = new Map((referring.length ? referring : suites)
+                    .filter((s) => s.id !== field && suiteIds.has(s.id)).map((s) => [s.id, s.name]));
                 const ids = new Set();
                 let direct = 0;
                 for (const [key, item] of Object.entries(value)) {
                     const record = recordCell(item, false, readable);
                     if (!record) continue;
-                    if (shared && marked(record) && ++direct > 1) return true;
-                    if (!Array.isArray(value) && [key, ...stems(key)].some(otherSuite)) return true;
-                    const matches = [...new Set(damagedKeys(record).filter(otherSuite))];
+                    if (referring.length > 1 && marked(record) && ++direct > 1) return true;
+                    const matches = [...new Set(damagedKeys(record).filter((id) => candidates.has(id)))];
+                    // A wrapper key like "data" may also be an unrelated
+                    // suite ID. Require a reference from that suite or
+                    // confirmation from the record itself.
+                    if (!Array.isArray(value) && [key, ...stems(key)].some((id) => candidates.has(id) &&
+                        (referring.length || matches.includes(id) || suiteNames(record.name).includes(candidates.get(id))))) return true;
                     if (matches.length === 1) ids.add(matches[0]);
                     if (ids.size > 1) return true;
                 }
