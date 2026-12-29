@@ -3503,6 +3503,7 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["status", { events: 3 }], ["notes", "[x] wired"],
         ["status", { project: "power-supply", tests: 12, reviewed: 3 }], ["status", { name, events: 3 }],
         ["owners", { name, events: "3" }], ["counts", { project: "power-supply", tests: 0 }],
+        ["assignments", { owner: "Lee", project: "Rack 4" }], ["owners", { name: "Lee", events: 3 }],
         ["status", { last: { project: "power-supply", tests: 12 } }],
     ]) {
         const w = world(), peer = w.file();
@@ -6405,7 +6406,8 @@ test("unreadable containers keep their outer suite key on retry", () => {
     const intended = M.project("Other");
     M.apply(intended, { type: "import", data: draft("psu") });
     for (const entry of [{ data: fragment }, [fragment], { draft: draft("psu") }, { backup: M.record(intended) },
-        { project: M.record(intended) }, { data: [{ draft: fragment }] }, { payload: draft("psu") }])
+        { project: M.record(intended) }, { data: [{ draft: fragment }] }, { payload: draft("psu") },
+        { data: JSON.stringify([JSON.stringify(draft("psu"))]).slice(0, -3) }])
     for (const table of [null, "batch"]) for (const byId of [false, true]) for (const reverse of [false, true]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
@@ -6517,6 +6519,19 @@ test("a serialized record inside a wrapper reserves its own draft ID before a si
             assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "core"]);
             assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
         }
+    }
+});
+test("one damaged entry shared by two listings is reported once when a draft fills either listing", () => {
+    for (const reverse of [false, true]) for (const filled of ["slot1", "slot2"]) {
+        const w = world(), suites = [{ id: "slot1", name: "Supply", source: "psu" }, { id: "slot2", name: "Meter" }];
+        const data = { ...w.file(), suites: reverse ? suites.reverse() : suites,
+            entries: { bad: [draft("psu"), M.record(M.project("Meter"))] }, drafts: [draft(filled)] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        const missing = filled === "slot1" ? "Meter" : "Supply";
+        assert.deepEqual(r.without, [missing]);
+        assert.deepEqual(r.problems.map((x) => x.file), [missing]);
+        assert.match(r.problems[0].message, /entries\[bad\]/);
+        assert.deepEqual(w.col.suites.map((s) => s.key), suites.map((s) => s.id === filled ? filled : null));
     }
 });
 test("all names and IDs in a refused array protect their own listings", () => {

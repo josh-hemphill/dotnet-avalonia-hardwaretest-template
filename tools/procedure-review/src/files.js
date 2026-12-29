@@ -77,7 +77,7 @@ const reviewFiles = (() => {
                     } catch {
                         // Bracketed comments and revision labels are prose.
                         // A truncated object or list still reserves this key.
-                        if (/^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*$)/.test(part)) incomplete = true;
+                        if (/^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*(?:$|"\s*[\[{]))/.test(part)) incomplete = true;
                         continue;
                     }
                 }
@@ -444,7 +444,7 @@ const reviewFiles = (() => {
             const records = Array.isArray(data) ? data : [data];
             const value = records.length === 1 ? records[0] : undefined;
             const file = [label, value?.name, value?.project, location].find((s) => typeof s === "string" && s.trim());
-            const item = { label, file, location, keys: records.flatMap(damagedKeys) };
+            const item = { label, file, location, keys: records.flatMap(damagedKeys), slots: [] };
             // Only a hint for a previously paired manual project. Never
             // replay the damaged history or attach it to a new listing.
             if (typeof value?.name === "string" && Array.isArray(value.events) && value.events.length &&
@@ -474,6 +474,8 @@ const reviewFiles = (() => {
             if (typeof item !== "object") return typeof item === "number" && item !== 0 ? "metadata" : "empty";
             if (!Object.keys(item).length) return "empty";
             if (tally(item) && !Object.hasOwn(item, "format")) return "metadata";
+            if (typeof item.owner === "string" && typeof item.project === "string" &&
+                !["format", "tests", "events"].some((k) => Object.hasOwn(item, k))) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
                 return "damaged";
             return "metadata";
@@ -543,16 +545,18 @@ const reviewFiles = (() => {
             // Use the same precedence as place, even if both records are broken.
             const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(s.name);
             if (!item) continue;
-            s.unread ??= [item.location || item.label || s.id];
+            const location = item.location || item.label || s.id;
+            s.unread ??= [];
+            if (!s.unread.includes(location)) s.unread.push(location);
             s.unreadReference = true;
             if (item.label) s.unreadLabel = item.label;
             if (item.keys.length) s.unreadKeys = item.keys;
             if (item.manual) s.unreadManual = item.manual;
-            item.slot = s;
+            item.slots.push(s);
         }
         const metadata = Object.fromEntries(known.map((k) => [k, data[k]]));
         const placed = place(suites, loose);
-        const unreadEntries = damage.filter((item) => !item.slot?.unread).map((item) => item.file);
+        const unreadEntries = damage.filter((item) => !item.slots.some((s) => s.unread)).map((item) => item.file);
         for (const field of unsupported) unreadEntries.push(field);
         return { ...metadata, ...placed, ...(unreadEntries.length && { unreadEntries }) };
     }
