@@ -1685,14 +1685,16 @@ test("a foreign ID collision or first draft cannot absorb a separate manual boar
         check(restored, restored.load([input(w.file())]));
     }
 });
-for (const mode of ["expected", "collision"])
+for (const mode of ["expected", "collision", "unchanged", "unsigned"])
 test("a renamed manual review remembers the original peer listing · " + mode, () => {
-    for (const foreign of mode === "expected" ? [true, false] : [true])
+    for (const foreign of mode === "collision" ? [true] : [true, false])
     for (const rename of ["local", "peer"]) for (const keyed of [true, false])
-    for (const action of ["same", "withdraw", "fork"]) {
-        const w = world(), q = signedManual("Template");
-        const local = mode === "expected" ? { id: "d", name: "Board C" } :
-            { id: "c", name: "Supply", draft: draft("psu") };
+    for (const action of mode === "unsigned" ? ["same", "sign"] : ["same", "withdraw", "fork"]) {
+        const w = world(), signed = signedManual("Template");
+        const q = mode === "unsigned" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
+        const local = mode === "collision" ? { id: "c", name: "Supply", draft: draft("psu") } :
+            { id: "d", name: "Board C" };
+        if (mode === "unchanged" || mode === "unsigned") local.project = M.record(q);
         const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
         assert.deepEqual(w.load([input({ ...w.file(), suites: [local] })]).problems, []);
         const peer = (name) => {
@@ -1705,6 +1707,7 @@ test("a renamed manual review remembers the original peer listing · " + mode, (
         const first = w.load([peer("Board C")]);
         assert.deepEqual(first.problems, []);
         if (mode === "expected") assert.equal(first.changes[0].confirmMatch, "Board C");
+        if (local.project) assert.equal(first.changes[0].action, "unchanged");
         const held = w.col.suites.at(-1), id = held.id;
         assert.notEqual(id, "c");
         if (rename === "local") held.name = "Bench C";
@@ -1713,11 +1716,13 @@ test("a renamed manual review remembers the original peer listing · " + mode, (
         assert.ok(!w.file().suites.at(-1).manualOrigins);
         if (action === "fork") M.apply(w.project(held.name),
             { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Local only" });
-        if (action !== "same") M.apply(q, { type: "reopen", id: 1 });
+        if (action === "sign") review(q);
+        else if (action !== "same") M.apply(q, { type: "reopen", id: 1 });
         const before = w.file();
         const proposal = C.plan(w.col, w.projects, [peer(source)]);
         assert.deepEqual(w.file(), before);
-        if (action === "withdraw") {
+        const updated = action === "withdraw" || action === "sign";
+        if (updated) {
             assert.equal(proposal.changes[0].confirmMatch, held.name);
             assert.equal(proposal.changes[0].sourceSuite, source);
         }
@@ -1726,11 +1731,92 @@ test("a renamed manual review remembers the original peer listing · " + mode, (
             const context = JSON.stringify({ mode, foreign, rename, keyed, action, n, problems: r.problems });
             assert.equal(r.problems.length, Number(action === "fork"), context);
             if (action === "fork") assert.match(r.problems[0].message, /Both copies.*review work/);
-            else assert.equal(r.changes[0].action, action === "withdraw" && !n ? "updated" : "unchanged");
-            assert.deepEqual(w.col.suites.map((s) => s.id), mode === "expected" ? [id] : ["c", id]);
-            assert.deepEqual(approvedSuites(w), action === "withdraw" ? [] : [held.name]);
-            if (action !== "withdraw") assert.deepEqual(w.file(), before);
+            else assert.equal(r.changes[0].action, updated && !n ? "updated" : "unchanged");
+            assert.deepEqual(w.col.suites.map((s) => s.id), mode === "collision" ? ["c", id] : [id]);
+            const approved = mode === "unsigned" ? action === "sign" : action !== "withdraw";
+            assert.deepEqual(approvedSuites(w), approved ? [held.name] : []);
+            if (!updated) assert.deepEqual(w.file(), before);
         }
+    }
+});
+for (const mode of ["unsigned", "signed", "finding", "draft", "rename"])
+test("a remembered peer listing survives a local ID collision · " + mode, () => {
+    for (const keyed of [false, true]) for (const replay of [false, true]) {
+        const w = world(), q = signedManual("Template");
+        const base = M.replay({ ...M.record(q), events: q.events.slice(0, -1) });
+        if (mode === "finding")
+            M.apply(base, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Local only" });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const a = { id: "c", name: "Board A", project: M.record(mode === "signed" ? q : base) };
+        const slot = { id: "d", name: "Board C" };
+        const local = mode === "draft" ? [{ id: "c", name: "Supply", draft: draft("psu") }] :
+            mode === "rename" ? [slot] : [a, slot];
+        assert.deepEqual(w.load([input({ ...w.file(), suites: local })]).problems, []);
+        const original = w.file().suites[0];
+        const peer = (first = false) => {
+            const row = { id: "c", name: mode === "draft" && !first ? "Supply" : "Board C" };
+            const data = { ...w.file(), suites: [row] };
+            if (mode !== "rename") data.id = "peer";
+            else if (!first) data.edited = new Date(Date.parse(data.edited) + 1000).toISOString();
+            if (keyed) data.entries = { c: M.record(q) };
+            else row.project = M.record(q);
+            if (first && mode === "signed") data.suites.push({ ...a, id: "a" });
+            return input(data);
+        };
+        assert.deepEqual(w.load([peer(true)]).problems, []);
+        const held = w.col.suites.at(-1);
+        assert.equal(held.name, "Board C");
+        if (mode !== "draft") held.name = "Bench C";
+        w.col = structuredClone(w.col);
+        if (replay && mode !== "rename") {
+            const repeat = w.load([peer()]);
+            assert.deepEqual(repeat.problems, []);
+            assert.deepEqual(actions(repeat), [held.name + " unchanged"]);
+        }
+        M.apply(q, { type: "reopen", id: 1 });
+        const r = w.load([peer()]);
+        assert.deepEqual(r.problems, []);
+        assert.equal(r.changes[0].confirmMatch, held.name);
+        const owner = w.col.suites.at(-1);
+        assert.equal(owner.id, held.id);
+        assert.equal(owner.manualOrigins[0].destination, owner.name);
+        assert.equal(owner.name, mode === "rename" ? "Board C" : held.name);
+        assert.deepEqual(w.project(owner.name).events, q.events);
+        if (mode !== "rename") assert.deepEqual(w.file().suites[0], original);
+        assert.deepEqual(approvedSuites(w), mode === "signed" ? ["Board A"] : []);
+    }
+});
+for (const action of ["same", "sign", "withdraw", "fork"])
+test("a suite-labelled project backup between peer exports preserves the manual match · " + action, () => {
+    for (const keyed of [true, false]) for (const target of [null, 0]) {
+        const w = world(), signed = signedManual("Template");
+        const q = action === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
+        const peer = (name) => {
+            const row = { id: "c", name };
+            const data = { ...w.file(), id: "peer", suites: [row] };
+            if (keyed) data.entries = { c: M.record(q) };
+            else row.project = M.record(q);
+            return { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" };
+        };
+        w.load([file({ ...w.file(), suites: [{ id: "d", name: "Board C" }] }, "base.json", "collection")]);
+        assert.equal(w.load([peer("Board C")]).changes[0].confirmMatch, "Board C");
+        const finding = (p, text) => M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text });
+        finding(q, "From the peer");
+        const backup = file(M.record({ ...q, name: "Board C" }), "Board C.project.json", "backup");
+        assert.equal(w.load([backup], target).changes[0].action, "updated");
+        w.col = JSON.parse(JSON.stringify(w.col));
+        if (action === "fork") finding(w.project("Board C"), "Local only");
+        if (action === "sign") review(q);
+        if (action === "withdraw" || action === "fork") M.apply(q, { type: "reopen", id: 1 });
+        const r = w.load([peer("Bench C")]);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ["d"]);
+        if (action === "fork") assert.match(r.problems[0].message, /Both copies.*review work/);
+        else {
+            assert.deepEqual(r.problems, []);
+            if (action !== "same") assert.equal(r.changes[0].confirmMatch, "Board C");
+            assert.deepEqual(w.project("Board C").events, q.events);
+        }
+        assert.deepEqual(approvedSuites(w), action === "withdraw" ? [] : ["Board C"]);
     }
 });
 test("a newly listed board identifies a shared sign-off after both projects were renamed", () => {
@@ -1823,13 +1909,15 @@ test("a separate collection with one renamed board confirms new manual work on t
         assert.equal(plan().confirmMatch, "Board F");
     }
 });
-test("a renamed destination cannot use a stale confirmation to bypass a competing board", () => {
+for (const id of ["d", "c"])
+test("a renamed destination cannot use a stale confirmation to bypass a competing board · " + id, () => {
     const w = world(), q = signedManual("Template");
     const input = () => file({ ...w.file(), id: "copy", suites: [
-        { id: "d", name: "Board C", project: M.record(q) },
+        { id, name: "Board C", project: M.record(q) },
     ] }, "copy.json", "collection");
-    w.load([file({ ...w.file(), suites: [{ id: "d", name: "Board D" }] }, "local.json", "collection")]);
-    assert.equal(w.load([input()]).changes[0].confirmMatch, "Board D");
+    const name = id === "d" ? "Board D" : "Board C";
+    w.load([file({ ...w.file(), suites: [{ id: "d", name }] }, "local.json", "collection")]);
+    assert.equal(w.load([input()]).changes[0].confirmMatch, name);
     w.col.suites[0].name = "Board F";
     w.col = C.expect(w.col, ["Board C"]);
     w.col.suites[1].project = "other";
@@ -1841,6 +1929,31 @@ test("a renamed destination cannot use a stale confirmation to bypass a competin
     assert.equal(result.changes[0].confirmMatch, "Board C");
     assert.deepEqual(result.changes[0].sharedSuites, ["Board F"]);
     assert.deepEqual(w.file(), saved);
+    assert.deepEqual(w.load([input()]).problems, []);
+    w.col.suites[1].name = "Board G";
+    const replay = w.load([input()]);
+    assert.deepEqual(replay.problems, []);
+    assert.deepEqual(actions(replay), ["Board G unchanged"]);
+    assert.deepEqual(approvedSuites(w), ["Board F"]);
+});
+test("a longer matching board history outranks a renamed destination with a displaced ID", () => {
+    const w = world(), q = signedManual("Template");
+    const peer = () => file({ ...w.file(), id: "peer", suites: [
+        { id: "c", name: "Board C", project: M.record(q) },
+    ] }, "peer.json", "collection");
+    const supply = { id: "c", name: "Supply", draft: draft("psu") };
+    w.load([file({ ...w.file(), suites: [supply] }, "base.json", "collection")]);
+    assert.deepEqual(w.load([peer()]).problems, []);
+    w.col.suites[1].name = "Board F";
+    w.col = C.expect(w.col, ["Board C"]);
+    M.apply(q, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Only C" });
+    w.col.suites[2].project = "other";
+    w.projects.set("other", structuredClone(q));
+    M.apply(q, { type: "reopen", id: 1 });
+    const result = w.load([peer()]);
+    assert.deepEqual(result.problems, []);
+    assert.deepEqual(actions(result), ["Board C updated"]);
+    assert.deepEqual(approvedSuites(w), ["Board F"]);
 });
 test("a longer matching board history outranks two IDs at the common template", () => {
     for (const reverse of [true, false]) for (const keyed of [true, false]) {

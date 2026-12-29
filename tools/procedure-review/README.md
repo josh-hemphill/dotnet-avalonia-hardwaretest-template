@@ -82,7 +82,9 @@ Opening a collection as a separate copy keeps its suite IDs. If the same ID has 
 
 When two files contain the same manual history, importing them together can flag one as identical or older. For separate boards with different IDs, check their names and import the files one at a time. If they share an ID, add a new suite and load its project backup as described above. Check the suite list and review counts before exporting.
 
-A downloaded project backup can carry a renamed suite's label. If a different suite shares more of its review history, the import report names that suite and leaves the backup unloaded. Compare the histories, then load the backup from the intended suite's menu.
+A downloaded project backup can carry a renamed suite's label. Loading a continuation keeps the original hand-built project name so you can switch between project backups and collection files. If a different suite shares more of its review history, the import report names that suite and leaves the backup unloaded. Compare the histories, then load the backup from the intended suite's menu.
+
+The browser remembers which suite received a manual review even when the first import says **unchanged**. If you or a colleague rename a suite, check both names before accepting new decisions. The match is local to this browser. When you restore an exported collection elsewhere, compare the names and review counts before importing more work.
 
 Some collections list a hand-built suite without its project and store its continuation under the first draft’s ID. When **Confirm suite matches** shows both labels, check the saved suite, draft ID and expected suite before choosing **Use these matches**. If the two labels represent separate suites, cancel and load the backup from the intended suite’s menu.
 

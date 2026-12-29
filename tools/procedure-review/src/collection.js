@@ -690,6 +690,24 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const sourceId = (s) => s.loose ? "" : s[originalListingId] ?? s.id;
     const manualOrigin = (s, collection, listing) =>
         s.manualOrigins?.find((x) => x.collection === collection && x.listing === listing);
+    function rememberManualListing(col, owner, collection, listing, name, destination) {
+        // One peer listing has one local destination. Moving it must
+        // retire the former link, even if both boards share a template.
+        for (const other of col.suites) {
+            if (other === owner) continue;
+            const old = manualOrigin(other, collection, listing);
+            if (old) other.manualOrigins.splice(other.manualOrigins.indexOf(old), 1);
+        }
+        if (listing === owner.id) return;
+        // Two reviewers may exchange an identical backup first. That
+        // establishes an origin without approving a later label change.
+        let link = manualOrigin(owner, collection, listing);
+        if (!link) {
+            link = { collection, listing };
+            (owner.manualOrigins ??= []).push(link);
+        }
+        if (destination) Object.assign(link, { name: name.trim(), destination });
+    }
     // A unique entry key assigned by suite ID or explicit reference
     // has the same intent as a manual history inside the suite row.
     function listedHistory(s) {
@@ -1921,13 +1939,29 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (!owners.length) return suites;
         const reserved = new Set(suites.map((s) => s.id));
         return suites.map((s) => {
-            if (!s.project || !listedHistory(s) || col.suites.some((x) => x.id === s.id)) return s;
+            if (!s.project || !listedHistory(s)) return s;
+            const direct = col.suites.find((x) => x.id === s.id);
+            if (direct && collection === col.id) return s;
             const listing = sourceId(s), q = replayed(s.project);
             if (!manualHistory(q)) return s;
             const matches = owners.filter((x) => {
-                if (reserved.has(x.id) || !manualOrigin(x, collection, listing)) return false;
+                const link = manualOrigin(x, collection, listing);
+                if (reserved.has(x.id) || !link) return false;
                 const p = projects.get(x.project);
-                return manualHistory(p) && p.name === q.name && sameEvent(p.events[0], q.events[0]);
+                const { common } = manualRelation(p, q);
+                if (!common) return false;
+                // A peer ID may still be in use here after reassignment.
+                // A remembered assignment breaks a tie with that ID
+                // unless another label or stronger history intervenes.
+                const confirmed = link.name === s.name.trim() && link.destination === x.name;
+                if (direct && manualRelation(projects.get(direct.project), q, true).common > common) return false;
+                // Once either label changes, a matching board with at
+                // least as much history deserves the usual placement
+                // check. Don't reinstate a displaced ID on a later pass.
+                if (confirmed) return true;
+                return !similar(col.suites, [s.name.trim()]).some((other) => other !== x &&
+                    (other === direct || !reserved.has(other.id)) &&
+                    manualRelation(projects.get(other.project), q, true).common >= common);
             });
             if (matches.length !== 1) return s;
             const [owner] = matches;
@@ -2259,10 +2293,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             );
                     }
                     if (before && change.action === "updated") {
-                        // An older download may contain only the generated
-                        // label. Keep the identity for the next full backup.
-                        if (!key && ((before.name.length > 160 && restored.name === suiteLabel(before.name)) ||
-                            (target !== null && copySources([s], projects, restored).length)))
+                        // Project downloads can carry a suite label.
+                        // Keep the underlying manual project name across
+                        // loose updates so a peer's collection can return.
+                        const looseManual = !input.listingId && continuesHistory && manualHistory(before);
+                        const shortened = before.name.length > 160 && restored.name === suiteLabel(before.name);
+                        if (looseManual || (!key && (shortened || (target !== null && copySources([s], projects, restored).length))))
                             result = { ...result, name: before.name };
                         change.reopened ||= lost(before, result);
                     }
@@ -2449,14 +2485,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     s.manualSource = { collection: input.foreignCollection, name: input.name.trim(), destination: s.name };
                 // Remember the peer's original listing locally, never the
                 // temporary ID allocated to resolve a collision.
-                if (input.origin && input.origin !== s.id && manualHistory(restored) && change.action !== "unchanged") {
-                    const collection = input.foreignCollection ?? next.id;
-                    const previous = manualOrigin(s, collection, input.origin);
-                    const link = { collection, listing: input.origin, name: name.trim(), destination: s.name };
-                    if (previous) Object.assign(previous, link);
-                    else (s.manualOrigins ??= []).push(link);
-                }
                 change.name = renames.get(s) ?? s.name;
+                if (input.origin && manualHistory(restored))
+                    rememberManualListing(next, s, input.foreignCollection ?? next.id, input.origin, name,
+                        change.action !== "unchanged" ? change.name : undefined);
                 if (input.foreignCollection && name && name !== change.name) change.sourceSuite ??= name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;

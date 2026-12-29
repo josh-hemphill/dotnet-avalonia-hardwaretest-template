@@ -1882,7 +1882,9 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn"].includes(part)) {
+    if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision"].includes(part)) {
+        const collision = part === "signedcollision";
+        const returning = part === "renamedreturn" || part === "unchangedreturn" || collision;
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const incoming = await p.evaluate(async (mode) => {
@@ -1909,6 +1911,19 @@ async function run(browser, part) {
                 local.suites.push({ id: "new-c", name: "Supply", key: null, project: null });
                 peer.id = "peer";
             }
+            if (mode === "unchangedreturn") {
+                local.suites.push({ id: "local-c", name: "Board C", key: null, project: "signed-c" });
+                await store.put("signed-c", 0, peer.suites[1].project);
+                peer.id = "peer";
+            }
+            if (mode === "signedcollision") {
+                local.suites[0].project = "signed-a";
+                await store.put("signed-a", 0, peer.suites[1].project);
+                local.suites.push({ id: "local-c", name: "Board C", key: null, project: null });
+                peer.suites[1].id = local.suites[0].id;
+                Object.assign(peer.suites[0], { id: "peer-a", project: peer.suites[1].project });
+                peer.id = "peer";
+            }
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             return peer;
@@ -1926,8 +1941,8 @@ async function run(browser, part) {
             await inDialog("Add suites");
             await p.locator("dialog").waitFor({ state: "hidden" });
         }
-        for (let n = 0; n < (part === "renamedreturn" ? 3 : 2); n++) {
-            if (n === 1 && part === "renamedreturn") {
+        for (let n = 0; n < (returning ? 3 : 2); n++) {
+            if (n === 1 && returning) {
                 await click("Actions for Board C");
                 await inDialog("Rename");
                 await fill("name", "Bench C");
@@ -1942,10 +1957,16 @@ async function run(browser, part) {
                 return M.record(q);
             }, incoming.suites[1].project);
             await click("Import files");
-            await p.setInputFiles("[name=file]", pack(incoming));
+            const batch = n && collision ? { ...incoming, suites: incoming.suites.slice(1) } : incoming;
+            await p.setInputFiles("[name=file]", pack(batch));
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
+            if (!n && collision) {
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                await inDialog("Use these matches");
+                await p.waitForFunction(() => !busy);
+            }
             if (n === 2) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 assert.match(await p.innerText("dialog"), /Saved suite · Board C[\s\S]*Expected suite · Bench C/);
@@ -1953,8 +1974,10 @@ async function run(browser, part) {
                 await p.waitForFunction(() => !busy);
             }
             assert.equal(await p.innerText("#dialogTitle"), "Import results");
-            assert.match(await p.innerText("dialog"), n === 2 ? /0 new · 1 updated · 1 unchanged/ :
-                n ? /0 new · 0 updated · 2 unchanged/ : /1 new · 0 updated · 1 unchanged/);
+            assert.match(await p.innerText("dialog"), n && collision ?
+                (n === 2 ? /0 new · 1 updated · 0 unchanged/ : /0 new · 0 updated · 1 unchanged/) :
+                n === 2 ? /0 new · 1 updated · 1 unchanged/ :
+                n || part === "unchangedreturn" ? /0 new · 0 updated · 2 unchanged/ : /1 new · 0 updated · 1 unchanged/);
             if (part === "boardcollision") assert.match(await p.innerText("dialog"), /Still without a draft\s+Supply/);
             await close();
             await p.reload();
@@ -1963,7 +1986,7 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
-            }), [["Board A", false], ["Board D", false], [n && part === "renamedreturn" ? "Bench C" : "Board C", n !== 2]]);
+            }), [["Board A", collision], ["Board D", false], [n && returning ? "Bench C" : "Board C", n !== 2]]);
         }
         assert.deepEqual(errors, []);
         console.log("PASS · independently attached template boards keep their own reviews · " + part);
@@ -5223,6 +5246,8 @@ async function run(browser, part) {
         await run(browser, "renamedboards");
         await run(browser, "boardcollision");
         await run(browser, "renamedreturn");
+        await run(browser, "unchangedreturn");
+        await run(browser, "signedcollision");
         await run(browser, "solocopy");
         await run(browser, "restoreddraft");
         await run(browser, "bareid");
