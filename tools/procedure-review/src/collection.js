@@ -1604,7 +1604,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // Never let it erase a separate suite in the same collection.
             const listed = group.filter((x) => x.explicit);
             // Independent exports may assign different IDs to one review.
-            // Only IDs listed together establish that the suites are separate.
+            // Distinct saved destinations can also establish separate boards
+            // when one or both files are individual project downloads.
             const together = new Map();
             for (const y of listed) {
                 if (!together.has(y.input)) together.set(y.input, []);
@@ -1626,10 +1627,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (linked.length === 1) return linked[0];
             };
             const sameListing = (x, y) => {
-                if (!x.explicit || !y.explicit || x.entry.id === y.entry.id) return true;
-                // A third, unlisted owner can still identify successive
-                // downloads of a review under two foreign IDs.
                 if (x.stored && y.stored) return x.stored === y.stored;
+                if (!x.explicit || !y.explicit || x.entry.id === y.entry.id) return true;
                 if (x.input === y.input) return false;
                 const xs = together.get(x.input), ys = together.get(y.input);
                 return (xs.length === 1 || member(xs, y) === x) && (ys.length === 1 || member(ys, x) === y);
@@ -1679,7 +1678,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                 }
                 if (x.explicit) continue;
-                const duplicate = owners.find((y) => !copies(x, y) &&
+                const duplicate = owners.find((y) => !copies(x, y) && sameListing(x, y) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events));
                 if (duplicate) refuse(x, duplicate.p.name === x.p.name
                     ? "This backup is already included in " + duplicate.input.file + "."
@@ -2392,7 +2391,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
-        const histories = inputs.filter((x) => x.kind === "backup" && x.origin && loads(x));
+        const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
@@ -2405,8 +2404,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A fresh restore has no local assignments to confirm. Existing
             // listings, even empty ones, can conflict with incoming siblings.
             if (!listed.includes(destination)) return;
-            for (const row of histories)
-                if (row !== input && row.id !== destination.id) yield [row.name, replayed(row.data)];
+            for (const row of histories) {
+                if (row === input || row.id === destination.id) continue;
+                const other = replayed(row.data);
+                yield [row.name ?? suiteLabel(other.name), other];
+            }
         }
         const { leaves } = claims(next.suites, projects, inputs, brought, loads, replayed);
         for (const input of inputs) {

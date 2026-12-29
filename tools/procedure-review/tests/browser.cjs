@@ -2318,12 +2318,13 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
-        "batchsign", "batchwithdraw", "batchempty", "batchblank"].includes(part)) {
+        "batchsign", "batchwithdraw", "batchempty", "batchblank", "mixedsign", "mixedwithdraw"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
         const withdraw = part.endsWith("withdraw");
         const emptyBoard = part === "batchempty" || part === "batchblank";
+        const mixed = part === "mixedsign" || part === "mixedwithdraw";
         const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank }) => {
             const local = C.expect(C.create("Original"), ["Board A", "Board B"]);
             const t = M.project("Template");
@@ -2353,7 +2354,7 @@ async function run(browser, part) {
             const project = M.record({ ...t, name: batch ? "Board B" : withdraw ? "Board A" : "Template" });
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: b.name, project }, ...(batch ? [sibling] : [])] };
-        }, { withdraw, tie: part === "originaltie" || stale, batch: part.startsWith("batch"),
+        }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || part.startsWith("batch"),
             emptyBoard, blank: part === "batchblank" });
         if (stale) {
             // The decision changes A's version without updating the collection.
@@ -2380,8 +2381,14 @@ async function run(browser, part) {
                 return rows.filter((row) => row.includes("Mel")).map((row) => row[0]);
             });
         };
+        let files;
+        if (mixed) {
+            const sibling = incoming.suites.pop();
+            const download = { ...pack({ ...sibling.project, name: sibling.name }), name: "Board A.project.json" };
+            files = withdraw ? [pack(incoming), download] : [download, pack(incoming)];
+        }
         await click("Import files");
-        await p.setInputFiles("[name=file]", pack(incoming));
+        await p.setInputFiles("[name=file]", files ?? pack(incoming));
         await inDialog("Import");
         await inDialog("Load decisions");
         await p.waitForFunction(() => !busy);
@@ -2413,6 +2420,7 @@ async function run(browser, part) {
             await inDialog("Cancel");
         } else {
             assert.match(await p.innerText("dialog"), /Not loaded[\s\S]*more review history with “Board A”[\s\S]*intended suite/);
+            if (mixed) assert.doesNotMatch(await p.innerText("dialog"), /predates/);
             await close();
         }
         assert.deepEqual(await p.evaluate(() => store.read()), saved);
@@ -5687,6 +5695,8 @@ async function run(browser, part) {
         await run(browser, "batchwithdraw");
         await run(browser, "batchempty");
         await run(browser, "batchblank");
+        await run(browser, "mixedsign");
+        await run(browser, "mixedwithdraw");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");

@@ -6083,6 +6083,58 @@ test("a longer setup alone does not imply a shared decision", () => {
     assert.match(r.problems[0].message, /more of its setup with “Board A”.*intended suite/);
     assert.deepEqual(w.file().suites, saved.suites);
 });
+for (const action of ["sign", "withdraw", "finding", "independent"])
+test("a project download remains distinct from a different saved board in the batch · " + action, () => {
+    for (const reverse of [false, true]) for (const layout of ["listed", "downloads", "filename", "unlabelled"]) {
+        const w = world(), signed = signedManual("Template");
+        const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const input = (data, file = "boards.json") => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+        const rows = [{ id: "a", name: "Board A" }, { id: "b", name: "Board B" }];
+        const suites = rows.map((row) => ({ ...row, project: M.record(base) }));
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const saved = w.file(), first = structuredClone(base);
+        const finding = (p, text) => M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
+        first.name = "Board A";
+        finding(first, "Board A only");
+        const next = structuredClone(action === "independent" ? base : first);
+        next.name = "Board B";
+        if (action === "sign" || action === "independent") review(next);
+        if (action === "withdraw") M.apply(next, { type: "reopen", id: 1 });
+        if (action === "finding") finding(next, "Check again");
+        const a = input(M.record(first), "Board A.project.json");
+        const b = { ...rows[1], project: M.record(next) };
+        const both = reverse ? [b, rows[0]] : [rows[0], b];
+        const inputs = layout === "filename" || layout === "unlabelled" ?
+            [input({ ...saved, suites: both, files: { [layout === "filename" ? "Board A.json" : "manual.json"]: M.record(first) } })] :
+            [a, layout === "downloads" ? input(M.record(next), "Board B.project.json") :
+                input({ ...saved, suites: [b] })];
+        if (reverse) inputs.reverse();
+        const plan = C.plan(w.col, w.projects, inputs);
+        assert.deepEqual(w.file(), saved);
+        assert.ok(!plan.problems.some((x) => /predates/.test(x.message)));
+        if (layout === "filename" || (layout === "unlabelled" && action === "independent")) {
+            // Within one manifest, a conflicting filename or a loose fork
+            // requires separate imports before either board can change.
+            assert.deepEqual(plan.changes, []);
+            assert.equal(plan.problems.length, 2);
+            for (const problem of plan.problems) assert.match(problem.message, /Several entries fit.*one at a time/);
+            continue;
+        }
+        if (action === "independent") {
+            assert.deepEqual(plan.problems, []);
+            w.load(inputs);
+            assert.deepEqual(w.project("Board A").events, first.events);
+            assert.deepEqual(w.project("Board B").events, next.events);
+            assert.deepEqual(approvedSuites(w), ["Board B"]);
+        } else {
+            assert.ok(plan.problems.some((x) => /more review history with “Board A”/.test(x.message)));
+            assert.ok(!plan.changes.some((x) => x.name === "Board B"));
+            w.load(inputs);
+            assert.deepEqual(w.project("Board B").events, base.events);
+            assert.equal(approvedSuites(w).includes("Board B"), action === "withdraw");
+        }
+    }
+});
 test("a new board copied from a returning review leaves the original recoverable", () => {
     for (const extra of ["neither", "original", "copy"]) {
         const w = world(), a = signedManual("Board A");
