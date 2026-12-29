@@ -470,6 +470,10 @@ const reviewFiles = (() => {
             const hints = unread.map((k) => referenceFields.has(k) && typeof s[k] === "string" ? s[k] : "");
             return unread.length ? { ...kept, unread, ...(hints.some(Boolean) && { hints }) } : kept;
         });
+        const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
+        const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
+        const listedNames = new Set(suites.map((s) => s.name).filter(Boolean));
+        const isListed = (key) => literalKeys.has(key) || listedNames.has(key);
         // Keep the diagnostic with the damaged record. A matching listing
         // reports it there, otherwise it still belongs in Not loaded.
         const damage = [], damagedLabels = new Map(), damagedIds = new Map(), damagedNames = new Map();
@@ -484,13 +488,18 @@ const reviewFiles = (() => {
                 value.events[0]?.cmd?.type !== "import" && value.events.every((e) => e?.cmd?.type))
                 item.manual = { name: value.name, events: value.events };
             if (!hintOnly) damage.push(item);
-            if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
-            for (const record of records) for (const name of suiteNames(record?.name)) damagedNames.set(name, item);
-            for (const key of item.keys) damagedIds.set(key, item);
+            const labels = label ? [label, ...stems(label)] : [];
+            const names = records.flatMap((record) => suiteNames(record?.name));
+            // A hint for the whole table cannot replace the diagnostic
+            // from a specific cell that identified the same suite.
+            const index = (map, keys) => {
+                for (const key of keys) if (key && (!hintOnly || !map.has(key))) map.set(key, item);
+            };
+            index(damagedLabels, labels);
+            index(damagedNames, names);
+            index(damagedIds, item.keys);
+            return labels.some(isListed) || item.keys.some(isListed) || names.some((name) => listedNames.has(name));
         };
-        const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
-        const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
-        const listed = new Set([...literalKeys, ...suites.map((s) => s.name)].filter(Boolean));
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
         // Decide whether an unmarked object is a table before reading
         // individual cells. Even when all cells are broken, a declared
@@ -503,7 +512,7 @@ const reviewFiles = (() => {
             if (descriptions.has(field)) return false;
             // A lone unmarked backup can also occur under "entries".
             // Preserve its own name and imported IDs if no key is used.
-            return Object.keys(value).some((key) => listed.has(key) || stems(key).some((s) => listed.has(s)));
+            return Object.keys(value).some((key) => isListed(key) || stems(key).some(isListed));
         }
         // Classify values that did not identify themselves as complete records.
         // A bare suite ID is also a common key for counts, owners and paths.
@@ -539,14 +548,6 @@ const reviewFiles = (() => {
                 const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
                 const table = entryTable(field, v, literal);
                 if (table) checkFormat(v, readable);
-                // A listing called "tests" makes a damaged draft look
-                // like a table. Its own identity still protects any
-                // listing that refers to it, independently of the cells.
-                const outerRecord = table && recordShape(v, tables.has(field) && (literal || field !== "files"), descriptions.has(field)) &&
-                    (literal || damagedKeys(v).some((id) => listed.has(id)) || suiteNames(v.name).some((name) => listed.has(name)));
-                // The table cells have their own diagnostics. Retain the
-                // outer identity only as a hint for unmatched listings.
-                if (outerRecord) remember(field, v, field, true);
                 const context = literal ? undefined : descriptions.has(field) ? field : "";
                 const single = table ? null : content(v, context, readable, literal && !tables.has(field));
                 if (single?.damaged) {
@@ -568,7 +569,7 @@ const reviewFiles = (() => {
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
                 const unknown = [];
-                let damagedCell = false;
+                let unassignedDamage = false;
                 const entries = Object.entries(v).flatMap(([key, item]) => {
                     const label = Array.isArray(v) ? "" : key;
                     // A status or comment may start with brackets or include
@@ -578,8 +579,8 @@ const reviewFiles = (() => {
                     const entry = content(item, descriptive ? field : undefined, readable, true,
                         !descriptive && (table || tables.has(field)) && field !== "files");
                     if (entry?.damaged) {
-                        damagedCell = true;
-                        remember(label, entry.data, field + "[" + key + "]");
+                        const matched = remember(label, entry.data, field + "[" + key + "]");
+                        if (!matched) unassignedDamage = true;
                     } else if (entry) return [{ label, ...entry }];
                     else if (!descriptive) unknown.push({ label, item, kind: cell(item), location: field + "[" + key + "]" });
                     return [];
@@ -587,22 +588,19 @@ const reviewFiles = (() => {
                 // Older manifests can use a table of paths instead of
                 // payloads. A status table can also be keyed by suite ID.
                 const container = entries.length || table || tables.has(field);
-                // A reference can name the table itself. A damaged
-                // wrapper can also be the entire value of a suite ID.
-                // A healthy dictionary sharing that ID is still a table.
-                if (literal && !outerRecord && !entries.some((x) => x.label === field)) {
-                    if (!container && references.has(field)) remember(field, v);
-                    else {
-                        const broken = damagedCell || unknown.some((x) => x.kind !== "metadata");
-                        if (broken && (references.has(field) || !entries.length)) remember(field, undefined, field, true);
-                    }
-                }
+                // A listing called "tests" can make a damaged draft look
+                // like a table. A real record in that cell settles the
+                // ambiguity in favor of the table.
+                const outerRecord = table && (!entries.length || Array.isArray(v.tests) || Array.isArray(v.events)) &&
+                    recordShape(v, tables.has(field) && (literal || field !== "files"), descriptions.has(field)) &&
+                    (literal || damagedKeys(v).some(isListed) || suiteNames(v.name).some(isListed));
+                if (outerRecord) remember(field, v, field, true);
                 const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
                 for (const { label, item, kind, location } of unknown) {
                     const keys = label ? [label, ...stems(label)] : [];
                     // The outer diagnostic already covers its other
                     // fields, such as the generator and source list.
-                    if (outerRecord && !entries.length && !keys.some((k) => listed.has(k))) continue;
+                    if (outerRecord && !entries.length && !keys.some(isListed)) continue;
                     const referenced = keys.some((k) => references.has(k));
                     if (!container) {
                         if (!keys.some((k) => literalKeys.has(k))) continue;
@@ -613,7 +611,15 @@ const reviewFiles = (() => {
                     // digest or path alone is not a failed review import.
                     if (!referenced && field === "files" && label && kind === "metadata" && typeof item === "object" &&
                         ["sha256", "path", "size", "revision"].some((k) => Object.hasOwn(item, k))) continue;
-                    remember(label, undefined, location);
+                    const matched = remember(label, undefined, location);
+                    if (!matched && kind !== "metadata") unassignedDamage = true;
+                }
+                // Only unexplained damage can belong to the table key
+                // itself. A broken sibling already has its own listing.
+                if (literal && !outerRecord && !entries.some((x) => x.label === field)) {
+                    if (!container && references.has(field)) remember(field, v);
+                    else if (unassignedDamage && (references.has(field) || !entries.length))
+                        remember(field, undefined, field, true);
                 }
                 return entries;
             });

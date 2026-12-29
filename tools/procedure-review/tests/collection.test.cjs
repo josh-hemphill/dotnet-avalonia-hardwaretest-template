@@ -6686,6 +6686,45 @@ test("a healthy table sharing a suite ID leaves its name match available", () =>
     assert.deepEqual(r.problems, []);
     assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", "other"]);
 });
+test("damage in a different suite does not reserve the table name", () => {
+    const bad = draft("other");
+    delete bad.format;
+    for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
+    for (const broken of [{ other: bad }, { other: "{" }, { other: "" }, [bad], { "other.json": null }])
+    for (const existing of [false, true]) {
+        const w = world(), name = "Power Supply";
+        const suites = [{ id: field, name }, { id: "other", name: "Other" }];
+        const peer = { ...w.file(), suites };
+        const load = (value, change) => {
+            const data = { ...peer, [field]: value, batch: [draft("power-supply", change)] };
+            return w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        };
+        if (existing) {
+            load(undefined);
+            review(w.project(name));
+        }
+        const change = (d) => (d.tests[0].configuration = "new load");
+        const r = load(broken, change);
+        assert.deepEqual(r.without, ["Other"]);
+        assert.deepEqual(r.problems.map((x) => x.file), ["Other"]);
+        assert.ok(r.problems[0].message.includes(field + "["));
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [[name, "power-supply"], ["Other", null]]);
+        if (existing) assert.equal(w.project(name).tests[0].review, null);
+        assert.deepEqual(load({ other: draft("other") }, change).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", "other"]);
+    }
+});
+test("a readable table cell under a literal list key cannot turn the table into a damaged review", () => {
+    for (const [title, list] of [["project", "tests"], ["name", "events"]]) {
+        const w = world();
+        const suites = [{ id: title, name: "Alpha" }, { id: list, name: "Beta" }, { id: "s3", name: "Supply" }];
+        const data = { ...w.file(), suites, entries: { [title]: "Supply", [list]: draft("beta") }, drafts: [draft("Supply")] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.without, ["Alpha"]);
+        assert.deepEqual(r.problems.map((x) => x.file), ["Alpha"]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, "beta", "Supply"]);
+    }
+});
 test("a manual backup keeps its shortened or trimmed name when a field also names a suite", () => {
     for (const name of ["A".repeat(170), " Supply "])
     for (const key of ["events", "name"]) for (const reverse of [true, false]) {
