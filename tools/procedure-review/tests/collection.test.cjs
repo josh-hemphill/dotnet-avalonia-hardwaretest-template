@@ -2230,6 +2230,62 @@ test("a partial backup can keep a shared template name · " + route, () => {
         assert.deepEqual(approvedSuites(w).sort(), route === "remembered" ? ["Board A"] : ["Board A", "Board B"]);
     }
 });
+test("a longer shared review distinguishes similar former board labels", () => {
+    for (const reverse of [false, true]) {
+        const w = world(), base = signedManual("Template"), b = structuredClone(base);
+        M.apply(b, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "B1" });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const d = { id: "d", name: "Board D" };
+        const suites = [{ id: "a", name: "Board A", project: M.record(base) },
+            { id: "b", name: "Board B", project: M.record(b) }];
+        if (reverse) suites.reverse();
+        assert.deepEqual(w.load([input({ ...w.file(), suites: [...suites, d] })]).problems, []);
+        for (const row of w.col.suites.slice(0, 2)) {
+            const name = row.name, p = w.project(name);
+            C.renameSuite(row, row.id === "a" ? "Meter" : "METER", p);
+            C.renameSuite(row, name, p);
+        }
+        const entries = { d: M.record({ ...b, name: "Meter" }) };
+        const r = w.load([input({ ...w.file(), suites: [d], entries })]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /Board D.*Board B/);
+        assert.deepEqual(r.without, ["Board D"]);
+    }
+});
+for (const empty of [true, false])
+test("a deeper template history identifies the misplaced backup · empty " + empty, () => {
+    for (const reverse of [true, false]) for (const peer of [true, false]) for (const ref of [true, false]) {
+        const w = world(), base = signedManual("Template");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const branch = (name, text) => {
+            const p = structuredClone(base);
+            M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
+            return { ...p, name };
+        };
+        const b = branch("Template", "B1"), d = { id: "d", name: "Board D" };
+        const suites = [{ id: "a", name: "Board A", project: M.record(base) },
+            { id: "b", name: "Board B", project: M.record(b) }];
+        if (reverse) suites.reverse();
+        suites.push(empty ? d : { ...d, project: M.record(branch("Board D", "D1")) });
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const before = w.file(), row = { ...d }, q = structuredClone(b);
+        if (!empty) M.apply(q, { type: "reopen", id: 1 });
+        if (peer) row.id = "peer-d";
+        if (ref) row.file = "x17.json";
+        const data = { ...before, id: peer ? "peer" : before.id, suites: [row], files: { [row.file ?? row.id]: M.record(q) } };
+        const r = w.load([input(data)]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /Board D.*Board B/);
+        if (empty) before.suites[2].needsDraft = true;
+        assert.deepEqual(w.file().suites, before.suites);
+        assert.deepEqual(approvedSuites(w).sort(), empty ? ["Board A", "Board B"] : ["Board A", "Board B", "Board D"]);
+        if (empty) {
+            assert.equal(w.file().suites[2].needsDraft, true);
+            assert.deepEqual(w.load([file(M.record(q), "own.json", "backup")], 2).problems, []);
+            assert.deepEqual(w.project("Board D").events, q.events);
+        }
+    }
+});
 for (const renamed of [true, false])
 test("a misplaced sign-off cannot fill an empty board · renamed " + renamed, () => {
     for (const peer of [false, true]) for (const ref of [false, true]) {
@@ -2337,6 +2393,7 @@ test("separately listed boards can return under a common template name · " + ac
         if (reverse) suites.reverse();
         for (const row of suites) {
             if (route === "independent") row.id = "peer-" + row.id;
+            if (both && reverse && keyed) row.name = " " + row.name + " ";
             const record = M.record(row === d ? q : p);
             if (keyed) entries[row.id] = record;
             else row.project = record;

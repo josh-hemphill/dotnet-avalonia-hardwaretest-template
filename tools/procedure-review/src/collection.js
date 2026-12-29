@@ -893,8 +893,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function peerRecord(owner, data, col) {
         const rows = data.suites.filter((x) => !x.loose);
         const direct = rows.find((x) => x.id === owner.id);
-        if (direct) return direct.name === owner.name ? direct : undefined;
-        const matches = rows.filter((x) => x.name === owner.name);
+        if (direct) return direct.name.trim() === owner.name ? direct : undefined;
+        const matches = rows.filter((x) => x.name.trim() === owner.name);
         if (matches.length !== 1 || col.suites.some((x) => x.id === matches[0].id ||
             (x !== owner && x.name === owner.name))) return;
         return matches[0];
@@ -909,7 +909,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // An unrelated exact namesake must not hide a case or spacing
         // variant with the shared review. Rank only eligible histories.
         const name = plain(q.name);
-        let near, template, shared = false;
+        let named, namedDepth = 0, exact = false;
+        let template, templateDepth = 0, shared = false;
         for (const other of col.suites) {
             const saved = projects.get(other.project);
             if (other === row || !manualHistory(saved)) continue;
@@ -928,8 +929,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const common = relation.common ?? 0;
             if (common < depth || (!p && !relation.signed)) continue;
             if (board) {
-                if (labels.includes(q.name)) return other;
-                near ??= other;
+                const match = labels.includes(q.name);
+                if (common > namedDepth || (common === namedDepth && match && !exact)) {
+                    named = other;
+                    namedDepth = common;
+                    exact = match;
+                }
                 continue;
             }
             // A peer can explicitly list the original alongside a new
@@ -949,10 +954,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const record = sibling && listedHistory(sibling) && replayed(sibling.project);
                 if (record?.name === q.name && continuesManual(other, saved, sibling, record)) continue;
             }
-            if (template) shared = true;
-            template ??= other;
+            // Count ties only at the longest matching history. A finding
+            // added after copying the template can distinguish its owner.
+            if (common > templateDepth) {
+                template = other;
+                templateDepth = common;
+                shared = false;
+            } else if (common === templateDepth) shared = true;
         }
-        return near ?? (shared ? undefined : template) ??
+        return named ?? (shared ? undefined : template) ??
             (p && similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0]);
     }
     // A reimport can have several owners of the same early history.
