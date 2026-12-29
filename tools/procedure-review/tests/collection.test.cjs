@@ -6217,6 +6217,60 @@ test("refusing a download still leaves its findings available for comparison", (
         assert.deepEqual(approvedSuites(w), []);
     }
 });
+for (const action of ["sign", "withdraw", "finding"])
+test("a peer ID or a shared template name cannot conceal another board's findings · " + action, () => {
+    const signed = signedManual("Template");
+    const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    const finding = (p, text) => M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const layout of ["peer", "peer + download", "Board A.project.json", "Board_A.project.json", "loose"]) {
+        const peer = layout.startsWith("peer");
+        const first = { ...structuredClone(base), name: peer ? "Board A" : "Template" };
+        finding(first, "Board A only");
+        const next = { ...structuredClone(first), name: peer ? "Board B" : "Template" };
+        if (action === "sign") review(next);
+        if (action === "withdraw") M.apply(next, { type: "reopen", id: 1 });
+        if (action === "finding") finding(next, "Check again");
+        for (const state of ["empty", "blank", "diverged", "missing", "renamed", "both empty", "both blank"])
+        for (const reverse of [false, true]) {
+            if (!peer && (state === "missing" || state === "renamed")) continue;
+            const w = world(), a = { id: "a", name: "Board A" }, b = { id: "b", name: next.name };
+            const empty = state.startsWith("both");
+            if (state.endsWith("blank")) a.project = M.record(M.project("Template"));
+            if (state === "diverged") {
+                const local = structuredClone(base);
+                finding(local, "Unsynced");
+                a.project = M.record(local);
+            }
+            if (state === "renamed") Object.assign(a, { name: "Bench A", project: M.record(base) });
+            const savedB = empty ? state === "both blank" ? { ...b, project: M.record(M.project(b.name)) } : b :
+                { ...b, project: M.record(base) };
+            const suites = state === "missing" ? [savedB] : [a, savedB];
+            assert.deepEqual(w.load([input({ ...w.file(), suites }, "saved.json")]).problems, []);
+            const original = { ...w.file(), suites: [{ ...b, project: M.record(next) }] };
+            const other = { ...w.file(), id: "peer", suites: [{ id: b.id, name: "Board A", project: M.record(first) }] };
+            const inputs = layout === "loose" ?
+                [input({ ...original, files: { "Board A.json": M.record(first) } }, "original.json")] :
+                [peer ? input(other, "peer.json") : input(M.record(first), layout),
+                    layout === "peer + download" ? input(M.record(next), "Board_B.project.json") : input(original, "original.json")];
+            const r = C.plan(w.col, w.projects, reverse ? inputs.reverse() : inputs);
+            const context = JSON.stringify({ layout, state, reverse, problems: r.problems, changes: actions(r) });
+            assert.ok(!r.problems.some((x) => /predates/.test(x.message)), context);
+            const change = r.changes.find((x) => x.name === b.name);
+            if (change) {
+                assert.ok(empty, context);
+                assert.equal(change.confirmMatch, b.name, context);
+                assert.ok(change.related.includes("Board A"), context);
+                assert.equal(r.next.suites.filter((x) => x.name === b.name).length, 1, context);
+            } else {
+                assert.ok(r.problems.some((x) => /more review history with “Board A”|Several entries fit/.test(x.message)), context);
+                w.load(inputs);
+                assert.deepEqual(w.project(b.name)?.events, savedB.project?.events, context);
+                assert.equal(approvedSuites(w).includes(b.name), !empty && action === "withdraw");
+            }
+        }
+    }
+});
 test("an earlier download of the same board still yields to its newer collection backup", () => {
     const w = world(), signed = signedManual("Board A");
     const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });

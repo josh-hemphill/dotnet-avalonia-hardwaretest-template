@@ -1645,7 +1645,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     startsWith(x.p.events, y.p.events) || startsWith(y.p.events, x.p.events));
                 if (linked.length === 1) return linked[0];
             };
+            const reusesId = (x, y) => x.explicit && x.input.data.id !== col.id &&
+                x.input.data.id !== y.input.data.id &&
+                y.named.some((s) => s.id === sourceId(x.entry));
             const sameListing = (x, y) => {
+                // Independent collections can assign the same ordinal ID
+                // to different boards. A local name distinguishes the two
+                // even if neither board has a history of its own yet.
+                if (label(x) !== label(y) && (reusesId(x, y) || reusesId(y, x))) return false;
                 if (x.stored && y.stored) return x.stored === y.stored;
                 // A differently named download may carry the only copy of
                 // a sibling's findings. Keep it for the placement check.
@@ -1920,7 +1927,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // filename, history or row order. Exports of one source stay linked.
     function batchListings(chosen, col, loads) {
         const manifests = chosen.filter((x) => x.kind === "collection" && loads(x));
-        if (manifests.length < 2) return chosen;
+        if (!manifests.length) return chosen;
+        // A named manual download can reserve a local listing just like
+        // another manifest. A peer's ordinal must not displace that name.
+        const downloads = new Set(chosen.filter((x) => x.kind === "backup" && loads(x) && manualHistory(x.data))
+            .map((x) => suiteLabel(x.data.name)));
+        if (manifests.length < 2 && !downloads.size) return chosen;
         const groups = new Map();
         const local = new Map(col.suites.map((s) => [s.id, s]));
         for (const { data } of manifests) for (const row of data.suites) {
@@ -1939,8 +1951,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // differently. A shared, validated project ID identifies the
         // same work even when a third collection reuses the listing ID.
         for (const [id, group] of groups) {
-            if (group.sources.size < 2 || group.labels.size < 2) continue;
             const here = local.get(id);
+            if (here && downloads.has(here.name) && !group.sources.has(col.id)) {
+                group.labels.add(here.name);
+                group.sources.set(col.id, { id, keys: new Set() });
+            }
+            if (group.sources.size < 2 || group.labels.size < 2) continue;
             const byProject = new Map();
             for (const source of group.sources.values()) {
                 if (source.keys.size !== 1) continue;
@@ -2340,14 +2356,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             ? listedManual(input, col, projects, attempt, problems, true) : input);
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
-    function omittedHistories(submitted, histories, suites, loads, replayed, superseded) {
+    function omittedHistories(submitted, histories, col, loads, replayed, superseded) {
+        const { suites } = col;
         if (!suites.length) return [];
         // Refusing a file (for example, a conflicting filename) must not
         // erase evidence that another board contains its review work.
         // Keep readable histories for comparison only, never for placement.
         const queued = new Set(histories.map((row) => row.data));
         const omitted = [];
-        const remember = (data, name, id) => {
+        const remember = (data, name, id, filed) => {
             if (!data || queued.has(data)) return;
             const p = replayed(data);
             if (!manualHistory(p)) return;
@@ -2359,18 +2376,23 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 seen.add(latest);
                 latest = superseded.get(latest);
             }
-            omitted.push({ id, name: name ?? suiteLabel(p.name), project: p, latest });
+            const inside = name ?? suiteLabel(p.name);
+            omitted.push({ id, name: names.includes(inside) ? inside : filed ?? inside, filed, project: p, latest });
         };
         const names = suites.map((s) => s.name);
+        const ids = new Set(suites.map((s) => s.id));
+        const byFile = ({ label, picks }) => similar(suites, label, picks?.[0])[0]?.name;
         for (const file of submitted) {
             if (file.kind === "backup" && !queued.has(file.data) && loads(file)) {
-                const { label } = labels(file, names);
-                const named = names.includes(suiteLabel(file.data.name));
-                remember(file.data, named ? undefined : label.find((n) => names.includes(n)));
+                remember(file.data, undefined, undefined, byFile(labels(file, names)));
             }
-            if (file.kind === "collection" && loads(file))
-                for (const row of [...packed(file), ...(file.data.unplaced ?? [])])
-                    remember(row.project, row.name, listedHistory(row) ? row.id : undefined);
+            if (file.kind !== "collection" || !loads(file)) continue;
+            for (const row of [...packed(file), ...(file.data.unplaced ?? [])]) {
+                if (!row.project || queued.has(row.project) || !replayed(row.project)) continue;
+                const listed = listedHistory(row);
+                const filed = !listed && row.looseFile ? byFile(entryLabels(row, row.project.name, names, ids)) : undefined;
+                remember(row.project, row.name, listed && file.data.id === col.id ? row.id : undefined, filed);
+            }
         }
         return omitted;
     }
@@ -2463,7 +2485,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
-        const omitted = omittedHistories(submitted, histories, col.suites, loads, replayed, superseded);
+        const omitted = omittedHistories(submitted, histories, col, loads, replayed, superseded);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
@@ -2477,15 +2499,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // listings, even empty ones, can conflict with incoming siblings.
             if (!listed.includes(destination)) return;
             for (const row of omitted) {
-                if (row.id === destination.id || row.name === destination.name) continue;
+                if (row.id === destination.id) continue;
+                const label = row.name === destination.name ? row.filed : row.name;
+                if (!label || label === destination.name) continue;
                 // A duplicate or earlier download of this very update is
                 // not a sibling, even after a rename. Keep it as evidence
                 // against other boards, including when the update is refused.
                 if (row.latest === replayed(input.data)) continue;
-                yield [row.name, row.project];
+                yield [label, row.project];
             }
             for (const row of histories) {
-                if (row === input || row.id === destination.id) continue;
+                if (row === input) continue;
+                if (row.id === destination.id && (!row.foreignCollection || row.name === destination.name)) continue;
                 const other = replayed(row.data);
                 yield [row.name ?? suiteLabel(other.name), other];
             }
