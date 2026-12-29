@@ -452,7 +452,7 @@ const reviewFiles = (() => {
         // Keep the diagnostic with the damaged record. A matching listing
         // reports it there, otherwise it still belongs in Not loaded.
         const damage = [], damagedLabels = new Map(), damagedIds = new Map(), damagedNames = new Map();
-        const remember = (label, data, location) => {
+        const remember = (label, data, location, hintOnly = false) => {
             const records = Array.isArray(data) ? data : [data];
             const value = records.length === 1 ? records[0] : undefined;
             const file = [label, value?.name, value?.project, location].find((s) => typeof s === "string" && s.trim());
@@ -462,7 +462,7 @@ const reviewFiles = (() => {
             if (typeof value?.name === "string" && Array.isArray(value.events) && value.events.length &&
                 value.events[0]?.cmd?.type !== "import" && value.events.every((e) => e?.cmd?.type))
                 item.manual = { name: value.name, events: value.events };
-            damage.push(item);
+            if (!hintOnly) damage.push(item);
             if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
             for (const record of records) if (typeof record?.name === "string") {
                 damagedNames.set(record.name, item);
@@ -472,6 +472,7 @@ const reviewFiles = (() => {
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
         const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
+        const listed = new Set([...literalKeys, ...suites.map((s) => s.name)].filter(Boolean));
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
         const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
         // Decide whether an unmarked object is a table before reading
@@ -521,6 +522,14 @@ const reviewFiles = (() => {
                 const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
                 const table = entryTable(field, v, literal);
                 if (table) checkFormat(v);
+                // A listing called "tests" makes a damaged draft look
+                // like a table. Its own identity still protects any
+                // listing that refers to it, independently of the cells.
+                const outerRecord = table && recordShape(v, tables.has(field) && field !== "files") &&
+                    (damagedKeys(v).some((id) => listed.has(id)) || listed.has(v.name));
+                // The table cells have their own diagnostics. Retain the
+                // outer identity only as a hint for unmatched listings.
+                if (outerRecord) remember(field, v, field, true);
                 const single = table ? null : content(v, literal ? undefined : "", literal && !tables.has(field));
                 if (single?.damaged) {
                     remember(field, single.data);
@@ -561,6 +570,9 @@ const reviewFiles = (() => {
                 const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
                 for (const { label, item, kind, location } of unknown) {
                     const keys = label ? [label, ...stems(label)] : [];
+                    // The outer diagnostic already covers its other
+                    // fields, such as the generator and source list.
+                    if (outerRecord && !entries.length && !keys.some((k) => listed.has(k))) continue;
                     const referenced = keys.some((k) => references.has(k));
                     if (!container) {
                         if (!keys.some((k) => literalKeys.has(k))) continue;

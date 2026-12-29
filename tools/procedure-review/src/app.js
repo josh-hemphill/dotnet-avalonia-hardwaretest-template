@@ -169,7 +169,8 @@ async function newProject(p) {
         if (project || audit) throw err;
         // Nothing else is open, so let the reviewer work and export instead.
         offline = true;
-        notice("Local save failed. Use Export before leaving. " + err.message);
+        notice("Local save failed. Export this project before leaving. " +
+            "Reload when storage is available to see previously saved projects. " + err.message);
     }
     install(id, v, p);
     return true;

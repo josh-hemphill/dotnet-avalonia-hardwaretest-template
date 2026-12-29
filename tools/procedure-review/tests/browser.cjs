@@ -1005,7 +1005,7 @@ async function run(browser, part) {
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
-        "countwrapper", "fieldkeys", "fieldgaps"];
+        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1095,8 +1095,10 @@ async function run(browser, part) {
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
-            const keys = part === "fieldkeys" || part === "fieldgaps";
-            if (keys) suites.splice(0, 1, { id: "project", name: "Supply" }, { id: "tests", name: "Other" });
+            const keys = ["fieldkeys", "fieldgaps", "fieldalias"].includes(part);
+            const alias = part === "fieldalias";
+            if (keys) suites.splice(0, 1, alias ? { id: "slot", name: "Supply", source: "expected" } :
+                { id: "project", name: "Supply" }, { id: "tests", name: "Other" });
             for (const broken of [true, false]) {
                 const expected = { ...example, project: "expected" };
                 if (broken) delete expected.format;
@@ -1113,6 +1115,9 @@ async function run(browser, part) {
                     backups: [second],
                 } : part === "countwrapper" ? {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
+                    backups: [second],
+                } : alias ? {
+                    entries: broken ? expected : { slot: expected, tests: { ...example, project: "other" } },
                     backups: [second],
                 } : keys ? {
                     entries: part === "fieldgaps" && broken ? { project: "", tests: null } :
@@ -1141,7 +1146,7 @@ async function run(browser, part) {
                     const rows = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                     const tests = C.sheets(audit.data, rows).find((s) => s.name === "Tests").rows;
                     return [rows.map((s) => s.key), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
-                }), [[broken ? null : "expected", ...(keys ? [part === "fieldgaps" && broken ? null : "other"] : []), "core"], ["Supply [core]"]]);
+                }), [[broken ? null : "expected", ...(keys ? [part !== "fieldkeys" && broken ? null : "other"] : []), "core"], ["Supply [core]"]]);
             }
             assert.deepEqual(errors, []);
             console.log("PASS · an unreadable reference cannot take an independent signed review · " + part);
@@ -2383,6 +2388,29 @@ async function run(browser, part) {
         const [file] = await Promise.all([page.waitForEvent("download"), click(kind, page)]);
         return [file.suggestedFilename(), fs.readFileSync(await file.path(), "utf8")];
     };
+    if (part === "firstsave") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const previous = await p.evaluate(async () => {
+            await store.put("prior", 0, M.record(M.project("Prior review")));
+            await welcome();
+            store.put = async () => { throw Error("Storage full"); };
+            return store.read();
+        });
+        assert.ok(previous.length);
+        await p.getByRole("button", { name: "Explore the example" }).click();
+        await p.waitForSelector(".row");
+        assert.match(await p.innerText("#notice"), /Local save failed.*Export.*Reload.*previously saved projects.*Storage full/);
+        assert.deepEqual(await p.evaluate(() => store.read()), previous);
+        await p.reload();
+        await p.waitForSelector("button.choice");
+        assert.deepEqual(await p.evaluate(() => store.read()), previous);
+        await click("Open saved work (1)");
+        await p.locator("dialog .saved", { hasText: "Prior review" }).waitFor();
+        assert.deepEqual(errors, []);
+        console.log("PASS · saved projects are available after reloading following a failed first save");
+        return ctx.close();
+    }
     if (part === "storage") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -4015,6 +4043,7 @@ async function run(browser, part) {
         await run(browser, "manual");
         await run(browser, "reports");
         await run(browser, "storage");
+        await run(browser, "firstsave");
         await run(browser, "drafts");
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");
@@ -4089,6 +4118,7 @@ async function run(browser, part) {
         await run(browser, "countwrapper");
         await run(browser, "fieldkeys");
         await run(browser, "fieldgaps");
+        await run(browser, "fieldalias");
         await run(browser, "historyversion");
         await run(browser, "flagkey");
         await run(browser, "editfields");
