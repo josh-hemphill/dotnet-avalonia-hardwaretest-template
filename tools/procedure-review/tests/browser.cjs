@@ -1010,6 +1010,7 @@ async function run(browser, part) {
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
+        "partialforeign", "partialgap", "partialcase",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1117,6 +1118,8 @@ async function run(browser, part) {
                 return ctx.close();
             }
             const partial = part.startsWith("partial");
+            const empty = part === "partialempty" || part === "partialforeign";
+            const peer = ["partialpeer", "partialgap", "partialcase"].includes(part);
             if (partial || ["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
                 const manual = part !== "statuslabels";
                 const retry = part.startsWith("manualretry");
@@ -1136,26 +1139,29 @@ async function run(browser, part) {
                     });
                     if (partial) {
                         const before = { ...original, events: original.events.slice(0, -1) };
-                        data.suites = [{ id: part === "partialpeer" ? "u1" : "s1", name: "First", project: before }];
-                        if (part === "partialempty") data.suites.push({ id: "s2", name: "Second" });
+                        data.suites = [{ id: peer ? "u1" : "s1", name: "First", project: before }];
+                        if (empty) data.suites.push({ id: "s2", name: "Second" });
                         await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                         await p.setInputFiles("[name=file]", pack(data));
                         await inDialog("Import");
                         await inDialog("Load decisions");
                         await p.waitForFunction(() => !busy);
                         assert.doesNotMatch(await p.innerText("dialog"), /Not loaded/);
-                        if (part === "partialempty") assert.match(await p.innerText("dialog"), /Still without a draft\s+Second/);
+                        if (empty) assert.match(await p.innerText("dialog"), /Still without a draft\s+Second/);
                         else assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft/);
                         await close();
                         data.id = await p.evaluate(() => audit.data.id);
                         data.edited = await p.evaluate(() => audit.data.edited);
                         data.suites[1] = { id: "s2", name: "Second", project: original };
-                        if (part === "partialpeer") {
+                        if (part === "partialforeign" || part === "partialcase" || part === "partialgap") data.id = "peer";
+                        if (peer) {
                             data.suites[0].id = "s1";
+                            if (part === "partialcase") data.suites[0].name = "Fi-rst";
+                            if (part === "partialgap") data.suites[0] = { id: "s1", name: "FIRST", needsDraft: true };
                             data.suites.reverse();
                         }
                         if (part === "partialdamage") delete before.format;
-                        if (part === "partialempty") delete data.suites[0].project;
+                        if (empty) delete data.suites[0].project;
                         if (part === "partialkeys") {
                             data.entries = { s1: before, s2: original };
                             for (const s of data.suites) delete s.project;
@@ -1214,7 +1220,7 @@ async function run(browser, part) {
                 if (partial) {
                     assert.deepEqual(rows, [["First", false, false], ["Second", false, true]]);
                     assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.id)),
-                        [part === "partialpeer" ? "u1" : "s1", "s2"]);
+                        [peer ? "u1" : "s1", "s2"]);
                     assert.deepEqual(await p.evaluate(() => {
                         const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                         const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
@@ -4788,6 +4794,9 @@ async function run(browser, part) {
         await run(browser, "partialempty");
         await run(browser, "partialdamage");
         await run(browser, "partialpeer");
+        await run(browser, "partialforeign");
+        await run(browser, "partialgap");
+        await run(browser, "partialcase");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");

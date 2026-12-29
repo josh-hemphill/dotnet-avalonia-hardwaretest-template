@@ -7283,6 +7283,64 @@ test("a saved manual suite with a different ID keeps its own co-listed history",
         check(false);
     }
 });
+test("manual approvals follow the peer's suite through similar names and independent lists", () => {
+    for (const key of [true, false]) for (const reverse of [false, true])
+    for (const name of ["First", "FIRST", "Fi-rst"]) for (const ids of [true, false])
+    for (const mode of ["prefix", "marked", "damaged", "empty"]) {
+        const w = world(), signed = signedManual("Meter");
+        const prefix = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const local = [{ id: "u1", name: "First", project: M.record(prefix) }];
+        if (mode === "empty") local.push({ id: "u2", name: "Second" });
+        const input = (d) => file(d, "peer.json", "collection");
+        assert.deepEqual(w.load([input({ ...w.file(), suites: local })]).problems, []);
+        const peer = (fixed) => {
+            const first = { id: ids ? "u1" : "s1", name };
+            const second = { id: ids ? "u2" : "s2", name: "Second" };
+            const data = { ...w.file(), id: "peer", suites: reverse ? [second, first] : [first, second] };
+            const add = (s, project) => {
+                if (key) (data.entries ??= {})[s.id] = project;
+                else s.project = project;
+            };
+            if (fixed || mode === "prefix") add(first, M.record(prefix));
+            else if (mode === "marked") first.needsDraft = true;
+            else if (mode === "damaged") {
+                const broken = M.record(prefix);
+                delete broken.format;
+                add(first, broken);
+            }
+            add(second, M.record(signed));
+            return files.open(Buffer.from(JSON.stringify(data)), M.readable).data;
+        };
+        for (const fixed of [false, true]) {
+            const r = w.load([input(peer(fixed))]);
+            assert.equal(r.problems.length, !fixed && mode === "damaged" ? 1 : 0);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.id), ["u1", ids || mode === "empty" ? "u2" : "s2"]);
+            assert.deepEqual(w.project("First").events, prefix.events);
+            assert.deepEqual(w.project("Second").events, signed.events);
+            assert.deepEqual(approvedSuites(w), ["Second"]);
+        }
+        const restored = world();
+        assert.deepEqual(restored.load([input(w.file())]).problems, []);
+        assert.deepEqual(approvedSuites(restored), ["Second"]);
+    }
+});
+test("equally similar manual labels cannot assign either approval to a third suite", () => {
+    for (const reverse of [true, false]) {
+        const w = world(), signed = signedManual("Meter"), other = forkManual(signed);
+        const before = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        w.load([manualBackup(before)]);
+        w.col.suites[0].name = "First";
+        const suites = [{ id: "s1", name: "FIRST", project: M.record(other) },
+            { id: "s2", name: "first", project: M.record(signed) }];
+        const data = { ...w.file(), id: "peer", suites: reverse ? suites.reverse() : suites };
+        const r = w.load([file(data, "peer.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.project("First").events, before.events);
+        assert.deepEqual(w.project("FIRST").events, other.events);
+        assert.deepEqual(approvedSuites(w), ["first"]);
+    }
+});
 test("a keyed continuation can still identify its own suite beside a matching project label", () => {
     for (const foreign of [false, true]) for (const reverse of [false, true]) {
         const w = world(), signed = signedManual("Meter");

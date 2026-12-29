@@ -701,30 +701,52 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const listed = new Map(data.suites.filter((s) => !s.loose).map((s) => [s.id, s]));
         const saved = new Set(col.suites.map((s) => s[copiedOwner]?.id ?? s.id));
         // A peer may use different IDs for the same collection. Reserve
-        // one exact label with agreeing history in both directions before
+        // one unique label with agreeing history in both directions before
         // a sibling with the same underlying project name can claim it.
         const damaged = (s) => s.needsDraft || s.unreadReference || s.several;
-        const byName = new Map(), matched = new Map();
-        for (const row of listed.values()) byName.set(row.name, byName.has(row.name) ? null : row);
-        for (const owner of col.suites) {
-            if (listed.has(owner.id)) continue;
-            const row = byName.get(owner.name);
-            if (!row || !listedHistory(row) || saved.has(row.id)) continue;
+        const rows = [...listed.values()], matched = new Map(), paired = new Map();
+        const manual = rows.filter((s) => listedHistory(s) && manualHistory(replayed(s.project)));
+        const owners = manual.length && col.suites.some((s) => manualHistory(projects.get(s.project))) ? col.suites : [];
+        for (const owner of owners) {
+            const direct = listed.get(owner.id);
+            if (direct) {
+                paired.set(owner.id, direct);
+                continue;
+            }
+            const labels = similar(rows, [owner.name]);
+            const row = labels.length === 1 && !saved.has(labels[0].id) && labels[0];
+            const peers = row ? similar(col.suites, [row.name]) : [];
+            if (peers.length === 1 && peers[0] === owner) paired.set(owner.id, row);
             const p = projects.get(owner.project);
             if (!manualHistory(p)) continue;
-            const q = replayed(row.project);
-            // Damage can hold back an exact label, never attach a review.
-            if (damaged(row) || (row.project && !q) ||
-                (continuesManual(owner, p, row, q) && !col.suites.some((s) => s !== owner &&
-                    s.name === owner.name && continuesManual(s, projects.get(s.project), row, q))))
-                matched.set(owner.id, row.id);
+            if (row && listedHistory(row)) {
+                const q = replayed(row.project);
+                const possible = peers.filter((s) => continuesManual(s, projects.get(s.project), row, q));
+                // Damage can hold back a label, never attach a review.
+                if (damaged(row) || (row.project && !q) ||
+                    (possible.length === 1 && possible[0] === owner)) {
+                    matched.set(owner.id, row.id);
+                    continue;
+                }
+            }
+            // Several distinct labels can share the same early history.
+            // Without a unique match none may replace this saved review.
+            const related = manual.filter((s) => !saved.has(s.id) && continuesManual(owner, p, s, replayed(s.project)));
+            if (new Set(related.map((s) => s.name)).size > 1) matched.set(owner.id, null);
         }
+        // A bare alias may point at an occupied suite by name. That
+        // does not establish a separate destination for a continuation.
+        const identified = new Set(col.suites.flatMap((owner) => {
+            const row = paired.get(owner.id);
+            return row && (row.id === owner.id || (!owner.key && !owner.project)) ? [row.id] : [];
+        }));
         return (entry, owner) => {
             if (entry.id === owner.id || !listedHistory(entry)) return true;
+            const peer = paired.get(owner.id);
+            if (peer && peer.id !== entry.id && identified.has(entry.id)) return false;
             if (matched.has(owner.id)) return matched.get(owner.id) === entry.id;
             const slot = listed.get(owner.id);
             if (!slot) return true;
-            if (data.id === col.id && saved.has(entry.id) && saved.has(slot.id)) return false;
             return !(damaged(slot) || (listedHistory(slot) && (slot.project || slot.draft)));
         };
     }
@@ -2344,6 +2366,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             queued.push({ file: owner.name, problem: "More than one suite in the file fits “" + owner.name +
                 "”: " + rows.map((row) => row.name).join(", ") + ". Give the intended suite its stored ID." });
         });
+        const canOwn = manualOwnership(data, next, projects, replayed);
+        for (const [i, mapped] of listings.entries()) {
+            const owner = remaining[i];
+            if (owner.id === mapped.id || !manualHistory(projects.get(owner.project))) continue;
+            const slot = byId.get(mapped.id);
+            if (slot.project || slot.draft) continue;
+            if (!data.suites.some((s) => manualHistory(replayed(s.project)) && !canOwn(s, owner))) continue;
+            paired.set(slot, owner);
+            used.add(owner);
+        }
         if (supplied.size) {
             for (const [i, mapped] of listings.entries()) {
                 const owner = remaining[i];
@@ -2360,7 +2392,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A previous entry using a stored project must not hide it from
         // later identity checks. The plan reports repeated assignments.
         const stored = next.suites.filter((x) => !byId.has(x.id) && !used.has(x));
-        const canOwn = manualOwnership(data, next, projects, replayed);
         // A packed entry on another row may be redirected to the listed
         // owner of any of its drafts. Hold that owner's name until the
         // entry succeeds, independent of which row comes first.
@@ -2509,6 +2540,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 let near = closest(
                     next.suites,
                     free.filter((x) => !(x.needsDraft && s.loose && s.project) && open(x) &&
+                        (!s.project || !manualHistory(replayed(s.project)) || canOwn(s, x)) &&
                         (x.name === s.name || !names.has(x.name)) && !leaves(x, s)),
                     [s.name],
                 );
