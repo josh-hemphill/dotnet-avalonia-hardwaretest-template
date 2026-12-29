@@ -880,22 +880,31 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (!listedHistory(s) || !manualHistory(q)) return;
         const row = col.suites.find((x) => x.id === s.id);
         const p = projects.get(row?.project);
+        if (!p) return;
+        // A shared template can make an entry under the wrong key
+        // appear to continue either board. Check the backup's own name
+        // before trusting a remembered listing or an explicit ID.
+        const labels = [s.name.trim(), row.name, p.name];
+        if (!labels.includes(q.name)) {
+            // An omitted empty namesake has no history to contradict
+            // the key. A saved sibling with the same evidence does.
+            const depth = manualRelation(p, q, true).common ?? 0;
+            const conflict = similar(col.suites, [q.name]).find((x) => x !== row &&
+                manualRelation(projects.get(x.project), q, true).common >= Math.max(1, depth)) ??
+                similar(data.suites, [q.name]).find((x) => x !== s && !x.loose);
+            if (conflict) return conflict;
+        }
         // Route a divergence to the normal conflict check as well.
-        if (p && rememberedHistory(row, data.id, s, p, q)) return row;
+        if (rememberedHistory(row, data.id, s, p, q)) return row;
         // A suite-labelled download may have changed the project name
         // on the other copy. With the same collection and listing, route
         // both continuations and forks through the inline history check.
-        if (p && data.id === col.id && sourceId(s) === row.id &&
-            !manualCopy(row, p, s, q) && manualRelation(p, q, true).common) {
-            const labels = [s.name.trim(), row.name];
-            if (labels.includes(q.name) || labels.includes(p.name) ||
-                (!similar(col.suites, [q.name]).some((x) => x !== row) &&
-                 !similar(data.suites, [q.name]).some((x) => x !== s))) return row;
-        }
+        if (data.id === col.id && sourceId(s) === row.id &&
+            !manualCopy(row, p, s, q) && manualRelation(p, q, true).common) return row;
         // A project download can retain the old suite label even when
         // the local suite was renamed before its first exchange. An
         // explicit key has the same placement checks as an inline row.
-        if (!p || !continuesManual(row, p, s, q)) return;
+        if (!continuesManual(row, p, s, q)) return;
         if (sourceId(s) === row.id && p.name === s.name.trim()) return row;
         if (data.id === col.id && (p.name === q.name || (row.name === s.name && p.name === row.name))) return row;
     }
@@ -1973,6 +1982,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function rankPeerListings(collection, suites, col, projects, replayed, owners, claims) {
         const local = new Map(col.suites.map((s) => [s.id, s]));
         const choices = [];
+        // Count all listings, including empty ones. An exact namesake
+        // without a history can hide a continuing case-edited backup
+        // during ordinary name placement.
+        const counts = new Map();
+        for (const row of suites) if (!row.loose) {
+            const name = plain(row.name);
+            counts.set(name, (counts.get(name) ?? 0) + 1);
+        }
         const rows = suites.filter((row) => row.project && listedHistory(row)).map((row) => {
             const name = row.name.trim(), q = replayed(row.project), direct = local.get(row.id);
             const depth = direct && manualRelation(projects.get(direct.project), q, true).common;
@@ -1983,17 +2000,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!links.length) continue;
             const entry = claims.get(owner.id);
             const labels = links.map((x) => x.label ?? x.name).filter(Boolean);
-            // Without an ID claim, normal placement handles the current
-            // name and explicitly carried copies. Only a former name adds
-            // evidence when the peer no longer lists the old ID.
-            if (!entry && !labels.some((name) => name !== owner.name)) continue;
             const p = projects.get(owner.project);
             const earlier = labels.map(plain), current = plain(owner.name);
+            // A single unchanged label without an ID claim can use
+            // ordinary placement, preserving explicitly carried copies.
+            if (!entry && !labels.some((name) => name !== owner.name) && !(counts.get(current) > 1)) continue;
             const depth = entry ? manualRelation(p, replayed(entry.project), true).common : 0;
             for (const { row, q, name, normalized, depth: directDepth } of rows) {
                 const previous = labels.includes(name) ? 2 : Number(earlier.includes(normalized));
                 const now = owner.name === name ? 2 : Number(current === normalized);
-                const remembered = Number(row === entry);
+                // An earlier pass may already have resolved a renamed
+                // continuation to this local ID before checking loose files.
+                const remembered = Number(row === entry || (row.id === owner.id && sourceId(row) !== row.id));
                 const { common, shared } = manualRelation(p, q, true);
                 if (!common) continue;
                 if (!remembered) {

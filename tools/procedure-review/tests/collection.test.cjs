@@ -2129,17 +2129,20 @@ test("renumbered peer keeps all boards across a local rename · " + layout, () =
         }
     }
 });
-for (const spare of ["empty", "draft", "unrelated"])
-test("a renumbered peer ignores an exact label without matching history · " + spare, () => {
+for (const renamed of [true, false]) for (const spare of ["empty", "draft", "unrelated", "template"])
+test("a renumbered peer ignores an exact label without matching history · " + spare +
+    (renamed ? " · renamed" : " · original"), () => {
     for (const keyed of [true, false]) for (const reverse of [false, true]) for (const reused of [true, false])
     for (const label of reused ? ["BOARD C", "Board  C", "Rig C"] : ["BOARD C", "Board  C"]) {
         const w = world(), q = signedManual("Template");
         const peer = peerFile(w, keyed, reverse);
         w.load([file({ ...w.file(), suites: [{ id: "d", name: "Board C" }] }, "base.json", "collection")]);
         w.load([peer([{ id: "1", name: "Board C", project: M.record(q) }])]);
-        w.col.suites[0].name = "Bench C";
+        const destination = renamed ? "Bench C" : "Board C";
+        w.col.suites[0].name = destination;
         const other = { id: "3", name: "Board C" };
         if (spare === "draft") other.draft = draft("board-c");
+        if (spare === "template") other.project = { ...M.record(q), events: q.events.slice(0, -1) };
         if (spare === "unrelated") other.project = M.record(signedManual("Other", "2024-01-02T00:00:00.000Z"));
         const rows = [other];
         if (reused) rows.push({ id: "1", name: "Board A", project: { ...M.record(q), events: q.events.slice(0, -1) } });
@@ -2148,10 +2151,13 @@ test("a renumbered peer ignores an exact label without matching history · " + s
         for (const first of [true, false]) {
             const r = w.load([peer(rows)]);
             assert.deepEqual(r.problems, []);
-            assert.deepEqual(w.col.suites.map((s) => s.name).sort(), rows.map((s) => s.id === "2" ? "Bench C" : s.name).sort());
-            if (first) assert.equal(r.changes.find((x) => x.action === "updated")?.confirmMatch, "Bench C");
-            assert.deepEqual(w.project("Bench C").events, q.events);
-            assert.deepEqual(approvedSuites(w), spare === "unrelated" ? ["Board C"] : []);
+            assert.deepEqual(w.col.suites.map((s) => s.name).sort(), rows.map((s) => s.id === "2" ? destination : s.name).sort());
+            if (first) assert.equal(r.changes.find((x) => x.action === "updated")?.confirmMatch, destination);
+            assert.deepEqual(w.projects.get(w.col.suites.find((s) => s.id === "d").project).events, q.events);
+            const listed = w.col.suites.map((s) => ({ ...s, project: w.projects.get(s.project) }));
+            const tests = C.sheets(w.col, listed).find((s) => s.name === "Tests").rows;
+            const approvals = tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
+            assert.deepEqual(approvals, spare === "unrelated" ? [renamed ? "Board C" : "Board C [3]"] : []);
         }
     }
 });
@@ -2196,6 +2202,34 @@ test("renumbered peer cannot infer an owner from a different unit or tied histor
         assert.deepEqual(approvedSuites(w), ["Bench C"]);
         assert.equal(w.col.suites.length, rows.length);
         assert.deepEqual(w.project("10 MΩ").events, q.events);
+    }
+});
+for (const route of ["local", "peer", "remembered"])
+test("a misfiled keyed manual backup cannot change a sibling with shared history · " + route, () => {
+    for (const both of [false, true]) for (const reverse of [false, true]) for (const fork of [false, true]) {
+        const w = world(), q = signedManual("First");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const rows = [{ id: "a", name: "First" }, { id: "b", name: "Second" }];
+        const data = { ...w.file(), suites: rows.map((row) => ({ ...row, project: M.record({ ...q, name: row.name }) })) };
+        assert.deepEqual(w.load([input(data)]).problems, []);
+        if (route !== "local") data.id = "peer";
+        if (route === "remembered") assert.deepEqual(w.load([input(data)]).problems, []);
+        const before = w.file().suites;
+        const incoming = fork ? forkManual(q) : structuredClone(q);
+        if (!fork) M.apply(incoming, { type: "reopen", id: 1 });
+        const suites = both ? rows : rows.slice(1);
+        if (reverse) suites.reverse();
+        const load = (id) => w.load([input({ ...data, suites, entries: { [id]: M.record(incoming) } })]);
+        const r = load("b");
+        assert.equal(r.problems.length, 1);
+        assert.equal(r.problems[0].file, "b");
+        assert.match(r.problems[0].message, /fits “Second” but its contents fit “First”/);
+        assert.deepEqual(w.file().suites, before);
+        assert.deepEqual(approvedSuites(w), ["First", "Second"]);
+        if (!fork) {
+            assert.deepEqual(load("a").problems, []);
+            assert.deepEqual(approvedSuites(w), ["Second"]);
+        }
     }
 });
 test("a same collection relay keeps the explicit listing across independent renames and forks", () => {
