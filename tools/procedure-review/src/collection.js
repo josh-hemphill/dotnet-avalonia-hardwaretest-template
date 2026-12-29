@@ -1929,14 +1929,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const project = projects.get(other.project);
                     return other !== here && project && imports(project).includes(key);
                 })) return true;
-                const incoming = replayed(s.project);
-                // Empty slots have no history to distinguish swapped
-                // ordinal IDs. Let a unique exact label place the work.
-                if (!held && manualHistory(incoming)) {
-                    const exact = col.suites.filter((x) => x.name === s.name.trim());
-                    return exact.length === 1 && !exact[0].project;
-                }
                 if (!manualHistory(held)) return false;
+                const incoming = replayed(s.project);
                 // An unrelated review cannot continue this manual suite.
                 // Its real continuation can be listed under another ID.
                 if (incoming && human(incoming)) return !sameEvent(held.events[0], incoming.events[0]);

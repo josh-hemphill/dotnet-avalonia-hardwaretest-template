@@ -1853,15 +1853,23 @@ test("a peer ID swap keeps both manual boards after both destinations are rename
             }
             return input(data);
         };
-        assert.deepEqual(w.load([peer()]).problems, []);
+        const initial = w.load([peer()]);
+        assert.deepEqual(initial.problems, []);
+        // Empty slots have no prior association. The user must
+        // confirm the foreign ID against the proposed local name.
+        if (empty) for (const change of initial.changes) {
+            assert.equal(change.confirmMatch, local[change.suite].name);
+            assert.equal(change.sourceSuite, local[1 - change.suite].name);
+        }
         for (const s of w.col.suites) s.name = s.name.replace("Board", "Bench");
         M.apply(c, { type: "reopen", id: 1 });
         for (const first of [true, false]) {
             const r = w.load([peer()]);
             assert.deepEqual(r.problems, []);
-            if (first) assert.equal(r.changes.find((x) => x.action === "updated").confirmMatch, "Bench C");
+            if (first) assert.equal(r.changes.find((x) => x.action === "updated").confirmMatch,
+                empty ? "Bench D" : "Bench C");
             assert.deepEqual(w.col.suites.map((s) => s.id), ["d", "c"]);
-            assert.deepEqual(approvedSuites(w), ["Bench D"]);
+            assert.deepEqual(approvedSuites(w), [empty ? "Bench C" : "Bench D"]);
         }
     }
 });
