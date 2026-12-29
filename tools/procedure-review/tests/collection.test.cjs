@@ -7376,6 +7376,72 @@ test("a peer sign-off stays on its own row beside a " + kind + " history", () =>
         verify(w, w.load(swap ? inputs.reverse() : inputs));
     }
 });
+for (const mode of ["same", "peer", "crossed", "renamed"])
+test("a partial export of a manual review respects its own destination · " + mode, () => {
+    for (const loaded of [true, false]) for (const keyed of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), signed = signedManual("Meter");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const rename = mode === "renamed", label = rename ? "Old First" : "First";
+        const first = { id: "s1", name: label, project: M.record(base) };
+        const second = { id: rename ? "u2" : "s2", name: "Second", ...(loaded && { project: M.record(base) }) };
+        const input = (data) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) });
+        assert.deepEqual(w.load([input({ ...w.file(), suites: [first, second] })]).problems, []);
+        const saved = w.file(), row = { id: mode === "peer" ? "u2" : mode === "crossed" ? "s1" : "s2", name: "Second" };
+        const suites = rename ? [{ id: "s1", name: "First" }, row] : [row];
+        const data = { ...saved, id: mode === "same" || rename ? saved.id : "peer", suites: reverse ? suites.reverse() : suites };
+        if (keyed) data.entries = { [row.id]: M.record(signed) };
+        else row.project = M.record(signed);
+        const check = (target, r) => {
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(target.col.suites.map((s) => s.id), [first.id, second.id]);
+            assert.deepEqual(target.project(label).events, base.events);
+            assert.deepEqual(target.project("Second").events, signed.events);
+            assert.deepEqual(approvedSuites(target), ["Second"]);
+        };
+        const opened = input(data).data, copy = world({ ...C.read(opened), id: "copy" });
+        const copied = copy.load([file(C.fill(opened, w.col, w.projects).data, "copy.json", "collection")]);
+        assert.deepEqual(copied.problems, []);
+        assert.deepEqual(copy.project("Second").events, signed.events);
+        assert.deepEqual(approvedSuites(copy), ["Second"]);
+        assert.deepEqual(w.file(), saved);
+        check(w, w.load([input(data)]));
+        check(w, w.load([input(data)]));
+        const restored = world();
+        check(restored, restored.load([input(w.file())]));
+    }
+});
+test("a returning draft after a foreign ID collision reopens its owner's review", () => {
+    for (const keyed of [true, false]) for (const backup of [true, false]) {
+        const w = world(), project = M.project("psu");
+        M.apply(project, { type: "import", data: draft("psu") });
+        review(project);
+        const spare = { id: "s1", name: "Power Supply" }, first = { id: "s2", name: "First", project: M.record(project) };
+        const input = (data) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) });
+        w.load([input({ ...w.file(), suites: [spare, first] })]);
+        assert.deepEqual(approvedSuites(w), ["First"]);
+        const changed = draft("psu", (d) => d.tests[0].configuration = "Revised");
+        M.apply(project, { type: "import", data: changed });
+        const item = backup ? M.record(project) : changed;
+        const row = { id: "s1", name: "First" }, data = { ...w.file(), id: "peer", suites: [row] };
+        if (keyed) data.entries = { s1: item };
+        else row[backup ? "project" : "draft"] = item;
+        const check = (target, r) => {
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, ["Power Supply"]);
+            assert.deepEqual(target.col.suites.map((s) => s.id), ["s1", "s2"]);
+            assert.equal(target.project("Power Supply"), undefined);
+            assert.equal(target.project("First").tests[0].config, "Revised");
+            assert.deepEqual(approvedSuites(target), []);
+        };
+        const updated = w.load([input(data)]);
+        check(w, updated);
+        assert.equal(updated.changes[0].reopened, 1);
+        check(w, w.load([input(data)]));
+        const restored = world();
+        check(restored, restored.load([input(w.file())]));
+    }
+});
 test("a populated third suite cannot authorize moving a sign-off to a bare listing", () => {
     for (const same of [true, false]) for (const position of [0, 1, 2]) for (const reverse of [true, false])
     for (const state of ["base", "finding", "approved"]) {

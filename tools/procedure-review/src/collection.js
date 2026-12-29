@@ -774,6 +774,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         return (entry, owner) => {
             if (entry.id === owner.id || !listedHistory(entry)) return true;
             const peer = paired.get(owner.id);
+            // A partial export may omit this owner entirely. Respect
+            // another suite's destination even in that case. Only a
+            // return under the original project name can retire a gap.
+            if (!peer && destinations.has(entry.id)) {
+                const p = projects.get(owner.project), q = replayed(entry.project);
+                if (!manualHistory(p) || !manualHistory(q) || entry.name !== p.name || q.name !== p.name ||
+                    !p.tests.some((t) => t.review)) return false;
+                if (!startsWith(q.events, p.events)) return !startsWith(p.events, q.events);
+                return lost(p, q) > 0 && q.events.slice(p.events.length).every(({ cmd }) => cmd.type === "reopen");
+            }
             if (peer && peer.id !== entry.id) {
                 if (identified.has(entry.id)) return false;
                 // Two matching labels are distinct destinations. A
@@ -1700,12 +1710,24 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const here = local.get(s.id);
             if (!here || s.loose || here.name === s.name.trim() || here.key) return s;
             if (here.project && !manualHistory(projects.get(here.project))) return s;
+            // Check both directions. The peer can omit the local label
+            // while listing another saved suite under the reused ID.
+            // An explicit first draft without added decisions still
+            // follows its listing through the normal confirmation path.
+            const events = s.project?.events, held = projects.get(here.project);
+            if (Array.isArray(events) && events[0]?.cmd && events[0].cmd.type !== "import") {
+                const draftOnly = held && s.project.name === held.name && events.length > held.events.length &&
+                    held.events.every((e, i) => events[i]?.cmd && sameEvent(e, events[i])) &&
+                    events.slice(held.events.length).every((e) => e?.cmd?.type === "import");
+                const own = similar(col.suites, [s.name.trim()]);
+                if (!draftOnly && own.length && !own.includes(here)) return foreignListing(s, data.id, aliases);
+            }
             // A foreign project returning to a different local review
             // must not consume an unrelated empty slot by ordinal ID.
-            if (!here.project && Array.isArray(s.project?.events) && s.project.events[0]?.cmd &&
+            if (!here.project && Array.isArray(events) && events[0]?.cmd &&
                 col.suites.some((other) => {
                     const p = projects.get(other.project);
-                    return manualHistory(p) && sameEvent(p.events[0], s.project.events[0]);
+                    return manualHistory(p) && sameEvent(p.events[0], events[0]);
                 })) return foreignListing(s, data.id, aliases);
             const matches = similar(rows, [here.name]);
             return matches.length && !matches.includes(s) ? foreignListing(s, data.id, aliases) : s;
@@ -1732,7 +1754,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!loads(s.project ? { kind: "backup", data: s.project } : { kind: "draft", data: s.draft })) return true;
             const held = projects.get(here.project);
             if (!here.key) {
-                if (!manualHistory(held)) return false;
+                if (!manualHistory(held)) return !!key && col.suites.some((other) => {
+                    const project = projects.get(other.project);
+                    return project && imports(project).includes(key);
+                });
                 const incoming = replayed(s.project);
                 // An unrelated review cannot continue this manual suite.
                 // Its real continuation can be listed under another ID.

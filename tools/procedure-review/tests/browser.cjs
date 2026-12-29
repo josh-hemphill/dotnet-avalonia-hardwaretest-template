@@ -1016,7 +1016,7 @@ async function run(browser, part) {
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
-        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal",
+        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1125,7 +1125,7 @@ async function run(browser, part) {
             }
             const partial = part.startsWith("partial");
             const signedBase = part === "partialclone" || part === "partialalias";
-            const empty = part === "partialempty" || part === "partialforeign";
+            const empty = ["partialempty", "partialforeign", "partialonly"].includes(part);
             const peer = ["partialpeer", "partialgap", "partialcase", "partialsource", "partialbatch"].includes(part);
             if (partial || ["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
                 const manual = part !== "statuslabels";
@@ -1154,6 +1154,7 @@ async function run(browser, part) {
                             return M.record(p);
                         }, before);
                         if (empty) data.suites.push({ id: "s2", name: "Second" });
+                        if (part === "partialordinal") data.suites.push({ id: "s2", name: "Second", project: before });
                         if (part === "partialthird") data.suites.push({ id: "s3", name: "Third", project: before });
                         if (part === "partialspare") data.suites.push({ id: "s3", name: "Power Supply" });
                         await p.getByRole("button", { name: "Import files", exact: true }).first().click();
@@ -1212,6 +1213,11 @@ async function run(browser, part) {
                             }, { before, example, part, signedBase });
                         }
                         if (empty) delete data.suites[0].project;
+                        if (part === "partialonly" || part === "partialordinal") data.suites.shift();
+                        if (part === "partialordinal") {
+                            data.id = "peer";
+                            data.suites[0].id = "s1";
+                        }
                         if (part === "partialkeys") {
                             data.entries = { s1: before, s2: original };
                             for (const s of data.suites) delete s.project;
@@ -1761,6 +1767,49 @@ async function run(browser, part) {
         }
         assert.deepEqual(errors, []);
         console.log("PASS · separate conflicting suite IDs across collections before comparing reviews");
+        return ctx.close();
+    }
+    if (part === "draftspare") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const incoming = await p.evaluate(async (example) => {
+            const local = C.expect(C.create("Local"), ["Power Supply", "First"]);
+            const project = M.project("psu");
+            const draft = { ...example, project: "psu" };
+            M.apply(project, { type: "import", data: draft });
+            const test = project.tests[0];
+            while (test.questions.some((q) => !q.answer))
+                M.apply(project, { type: "resolve", id: 1, index: test.questions.findIndex((q) => !q.answer),
+                    actor: "Mel", answer: "CR-1" });
+            M.apply(project, { type: "review", id: 1, actor: "Mel" });
+            local.suites[0].id = "s1";
+            Object.assign(local.suites[1], { id: "s2", key: "psu", project: "local" });
+            await store.put("local", 0, M.record(project));
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            const peer = C.record(C.create("Peer"), new Map());
+            draft.tests[0].configuration = "Revised";
+            return { ...peer, suites: [{ id: "s1", name: "First", draft }] };
+        }, example);
+        await click("Import files");
+        await p.setInputFiles("[name=file]", pack(incoming));
+        await inDialog("Import");
+        await p.waitForFunction(() => !busy);
+        const report = await p.innerText("dialog");
+        assert.doesNotMatch(report, /Not loaded/);
+        assert.match(report, /1 review reopened/);
+        assert.match(report, /Still without a draft\s+Power Supply/);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return [suites.map((s) => [s.id, s.name, !!s.project]), suites[1].project.tests[0].config,
+                tests.some((r) => r.includes("Mel"))];
+        }), [[["s1", "Power Supply", false], ["s2", "First", true]], "Revised", false]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a returning draft reopens its signed test without taking an empty foreign ID");
         return ctx.close();
     }
     if (["swappedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
@@ -4905,6 +4954,9 @@ async function run(browser, part) {
         await run(browser, "partialclone");
         await run(browser, "partialalias");
         await run(browser, "partiallocal");
+        await run(browser, "partialonly");
+        await run(browser, "partialordinal");
+        await run(browser, "draftspare");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");
