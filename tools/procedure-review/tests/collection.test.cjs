@@ -7618,13 +7618,13 @@ test("a returning manual review cannot consume an unrelated empty foreign ID", (
         check(restored, restored.load([input(w.file())]));
     }
 });
-for (const tail of ["sign", "same", "withdraw", "finding"])
+for (const tail of ["sign", "same", "withdraw", "finding", "original"])
 test("a reused peer ID cannot overrule the suite listed under the saved name · " + tail, () => {
     for (const keyed of [false, true]) for (const reverse of [false, true])
     for (const empty of [false, true]) for (const name of ["First", "FIRST"])
     for (const other of ["new", "empty", "loaded"]) {
-        const w = world(), signed = signedManual("Meter");
-        const base = tail === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) :
+        const w = world(), signed = signedManual(tail === "original" ? "First" : "Meter");
+        const base = tail === "sign" || tail === "original" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) :
             structuredClone(signed);
         if (tail === "withdraw") M.apply(signed, { type: "reopen", id: 1 });
         if (tail === "finding") M.apply(signed, { type: "evidence", id: 1, actor: "Pat", kind: "Finding", text: "Second only" });
@@ -7639,12 +7639,25 @@ test("a reused peer ID cannot overrule the suite listed under the saved name · 
         if (keyed) data.entries = { s2: M.record(signed) };
         else second.project = M.record(signed);
         const check = (target, result) => {
+            // With First inside a dictionary entry filed under Second,
+            // the file itself signals a conflict. Preserve the saved
+            // reviews and identify the conflict on every attempt.
+            if (keyed && tail === "original") {
+                assert.ok(result.problems.length);
+                assert.ok(result.problems.every((x) => /Several entries fit|file name fits/.test(x.message)));
+                assert.deepEqual(approvedSuites(target), []);
+                assert.deepEqual(target.col.suites.map((s) => s.name.toLowerCase()).sort(), ["first", "second"]);
+                const firstRow = target.col.suites.find((s) => s.name.toLowerCase() === "first");
+                assert.deepEqual(target.project(firstRow.name).events, base.events);
+                assert.deepEqual(result.without, other === "loaded" ? [] : ["Second"]);
+                return;
+            }
             assert.deepEqual(result.problems, []);
             assert.deepEqual(result.without, []);
             assert.equal(target.col.suites.length, 2);
             assert.deepEqual(target.project(target === copy ? name : "First").events, base.events);
             assert.deepEqual(target.project("Second").events, signed.events);
-            const expected = [tail !== "sign" && (target === copy ? name : "First"), tail !== "withdraw" && "Second"];
+            const expected = [base.tests[0].review && (target === copy ? name : "First"), tail !== "withdraw" && "Second"];
             assert.deepEqual(approvedSuites(target).sort(), expected.filter(Boolean).sort());
         };
         const incoming = input(data), copy = world({ ...C.read(incoming.data), id: "copy" });
@@ -7658,7 +7671,12 @@ test("a reused peer ID cannot overrule the suite listed under the saved name · 
         check(w, w.load([input(data)]));
         assert.deepEqual(w.col.suites.map((s) => s.id), ids);
         const restored = world();
-        check(restored, restored.load([input(w.file())]));
+        const reopened = restored.load([input(w.file())]);
+        if (keyed && tail === "original") {
+            assert.deepEqual(reopened.problems, []);
+            assert.deepEqual(restored.file().suites, w.file().suites);
+            assert.deepEqual(approvedSuites(restored), approvedSuites(w));
+        } else check(restored, reopened);
     }
 });
 for (const match of ["neither", "draft", "project and draft"])
@@ -7720,7 +7738,7 @@ test("confirm a first draft packed separately from its signed manual owner", () 
     assert.ok(repeat.changes.every((c) => !c.confirmMatch));
     assert.equal(w.col.suites.length, 1);
 });
-for (const renamed of [false, true])
+for (const renamed of [false, true, "case"])
 test("local work cannot hide another manual suite beside an empty row · renamed " + renamed, () => {
     for (const reverse of [true, false]) for (const keyed of [true, false])
     for (const local of ["finding", "approval"]) for (const incoming of ["base", "finding", "approval", "withdrawn"]) {
@@ -7734,7 +7752,10 @@ test("local work cannot hide another manual suite beside an empty row · renamed
         const held = local === "approval" ? signed : finding("Lee");
         const first = { id: "s1", name: "First" }, second = { id: "s2", name: "Second" };
         const input = (data) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) });
-        w.load([input({ ...w.file(), suites: [{ ...first, name: renamed ? "Old First" : "First", project: M.record(held) }] })]);
+        const byCase = renamed === "case";
+        const owner = byCase ? { id: "u1", name: "First" } : { ...first, name: renamed ? "Old First" : "First" };
+        if (byCase) first.name = "FIRST";
+        w.load([input({ ...w.file(), suites: [{ ...owner, project: M.record(held) }] })]);
         const next = incoming === "base" ? base : incoming === "finding" ? finding("Pat") : structuredClone(signed);
         if (incoming === "withdrawn") M.apply(next, { type: "reopen", id: 1 });
         const saved = w.file(), data = { ...saved, suites: reverse ? [second, first] : [first, second] };
@@ -7745,9 +7766,9 @@ test("local work cannot hide another manual suite beside an empty row · renamed
             assert.deepEqual(r.problems, [], JSON.stringify({ reverse, keyed, local, incoming }));
             assert.deepEqual(r.without, []);
             assert.equal(target.col.suites.length, 2);
-            assert.deepEqual(target.project("First").events, held.events);
+            assert.deepEqual(target.project(first.name).events, held.events);
             assert.deepEqual(target.project("Second").events, next.events);
-            const expected = [local === "approval" && "First", incoming === "approval" && "Second"].filter(Boolean);
+            const expected = [local === "approval" && first.name, incoming === "approval" && "Second"].filter(Boolean);
             assert.deepEqual(approvedSuites(target).sort(), expected);
         };
         const opened = input(data).data, copy = world({ ...C.read(opened), id: "copy" });

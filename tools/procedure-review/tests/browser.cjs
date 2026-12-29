@@ -1016,7 +1016,8 @@ async function run(browser, part) {
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
-        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal", "partialnewer", "partialwithdraw",
+        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal",
+        "partialnewer", "partialwithdraw", "partialupper",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1125,6 +1126,7 @@ async function run(browser, part) {
             }
             const partial = part.startsWith("partial");
             const withdrawal = part === "partialwithdraw";
+            const upper = part === "partialupper";
             const signedBase = part === "partialclone" || part === "partialalias";
             const empty = ["partialempty", "partialforeign", "partialonly"].includes(part);
             const peer = ["partialpeer", "partialgap", "partialcase", "partialsource", "partialbatch"].includes(part);
@@ -1150,7 +1152,8 @@ async function run(browser, part) {
                         const before = signedBase || withdrawal ? original : { ...original, events: original.events.slice(0, -1) };
                         data.suites = [{ id: peer ? "u1" : "s1", name: "First", project: before }];
                         if (part === "partialnewer") data.suites[0].name = "Old First";
-                        if (part === "partiallocal" || part === "partialnewer") data.suites[0].project = await p.evaluate((before) => {
+                        if (upper) data.suites[0].id = "u1";
+                        if (part === "partiallocal" || part === "partialnewer" || upper) data.suites[0].project = await p.evaluate((before) => {
                             const p = M.replay(before);
                             M.apply(p, { type: "evidence", id: 1, kind: "Finding", actor: "Lee", text: "Local only" });
                             return M.record(p);
@@ -1201,9 +1204,10 @@ async function run(browser, part) {
                             }, original);
                         }
                         if (part === "partiallocal") delete data.suites[0].project;
-                        if (part === "partialnewer") {
+                        if (part === "partialnewer" || upper) {
                             data.edited = new Date(Date.parse(data.edited) + 60000).toISOString();
-                            data.suites[0] = { id: "s1", name: "First" };
+                            data.suites[0] = { id: "s1", name: upper ? "FIRST" : "First" };
+                            if (upper) data.suites.reverse();
                         }
                         if (part === "partialfinding" || part === "partialdraft" || signedBase) {
                             delete data.suites[0].project;
@@ -1285,8 +1289,8 @@ async function run(browser, part) {
                 }
                 if (manual) await inDialog("Load decisions");
                 await p.waitForFunction(() => !busy);
-                if (part === "partialnewer") {
-                    assert.match(await p.innerText("dialog"), /Old First[\s\S]*First/);
+                if (part === "partialnewer" || upper) {
+                    assert.match(await p.innerText("dialog"), upper ? /First[\s\S]*FIRST/ : /Old First[\s\S]*First/);
                     await inDialog("Replace and import");
                     await p.waitForFunction(() => !busy);
                 }
@@ -1336,8 +1340,9 @@ async function run(browser, part) {
                         assert.deepEqual(rows.splice(1, 1), [[part === "partialthird" ? "Third" : "Power Supply", false, false]]);
                         ids.splice(1, 1);
                     }
-                    assert.deepEqual(rows, [["First", false, withdrawal], ["Second", false, !withdrawal && !finding && part !== "partialdraft"]]);
-                    assert.equal(ids[0], peer ? "u1" : "s1");
+                    assert.deepEqual(rows, [[upper ? "FIRST" : "First", false, withdrawal],
+                        ["Second", false, !withdrawal && !finding && part !== "partialdraft"]]);
+                    assert.equal(ids[0], peer || upper ? "u1" : "s1");
                     if (part === "partialcross" || withdrawal) assert.notEqual(ids[1], ids[0]);
                     else assert.equal(ids[1], "s2");
                     assert.deepEqual(await p.evaluate((finding) => {
@@ -5041,6 +5046,7 @@ async function run(browser, part) {
         await run(browser, "partialalias");
         await run(browser, "partiallocal");
         await run(browser, "partialnewer");
+        await run(browser, "partialupper");
         await run(browser, "partialonly");
         await run(browser, "partialordinal");
         await run(browser, "draftspare");

@@ -702,10 +702,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const former = p.name === entry.name && q.name === p.name;
         const paired = owner.pairedRow?.listing === peer.id && owner.pairedRow?.id === entry.id;
         // A newer timestamp alone cannot make another suite an alias.
-        // A retry can use the saved proposal. Independently numbered
-        // manifests can also identify a row by the same normalized name.
+        // A retry can use the saved proposal. A case-only match on a
+        // different ID can identify the original, unchanged project
+        // but cannot authorize moving a sibling's new work.
+        const snapshot = peer.id !== owner.id && owner.name === p.name &&
+            plain(peer.name) === plain(owner.name) && q.events.length === p.events.length &&
+            startsWith(q.events, p.events);
         const rename = peer.name !== owner.name && (peer.name === owner.pendingName?.name ||
-            (newer && (entry.name === owner.name || (peer.id !== owner.id && plain(peer.name) === plain(owner.name)))));
+            (newer && (entry.name === owner.name || snapshot)));
         const alias = former || (!peer.unread && q.name === p.name && (paired || rename));
         // Keep forks and competing owners visible for the conflict report.
         if (!startsWith(q.events, p.events)) return !peer.unread && alias;
@@ -1086,6 +1090,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // with the project label. Recover the literal listing
                 // only when the saved history confirms that same ID.
                 const prior = projects.get(stored.project), incoming = replayed(entry.project);
+                // A foreign ordinal ID cannot settle a filename conflict
+                // when the file separately lists the saved manual owner.
+                if (data.id !== col.id && manualHistory(incoming) && stored.name === incoming.name &&
+                    similar(data.suites, [stored.name]).some((row) => !row.project && !row.draft &&
+                        !unplaced.some((other) => other.looseFile === sourceId(row))))
+                    continue;
                 if (entry.looseFile === stored.id && prior && prior.name === incoming?.name &&
                     !data.suites.some((s) => s.id === stored.id)) {
                     const row = data.suites.find((s) => s[originalListingId] === stored.id);
@@ -2235,7 +2245,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A signed continuation can be packed under its draft ID
                 // beside an empty listing. Show both labels before using
                 // that pairing for the first time.
-                if (target === null && change.action === "updated" && input.pair?.manual && input.packedLabel &&
+                if (target === null && input.pair?.manual && input.packedLabel &&
+                    (change.action === "updated" || (input.rename && input.pair.listing !== s.id)) &&
                     input.packedLabel !== s.name && (s.pairedRow?.listing !== input.pair.listing ||
                         s.pairedRow?.id !== input.pair.id)) {
                     change.confirmMatch = s.name;
