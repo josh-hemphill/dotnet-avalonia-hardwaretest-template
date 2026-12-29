@@ -7245,6 +7245,62 @@ test("co-listed missing or damaged records cannot claim a sibling's sign-off", (
         check(world(), w.file(), false);
     }
 });
+test("a saved manual suite with a different ID keeps its own co-listed history", () => {
+    for (const route of ["inline", "keys", "top", "references"]) for (const reverse of [false, true])
+    for (const state of ["identical", "continued", "diverged", "damaged"]) for (const both of [false, true]) {
+        const w = world(), approved = signedManual("Meter");
+        const base = M.replay({ ...M.record(approved), events: approved.events.slice(0, -1) });
+        const first = state === "diverged" ? forkManual(approved) : base;
+        const second = state === "identical" ? base : approved;
+        const local = [{ id: "u1", name: "First", project: M.record(base) }];
+        if (both) local.push({ id: "u2", name: "Second", project: M.record(base) });
+        const input = (d) => file(d, "peer.json", "collection");
+        assert.deepEqual(w.load([input({ ...w.file(), suites: local })]).problems, []);
+        const open = (broken) => {
+            const data = { ...w.file(), id: "peer", suites: [
+                { id: "s1", name: "First", project: M.record(first) },
+                { id: "s2", name: "Second", project: M.record(second) }] };
+            if (broken) delete data.suites[0].project.format;
+            if (reverse) data.suites.reverse();
+            if (route !== "inline") for (const s of data.suites) {
+                if (route === "references") s.source = "file-" + s.id;
+                const table = route === "top" ? data : (data.entries ??= {});
+                table[s.source ?? s.id] = s.project;
+                delete s.project;
+            }
+            return files.open(Buffer.from(JSON.stringify(data)), M.readable).data;
+        };
+        const check = (broken) => {
+            const r = w.load([input(open(broken))]);
+            assert.equal(r.problems.length, broken ? 1 : 0);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.id), ["u1", both ? "u2" : "s2"]);
+            assert.deepEqual(w.project("First").events, first.events);
+            assert.deepEqual(w.project("Second").events, second.events);
+            assert.deepEqual(approvedSuites(w), state === "identical" ? [] : ["Second"]);
+        };
+        check(state === "damaged");
+        check(false);
+    }
+});
+test("a keyed continuation can still identify its own suite beside a matching project label", () => {
+    for (const foreign of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), signed = signedManual("Meter");
+        const before = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const first = { id: "s1", name: "First" }, second = { id: "s2", name: "Second" };
+        const local = { ...M.record(before), name: foreign ? "Meter" : "First" };
+        const initial = { ...w.file(), suites: [{ ...first, project: local }, { id: "s3", name: "Meter" }] };
+        assert.deepEqual(w.load([file(initial, "saved.json", "collection")]).problems, []);
+        const data = { ...w.file(), id: foreign ? "other" : w.col.id, suites: reverse ? [second, first] : [first, second],
+            entries: { s1: M.record(signed), s2: M.record(before) } };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+        // Second has no saved owner and its inner name points to Meter.
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /“Second”.*“Meter”/);
+        assert.deepEqual(w.project("First").events, signed.events);
+        assert.deepEqual(approvedSuites(w), ["First"]);
+    }
+});
 test("refused sibling branches leave the missing suite visible", () => {
     for (const reverse of [false, true]) {
         const w = world(), q = signedManual("Meter"), other = forkManual(q);

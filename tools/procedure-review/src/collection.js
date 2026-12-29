@@ -697,16 +697,35 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // An empty alias can identify the saved owner of a separately
     // packed review. A damaged record or a known pair of suite IDs
     // instead describes two different suites, even with shared history.
-    function manualOwnership(data, col) {
+    function manualOwnership(data, col, projects, replayed) {
         const listed = new Map(data.suites.filter((s) => !s.loose).map((s) => [s.id, s]));
         const saved = new Set(col.suites.map((s) => s[copiedOwner]?.id ?? s.id));
+        // A peer may use different IDs for the same collection. Reserve
+        // one exact label with agreeing history in both directions before
+        // a sibling with the same underlying project name can claim it.
+        const damaged = (s) => s.needsDraft || s.unreadReference || s.several;
+        const byName = new Map(), matched = new Map();
+        for (const row of listed.values()) byName.set(row.name, byName.has(row.name) ? null : row);
+        for (const owner of col.suites) {
+            if (listed.has(owner.id)) continue;
+            const row = byName.get(owner.name);
+            if (!row || !listedHistory(row) || saved.has(row.id)) continue;
+            const p = projects.get(owner.project);
+            if (!manualHistory(p)) continue;
+            const q = replayed(row.project);
+            // Damage can hold back an exact label, never attach a review.
+            if (damaged(row) || (row.project && !q) ||
+                (continuesManual(owner, p, row, q) && !col.suites.some((s) => s !== owner &&
+                    s.name === owner.name && continuesManual(s, projects.get(s.project), row, q))))
+                matched.set(owner.id, row.id);
+        }
         return (entry, owner) => {
             if (entry.id === owner.id || !listedHistory(entry)) return true;
+            if (matched.has(owner.id)) return matched.get(owner.id) === entry.id;
             const slot = listed.get(owner.id);
             if (!slot) return true;
             if (data.id === col.id && saved.has(entry.id) && saved.has(slot.id)) return false;
-            return !(slot.needsDraft || slot.unreadReference || slot.several ||
-                (listedHistory(slot) && (slot.project || slot.draft)));
+            return !(damaged(slot) || (listedHistory(slot) && (slot.project || slot.draft)));
         };
     }
     // A reimport can have several owners of the same early history.
@@ -715,7 +734,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (data.id !== col.id || !listedHistory(s) || !manualHistory(q)) return;
         const row = col.suites.find((x) => x.id === s.id);
         const p = projects.get(row?.project);
-        if (p && p.name === q.name && continuesManual(row, p, s, q)) return row;
+        // A downloaded project may use its saved suite label in place
+        // of the underlying name. Still require the same history and ID.
+        if (p && (p.name === q.name || (row.name === s.name && p.name === row.name)) &&
+            continuesManual(row, p, s, q)) return row;
     }
     const provisional = (s) => !s.loose && s.looseFile !== undefined &&
         s.looseFile !== s.id && packedKey(s) !== s.id;
@@ -1000,7 +1022,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const redirected = new Map();
             const mapped = linkedListings(data, col, projects, replayed);
             const mappedIds = new Set(mapped.map((x) => x.id));
-            const canOwn = manualOwnership(data, col);
+            const canOwn = manualOwnership(data, col, projects, replayed);
             const returning = new Set(), gaps = new Set();
             const listings = data.suites.filter((s) => !s.loose);
             for (const x of data.suites) {
@@ -1112,7 +1134,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // The collector and a loose array entry both use the
                 // project key as an ID. Only a listed ID is authoritative.
                 if (direct || !stored || (!s.loose && stored.id === s.id) || !col.suites.includes(stored)) return s;
-                if (paired) return { ...s, [resolvedLoose]: stored.id };
+                if (paired) return { ...s, [resolvedLoose]: stored.id, [keyedHistory]: listedHistory(s) };
                 const target = data.suites.find((x) => !x.loose && (x.id === row.id || x[fallbackId] === row.id));
                 // An unlisted draft can return beside a corrected file
                 // for a similarly named row. Its own ID is already held,
@@ -1198,7 +1220,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (input.kind !== "backup" && input.kind !== "collection") continue;
             if (!loads(input)) continue;
             const entries = input.kind === "backup" ? [input] : packed(input);
-            const canOwn = input.kind === "collection" && manualOwnership(input.data, col);
+            const canOwn = input.kind === "collection" && manualOwnership(input.data, col, projects, replayed);
             for (const entry of entries) {
                 const p = replayed(entry === input ? input.data : entry.project);
                 if (!p?.events.length || p.events[0].cmd.type === "import") continue;
@@ -1398,7 +1420,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const manifests = chosen.filter((x) => x.kind === "collection" && loads(x))
             .sort((a, b) => Date.parse(b.data.edited) - Date.parse(a.data.edited));
         for (const input of manifests) {
-            const canOwn = manualOwnership(input.data, col);
+            const canOwn = manualOwnership(input.data, col, projects, replayed);
             for (const s of packed(input)) {
                 if (!rejected.has(s) || consumed.has(s) || s.loose || (disputed.has(s) && !col.suites.some((x) => x.id === s.id))) continue;
                 const later = continued.get(s);
@@ -1484,7 +1506,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (slot && manualHistory(p)) owners.set(slot, { stored: col.suites[i], p, matches: [] });
         }
         if (!owners.size) return input;
-        const available = manualOwnership(input.data, col);
+        const available = manualOwnership(input.data, col, projects,
+            (data) => data && attempt({ kind: "backup", data }).value);
         const claims = new Map(), invalid = new Set();
         const replacements = new Map(), omitted = new Set();
         for (const row of rows) {
@@ -2337,6 +2360,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A previous entry using a stored project must not hide it from
         // later identity checks. The plan reports repeated assignments.
         const stored = next.suites.filter((x) => !byId.has(x.id) && !used.has(x));
+        const canOwn = manualOwnership(data, next, projects, replayed);
         // A packed entry on another row may be redirected to the listed
         // owner of any of its drafts. Hold that owner's name until the
         // entry succeeds, independent of which row comes first.
@@ -2422,7 +2446,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const backup = replayed(s.project);
                     // Unlisted backups can share history with a listed
                     // suite. A competing history must still be reported.
-                    const candidates = s.loose ? next.suites : stored;
+                    const candidates = s.loose ? next.suites : stored.filter((x) => canOwn(s, x));
                     if (!known && !backup && candidates.some((x) => {
                         const p = projects.get(x.project);
                         return manualHistory(p) && manualHint(x, p, s.project);
@@ -2694,7 +2718,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const project = projects.get(s.project);
             if (project && imports(project).some((k) => keys.has(k))) provided.add(s.id);
         }
-        const available = manualOwnership(data, col);
+        const available = manualOwnership(data, col, projects, replayed);
         for (const { row, p } of supplied) {
             const candidates = manualOwners(resolved.filter((s) => available(row, s)), projects, row, p);
             if (candidates.length !== 1) continue;
