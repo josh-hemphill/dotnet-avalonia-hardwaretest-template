@@ -1016,7 +1016,7 @@ async function run(browser, part) {
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
-        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal",
+        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal", "partialnewer",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1148,7 +1148,8 @@ async function run(browser, part) {
                         if (signedBase) original.name = "First";
                         const before = signedBase ? original : { ...original, events: original.events.slice(0, -1) };
                         data.suites = [{ id: peer ? "u1" : "s1", name: "First", project: before }];
-                        if (part === "partiallocal") data.suites[0].project = await p.evaluate((before) => {
+                        if (part === "partialnewer") data.suites[0].name = "Old First";
+                        if (part === "partiallocal" || part === "partialnewer") data.suites[0].project = await p.evaluate((before) => {
                             const p = M.replay(before);
                             M.apply(p, { type: "evidence", id: 1, kind: "Finding", actor: "Lee", text: "Local only" });
                             return M.record(p);
@@ -1194,6 +1195,10 @@ async function run(browser, part) {
                             data.suites[1].id = "s1";
                         }
                         if (part === "partiallocal") delete data.suites[0].project;
+                        if (part === "partialnewer") {
+                            data.edited = new Date(Date.parse(data.edited) + 60000).toISOString();
+                            data.suites[0] = { id: "s1", name: "First" };
+                        }
                         if (part === "partialfinding" || part === "partialdraft" || signedBase) {
                             delete data.suites[0].project;
                             data.suites[1].project = await p.evaluate(({ before, example, part, signedBase }) => {
@@ -1274,6 +1279,11 @@ async function run(browser, part) {
                 }
                 if (manual) await inDialog("Load decisions");
                 await p.waitForFunction(() => !busy);
+                if (part === "partialnewer") {
+                    assert.match(await p.innerText("dialog"), /Old First[\s\S]*First/);
+                    await inDialog("Replace and import");
+                    await p.waitForFunction(() => !busy);
+                }
                 if (part === "partialalias") {
                     assert.match(await p.innerText("dialog"), /Draft ID · Second[\s\S]*Saved suite · Second[\s\S]*Expected suite · First/);
                     await inDialog("Cancel");
@@ -1769,10 +1779,11 @@ async function run(browser, part) {
         console.log("PASS · separate conflicting suite IDs across collections before comparing reviews");
         return ctx.close();
     }
-    if (part === "draftspare") {
+    if (part === "draftspare" || part === "draftmanual") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async (example) => {
+        const manual = part === "draftmanual";
+        const incoming = await p.evaluate(async ({ example, manual }) => {
             const local = C.expect(C.create("Local"), ["Power Supply", "First"]);
             const project = M.project("psu");
             const draft = { ...example, project: "psu" };
@@ -1783,6 +1794,16 @@ async function run(browser, part) {
                     actor: "Mel", answer: "CR-1" });
             M.apply(project, { type: "review", id: 1, actor: "Mel" });
             local.suites[0].id = "s1";
+            if (manual) {
+                const own = M.project("Power Supply");
+                M.apply(own, { type: "add", names: ["Meter"], group: "Bench" });
+                const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
+                M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
+                    depends: [], legacy, target: { ...legacy, file: "Test.cs" } });
+                M.apply(own, { type: "review", id: 1, actor: "Lee" });
+                local.suites[0].project = "manual";
+                await store.put("manual", 0, M.record(own));
+            }
             Object.assign(local.suites[1], { id: "s2", key: "psu", project: "local" });
             await store.put("local", 0, M.record(project));
             await saveCollection(local, [], { version: 0 });
@@ -1790,7 +1811,7 @@ async function run(browser, part) {
             const peer = C.record(C.create("Peer"), new Map());
             draft.tests[0].configuration = "Revised";
             return { ...peer, suites: [{ id: "s1", name: "First", draft }] };
-        }, example);
+        }, { example, manual });
         await click("Import files");
         await p.setInputFiles("[name=file]", pack(incoming));
         await inDialog("Import");
@@ -1798,7 +1819,8 @@ async function run(browser, part) {
         const report = await p.innerText("dialog");
         assert.doesNotMatch(report, /Not loaded/);
         assert.match(report, /1 review reopened/);
-        assert.match(report, /Still without a draft\s+Power Supply/);
+        if (manual) assert.doesNotMatch(report, /Still without a draft/);
+        else assert.match(report, /Still without a draft\s+Power Supply/);
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
@@ -1806,15 +1828,16 @@ async function run(browser, part) {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const tests = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return [suites.map((s) => [s.id, s.name, !!s.project]), suites[1].project.tests[0].config,
-                tests.some((r) => r.includes("Mel"))];
-        }), [[["s1", "Power Supply", false], ["s2", "First", true]], "Revised", false]);
+                tests.some((r) => r.includes("Mel")), tests.filter((r) => r.includes("Lee")).map((r) => r[0])];
+        }), [[["s1", "Power Supply", manual], ["s2", "First", true]], "Revised", false, manual ? ["Power Supply"] : []]);
         assert.deepEqual(errors, []);
-        console.log("PASS · a returning draft reopens its signed test without taking an empty foreign ID");
+        console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["swappedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
+    if (["swappedids", "restoredids", "shiftedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
+        const roundtrip = part === "restoredids" || part === "shiftedids";
         const incoming = await p.evaluate(async (mode) => {
             const local = C.expect(C.create("Local"), ["Power rails", "Thermal limits"]);
             const peer = C.create("Peer");
@@ -1846,7 +1869,7 @@ async function run(browser, part) {
             await openCollection(local.id);
             if (mode === "unlistedid") Object.assign(peer, { id: local.id, name: local.name, edited: local.edited });
             return C.record(peer, projects);
-        }, part);
+        }, roundtrip ? "swappedids" : part);
         if (part === "unlistedid") {
             incoming.suites.shift();
             incoming.extra = { ...example, project: "s-0" };
@@ -1880,7 +1903,7 @@ async function run(browser, part) {
             console.log("PASS · reopen only the matching manual review after an ID collision · " + part);
             return ctx.close();
         }
-        if (part !== "swappedids") {
+        if (part !== "swappedids" && !roundtrip) {
             for (let n = 0; n < 2; n++) {
                 await click("Import files");
                 await p.setInputFiles("[name=file]", pack(incoming));
@@ -1933,8 +1956,53 @@ async function run(browser, part) {
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return rows.slice(1).map((r) => [r[0], r.includes("Mel"), r.includes("Lee")]);
         }), [["Power rails", true, false], ["Thermal limits", false, true]]);
+        if (roundtrip) {
+            const download = async () => {
+                await click("Export");
+                const [dl] = await Promise.all([p.waitForEvent("download"), click("Download collection file · JSON")]);
+                return JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
+            };
+            const original = await download();
+            await click("Projects");
+            await inDialog("Open a file");
+            await p.setInputFiles("[name=file]", pack(original));
+            await inDialog("Open");
+            await p.selectOption("[name=into]", "copy");
+            await inDialog("Continue");
+            await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            await close();
+            assert.notEqual(await p.evaluate(() => audit.data.id), original.id);
+            let returned = incoming;
+            if (part === "shiftedids") {
+                for (const [from, to] of [["Thermal limits", "Cooling"], ["Power rails", "Thermal limits"]]) {
+                    await click("Actions for " + from);
+                    await inDialog("Rename");
+                    await fill("name", to);
+                    await inDialog("Rename");
+                    await p.waitForFunction(() => !busy);
+                }
+                returned = await download();
+                assert.deepEqual(returned.suites.map((s) => s.name), ["Thermal limits", "Cooling"]);
+                await p.evaluate((id) => openCollection(id), original.id);
+            }
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(returned));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            assert.match(await p.innerText("dialog"), /0 new · 0 updated · 2 unchanged/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                return rows.slice(1).map((r) => [r[0], r.includes("Mel"), r.includes("Lee")]);
+            }), [["Power rails", true, false], ["Thermal limits", false, true]]);
+        }
         assert.deepEqual(errors, []);
-        console.log("PASS · confirm both signed matches when another collection reuses suite IDs");
+        console.log("PASS · confirm both signed matches when another collection reuses suite IDs · " + part);
         return ctx.close();
     }
     if (["manualplacement", "manualcarry", "foreignid"].includes(part)) {
@@ -4865,6 +4933,8 @@ async function run(browser, part) {
         await run(browser, "jsonid");
         await run(browser, "foreignid");
         await run(browser, "swappedids");
+        await run(browser, "restoredids");
+        await run(browser, "shiftedids");
         await run(browser, "bareid");
         await run(browser, "baremanual");
         await run(browser, "manualsibling");
@@ -4954,9 +5024,11 @@ async function run(browser, part) {
         await run(browser, "partialclone");
         await run(browser, "partialalias");
         await run(browser, "partiallocal");
+        await run(browser, "partialnewer");
         await run(browser, "partialonly");
         await run(browser, "partialordinal");
         await run(browser, "draftspare");
+        await run(browser, "draftmanual");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");

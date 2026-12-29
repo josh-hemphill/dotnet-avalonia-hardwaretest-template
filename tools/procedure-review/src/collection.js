@@ -701,7 +701,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function manualAlias(owner, peer, p, entry, q, ambiguous, newer) {
         const former = p.name === entry.name && q.name === p.name;
         const paired = owner.pairedRow?.listing === peer.id && owner.pairedRow?.id === entry.id;
-        const rename = peer.name !== owner.name && (newer || peer.name === owner.pendingName?.name);
+        // A newer timestamp alone cannot make another suite an alias.
+        // A retry can use the saved proposal. Independently numbered
+        // manifests can also identify a row by the same normalized name.
+        const rename = peer.name !== owner.name && (peer.name === owner.pendingName?.name ||
+            (newer && (entry.name === owner.name || (peer.id !== owner.id && plain(peer.name) === plain(owner.name)))));
         const alias = former || (!peer.unread && q.name === p.name && (paired || rename));
         // Keep forks and competing owners visible for the conflict report.
         if (!startsWith(q.events, p.events)) return !peer.unread && alias;
@@ -1064,7 +1068,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     (x.id === owner.id || (!s.loose && !spare && x.id === s.id) || x.name === owner.name))) return;
                 return owner;
             }
-            const slots = new Map(), invalid = new Set();
+            const slots = new Map(), invalid = new Set(), returningIds = new Map();
             for (const [i, entry] of unplaced.entries()) {
                 if (!valid(entry)) {
                     invalid.add(i);
@@ -1078,6 +1082,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 if (owners.length !== 1) continue;
                 const [stored] = owners;
+                // A renamed copy can make a dictionary key disagree
+                // with the project label. Recover the literal listing
+                // only when the saved history confirms that same ID.
+                const prior = projects.get(stored.project), incoming = replayed(entry.project);
+                if (entry.looseFile === stored.id && prior && prior.name === incoming?.name &&
+                    !data.suites.some((s) => s.id === stored.id)) {
+                    const row = data.suites.find((s) => s[originalListingId] === stored.id);
+                    if (row && !row.project && !row.draft && !row.several && !row.unread &&
+                        continuesManual(stored, prior, row, incoming)) {
+                        returningIds.set(row, stored.id);
+                        slots.set(row, slots.has(row) ? null : i);
+                        continue;
+                    }
+                }
                 const { label, picks } = outer(entry.looseFile, entry.project?.name ?? "", names, suiteIds);
                 const filed = similar(data.suites, label, picks[0]);
                 const [slot] = filed;
@@ -1107,7 +1125,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
-                if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
+                if (i != null) s = { id: returningIds.get(s) ?? s.id, name: s.name, ...unplaced[i] };
                 if (!looseEntry(s)) return s;
                 if (!valid(s)) return s.loose ? [] : { id: s.id, name: s.name, unread: [], needsDraft: true, exactPlacement: s.exactPlacement };
                 if (s.looseBackup) return s; // A backup matched by exact project ID is already placed.
@@ -1720,12 +1738,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // suites. Preserve that choice for this peer's listing
                 // only. Normal validation and conflict checks still apply.
                 const confirmed = here.manualSource;
-                if (held && confirmed?.collection === data.id && confirmed.name === s.name &&
+                if (held && confirmed?.collection === data.id && confirmed.name.trim() === s.name.trim() &&
                     held.name === s.project.name && sameEvent(held.events[0], events[0])) return s;
-                const draftOnly = held && s.project.name === held.name && events.length > held.events.length &&
-                    held.events.every((e, i) => events[i]?.cmd && sameEvent(e, events[i])) &&
+                const shared = held && s.project.name === held.name &&
+                    held.events.slice(0, events.length).every((e, i) => events[i]?.cmd && sameEvent(e, events[i]));
+                // Exports omit local confirmations. Replaying a renamed
+                // project must not create a second approval or undo a
+                // later withdrawal, even when both suite labels changed.
+                if (shared && held.name !== here.name &&
+                    held.events.some((e, i) => i < events.length && e.cmd.type === "review") &&
+                    events.slice(held.events.length).every((e) => e?.cmd?.type === "reopen")) return s;
+                const draftOnly = shared && events.length > held.events.length &&
                     events.slice(held.events.length).every((e) => e?.cmd?.type === "import");
                 const own = similar(col.suites, [s.name.trim()]);
+                // A separate copy can move several labels at once.
+                // Preserve an unambiguous history on its original ID
+                // when the competing label belongs to unrelated work.
+                if (shared && (own.length || held.name === here.name) && own.every((other) => {
+                    const p = projects.get(other.project);
+                    return p && !continuesManual(other, p, s, held);
+                })) return s;
                 if (!draftOnly && own.length && !own.includes(here)) return foreignListing(s, data.id, aliases);
             }
             // A foreign project returning to a different local review
@@ -1760,10 +1792,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!loads(s.project ? { kind: "backup", data: s.project } : { kind: "draft", data: s.draft })) return true;
             const held = projects.get(here.project);
             if (!here.key) {
-                if (!manualHistory(held)) return !!key && col.suites.some((other) => {
+                // A draft already bound elsewhere is not this manual
+                // review's first draft, even if the peer reused its ID.
+                if (key && col.suites.some((other) => {
                     const project = projects.get(other.project);
-                    return project && imports(project).includes(key);
-                });
+                    return other !== here && project && imports(project).includes(key);
+                })) return true;
+                if (!manualHistory(held)) return false;
                 const incoming = replayed(s.project);
                 // An unrelated review cannot continue this manual suite.
                 // Its real continuation can be listed under another ID.
@@ -2247,7 +2282,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
                 if (change.confirmMatch && input.foreignCollection && input.listingId === s.id &&
                     input.name !== s.name && manualHistory(restored) && !s.key)
-                    s.manualSource = { collection: input.foreignCollection, name: input.name };
+                    s.manualSource = { collection: input.foreignCollection, name: input.name.trim() };
                 change.name = renames.get(s) ?? s.name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
