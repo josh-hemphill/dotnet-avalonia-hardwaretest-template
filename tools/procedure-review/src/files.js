@@ -29,11 +29,11 @@ const reviewFiles = (() => {
         ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
             (typeof value.name === "string" && Object.hasOwn(value, "events")) ||
             (typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format)));
-    // A wrapper cannot be replayed. Check every embedded version before
-    // using the first recognizable record to identify a damaged entry.
-    function wrappedRecord(value) {
+    // A wrapper cannot be replayed. Every recognizable record can still
+    // identify a missing suite, regardless of its position in the array.
+    function wrappedRecords(value) {
         const nested = Array.isArray(value) ? value : [value?.data];
-        let first;
+        const records = [];
         for (let part of nested) {
             // Older collections can serialize the entry, its wrapper or both.
             if (typeof part === "string" && /^\s*\{/.test(part)) {
@@ -44,9 +44,9 @@ const reviewFiles = (() => {
                 }
             }
             checkFormat(part);
-            if (!first && recordShape(part)) first = part;
+            if (recordShape(part)) records.push(part);
         }
-        return first;
+        return records.length ? records : undefined;
     }
     function damagedKeys(value) {
         const keys = typeof value?.project === "string" ? [value.project] : [];
@@ -55,7 +55,7 @@ const reviewFiles = (() => {
         return keys;
     }
     // A draft or backup says what it is, so it can be found under any field name.
-    function content(value, field) {
+    function content(value, field, entry = false) {
         const payload = ["draft", "project", "backup"].includes(field);
         const source = field === "source";
         if (payload && value != null && value !== "" &&
@@ -76,8 +76,8 @@ const reviewFiles = (() => {
         // format marker never authorizes replay, but the entry can still
         // identify a listing by its dictionary key, draft ID or name.
         if (recordShape(value)) return { damaged: true, data: value };
-        if ((payload || source || serialized) && value && typeof value === "object") {
-            const wrapped = wrappedRecord(value);
+        if ((entry || payload || source || serialized) && value && typeof value === "object") {
+            const wrapped = wrappedRecords(value);
             if (wrapped) return { damaged: true, data: wrapped };
             // An unknown object can hold a place without competing with
             // a readable inline record. Lists of source paths are metadata.
@@ -383,7 +383,7 @@ const reviewFiles = (() => {
             };
             if (found[0]?.damaged) {
                 kept.unreadReference = true;
-                kept.unreadKeys = damagedKeys(found[0].data);
+                kept.unreadKeys = [found[0].data].flat().flatMap(damagedKeys);
             } else if (found.length) {
                 // A scalar flag is not a second draft. Report the field
                 // while keeping the one readable record available.
@@ -399,19 +399,21 @@ const reviewFiles = (() => {
         // Keep the diagnostic with the damaged record. A matching listing
         // reports it there, otherwise it still belongs in Not loaded.
         const damage = [], damagedLabels = new Map(), damagedIds = new Map(), damagedNames = new Map();
-        const remember = (label, value, location) => {
+        const remember = (label, data, location) => {
+            const records = Array.isArray(data) ? data : [data];
+            const value = records.length === 1 ? records[0] : undefined;
             const file = [label, value?.name, value?.project, location].find((s) => typeof s === "string" && s.trim());
-            const item = { label, file, location, keys: damagedKeys(value) };
+            const item = { label, file, location, keys: records.flatMap(damagedKeys) };
             // Only a hint for a previously paired manual project. Never
             // replay the damaged history or attach it to a new listing.
             if (typeof value?.name === "string" && Array.isArray(value.events) && value.events.length &&
-                value.events.every((e) => e?.cmd?.type && e.cmd.type !== "import"))
+                value.events[0]?.cmd?.type !== "import" && value.events.every((e) => e?.cmd?.type))
                 item.manual = { name: value.name, events: value.events };
             damage.push(item);
             if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
-            if (typeof value?.name === "string") {
-                damagedNames.set(value.name, item);
-                if (value.name.length > 160) damagedNames.set(suiteLabel(value.name), item);
+            for (const record of records) if (typeof record?.name === "string") {
+                damagedNames.set(record.name, item);
+                if (record.name.length > 160) damagedNames.set(suiteLabel(record.name), item);
             }
             for (const key of item.keys) damagedIds.set(key, item);
         };
@@ -430,27 +432,27 @@ const reviewFiles = (() => {
             }
             if (typeof item !== "object") return typeof item === "number" && item !== 0 ? "metadata" : "empty";
             if (!Object.keys(item).length) return "empty";
-            if (wrappedRecord(item) || ["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
+            if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
                 return "damaged";
             return "metadata";
         }
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
-                const single = content(v, literalKeys.has(field) ? undefined : "");
+                const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
+                const single = content(v, literal ? undefined : "", literal && !tables.has(field));
                 if (single?.damaged) {
                     remember(field, single.data);
                     return [];
                 }
                 // Top-level keys are literal references, never guessed filenames.
                 if (single) return [{ label: "", entryKey: field, ...single }];
-                const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
                 if (literal && (!tables.has(field) || !v || typeof v !== "object" || !Object.keys(v).length)) {
                     // A filename beside a wrapped draft does not turn that
                     // draft into a separate loose record keyed by "data".
                     const kind = cell(v);
                     if (kind !== "metadata" || (references.has(field) && typeof v !== "object")) {
-                        remember(field, wrappedRecord(v) ?? v);
+                        remember(field, v);
                         return [];
                     }
                 }
@@ -460,10 +462,14 @@ const reviewFiles = (() => {
                 const unknown = [];
                 const entries = Object.entries(v).flatMap(([key, item]) => {
                     const label = Array.isArray(v) ? "" : key;
-                    const entry = content(item);
+                    // A status or comment may start with brackets or include
+                    // a test count. Only actual records in those tables can
+                    // identify a review, including damaged and wrapped ones.
+                    const descriptive = descriptions.has(field);
+                    const entry = content(item, descriptive ? field : undefined, true);
                     if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
                     else if (entry) return [{ label, ...entry }];
-                    else unknown.push({ label, item, kind: cell(item), location: field + "[" + key + "]" });
+                    else if (!descriptive) unknown.push({ label, item, kind: cell(item), location: field + "[" + key + "]" });
                     return [];
                 });
                 // Older manifests can use a table of paths instead of
@@ -476,14 +482,14 @@ const reviewFiles = (() => {
                     const referenced = keys.some((k) => references.has(k));
                     if (!container) {
                         if (!keys.some((k) => literalKeys.has(k))) continue;
-                        if (kind !== "damaged" && (descriptions.has(field) || (!referenced && (metadata || kind === "metadata")))) continue;
+                        if (!referenced && (kind === "metadata" || (kind === "empty" && metadata))) continue;
                     }
                     if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
                     // A files table may describe the source tree. A file
                     // digest or path alone is not a failed review import.
                     if (!referenced && field === "files" && label && kind === "metadata" && typeof item === "object" &&
                         ["sha256", "path", "size", "revision"].some((k) => Object.hasOwn(item, k))) continue;
-                    remember(label, wrappedRecord(item), location);
+                    remember(label, undefined, location);
                 }
                 return entries;
             });

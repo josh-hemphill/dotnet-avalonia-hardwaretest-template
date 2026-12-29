@@ -1004,7 +1004,7 @@ async function run(browser, part) {
         return ctx.close();
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
-        "wrappedkey", "flagkey", "filewrapper", "encodedwrapper"];
+        "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1074,7 +1074,7 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
-            const byId = part === "unreadid" || part === "encodedwrapper";
+            const byId = ["unreadid", "encodedwrapper", "customwrapper"].includes(part);
             const byName = part === "unreadname" || part === "localname";
             const custom = part === "wrappedkey" || part === "flagkey";
             const split = part === "splitfiles" || part === "topfield" || part === "filewrapper" || custom;
@@ -1088,8 +1088,11 @@ async function run(browser, part) {
                 const entries = byId ? [second, expected] : { [key]: broken ? unreadable : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                 const intended = !broken ? expected : part === "flagkey" ? false : { data: example };
-                const fields = part === "encodedwrapper" ? {
-                    entries: { "arbitrary.json": broken ? { data: JSON.stringify({ ...example, project: "expected" }) } : expected },
+                const encoded = JSON.stringify({ ...example, project: "expected" });
+                const fields = part === "encodedwrapper" || part === "customwrapper" ? {
+                    [part === "encodedwrapper" ? "entries" : "batch"]: {
+                        "arbitrary.json": !broken ? expected : part === "encodedwrapper" ? [example, encoded] : { data: encoded },
+                    },
                     backups: [second],
                 } : custom ? { records: { intended }, backups: [second] } :
                     part === "filewrapper" ? { intended: broken ? { data: example, filename: "psu.json" } : expected, backups: [second] } :
@@ -4054,6 +4057,7 @@ async function run(browser, part) {
         await run(browser, "wrappedkey");
         await run(browser, "filewrapper");
         await run(browser, "encodedwrapper");
+        await run(browser, "customwrapper");
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");
