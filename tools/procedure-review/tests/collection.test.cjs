@@ -6083,6 +6083,57 @@ test("a longer setup alone does not imply a shared decision", () => {
     assert.match(r.problems[0].message, /more of its setup with “Board A”.*intended suite/);
     assert.deepEqual(w.file().suites, saved.suites);
 });
+test("a new board copied from a returning review leaves the original recoverable", () => {
+    for (const extra of ["neither", "original", "copy"]) {
+        const w = world(), a = signedManual("Board A");
+        const base = { ...M.record(a), events: a.events.slice(0, -1) };
+        const input = (suites) => file({ ...w.file(), suites }, "returned.json", "collection");
+        const row = { id: "a", name: "Board A" };
+        w.load([input([{ ...row, project: base }])]);
+        const c = structuredClone(a);
+        if (extra !== "neither") M.apply(extra === "original" ? a : c,
+            { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: extra });
+        const returned = input([{ ...row, project: M.record(a) },
+            { id: "c", name: "Board C", project: M.record(c) }]);
+        const result = w.load([returned]);
+        assert.match(result.problems[0].message, /more review history with “Board C”/);
+        assert.deepEqual(approvedSuites(w), ["Board C"]);
+        assert.deepEqual(w.project("Board A").events, base.events);
+        assert.deepEqual(w.load([manualBackup(a)], 0).problems, []);
+        assert.deepEqual(w.project("Board A").events, a.events);
+        assert.deepEqual(w.project("Board C").events, c.events);
+    }
+});
+for (const layout of ["inline", "key", "reference"])
+test("an incoming finding supersedes the stored setup in an empty-board prompt · " + layout, () => {
+    for (const blank of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), signed = signedManual("Template");
+        const p = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const a = { id: "a", name: "Board A" }, b = { id: "b", name: "Board B" };
+        const suites = [{ ...a, project: M.record(p) }, blank ? { ...b, project: M.record(M.project("Template")) } : b];
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Board A only" });
+        const q = structuredClone(p);
+        review(q);
+        const saved = w.file(), rows = [a, b];
+        const data = { ...saved, suites: reverse ? rows.reverse() : rows };
+        for (const row of rows) {
+            const project = M.record(row === a ? p : q);
+            if (layout === "inline") row.project = project;
+            else {
+                if (layout === "reference") row.file = row.id + "17.json";
+                (data.files ??= {})[row.file ?? row.id] = project;
+            }
+        }
+        const plan = C.plan(w.col, w.projects, [input(data)]);
+        const change = plan.changes.find((c) => c.name === "Board B");
+        assert.equal(change.confirmMatch, "Board B");
+        assert.deepEqual(change.related, ["Board A"]);
+        assert.equal(change.sharedSetups, undefined);
+        assert.deepEqual(w.file(), saved);
+    }
+});
 for (const state of ["empty", "blank", "new sibling", "fresh"])
 test("compare incoming siblings before assigning an empty board · " + state, () => {
     for (const reverse of [true, false]) for (const peer of [false, true])
