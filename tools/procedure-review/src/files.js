@@ -75,7 +75,7 @@ const reviewFiles = (() => {
     }
     // Bracketed comments and revision labels are prose. Only a plausible
     // start of an encoded review is evidence of a truncated record.
-    const recordField = (text) => /(?:\{|,)\s*["']?(?:format|project|events|tests)["']?\s*:/.test(text);
+    const recordField = (text) => /(?:\{|,)\s*(?:["'](?:format|project|events|tests)["']\s*:|(?:format|project|events|tests)\s*:\s*["'[{])/.test(text);
     const truncated = (text) => /^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*(?:$|"\s*[\[{]))/.test(text) ||
         (/^\s*[\[{]/.test(text) && recordField(text));
     // A wrapper cannot be replayed. Every recognizable record can still
@@ -621,7 +621,9 @@ const reviewFiles = (() => {
             // evidence of one inside a wrapper. File metadata can also
             // have a format or project field. Once the table is known,
             // even isolated record fields can indicate a damaged cell.
-            if (checkNested) return content(item, undefined, readable, true) ? "damaged" : "metadata";
+            if (checkNested && content(item, undefined, readable, true)) return "damaged";
+            if (["tests", "events", "sources"].some((key) => Array.isArray(item[key]))) return "damaged";
+            if (checkNested) return "metadata";
             if (summary(item)) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
                 return "damaged";

@@ -176,6 +176,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const s = place.get(id) ?? suite(suiteLabel(p.name));
             if (!place.has(id)) next.suites.push(s);
             Object.assign(s, { key: keyOf(p), project: id });
+            delete s.needsDraft;
             all.set(id, p);
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
@@ -325,7 +326,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // It cannot also reserve a sibling that only looks like that name.
             const candidates = fits.length ? fits : similar(listed, c.label);
             for (const s of closest(listed, candidates, [...c.own, ...c.label]))
-                if (!backup || !s.needsDraft) found.get(s.id).push(c);
+                if (!backup || !s.needsDraft || (c.key === s.name && backup.name === s.name)) found.get(s.id).push(c);
         }
         // The exact name inside a file says more than its file name, and that more than a similar one.
         const rank = (c, s) => (c.own.includes(s.name) ? 3 : c.label.includes(s.name) ? 2 : 1);
@@ -943,7 +944,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const i = slots.get(s);
                 if (i != null) s = { id: s.id, name: s.name, ...unplaced[i] };
                 if (!looseEntry(s)) return s;
-                if (!valid(s)) return s.loose ? [] : { id: s.id, name: s.name, unread: [], exactPlacement: s.exactPlacement };
+                if (!valid(s)) return s.loose ? [] : { id: s.id, name: s.name, unread: [], needsDraft: true, exactPlacement: s.exactPlacement };
                 if (s.looseBackup) return s; // A backup matched by exact project ID is already placed.
                 const inside = s.project?.name ?? s.draft?.project;
                 if (typeof inside !== "string") return s;
@@ -1734,7 +1735,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // The backup of a suite made by hand has no project ID, so its name finds that suite.
                     const loaded = restored && !key
                         ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
-                    const free = listed.filter((x) => (!restored || !x.needsDraft) &&
+                    const free = listed.filter((x) => (!restored || !x.needsDraft || (x.name === key && x.name === restored.name)) &&
                         (current(x) ? loaded.includes(x) : !touched.has(x)) && !leaves(x, input));
                     const meant = similar(free, own),
                         filed = similar(free, label);
@@ -1951,7 +1952,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         // filename before unpacking. Its outer manifest name
                         // alone does not explain the choice to the reviewer.
                         const byEntry = !restored && input.entryFile && input.listingId !== key && plain(name) !== plain(key);
-                        if (ambiguous || moved || byFilename || byEntry) {
+                        if (ambiguous || moved || byFilename || byEntry || (restored && s.needsDraft)) {
                             if (source) change.sourceSuite = source;
                             change.confirmMatch = expected;
                         }
@@ -2436,7 +2437,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!deferred) next.suites.push(known);
             }
             used.add(known);
-            if (!known.project && !readable && (s.needsDraft || s.unreadReference)) {
+            // A recognizable record can fail only at validation or
+            // replay. Protect its empty listing just like a parse error.
+            if (!known.project && !readable && (packed || s.needsDraft || s.unreadReference || s.unread?.length)) {
                 known.needsDraft = true;
                 if (s.unreadBlank) known.unreadBlank = s.unreadBlank;
             }

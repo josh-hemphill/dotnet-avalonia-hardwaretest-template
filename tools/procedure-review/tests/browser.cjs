@@ -1006,7 +1006,7 @@ async function run(browser, part) {
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
-        "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile"];
+        "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1092,6 +1092,51 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
+            if (part === "savedgap") {
+                await p.evaluate(async (data) => {
+                    await store.put("saved", 0, data);
+                    const col = C.expect(audit.data, ["Supply"]);
+                    col.suites[0].needsDraft = true;
+                    await saveCollection(col, [], audit);
+                    await openCollection(col.id);
+                }, second);
+                const before = await p.evaluate(() => store.read());
+                const old = await p.evaluate(() => C.record(audit.data, audit.projects));
+                delete old.suites[0].needsDraft;
+                old.signed = [second];
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(old));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                const prompt = await p.innerText("dialog");
+                for (const label of ["Expected suite · Supply", "Draft ID · core", "Includes sign-offs"])
+                    assert.ok(prompt.includes(label), prompt);
+                await inDialog("Cancel");
+                assert.deepEqual(await p.evaluate(() => store.read()), before);
+                for (const accept of [false, true]) {
+                    await click("Add suites");
+                    await p.locator("dialog summary").click();
+                    await p.check('[name=project][value="saved"]');
+                    await inDialog("Add suites");
+                    await p.waitForFunction(() => !busy);
+                    assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                    const text = await p.innerText("dialog");
+                    for (const label of ["Expected suite · Supply", "Draft ID · core", "Includes sign-offs"])
+                        assert.ok(text.includes(label), text);
+                    assert.deepEqual(await p.evaluate(() => store.read()), before);
+                    await inDialog(accept ? "Use these matches" : "Cancel");
+                    await p.locator("dialog").waitFor({ state: "hidden" });
+                    if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
+                }
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.key, !!s.needsDraft])), [["core", false]]);
+                assert.deepEqual(errors, []);
+                console.log("PASS · confirm a saved project before assigning its sign-off to a missing draft");
+                return ctx.close();
+            }
             const byId = ["unreadid", "encodedwrapper", "customwrapper", "countwrapper"].includes(part);
             const byName = part === "unreadname" || part === "localname";
             const custom = part === "wrappedkey" || part === "flagkey";
@@ -1184,8 +1229,10 @@ async function run(browser, part) {
                     part === "filewrapper" ? { intended: broken ? { data: example, filename: "psu.json" } : expected, backups: [second] } :
                     part === "topfield" ? { intended: expected, backups: [second] } :
                     split ? { files: { intended: expected }, backups: [second] } : { entries };
-                const inputs = [pack({ ...signed, suites, ...fields })];
-                if (separate) inputs.push({ ...pack(second), name: "Supply.project.json" });
+                const invalid = part === "invalidfile";
+                const inputs = [pack(invalid ? { ...signed, suites: [{ id: "slot", name: "Supply",
+                    draft: broken ? { ...example, project: "expected", tests: [] } : expected }] } : { ...signed, suites, ...fields })];
+                if (separate || invalid) inputs.push({ ...pack(second), name: "Supply.project.json" });
                 await p.setInputFiles("[name=file]", inputs);
                 await inDialog("Import");
                 await inDialog("Load decisions");
@@ -1194,7 +1241,7 @@ async function run(browser, part) {
                 const report = await p.innerText("dialog");
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
-                    assert.match(report, /cannot read/);
+                    assert.match(report, invalid ? /Not loaded/ : /cannot read/);
                     if (separate) assert.match(report, /batch\[slot\]/);
                 } else if (separate) {
                     assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
@@ -4488,6 +4535,8 @@ async function run(browser, part) {
         await run(browser, "formatmeta");
         await run(browser, "badtext");
         await run(browser, "blankfile");
+        await run(browser, "invalidfile");
+        await run(browser, "savedgap");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

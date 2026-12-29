@@ -593,7 +593,7 @@ async function addSuites() {
             const placements = [];
             for (const [id, project] of chosen) {
                 const suite = data.suites.find((s) => s.project === id);
-                if (listed.suites.some((s) => s.id === suite.id && !s.key) && suite.name !== project.name)
+                if (listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name)))
                     placements.push({ expected: suite.name, project });
             }
             return confirmMatches(placements, async () => {

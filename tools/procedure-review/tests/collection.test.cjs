@@ -3437,6 +3437,7 @@ test("healthy legacy drafts still match by name through refresh · " + shape, ()
 for (const route of ["inline", "backup", "loose"])
 test("legacy source paths and descriptive fields do not compete with healthy work · " + route, () => {
     const extras = [{ source: ["a.bas", "b.c"] }, { source: "[Rev C] station.py" }, { notes: "{TBD}" }];
+    extras.push({ notes: "[Lee, tests: 12 of 14 done]" }, { notes: "{project: Rack 4} check wiring" });
     extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
         { status: { project: "power-supply", tests: "12/14" } }, { status: { name: "Power Supply", events: { passed: 12, failed: 2 } } },
         { status: { name: "Power Supply", events: "none" } }, { comments: { project: "Rack 4", tests: "Checked" } },
@@ -3503,6 +3504,7 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
     const name = "Power Supply";
     for (const key of ["s0", name]) for (const [field, value] of [
         ["comments", "[Lee] Check range"], ["comments", "{TBD} range"], ["paths", "[Rev C] station.py"],
+        ["comments", "[Lee, tests: 12 of 14 done]"], ["comments", "{project: Rack 4} check wiring"],
         ["owners", { name: "Lee", project: "Rack 4" }], ["status", { tests: 12, reviewed: 3 }],
         ["status", { events: 3 }], ["notes", "[x] wired"],
         ["status", { project: "power-supply", tests: 12, reviewed: 3 }], ["status", { name, events: 3 }],
@@ -6838,6 +6840,26 @@ test("custom table with an unrelated outer ID preserves " + (keyed ? "suite keys
         load(world(), false);
     }
 });
+test("a fragment beside a keyed draft keeps its place without sharing a sign-off", () => {
+    const d = draft("dmm-cal");
+    for (const fragment of [{ tests: d.tests }, { events: [] }, { project: d.project, sources: d.sources, generator: d.generator }])
+    for (const supplied of [true, false]) for (const reverse of [false, true]) {
+        const w = world(), p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name: p.name }, { id: "s2", name: "PSU" }, { id: "batch", name: "Batch" }];
+        const peer = { ...w.file(), suites, drafts: supplied ? [draft("batch")] : [], signed: [M.record(p)] };
+        for (const broken of [true, false]) {
+            const pairs = [["s1", broken ? fragment : d], ["s2", draft("power-out")]];
+            const batch = Object.fromEntries(reverse ? pairs.reverse() : pairs);
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = w.load([{ file: "legacy.json", ...opened }]);
+            assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "dmm-cal", "power-out", supplied ? "batch" : null, "core"]);
+            if (broken) assert.ok(r.problems.some((x) => x.file === p.name && x.message.includes("batch[s1]")));
+        }
+    }
+});
 test("a blank beside a keyed draft cannot give its suite a signed namesake", () => {
     for (const supplied of [true, false]) for (const blank of [null, false, "", 0]) for (const reverse of [false, true]) {
         const w = world(), p = M.project("Meter");
@@ -6858,6 +6880,48 @@ test("a blank beside a keyed draft cannot give its suite a signed namesake", () 
         }
     }
 });
+for (const shape of ["draft", "backup", "conflicting", "entry"])
+test("an invalid listed record cannot take separate decisions by name · " + shape, () => {
+    for (const route of ["first", "last", "later", "reopened", "target"]) {
+        let w = world();
+        const p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const peer = w.file();
+        const manifest = (broken) => {
+            const d = draft("dmm-cal");
+            const row = { id: "s1", name: "Meter" };
+            const data = { ...peer, suites: [row] };
+            if (!broken) row.draft = d;
+            else if (shape === "draft") row.draft = { ...d, tests: [] };
+            else if (shape === "backup") row.project = { ...M.record(p), events: [{}] };
+            else if (shape === "conflicting") Object.assign(row, { draft: d, backup: draft("other") });
+            else data.entries = { s1: { ...d, tests: null } };
+            return { file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
+        };
+        const backup = file(M.record(p), "Meter.project.json", "backup");
+        const r = w.load(route === "first" ? [backup, manifest(true)] :
+            route === "last" ? [manifest(true), backup] : [manifest(true)]);
+        assert.ok(r.problems.some((x) => x.file === p.name || x.file === "s1"), JSON.stringify(r.problems));
+        if (route === "target") {
+            assert.deepEqual(w.load([backup], 0).problems, []);
+            assert.deepEqual(approvedSuites(w), ["Meter"]);
+            assert.equal(w.file().suites[0].needsDraft, undefined);
+            continue;
+        }
+        if (route === "reopened") {
+            const copy = world();
+            copy.load([{ file: "saved.json", ...files.open(Buffer.from(JSON.stringify(w.file())), M.readable) }]);
+            w = copy;
+        }
+        if (route === "reopened" || route === "later") w.load([backup]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, "core"]);
+        assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+        assert.deepEqual(w.load([manifest(false)]).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["dmm-cal", "core"]);
+        assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+    }
+});
 test("a separate draft can still fill a blank metadata namesake", () => {
     for (const reverse of [true, false]) {
         const w = world();
@@ -6872,6 +6936,25 @@ test("a separate draft can still fill a blank metadata namesake", () => {
         assert.equal(w.col.suites[2].key, "file-check");
         assert.equal(w.file().suites[2].needsDraft, undefined);
     }
+});
+test("an older manifest cannot silently assign a backup by name to a saved gap", () => {
+    const w = world(), p = M.project("Meter");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    const suites = [{ id: "s1", name: "Meter" }, { id: "s2", name: "PSU" }, { id: "batch", name: "Batch" }];
+    const peer = { ...w.file(), suites };
+    const open = (data) => ({ file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) });
+    w.load([open({ ...peer, batch: { s1: null, s2: draft("power-out") } })]);
+    const copy = world();
+    copy.load([open(w.file())]);
+    const old = open({ ...peer, signed: [M.record(p)] });
+    const proposed = C.plan(copy.col, copy.projects, [old]);
+    assert.equal(proposed.changes[0].confirmMatch, "Meter");
+    assert.equal(proposed.changes[0].project.tests[0].review.actor, "Mel");
+    assert.deepEqual(copy.col.suites.map((s) => s.key), [null, null, null]);
+    copy.load([open({ ...peer, entries: { s1: draft("dmm-cal") } })]);
+    assert.deepEqual(copy.col.suites.map((s) => s.key), ["dmm-cal", null, null]);
+    assert.deepEqual(approvedSuites(copy), []);
 });
 for (const route of ["first", "last", "later", "reopened", "Meter.json", "s1.json"])
 test("a rejected blank cannot inherit a separate backup · " + route, () => {
@@ -9915,6 +9998,7 @@ test("an invalid packed draft leaves its new suite available for an exact match"
                     const r = w.load(pair.toSpliced(i, 0, packed));
                     assert.deepEqual(r.problems.map((x) => x.file), ["Rail_A"]);
                     assert.equal(w.col.suites.find((s) => s.id === "a").key, id === "Rail_A" ? id : null);
+                    if (backup && id === "Rail_A") assert.equal(r.changes.find((c) => c.name === id).confirmMatch, id);
                     assert.deepEqual(w.col.suites.filter((s) => s.project).map((s) => [s.name, s.key]).sort(), [[id, id], ["rail-a", "rail-a"]]);
                     if (backup) assert.ok(w.project(id).tests[0].review);
                 }
