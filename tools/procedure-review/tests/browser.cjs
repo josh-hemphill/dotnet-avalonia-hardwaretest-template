@@ -2432,6 +2432,40 @@ async function run(browser, part) {
         console.log("PASS · a failed count after storage opens still allows draft recovery and export");
         return ctx.close();
     }
+    if (part === "projectrename") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            for (const id of ["open", "closed"]) await store.put(id, 0, M.record(M.project(id)));
+            await loadProject("open");
+        });
+        for (const id of ["open", "closed"]) {
+            const before = await p.evaluate(async (id) => (await store.read(id)).version, id);
+            await click("Projects");
+            await inDialog("Rename " + id);
+            await fill("name", "Updated " + id);
+            await p.evaluate(() => {
+                const read = store.read;
+                store.read = async () => {
+                    store.read = read;
+                    throw new DOMException("Project read interrupted", "AbortError");
+                };
+            });
+            await inDialog("Rename");
+            await p.waitForFunction(() => !busy);
+            assert.match(await p.innerText("dialog"), /Saved “Updated .*Project read interrupted/);
+            const saved = await p.evaluate(() => store.read());
+            assert.equal(saved.find((x) => x.id === id).version, before + 1);
+            await inDialog("Refresh Projects");
+            await p.locator("dialog .saved", { hasText: "Updated " + id }).waitFor();
+            assert.deepEqual(await p.evaluate(() => store.read()), saved);
+            await close();
+            assert.equal(await p.innerText("h1"), "Updated open");
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · retry an open or closed project rename without a second save");
+        return ctx.close();
+    }
     if (part === "renameread") {
         await p.goto(url);
         await p.locator("[data-action=newcollection]").click();
@@ -4257,6 +4291,7 @@ async function run(browser, part) {
         await run(browser, "createread");
         await run(browser, "startread");
         await run(browser, "renameread");
+        await run(browser, "projectrename");
         await run(browser, "drafts");
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");

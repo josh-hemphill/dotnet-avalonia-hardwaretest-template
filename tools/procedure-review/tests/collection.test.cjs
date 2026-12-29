@@ -6678,6 +6678,30 @@ test("legacy custom tables with exact suite keys still load through a shared sou
         assert.equal(copy.project("Supply").tests[0].config, "new load");
     }
 });
+test("a custom source shared by ordinal suite IDs accepts direct drafts by name", () => {
+    for (const shape of ["array", "names", "ids", "filenames"]) for (const reverse of [false, true]) {
+        const w = world();
+        const suites = [{ id: "s1", name: "Meter", source: "batch" }, { id: "s2", name: "PSU", source: "batch" }];
+        const peer = { ...w.file(), level: 2, suites };
+        const load = (change) => {
+            const records = [draft("meter"), draft("psu", change)];
+            if (reverse) records.reverse();
+            const key = (id) => shape === "names" ? (id === "psu" ? "PSU" : "Meter") :
+                shape === "filenames" ? id + ".json" : id;
+            const batch = shape === "array" ? records : Object.fromEntries(records.map((x) => [key(x.project), x]));
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = w.load([{ file: "legacy.json", ...opened }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["meter", "psu"]);
+        };
+        load();
+        review(w.project("Meter"));
+        review(w.project("PSU"));
+        load((d) => (d.tests[0].configuration = "new load"));
+        assert.deepEqual(approvedSuites(w), ["Meter"]);
+    }
+});
 test("a healthy table referenced by name fills and refreshes its listed suite", () => {
     for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
     for (const ref of ["source", "draft"]) for (const array of [false, true]) {

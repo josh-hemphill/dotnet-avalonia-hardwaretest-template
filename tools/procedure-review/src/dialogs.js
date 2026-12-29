@@ -442,6 +442,21 @@ async function cleanDialog() {
         },
     );
 }
+// Once a write commits, a failed refresh must never offer the write
+// again. The retry reads the latest version, including other tabs' edits.
+async function refreshAfterSave(name, title, retry, refresh, done, saved = true) {
+    try {
+        await refresh();
+    } catch (err) {
+        if (!saved) throw err;
+        return modal(title, "<p>Saved “" + esc(name) + "” but could not refresh the view. " +
+            esc(err.message) + "</p>", retry, async () => {
+                await refresh();
+                done?.();
+            });
+    }
+    done?.();
+}
 async function renameDialog(id) {
     const saved = await store.read(id);
     if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
@@ -454,10 +469,10 @@ async function renameDialog(id) {
             const marker = Object.hasOwn(data, "level") ? 0 : M.versionBytes;
             if (M.size(data) + marker > M.maxBytes) throw Error("Project limit reached. Choose a shorter name.");
             await store.save([{ id, expected: saved.version, data, alone: true }]);
-            // Load the stored copy, so an edit from another tab is never overwritten.
-            if (id === projectId) await loadProject(id);
-            await projectMenu();
-            toast("Project renamed");
+            await refreshAfterSave(data.name, "Project renamed", "Refresh Projects", async () => {
+                if (id === projectId) await loadProject(id);
+                await projectMenu();
+            }, () => toast("Project renamed"));
         },
     );
 }

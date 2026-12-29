@@ -514,10 +514,13 @@ const reviewFiles = (() => {
                 // distinct project IDs in separate records. A lone
                 // record under an arbitrary wrapper key is ambiguous.
                 const otherSuite = (id) => id !== field && suiteIds.has(id);
+                const shared = suites.filter((s) => s.hints?.includes(field)).length > 1;
                 const ids = new Set();
+                let direct = 0;
                 for (const [key, item] of Object.entries(value)) {
                     const record = recordCell(item, false, readable);
                     if (!record) continue;
+                    if (shared && marked(record) && ++direct > 1) return true;
                     if (!Array.isArray(value) && [key, ...stems(key)].some(otherSuite)) return true;
                     const matches = [...new Set(damagedKeys(record).filter(otherSuite))];
                     if (matches.length === 1) ids.add(matches[0]);

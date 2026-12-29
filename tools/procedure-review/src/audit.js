@@ -448,21 +448,9 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
             problems.length - shown.length, bare, carried, kept, versions),
     });
 }
-// Retry only the read. Repeating a successful save can create another
-// collection or report a version conflict with the user's own change.
-async function showSavedCollection(data, { cache, saved = true, title = "Collection saved", afterOpen,
-    open = () => openCollection(data.id, cache) } = {}) {
-    try {
-        await open();
-    } catch (err) {
-        if (!saved) throw err;
-        return modal(title, "<p>Saved “" + esc(data.name) + "” but could not open it. " +
-            esc(err.message) + "</p>", "Open saved collection", async () => {
-                await open();
-                afterOpen?.();
-            });
-    }
-    afterOpen?.();
+function showSavedCollection(data, { cache, saved = true, title = "Collection saved", afterOpen } = {}) {
+    return refreshAfterSave(data.name, title, "Open saved collection",
+        () => openCollection(data.id, cache), afterOpen, saved);
 }
 // Drafts from the last import that were not loaded because their suite held them before,
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
@@ -747,7 +735,8 @@ async function renameCollection(id) {
                 }
                 await projectMenu();
             };
-            await showSavedCollection(data, { open: refresh, afterOpen: () => toast("Collection renamed") });
+            const retry = audit?.data.id === id && !project ? "Open saved collection" : "Refresh Projects";
+            await refreshAfterSave(data.name, "Collection renamed", retry, refresh, () => toast("Collection renamed"));
         },
     );
 }
