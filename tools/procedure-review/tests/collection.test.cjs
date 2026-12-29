@@ -6135,9 +6135,9 @@ test("a project download remains distinct from a different saved board in the ba
         }
     }
 });
-for (const action of ["sign", "withdraw", "finding"])
-test("an unfilled or diverged board's download still identifies shared work · " + action, () => {
-    const signed = signedManual("Template");
+for (const template of ["Template", "Board A"]) for (const action of ["sign", "withdraw", "finding"])
+test("an unfilled or diverged board's download still identifies shared work · " + template + " · " + action, () => {
+    const signed = signedManual(template);
     const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
     const finding = (p, text) => M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
     const first = { ...structuredClone(base), name: "Board A" };
@@ -6151,6 +6151,9 @@ test("an unfilled or diverged board's download still identifies shared work · "
     const input = (data, file = "boards.json") => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
     for (const state of ["empty", "blank", "diverged", "both empty", "both blank", "missing", "renamed"])
         for (const reverse of [true, false]) for (const listed of [true, false]) for (const file of ["Board_A.project.json", "Board A.project.json"]) {
+            // With no competing listing, the old label still identifies
+            // the only saved board after a genuine rename.
+            if (template === "Board A" && state === "missing") continue;
             const w = world(), a = { id: "a", name: first.name }, b = { id: "b", name: next.name };
             if (state === "blank" || state === "both blank") a.project = M.record(M.project("Template"));
             if (state === "diverged") a.project = M.record(local);
@@ -7620,6 +7623,30 @@ test("an older download cannot block the same board's withdrawal after a rename 
         assert.deepEqual(restored.load([input(w.file(), "saved.json")]).problems, []);
         assert.deepEqual(restored.project(name).events, last.events);
         assert.deepEqual(approvedSuites(restored), []);
+    }
+});
+for (const restored of [false, true])
+test("a renamed continuation survives an earlier download · " + (restored ? "numbered file" : "separate copy"), () => {
+    const base = signedManual("DMM");
+    const earlier = structuredClone(base);
+    M.apply(earlier, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
+    const latest = structuredClone(earlier);
+    M.apply(latest, { type: "reopen", id: 1 });
+    for (const reverse of [false, true]) for (const equal of [false, true]) {
+        const w = world();
+        const label = restored ? "Load meter" : "DMM";
+        const row = { id: "s1", name: label, project: M.record(base) };
+        w.load([manualCollection("local", row)]);
+        const before = { ...manualBackup(equal ? base : earlier), file: restored ? "DMM.project (1).json" : "DMM.project.json" };
+        const after = restored ? { ...manualBackup({ ...latest, name: label }), file: "Load_meter.project.json" } :
+            manualCollection("separate", { ...row, name: "Load meter", project: M.record(latest) });
+        const r = w.load(reverse ? [after, before] : [before, after]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /predates/);
+        assert.deepEqual(actions(r), [label + " updated"]);
+        assert.equal(r.changes[0].confirmMatch, restored ? undefined : label);
+        assert.deepEqual(w.project(label).events, latest.events);
+        assert.deepEqual(approvedSuites(w), []);
     }
 });
 test("a renamed destination receives the continuation in either order and refuses forks", () => {

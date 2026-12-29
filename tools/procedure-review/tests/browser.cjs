@@ -2338,7 +2338,8 @@ async function run(browser, part) {
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "mixedsign", "mixedwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
-        "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw"].includes(part)) {
+        "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
+        "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
@@ -2350,9 +2351,9 @@ async function run(browser, part) {
         const board = template ? "Template" : "Board B";
         const emptyA = emptyBoard || part.startsWith("mixedempty") || peer || template;
         const fork = part.startsWith("mixedfork");
-        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, emptyA, fork, board }) => {
+        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, emptyA, fork, board, setup }) => {
             const local = C.expect(C.create("Original"), ["Board A", board]);
-            const t = M.project("Template");
+            const t = M.project(setup);
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
             const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
             M.apply(t, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
@@ -2382,7 +2383,8 @@ async function run(browser, part) {
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: b.name, project }, ...(batch ? [sibling] : [])] };
         }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || part.startsWith("batch"),
-            emptyBoard, blank: part === "batchblank", emptyA, fork, board });
+            emptyBoard, blank: part === "batchblank", emptyA, fork, board,
+            setup: part.includes("own") ? "Board A" : "Template" });
         if (stale) {
             // The decision changes A's version without updating the collection.
             // Use its actual events under B's ID and name in the stale tab.
@@ -5763,6 +5765,10 @@ async function run(browser, part) {
         await run(browser, "mixedpeerwithdraw");
         await run(browser, "mixedtemplatesign");
         await run(browser, "mixedtemplatewithdraw");
+        await run(browser, "mixedemptyownsign");
+        await run(browser, "mixedemptyownwithdraw");
+        await run(browser, "mixedforkownsign");
+        await run(browser, "mixedforkownwithdraw");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");

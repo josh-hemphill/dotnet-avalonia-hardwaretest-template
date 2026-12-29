@@ -1604,7 +1604,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     continue;
                 }
                 if (!filed.length) continue;
-                if (x.entry === x.input) x.filed = picks?.[0];
+                if (x.entry === x.input) {
+                    // Browsers number repeat downloads. Ignore that suffix
+                    // only for a known project's generated filename.
+                    const leaf = file.split("/").at(-1);
+                    const original = leaf.replace(/ \(\d+\)(?=\.json$)/i, "");
+                    const numbered = original !== leaf && projects.get(x.stored?.project)?.name === x.p.name &&
+                        !outer(original, x.p.name, expectedNames).label.length;
+                    if (!numbered) x.filed = picks?.[0];
+                }
                 const stored = x.entry.looseFile ? listed?.owner ?? destination(x, true) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
                     !(x.explicit && x.input === y.input) &&
@@ -1646,18 +1654,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (linked.length === 1) return linked[0];
             };
             const reusesId = (x, y) => x.explicit && x.input.data.id !== col.id &&
-                x.input.data.id !== y.input.data.id &&
-                y.named.some((s) => s.id === sourceId(x.entry));
+                x.input.data.id !== y.input.data.id && y.named.some((s) =>
+                    s.id === sourceId(x.entry) && !continuesBoard(x.entry, s, col, projects, replayed));
             const sameListing = (x, y) => {
                 // Independent collections can assign the same ordinal ID
                 // to different boards. A local name distinguishes the two
                 // even if neither board has a history of its own yet.
+                // The project inside B can still be named A after a copy.
+                // That inferred owner cannot erase A's separate listing.
+                const distinct = label(x) !== label(y) && x.named.length && y.named.length;
+                if (distinct && (x.input !== y.input || x.p.name !== y.p.name)) return false;
                 if (label(x) !== label(y) && (reusesId(x, y) || reusesId(y, x))) return false;
                 if (x.stored && y.stored) return x.stored === y.stored;
                 // A differently named download may carry the only copy of
                 // a sibling's findings. Keep it for the placement check.
                 if (!x.explicit || !y.explicit) {
-                    if (x.named.length && y.named.length && label(x) !== label(y)) return false;
+                    if (distinct) return false;
                     if (!x.named.length && !y.named.length && !x.stored && !y.stored) return true;
                     return x.p.name === y.p.name || label(x) === label(y) ||
                         label(x) === y.p.name || label(y) === x.p.name;
@@ -1922,10 +1934,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const suites = protectNames(kept, invalid, { suites: mapped.filter((s) => manualHistory(projects.get(s.project))) }, projects);
         return { ...input, data: { ...input.data, suites } };
     }
+    // A separately exported copy can retain the project's original name
+    // after a suite rename. Only a continuation with no competing local
+    // label can use that relationship to keep the two exports together.
+    function continuesBoard(row, here, col, projects, replayed) {
+        const before = projects.get(here.project);
+        if (!manualHistory(before) || row.project?.name !== here.name ||
+            col.suites.some((s) => s !== here && s.name === row.name.trim())) return false;
+        const p = replayed(row.project);
+        return !!p && startsWith(p.events, before.events);
+    }
     // Two collections in a batch can use the same suite ID for unrelated
     // work. Scope conflicting IDs to their source before any lookup by
     // filename, history or row order. Exports of one source stay linked.
-    function batchListings(chosen, col, loads) {
+    function batchListings(chosen, col, loads, projects, replayed) {
         const manifests = chosen.filter((x) => x.kind === "collection" && loads(x));
         if (!manifests.length) return chosen;
         // A named manual download can reserve a local listing just like
@@ -1942,7 +1964,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             group.labels.add(row.name.trim());
             if (!group.sources.has(data.id)) group.sources.set(data.id, { keys: new Set() });
             const source = group.sources.get(data.id);
-            if (data.id === col.id || local.get(row.id)?.name === row.name.trim()) source.id = row.id;
+            const here = local.get(row.id);
+            if (data.id === col.id || here?.name === row.name.trim() ||
+                (here && downloads.has(here.name) && continuesBoard(row, here, col, projects, replayed))) source.id = row.id;
             const key = !provisional(row) && packedKey(row);
             if (key && loads(row.project ? { kind: "backup", data: row.project } : { kind: "draft", data: row.draft }))
                 source.keys.add(key);
@@ -2333,7 +2357,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
         if (!copying) {
-            const batch = batchListings(chosen, col, loads);
+            const batch = batchListings(chosen, col, loads, projects, replayed);
             const histories = batch.flatMap((x) => {
                 if (x.kind === "backup") return [{ name: x.data?.name, project: x.data }];
                 return x.kind === "collection" && loads(x) ? x.data.suites.filter((s) => s.project) : [];
@@ -2508,9 +2532,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (row.latest === replayed(input.data)) continue;
                 yield [label, row.project];
             }
+            const source = input.name ?? suiteLabel(input.data.name);
+            const namesAnother = source !== destination.name && listed.some((s) => s.name === source);
             for (const row of histories) {
                 if (row === input) continue;
-                if (row.id === destination.id && (!row.foreignCollection || row.name === destination.name)) continue;
+                if (row.id === destination.id && !namesAnother &&
+                    (!row.foreignCollection || row.name === destination.name)) continue;
                 const other = replayed(row.data);
                 yield [row.name ?? suiteLabel(other.name), other];
             }
