@@ -1935,6 +1935,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // establishes ownership before checking inferred matches.
                 if (target === null && s && !s.key && !continuesHistory && change.action !== "unchanged") {
                     const expected = input.matchedName ?? s.name;
+                    // Only the original collection can identify a missing
+                    // suite by its listing ID. Other files can reuse both
+                    // that ID and the name without sharing the same work.
+                    if (restored && s.needsDraft &&
+                        (input.nameOwner !== s.id || input.listingId !== s.id || input.inferred))
+                        change.confirmMatch = expected;
                     if (input.copiedFrom) {
                         // A separate copy can inherit an unsigned history.
                         // Later decisions follow it, even without a draft ID.
@@ -1956,7 +1962,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         // filename before unpacking. Its outer manifest name
                         // alone does not explain the choice to the reviewer.
                         const byEntry = !restored && input.entryFile && input.listingId !== key && plain(name) !== plain(key);
-                        if (ambiguous || moved || byFilename || byEntry || (restored && s.needsDraft)) {
+                        if (ambiguous || moved || byFilename || byEntry) {
                             if (source) change.sourceSuite = source;
                             change.confirmMatch = expected;
                         }

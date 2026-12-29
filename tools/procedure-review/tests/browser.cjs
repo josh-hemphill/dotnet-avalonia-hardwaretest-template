@@ -1007,7 +1007,7 @@ async function run(browser, part) {
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
-        "fragmentcell", "duplicatefile", "fragmentid"];
+        "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1093,7 +1093,7 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
-            if (part === "savedgap") {
+            if (part === "savedgap" || part === "foreigngap") {
                 await p.evaluate(async (data) => {
                     await store.put("saved", 0, data);
                     const col = C.expect(audit.data, ["Supply"]);
@@ -1104,7 +1104,10 @@ async function run(browser, part) {
                 const before = await p.evaluate(() => store.read());
                 const old = await p.evaluate(() => C.record(audit.data, audit.projects));
                 delete old.suites[0].needsDraft;
-                old.signed = [second];
+                if (part === "foreigngap") {
+                    old.id = crypto.randomUUID();
+                    old.suites[0].project = second;
+                } else old.signed = [second];
                 await click("Import files");
                 await p.setInputFiles("[name=file]", pack(old));
                 await inDialog("Import");
@@ -1116,6 +1119,11 @@ async function run(browser, part) {
                     assert.ok(prompt.includes(label), prompt);
                 await inDialog("Cancel");
                 assert.deepEqual(await p.evaluate(() => store.read()), before);
+                if (part === "foreigngap") {
+                    assert.deepEqual(errors, []);
+                    console.log("PASS · confirm a foreign backup despite a shared listing ID and name");
+                    return ctx.close();
+                }
                 for (const accept of [false, true]) {
                     await click("Add suites");
                     await p.locator("dialog summary").click();
@@ -1152,9 +1160,10 @@ async function run(browser, part) {
             if (part === "badtext") suites.splice(0, 1, { id: "slot", name: "Supply" });
             const refused = part === "namedcell" || part === "encodedcell";
             if (refused) suites.splice(0, 1, { id: "slot", name: "Supply" }, { id: "batch", name: "Batch" });
-            const cellrefs = ["cellrefs", "cellids", "wrappedcell", "fragmentcell"].includes(part);
+            const fragment = part === "fragmentcell" || part === "nestedfragment";
+            const cellrefs = fragment || ["cellrefs", "cellids", "wrappedcell"].includes(part);
             if (cellrefs) suites.push({ id: "spare", name: "Other", source: "other.json" }, { id: "batch", name: "Batch" });
-            if (part === "cellids" || part === "wrappedcell" || part === "fragmentcell") {
+            if (part === "cellids" || part === "wrappedcell" || fragment) {
                 delete suites[0].draft;
                 delete suites[1].source;
             }
@@ -1205,8 +1214,9 @@ async function run(browser, part) {
                     ...(broken ? { batch: part === "namedcell" ? { "Supply.json": { data: encoded } } :
                         JSON.stringify({ slot: { data: encoded } }) } : { entries: { slot: expected } }),
                     drafts: [{ ...example, project: "batch" }], backups: [second],
-                } : part === "wrappedcell" || part === "fragmentcell" ? {
-                    batch: { slot: !broken ? expected : part === "fragmentcell" ? '{"tests":null}' : { data: encoded },
+                } : part === "wrappedcell" || fragment ? {
+                    batch: { slot: !broken ? expected : part === "fragmentcell" ? '{"tests":null}' :
+                        part === "nestedfragment" ? { data: ['{"tests":null}'] } : { data: encoded },
                         spare: { ...example, project: "other" } },
                     drafts: [{ ...example, project: "batch" }], backups: [second],
                 } : part === "cellids" ? {
@@ -1250,7 +1260,7 @@ async function run(browser, part) {
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
                     assert.match(report, duplicate ? /more than one draft or backup/ : invalid ? /Not loaded/ : /cannot read/);
-                    if (separate || part === "fragmentcell") assert.match(report, /batch\[slot\]/);
+                    if (separate || fragment) assert.match(report, /batch\[slot\]/);
                 } else if (separate) {
                     assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
                     assert.match(report, /Still without a draft\s+Batch/);
@@ -4548,6 +4558,8 @@ async function run(browser, part) {
         await run(browser, "duplicatefile");
         await run(browser, "fragmentid");
         await run(browser, "savedgap");
+        await run(browser, "foreigngap");
+        await run(browser, "nestedfragment");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

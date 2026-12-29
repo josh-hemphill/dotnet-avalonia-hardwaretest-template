@@ -6871,7 +6871,9 @@ test("a fragment beside a keyed draft keeps its place without sharing a sign-off
     const d = draft("dmm-cal");
     for (const fragment of [{ tests: d.tests }, { events: [] }, { project: d.project, sources: d.sources, generator: d.generator },
         { tests: [] }, { project: null, tests: [] }, JSON.stringify({ tests: d.tests }), { tests: null },
-        { events: M.record(signedManual("Meter")).events }, { name: null, events: [] }, { events: null }])
+        { events: M.record(signedManual("Meter")).events }, { name: null, events: [] }, { events: null },
+        { data: { tests: d.tests } }, [{ tests: null }], { draft: { events: [] } }, { data: '{"tests":null}' },
+        { data: { project: d.project, sources: d.sources, generator: d.generator } }])
     for (const supplied of [true, false]) for (const reverse of [false, true]) {
         const w = world(), p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });
@@ -6886,6 +6888,22 @@ test("a fragment beside a keyed draft keeps its place without sharing a sign-off
             assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
             assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "dmm-cal", "power-out", supplied ? "batch" : null, "core"]);
             if (broken) assert.ok(r.problems.some((x) => x.file === p.name && x.message.includes("batch[s1]")));
+        }
+    }
+});
+test("a wrapped fragment under a literal suite key keeps a separate sign-off independent", () => {
+    for (const fragment of [[{ tests: null }], { data: { tests: null } }, { data: ['{"events":[]}'] }]) {
+        const w = world(), p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const peer = { ...w.file(), suites: [{ id: "s1", name: p.name }], signed: [M.record(p)] };
+        for (const broken of [true, false]) {
+            const data = { ...peer, s1: broken ? fragment : draft("dmm-cal") };
+            const r = w.load([{ file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+            assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "dmm-cal", "core"]);
+            assert.deepEqual(r.without, broken ? ["Meter"] : []);
+            assert.deepEqual(r.problems.map((x) => x.file), r.without);
         }
     }
 });
@@ -6989,6 +7007,13 @@ test("an older manifest cannot silently assign a backup by name to a saved gap",
     const proposed = C.plan(copy.col, copy.projects, [old]);
     assert.equal(proposed.changes[0].confirmMatch, "Meter");
     assert.equal(proposed.changes[0].project.tests[0].review.actor, "Mel");
+    for (const same of [true, false]) {
+        const packed = open({ ...peer, id: same ? copy.col.id : crypto.randomUUID(),
+            suites: [{ id: "s1", name: p.name, project: M.record(p) }] });
+        const plan = C.plan(copy.col, copy.projects, [packed]);
+        assert.equal(plan.changes[0].confirmMatch, same ? undefined : "Meter");
+        assert.equal(plan.changes[0].project.tests[0].review.actor, "Mel");
+    }
     assert.deepEqual(copy.col.suites.map((s) => s.key), [null, null, null]);
     copy.load([open({ ...peer, entries: { s1: draft("dmm-cal") } })]);
     assert.deepEqual(copy.col.suites.map((s) => s.key), ["dmm-cal", null, null]);
@@ -7241,7 +7266,8 @@ test("attaching an empty saved project clears the gap before its manual review a
     assert.deepEqual(approvedSuites(w), [name]);
 });
 test("a shared table with a blank or damaged named cell keeps the other draft available", () => {
-    for (const blank of [null, "", 0, false, { tests: [{ id: "t1", name: "Check" }] }, { events: [] }, '{"tests":null}'])
+    for (const blank of [null, "", 0, false, { tests: [{ id: "t1", name: "Check" }] }, { events: [] }, '{"tests":null}',
+        [{ tests: null }], { data: '{"events":[]}' }])
     for (const reverse of [false, true]) for (const suffix of ["", ".json"]) {
         const w = world(), p = M.project("PSU");
         M.apply(p, { type: "import", data: draft("core") });
@@ -7683,7 +7709,8 @@ test("an unreadable inline payload reserves the listing beside a signed namesake
     }
 });
 test("a malformed backup field is reported without discarding a readable draft", () => {
-    for (const backup of [false, 0, " \t", "{", { events: [] }]) for (const reverse of [true, false]) {
+    for (const backup of [false, 0, " \t", "{", { events: [] }, { data: [{ events: [] }] }])
+    for (const reverse of [true, false]) {
         const row = { id: "slot", name: "Supply", ...(reverse ? { backup, draft: draft("psu") } : { draft: draft("psu"), backup }) };
         const data = { ...world().file(), suites: [row] };
         const r = world().load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);

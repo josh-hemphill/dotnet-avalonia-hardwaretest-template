@@ -55,6 +55,10 @@ const reviewFiles = (() => {
     const sourceFragment = (value) => Array.isArray(value.sources) &&
         (Object.hasOwn(value, "generator") || (typeof value.project === "string" &&
             value.sources.some((source) => source && typeof source === "object")));
+    // A damaged list can lose its project or name. Use the same test
+    // for a direct cell and its contents inside any number of wrappers.
+    const fragment = (value) => sourceFragment(value) ||
+        ["tests", "events"].some((key) => Object.hasOwn(value, key) && !progress(value[key]));
     function recordShape(value, declared = false, descriptive = false, entries = []) {
         if (!value || typeof value !== "object") return false;
         if (marked(value)) return true;
@@ -96,7 +100,8 @@ const reviewFiles = (() => {
         while (pending.length) {
             const container = pending.pop();
             checkFormat(container, readable);
-            if (recordShape(container, declared && container === value, descriptive)) {
+            if (recordShape(container, declared && container === value, descriptive) ||
+                (!descriptive && fragment(container))) {
                 if (!imports.has(container)) records.push(container);
                 if (marked(container)) continue;
                 // An unmarked record may itself be a wrapper. Inspect
@@ -152,6 +157,12 @@ const reviewFiles = (() => {
         if (value && typeof value === "object" &&
             (entry || payload || source || serialized || recordShape(value, inTable, descriptive))) {
             const wrapped = wrappedRecords(value, readable, payload || inTable, descriptive);
+            // An anonymous fragment reserves its cell, but an empty
+            // backup without a history cannot compete with a valid
+            // inline draft. Still report the unusable field.
+            if (payload && wrapped?.length && wrapped.every((r) =>
+                !recordShape(r, true) && !damagedKeys(r).length && !r.events?.length && !r.tests?.length))
+                return { reserve: true, unsupported: true };
             if (wrapped) return { damaged: true, data: wrapped, container: value };
             // An unknown object can hold a place without competing with
             // a readable inline record. Lists of source paths are metadata.
@@ -628,10 +639,7 @@ const reviewFiles = (() => {
             // have a format or project field. Once the table is known,
             // even isolated record fields can indicate a damaged cell.
             if (checkNested && content(item, undefined, readable, true)) return "damaged";
-            // A missing identity does not turn a broken list into a
-            // progress summary. Use the same count check as recordShape.
-            if (["tests", "events"].some((key) => Object.hasOwn(item, key) && !progress(item[key]))) return "damaged";
-            if (sourceFragment(item)) return "damaged";
+            if (fragment(item)) return "damaged";
             if (checkNested) return "metadata";
             if (summary(item)) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
