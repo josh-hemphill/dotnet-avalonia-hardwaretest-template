@@ -33,7 +33,9 @@ public sealed class OperatorAcknowledgementTests
         {
             window.Show();
             run.Interaction.IsAwaitingOperator = true;
-            run.Interaction.Apply(OperatorInteractionRequest.ConfirmOnly("Previous"), null);
+            var previous = OperatorInteractionRequest.ConfirmOnly("Previous");
+            run.Interaction.Apply(previous, null);
+            run.Interaction.SubmittedId = previous.Id; // Answered, so the next prompt follows it and does not cover it.
             await Settle();
             var button = host.FindControl<Button>("ContinueButton")!;
             Assert.True(button.IsDefault);

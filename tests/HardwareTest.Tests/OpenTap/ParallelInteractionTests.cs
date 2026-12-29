@@ -100,6 +100,29 @@ public sealed class ParallelInteractionTests
     }
 
     [Fact]
+    public void Prompt_cannot_use_the_fresh_reading_of_the_one_that_it_covers()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        // A request can arrive with a value that no meter has read during this prompt.
+        static OperatorInteractionRequest Guarded(string message)
+        {
+            return OperatorInteractionRequest.ConfirmOnly(message) with
+            {
+                Readout = new("Meter", "V", 1) { Target = 1, LimitLow = 0.9, LimitHigh = 1.1, RequireInRange = true },
+            };
+        }
+
+        OperatorInteractionRequest older = Guarded("Adjust the supply"), newer = Guarded("Adjust the load");
+        control.BeginPendingInteraction(older);
+        Assert.True(control.UpdatePendingReadout(older with { ReadoutSequence = 1 }));
+        control.BeginPendingInteraction(newer);
+        Assert.False(control.TryResume(OperatorInteractionResponse.Continue(newer.Id, null, 0), transportOnly: false));
+        Assert.True(control.UpdatePendingReadout(newer with { ReadoutSequence = 1 }));
+        Assert.True(control.TryResume(OperatorInteractionResponse.Continue(newer.Id, null, 1), transportOnly: false));
+    }
+
+    [Fact]
     public async Task Paused_countdown_behind_a_guarded_reading_can_be_resumed_without_answering_it()
     {
         var time = new ManualTime();
