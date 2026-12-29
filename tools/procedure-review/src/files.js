@@ -50,9 +50,15 @@ const reviewFiles = (() => {
     const tally = (value) => (Object.hasOwn(value, "tests") || Object.hasOwn(value, "events")) &&
         (!Object.hasOwn(value, "tests") || progress(value.tests)) && (!Object.hasOwn(value, "events") || progress(value.events));
     const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
+    // A generator or structured source records can survive the loss
+    // of the tests list. A list of paths alone is descriptive.
+    const sourceFragment = (value) => Array.isArray(value.sources) &&
+        (Object.hasOwn(value, "generator") || (typeof value.project === "string" &&
+            value.sources.some((source) => source && typeof source === "object")));
     function recordShape(value, declared = false, descriptive = false, entries = []) {
         if (!value || typeof value !== "object") return false;
         if (marked(value)) return true;
+        if (!descriptive && sourceFragment(value)) return true;
         // A status or comment can use the same keys as a record. In
         // descriptive fields only actual lists suggest an unmarked review.
         if (!declared && !descriptive && tally(value)) return false;
@@ -625,8 +631,7 @@ const reviewFiles = (() => {
             // A missing identity does not turn a broken list into a
             // progress summary. Use the same count check as recordShape.
             if (["tests", "events"].some((key) => Object.hasOwn(item, key) && !progress(item[key]))) return "damaged";
-            if (Array.isArray(item.sources) && (Object.hasOwn(item, "project") || Object.hasOwn(item, "generator")))
-                return "damaged";
+            if (sourceFragment(item)) return "damaged";
             if (checkNested) return "metadata";
             if (summary(item)) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
@@ -870,6 +875,8 @@ const reviewFiles = (() => {
                 // A suite that already has its draft can be the one the contents fit.
                 const clash = conflict(free, x) ?? conflict(suites, x);
                 if (!clash) continue;
+                for (const s of free)
+                    if (s.name === clash.filed || s.name === clash.meant) s.needsDraft = true;
                 clashes.push({ file: x.label, ...clash });
                 // A stored project ID or review history can still settle
                 // this when the receiving collection is known.
@@ -881,6 +888,15 @@ const reviewFiles = (() => {
                 .flatMap((x) => free.filter((s) => matches(s, x) &&
                     (!s.needsDraft || x.field === "draft" || matches === byId || matches === byLabel || matches === referenced))
                     .map((s) => ({ s, x })));
+            // A tie can leave a collector's row bare. Keep the stronger
+            // ID or reference ahead of later name-only backup matches.
+            if (matches === byId || matches === byLabel || matches === referenced) {
+                const claimed = new Set();
+                for (const { s } of pairs) {
+                    if (claimed.has(s)) s.needsDraft = true;
+                    claimed.add(s);
+                }
+            }
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);
             if (matches !== bySimilarity)

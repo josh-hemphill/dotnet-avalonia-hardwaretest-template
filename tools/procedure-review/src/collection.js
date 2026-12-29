@@ -535,7 +535,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     return copying ? { ...s, [fallbackId]: id, unread: [] } : [];
                 }
             }
-            return blocked.has(s.id) ? { ...s, unread: [] } : s;
+            if (blocked.has(s.id)) return { ...s, unread: [] };
+            return rejected.has(s.id) ? { ...s, needsDraft: true } : s;
         });
     }
     const unreadMessage = (fields) => "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
@@ -728,8 +729,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const [key, group] of groups) {
             if (group.length < 2 || !group.some(looseEntry)) continue;
             for (const s of group) refused.add(s);
+            const labels = entries.filter((s) => !s.loose && (group.includes(s) || s.id === key || s.hints?.includes(key)))
+                .map((s) => "“" + s.name + "”");
             problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
-                key + ". None was loaded. Keep one entry for that project in the collection and import it again." });
+                key + (labels.length ? " in " + labels.join(", ") : "") +
+                ". None was loaded. Keep one entry for that project in the collection and import it again." });
         }
         const listings = entries.filter((s) => !s.loose);
         const expected = [...col.suites, ...listings];
@@ -2439,7 +2443,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             used.add(known);
             // A recognizable record can fail only at validation or
             // replay. Protect its empty listing just like a parse error.
-            if (!known.project && !readable && (packed || s.needsDraft || s.unreadReference || s.unread?.length)) {
+            // An empty unread list means the refusal was already
+            // reported. It still protects the row from a namesake.
+            if (!known.project && !readable && (packed || s.needsDraft || s.unreadReference || s.unread)) {
                 known.needsDraft = true;
                 if (s.unreadBlank) known.unreadBlank = s.unreadBlank;
             }

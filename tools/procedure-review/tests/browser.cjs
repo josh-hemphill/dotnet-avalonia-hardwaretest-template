@@ -1007,7 +1007,7 @@ async function run(browser, part) {
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
-        "fragmentcell"];
+        "fragmentcell", "duplicatefile", "fragmentid"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1138,7 +1138,7 @@ async function run(browser, part) {
                 console.log("PASS · confirm a saved project before assigning its sign-off to a missing draft");
                 return ctx.close();
             }
-            const byId = ["unreadid", "encodedwrapper", "customwrapper", "countwrapper"].includes(part);
+            const byId = ["unreadid", "encodedwrapper", "customwrapper", "countwrapper", "fragmentid"].includes(part);
             const byName = part === "unreadname" || part === "localname";
             const custom = part === "wrappedkey" || part === "flagkey";
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
@@ -1183,6 +1183,8 @@ async function run(browser, part) {
                         "arbitrary.json": !broken ? expected : part === "encodedwrapper" ? [example, encoded] : { data: encoded },
                     },
                     backups: [second],
+                } : part === "fragmentid" ? {
+                    entries: [second, broken ? { project: "expected", generator: example.generator, sources: example.sources } : expected],
                 } : part === "countwrapper" ? {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
                     backups: [second],
@@ -1232,9 +1234,13 @@ async function run(browser, part) {
                     part === "topfield" ? { intended: expected, backups: [second] } :
                     split ? { files: { intended: expected }, backups: [second] } : { entries };
                 const invalid = part === "invalidfile";
-                const inputs = [pack(invalid ? { ...signed, suites: [{ id: "slot", name: "Supply",
-                    draft: broken ? { ...example, project: "expected", tests: [] } : expected }] } : { ...signed, suites, ...fields })];
-                if (separate || invalid) inputs.push({ ...pack(second), name: "Supply.project.json" });
+                const duplicate = part === "duplicatefile";
+                const inputs = [pack(invalid || duplicate ? {
+                    ...signed, suites: [{ id: "slot", name: "Supply",
+                        draft: broken && invalid ? { ...example, project: "expected", tests: [] } : { ...example, project: "expected" } }],
+                    ...(duplicate && broken && { entries: [{ ...example, project: "expected" }] }),
+                } : { ...signed, suites, ...fields })];
+                if (separate || invalid || duplicate) inputs.push({ ...pack(second), name: "Supply.project.json" });
                 await p.setInputFiles("[name=file]", inputs);
                 await inDialog("Import");
                 await inDialog("Load decisions");
@@ -1243,7 +1249,7 @@ async function run(browser, part) {
                 const report = await p.innerText("dialog");
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
-                    assert.match(report, invalid ? /Not loaded/ : /cannot read/);
+                    assert.match(report, duplicate ? /more than one draft or backup/ : invalid ? /Not loaded/ : /cannot read/);
                     if (separate || part === "fragmentcell") assert.match(report, /batch\[slot\]/);
                 } else if (separate) {
                     assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
@@ -4539,6 +4545,8 @@ async function run(browser, part) {
         await run(browser, "badtext");
         await run(browser, "blankfile");
         await run(browser, "invalidfile");
+        await run(browser, "duplicatefile");
+        await run(browser, "fragmentid");
         await run(browser, "savedgap");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");

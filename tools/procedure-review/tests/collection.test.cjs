@@ -3511,6 +3511,7 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["owners", { name, events: "3" }], ["counts", { project: "power-supply", tests: 0 }],
         ["assignments", { owner: "Lee", project: "Rack 4" }], ["owners", { name: "Lee", events: 3 }],
         ["assignments", { name: "Lee", project: "Rack 4" }], ["assignments", { project: "psu", revision: "B" }],
+        ["info", { project: "Rack 4", owner: "Lee", sources: ["a.bas"] }],
         ["counts", JSON.stringify({ project: "power-supply", tests: 12 })],
         ["assignments", JSON.stringify({ project: "Rack 4", owner: "Lee" })],
         ["status", { project: "power-supply", tests: "12/14" }], ["status", { project: "power-supply", tests: { passed: 12, failed: 2 } }],
@@ -5560,7 +5561,12 @@ test("a refused manual fork leaves its explicit listing visible as missing", () 
         const r = w.load(structuredClone(inputs));
         assert.equal(r.problems.length, 2);
         assert.deepEqual(r.without, ["DMM"]);
-        assert.deepEqual(w.file().suites, [{ id: "s1", name: "DMM" }]);
+        assert.deepEqual(w.file().suites, [{ id: "s1", name: "DMM", needsDraft: true }]);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        restored.load([manualBackup(signedManual("DMM"))]);
+        assert.equal(restored.col.suites[0].project, null);
+        assert.equal(restored.col.suites.length, 2);
     }
 });
 const packedManual = (id, p) => ({ id, name: files.suiteLabel(p.name), project: M.record(p) });
@@ -6840,6 +6846,27 @@ test("custom table with an unrelated outer ID preserves " + (keyed ? "suite keys
         load(world(), false);
     }
 });
+test("a draft fragment reserves its surviving project ID under an arbitrary key", () => {
+    const d = draft("dmm-cal");
+    for (const array of [true, false]) for (const reverse of [true, false]) for (const encoded of [true, false]) {
+        const w = world(), p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const peer = { ...w.file(), suites: [{ id: "s1", name: p.name, draft: d.project }] };
+        for (const broken of [true, false]) {
+            const item = broken ? { project: d.project, sources: d.sources, generator: d.generator } : d;
+            const pair = [["one", encoded ? JSON.stringify(item) : item], ["two", M.record(p)]];
+            if (reverse) pair.reverse();
+            const entries = array ? pair.map(([, x]) => x) : Object.fromEntries(pair);
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, entries })), M.readable);
+            const r = w.load([{ file: "legacy.json", ...opened }]);
+            assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "dmm-cal", "core"]);
+            assert.deepEqual(r.without, broken ? [p.name] : []);
+            assert.deepEqual(r.problems.map((x) => x.file), r.without);
+        }
+    }
+});
 test("a fragment beside a keyed draft keeps its place without sharing a sign-off", () => {
     const d = draft("dmm-cal");
     for (const fragment of [{ tests: d.tests }, { events: [] }, { project: d.project, sources: d.sources, generator: d.generator },
@@ -6882,7 +6909,7 @@ test("a blank beside a keyed draft cannot give its suite a signed namesake", () 
         }
     }
 });
-for (const shape of ["draft", "backup", "conflicting", "entry"])
+for (const shape of ["draft", "backup", "conflicting", "entry", "packed and loose", "two loose", "two referenced"])
 test("an invalid listed record cannot take separate decisions by name · " + shape, () => {
     for (const route of ["first", "last", "later", "reopened", "target"]) {
         let w = world();
@@ -6892,19 +6919,28 @@ test("an invalid listed record cannot take separate decisions by name · " + sha
         const peer = w.file();
         const manifest = (broken) => {
             const d = draft("dmm-cal");
-            const row = { id: "s1", name: "Meter" };
+            const row = { id: shape === "two loose" ? d.project : "s1", name: "Meter" };
             const data = { ...peer, suites: [row] };
             if (!broken) row.draft = d;
             else if (shape === "draft") row.draft = { ...d, tests: [] };
             else if (shape === "backup") row.project = { ...M.record(p), events: [{}] };
             else if (shape === "conflicting") Object.assign(row, { draft: d, backup: draft("other") });
-            else data.entries = { s1: { ...d, tests: null } };
+            else if (shape === "packed and loose") {
+                row.draft = d;
+                data.entries = { "update.json": d };
+            } else if (shape === "two loose" || shape === "two referenced") {
+                if (shape === "two referenced") row.source = d.project;
+                data.entries = [d, d];
+            } else data.entries = { s1: { ...d, tests: null } };
             return { file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
         };
         const backup = file(M.record(p), "Meter.project.json", "backup");
         const r = w.load(route === "first" ? [backup, manifest(true)] :
             route === "last" ? [manifest(true), backup] : [manifest(true)]);
-        assert.ok(r.problems.some((x) => x.file === p.name || x.file === "s1"), JSON.stringify(r.problems));
+        assert.ok(r.problems.some((x) => x.file === p.name || x.file === "s1" ||
+            x.message.includes("more than one draft or backup for project ID dmm-cal")), JSON.stringify(r.problems));
+        if (shape === "packed and loose" || shape === "two loose")
+            assert.ok(r.problems.some((x) => x.message.includes("“Meter”")));
         if (route === "target") {
             assert.deepEqual(w.load([backup], 0).problems, []);
             assert.deepEqual(approvedSuites(w), ["Meter"]);
