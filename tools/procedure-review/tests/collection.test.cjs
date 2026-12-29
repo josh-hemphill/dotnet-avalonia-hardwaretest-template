@@ -7029,6 +7029,69 @@ test("a refused duplicate protects its other filename even after an explicit mat
         }
     }
 });
+test("a filled namesake or conflicting manual reviews cannot donate sign-offs to an empty listing", () => {
+    const p = M.project("Supply");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    for (const manual of [true, false]) for (const filled of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), peer = w.file(), q = signedManual("supply");
+        const entries = manual ? [M.record(q), M.record(forkManual(q))] : [draft("supply"), draft("supply")];
+        if (reverse) entries.reverse();
+        for (const broken of [true, false]) {
+            const slot = { id: "s1", name: p.name };
+            const suites = filled ? [{ id: "s0", name: p.name, draft: draft("other") }, slot] : [slot];
+            if (!broken) slot.draft = draft("expected");
+            const data = { ...peer, suites, ...(broken && { entries, backups: [M.record(p)] }) };
+            const r = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+            assert.deepEqual(r.without, broken ? [p.name] : []);
+            assert.equal(w.file().suites.find((s) => s.id === slot.id).needsDraft, broken ? true : undefined);
+            assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+            if (!broken) assert.deepEqual(r.problems, []);
+        }
+    }
+});
+test("manual branches conflict before a signed namesake can take their destination", () => {
+    const p = M.project("Supply"), q = signedManual("supply");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    for (const packed of [true, false]) {
+        const w = world(), other = { id: "other", name: "Other" };
+        const entries = { extra: M.record(forkManual(q)) };
+        if (packed) other.project = M.record(q);
+        else entries.other = M.record(q);
+        const data = { ...w.file(), suites: [other, { id: "s1", name: p.name }], entries, backups: [M.record(p)] };
+        const r = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+        assert.deepEqual(r.without, [other.name, p.name]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        assert.deepEqual(w.file().suites.map((s) => s.needsDraft), [true, true, undefined]);
+    }
+});
+test("unassigned damage alongside a healthy sibling protects the table's own listing", () => {
+    const p = M.project("Supply");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    for (const field of ["batch", "entries"]) for (const reverse of [true, false])
+    for (const bad of [{ tests: draft("expected").tests }, '{"format":', { ...draft("wrong"), tests: [] }])
+    for (const separate of [true, false]) {
+        const w = world(), peer = w.file();
+        const suites = [{ id: field, name: p.name }, { id: "other", name: "Other" }];
+        if (reverse) suites.reverse();
+        for (const broken of [true, false]) {
+            const table = broken ? { other: draft("other"), extra: bad } : { other: draft("other"), [field]: draft("expected") };
+            const data = { ...peer, suites, [field]: table };
+            const inputs = [];
+            if (broken && separate) inputs.push(file(M.record(p), "Supply.project.json", "backup"));
+            if (broken && !separate) data.backups = [M.record(p)];
+            inputs.push({ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) });
+            const r = w.load(reverse ? inputs.reverse() : inputs);
+            assert.deepEqual(r.without, broken ? [p.name] : []);
+            assert.equal(w.col.suites.find((s) => s.id === "other").key, "other");
+            assert.equal(w.col.suites.find((s) => s.id === field).key, broken ? null : "expected");
+            assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+            if (!broken) assert.deepEqual(r.problems, []);
+        }
+    }
+});
 test("a single record claimed by two listings leaves both missing before a name match", () => {
     for (const name of ["Meter", "meter"]) for (const reverse of [true, false]) {
         const w = world(), p = M.project("Meter");

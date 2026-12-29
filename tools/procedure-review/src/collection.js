@@ -677,6 +677,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Only a complete history prefix can identify a continuation. A
     // shared first action alone can also be a fork or a coincidence.
     const manualHistory = (p) => p?.events.length && p.events[0].cmd.type !== "import";
+    const manualStart = (p) => manualHistory(p) ? M.canonical(p.events[0]) : undefined;
     const manualCopy = (s, p, row, q) => [p.name, s.name].some((name) =>
         copyPair(name, q.name) || copyPair(name, row.name));
     const continuesManual = (s, p, row, q) => manualHistory(p) && manualHistory(q) &&
@@ -713,9 +714,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const p = replayed(s.project);
             // Include listed histories before a misplaced loose branch
             // can disappear during filename resolution.
-            const first = p?.events[0];
-            if (first && first.cmd.type !== "import") {
-                const start = M.canonical(first);
+            const start = manualStart(p);
+            if (start) {
                 if (!manual.has(start)) manual.set(start, []);
                 manual.get(start).push(s);
             }
@@ -1571,7 +1571,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         chosen = chosen.map((x) => x.kind === "collection" && loads(x)
-            ? { ...x, data: retryLoose(x.data, loads) } : x);
+            ? { ...x, data: retryLoose(x.data, loads, (record) => manualStart(replayed(record))) } : x);
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
         if (!copying) {

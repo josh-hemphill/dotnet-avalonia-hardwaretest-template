@@ -755,10 +755,10 @@ const reviewFiles = (() => {
                 // itself. A broken sibling already has its own listing.
                 if (literal && !outerRecord && !entries.some((x) => x.label === field)) {
                     if (!container && references.has(field)) remember(field, v);
-                    else if (unassignedDamage && references.has(field) && entries.length) damagedTables.add(field);
+                    else if (unassignedDamage && entries.length) damagedTables.add(field);
                     else if (unassignedDamage && !entries.length) remember(field, undefined, field, true);
                 }
-                if (references.has(field)) for (const entry of entries) entry.sourceTable = field;
+                if (literal) for (const entry of entries) entry.sourceTable = field;
                 return entries;
             });
         // A broken value can have lost even its format marker. A row
@@ -778,7 +778,7 @@ const reviewFiles = (() => {
                 }
                 // Unassigned damage is weaker than a specific broken
                 // cell. Try healthy entries from the named table first.
-                const field = s.hints?.find((hint) => damagedTables.has(hint));
+                const field = damagedTables.has(s.id) ? s.id : s.hints?.find((hint) => damagedTables.has(hint));
                 if (field) s.unreadTable = field;
                 continue;
             }
@@ -800,7 +800,7 @@ const reviewFiles = (() => {
     // File parsing cannot replay a backup. If an invalid entry left a
     // tie, repeat the same matching rules for the readable candidates.
     // Keep the rejected payloads for diagnostics and rename protection.
-    function retryLoose(data, loads) {
+    function retryLoose(data, loads, manualStart) {
         // Even a placed entry can have lost its exact ID to a tie and
         // fallen back to a name. Start from the original labels and hints.
         if (!data.unplaced?.length && !data.suites.some((s) => s.looseFile !== undefined || s.looseBackup)) return data;
@@ -820,7 +820,26 @@ const reviewFiles = (() => {
             if (readable) valid.push(entry);
             else invalid.push({ s, slot, entry, index: i - data.suites.length });
         }
-        if (!invalid.length || (!valid.length && invalid.length === 1)) return data;
+        // Only replay can identify branches of the same manual review.
+        // Include packed histories and entries already placed by ID.
+        // An unrelated backup must not win their names by default.
+        const manual = new Map();
+        for (const s of suites) {
+            const start = s.project && manualStart?.(s.project);
+            if (start) manual.set(start, []);
+        }
+        const contested = new Set();
+        for (const entry of valid) {
+            if (entry.field !== "project") continue;
+            const start = manualStart?.(entry.data);
+            if (!start) continue;
+            if (manual.has(start)) contested.add(start);
+            else manual.set(start, []);
+            manual.get(start).push(entry);
+        }
+        if ((!invalid.length && !contested.size) || (!valid.length && invalid.length === 1)) return data;
+        for (const start of contested)
+            for (const entry of manual.get(start)) entry.contested = true;
         const { clashes = [], unplaced = [] } = place(suites, valid, invalid.map((x) => x.entry));
         for (const { s, slot, index } of invalid) {
             if (index >= 0) {
@@ -877,7 +896,7 @@ const reviewFiles = (() => {
         const reserved = new Set();
         const pending = new Set(invalid);
         const clashes = [], unplaced = [];
-        const fromTable = (s, x) => x.sourceTable && s.hints?.includes(x.sourceTable);
+        const fromTable = (s, x) => x.sourceTable && (s.id === x.sourceTable || s.hints?.includes(x.sourceTable));
         const tableName = (s, x) => fromTable(s, x) && exact(s, x);
         const tableSimilar = (s, x) => fromTable(s, x) && bySimilarity(s, x);
         const tableMatches = [...loose, ...invalid].some((x) => x.sourceTable) ? [tableName, tableSimilar] : [];
@@ -898,14 +917,13 @@ const reviewFiles = (() => {
                         groups.get(key).push(x);
                     }
                 }
-                for (const [key, group] of groups) {
-                    if (group.length < 2 && !assigned.has(key)) continue;
-                    for (const name of new Set(group.flatMap((x) => x.names))) {
-                        const candidates = similar(suites, [name]);
-                        if (candidates.length === 1 && !candidates[0].draft && !candidates[0].project)
-                            candidates[0].needsDraft = true;
-                    }
-                }
+                const disputed = new Set(loose.filter((x) => x.contested).flatMap((x) => x.names));
+                for (const [key, group] of groups)
+                    if (group.length > 1 || assigned.has(key))
+                        for (const x of group) for (const name of x.names) disputed.add(name);
+                for (const name of disputed)
+                    for (const s of similar(suites, [name]))
+                        if (!s.draft && !s.project) s.needsDraft = true;
             }
             // Give the table's own entries the first chance to match.
             // Before considering outside namesakes, protect any gaps
@@ -914,9 +932,10 @@ const reviewFiles = (() => {
                 const damaged = new Set([...pending].map((x) => x.sourceTable).filter(Boolean));
                 for (const s of suites) {
                     if (s.draft || s.project || s.several) continue;
-                    const field = s.unreadTable ?? s.hints?.find((hint) => damaged.has(hint));
+                    const field = s.unreadTable ?? (damaged.has(s.id) ? s.id : s.hints?.find((hint) => damaged.has(hint)));
                     if (!field) continue;
                     reserved.add(s);
+                    s.unread ??= [];
                     if (!s.unread.includes(field)) s.unread.push(field);
                 }
             }

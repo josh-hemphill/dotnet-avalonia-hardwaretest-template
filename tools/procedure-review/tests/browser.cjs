@@ -1008,7 +1008,7 @@ async function run(browser, part) {
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
-        "directfragment", "duplicatestem", "tableduplicate", "coverage"];
+        "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1180,7 +1180,7 @@ async function run(browser, part) {
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
             if (["tableref", "directfragment", "tableduplicate"].includes(part)) suites[0].draft = "entries";
             if (part === "duplicatestem") delete suites[0].draft;
-            const shared = part === "sharedtable";
+            const shared = part === "sharedtable" || part === "tablegap";
             const separate = part === "blankfile";
             if (separate) suites.splice(0, 1, { id: "slot", name: "Supply" }, { id: "spare", name: "Other" },
                 { id: "batch", name: "Batch" });
@@ -1202,6 +1202,7 @@ async function run(browser, part) {
                 { id: "data", name: "Data" }, { id: metaKey, name: "File" });
             if (shared) suites.splice(0, 1, { id: "slot", name: "Supply", source: "entries" },
                 { id: "spare", name: "Other", source: "entries" });
+            if (part === "tablegap") suites.splice(0, 2, { id: "entries", name: "Supply" }, { id: "other", name: "Other" });
             const keys = ["fieldkeys", "fieldgaps", "fieldalias"].includes(part);
             const alias = part === "fieldalias";
             if (keys) suites.splice(0, 1, alias ? { id: "slot", name: "Supply", source: "expected" } :
@@ -1255,6 +1256,9 @@ async function run(browser, part) {
                 } : cellrefs ? {
                     batch: { "expected.json": expected, "other.json": { ...example, project: "other" } },
                     drafts: [{ ...example, project: "batch" }], backups: [second],
+                } : part === "tablegap" ? {
+                    entries: [{ ...example, project: "other" }, broken ? { tests: expected.tests } :
+                        { ...example, project: "supply" }], backups: [second],
                 } : shared ? {
                     entries: [{ ...example, project: "other" }, broken ? { format: example.format, tests: [] } :
                         { ...example, project: "supply" }], backups: [second],
@@ -4611,6 +4615,7 @@ async function run(browser, part) {
         await run(browser, "duplicatestem");
         await run(browser, "tableduplicate");
         await run(browser, "coverage");
+        await run(browser, "tablegap");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");
