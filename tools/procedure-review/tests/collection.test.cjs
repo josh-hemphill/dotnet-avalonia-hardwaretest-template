@@ -3438,6 +3438,7 @@ for (const route of ["inline", "backup", "loose"])
 test("legacy source paths and descriptive fields do not compete with healthy work · " + route, () => {
     const extras = [{ source: ["a.bas", "b.c"] }, { source: "[Rev C] station.py" }, { notes: "{TBD}" }];
     extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
+        { status: { project: "power-supply", tests: "12/14" } }, { status: { name: "Power Supply", events: { passed: 12, failed: 2 } } },
         { meta: { last: { project: "Rack 4", tests: 12 } } }, { status: { name: "Rack 4", events: "0" } });
     if (route !== "loose") extras.push({ project: {} }, { project: { number: "4711" } }, { backup: [] });
     for (const extra of extras) {
@@ -3504,6 +3505,9 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["status", { project: "power-supply", tests: 12, reviewed: 3 }], ["status", { name, events: 3 }],
         ["owners", { name, events: "3" }], ["counts", { project: "power-supply", tests: 0 }],
         ["assignments", { owner: "Lee", project: "Rack 4" }], ["owners", { name: "Lee", events: 3 }],
+        ["counts", JSON.stringify({ project: "power-supply", tests: 12 })],
+        ["assignments", JSON.stringify({ project: "Rack 4", owner: "Lee" })],
+        ["status", { project: "power-supply", tests: "12/14" }], ["status", { project: "power-supply", tests: { passed: 12, failed: 2 } }],
         ["status", { last: { project: "power-supply", tests: 12 } }],
     ]) {
         const w = world(), peer = w.file();
@@ -3678,6 +3682,18 @@ test("a newer nested format cannot silently relabel an approval · " + format, (
     };
     const incoming = format.startsWith("procedure-") ? draft("psu") : M.record(revised);
     const future = { ...incoming, format };
+    // The outer backup and collection can both have current markers
+    // even though an import in the history needs a newer reader.
+    const backup = structuredClone(M.record(revised));
+    backup.events.find((e) => e.cmd.type === "import").cmd.data.format = format;
+    assert.throws(() => files.open(Buffer.from(JSON.stringify(backup)), M.readable), /newer version/);
+    for (const item of [backup, JSON.stringify(backup)]) {
+        for (const [row, entries] of [[{ ...slot, project: item }], [slot, [item]], [slot, { bad: { data: item } }]]) {
+            assert.throws(() => w.load([open(row, entries)]), /newer version of Procedure Review/);
+            assert.deepEqual(w.file(), saved);
+            assert.deepEqual(approvedSuites(w), ["PSU"]);
+        }
+    }
     for (const nested of [future, JSON.stringify(future)])
     for (const record of [{ data: nested }, { draft: nested }, { backup: nested }, { project: nested },
         { data: [{ backup: nested }] }, [draft("psu"), nested]]) for (const wrapped of [record, JSON.stringify(record)]) {
@@ -6478,6 +6494,31 @@ test("literal " + first + " and " + second + " keys stay separate entries beside
             assert.deepEqual(target.col.suites.map((s) => s.key), sibling ? ["a", "b", "psu", "core"] : ["a", "psu", "core"]);
             assert.deepEqual(approvedSuites(target), ["Supply [core]"]);
         }
+    }
+});
+for (const [first, second] of [["project", "tests"], ["name", "events"]])
+test("unreadable literal " + first + " and " + second + " keys reserve both listings through retry", () => {
+    for (const table of ["entries", "batch"]) for (const reverse of [false, true])
+    for (const [a, b] of [["", null], [JSON.stringify([draft("a")]), { data: draft("psu") }]]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: first, name: "A" }, { id: second, name: p.name }];
+        const peer = { ...w.file(), suites, backups: [M.record(p)] };
+        const open = (x, y) => {
+            const pairs = [[first, x], [second, y]];
+            const data = { ...peer, [table]: Object.fromEntries(reverse ? pairs.reverse() : pairs) };
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) };
+        };
+        const r = w.load([open(a, b)]);
+        assert.deepEqual(r.without, ["A", p.name]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, null, "core"]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        const saved = world();
+        saved.load([file(w.file(), "saved.json", "collection")]);
+        assert.deepEqual(saved.load([open(JSON.stringify(draft("a")), draft("psu"))]).problems, []);
+        assert.deepEqual(saved.col.suites.map((s) => s.key), ["a", "psu", "core"]);
+        assert.deepEqual(approvedSuites(saved), ["Supply [core]"]);
     }
 });
 test("explicit review entries with a broken list still protect the draft ID", () => {

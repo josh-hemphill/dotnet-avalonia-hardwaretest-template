@@ -18,19 +18,32 @@ const reviewFiles = (() => {
     }
     // A newer record may identify its suite differently. Refuse the
     // whole file before a missing record can turn into a bare rename.
-    function checkFormat(value) {
-        const format = value?.format;
+    function checkMarker(format) {
         if (typeof format === "string" && /^(procedure-review|hardwaretest-review(-collection)?)\/([2-9]|\d{2,})$/.test(format))
             throw Error(
                 "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",
             );
     }
+    function checkFormat(value) {
+        checkMarker(value?.format);
+        // An import stores its draft in the project history. Reject a
+        // newer draft before any sibling or collection detail can load.
+        // Notes and other free text are never interpreted as records.
+        if (value?.format === "hardwaretest-review/1" && Array.isArray(value.events))
+            for (const e of value.events)
+                if (e?.cmd?.type === "import") checkMarker(e.cmd.data?.format);
+    }
     const marked = (value) => typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format);
     // Status tables often give the project or name alongside a count.
     // Zero is a count too. Missing or broken lists still need protection.
-    const count = (n) => (Number.isInteger(n) && n >= 0) || (typeof n === "string" && /^\s*\d+\s*$/.test(n));
+    const count = (n) => (Number.isInteger(n) && n >= 0) || (typeof n === "string" && /^\s*\d+(?:\s*\/\s*\d+)?\s*$/.test(n));
+    function progress(value) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return count(value);
+        const totals = Object.values(value);
+        return totals.length > 0 && totals.every(count);
+    }
     const tally = (value) => (Object.hasOwn(value, "tests") || Object.hasOwn(value, "events")) &&
-        (!Object.hasOwn(value, "tests") || count(value.tests)) && (!Object.hasOwn(value, "events") || count(value.events));
+        (!Object.hasOwn(value, "tests") || progress(value.tests)) && (!Object.hasOwn(value, "events") || progress(value.events));
     const recordShape = (value, declared = false) => value && typeof value === "object" && (marked(value) ||
         ((declared || !tally(value)) && ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
             (typeof value.name === "string" && Object.hasOwn(value, "events")))));
@@ -457,6 +470,7 @@ const reviewFiles = (() => {
                 if (record.name.length > 160) damagedNames.set(suiteLabel(record.name), item);
             }
             for (const key of item.keys) damagedIds.set(key, item);
+            return item;
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
         const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
@@ -465,17 +479,27 @@ const reviewFiles = (() => {
         // Classify values that did not identify themselves as complete records.
         // A bare suite ID is also a common key for counts, owners and paths.
         // Reserve blank cells only when the table gives no descriptive context.
+        function summary(item) {
+            if (Object.hasOwn(item, "format")) return false;
+            if (Object.hasOwn(item, "tests") || Object.hasOwn(item, "events")) return tally(item);
+            return typeof item.owner === "string" && typeof item.project === "string";
+        }
         function cell(item) {
             if (item == null) return "empty";
             if (typeof item === "string") {
                 if (!item.trim()) return "empty";
+                if (/^\s*\{/.test(item)) {
+                    try {
+                        if (summary(JSON.parse(item))) return "metadata";
+                    } catch {
+                        return "damaged";
+                    }
+                }
                 return /^\s*(?:\{|\[)/.test(item) ? "damaged" : "metadata";
             }
             if (typeof item !== "object") return typeof item === "number" && item !== 0 ? "metadata" : "empty";
             if (!Object.keys(item).length) return "empty";
-            if (tally(item) && !Object.hasOwn(item, "format")) return "metadata";
-            if (typeof item.owner === "string" && typeof item.project === "string" &&
-                !["format", "tests", "events"].some((k) => Object.hasOwn(item, k))) return "metadata";
+            if (summary(item)) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
                 return "damaged";
             return "metadata";
@@ -486,7 +510,14 @@ const reviewFiles = (() => {
                 const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
                 const single = content(v, literal ? undefined : "", literal && !tables.has(field));
                 if (single?.damaged) {
-                    remember(field, single.data);
+                    const item = remember(field, single.data);
+                    // If every cell is unreadable there is no surviving
+                    // record to distinguish a table from one broken draft.
+                    // Protect both its own identity and its literal keys.
+                    if ((!literal || tables.has(field)) && recordShape(v) && !marked(v)) {
+                        for (const key of Object.keys(v)) for (const label of [key, ...stems(key)])
+                            if (label && literalKeys.has(label)) damagedLabels.set(label, item);
+                    }
                     return [];
                 }
                 // Top-level keys are literal references, never guessed filenames.
@@ -741,6 +772,7 @@ const reviewFiles = (() => {
         // using the current collection format.
         if (data?.format === "hardwaretest-review/1" || data?.format === "hardwaretest-review-collection/1") {
             readable?.(data);
+            checkFormat(data);
             return data.format === "hardwaretest-review/1" ? { kind: "backup", data } : { kind: "collection", data: arrange(data) };
         }
         checkFormat(data);

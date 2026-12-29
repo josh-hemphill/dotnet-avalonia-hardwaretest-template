@@ -538,8 +538,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     const unreadMessage = (fields) => "No draft found for this suite. The file has other data for it that this app cannot read, under: " +
         fields.join(", ") + ".";
-    const severalMessage = (fields) => "The file has more than one draft or backup for this suite, under: " +
-        fields.join(", ") + ". None was loaded. Keep one of them in the file.";
+    const severalMessage = (fields) => "The file has more than one draft or backup for this suite, or a field looks like one. Check " +
+        fields.join(", ") + ". None was loaded. Check for missing format markers and keep one draft or backup for this suite.";
     // A peer can move the same backup between a separate row and a
     // loose entry. Respect an explicit payload ID while it is present.
     // A synthesized loose ID never claims a listed or stored suite.

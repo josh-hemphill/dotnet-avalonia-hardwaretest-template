@@ -1005,8 +1005,8 @@ async function run(browser, part) {
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
-        "countwrapper", "fieldkeys"];
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", ...damaged].includes(part)) {
+        "countwrapper", "fieldkeys", "fieldgaps"];
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async ({ example, localName }) => {
@@ -1027,6 +1027,20 @@ async function run(browser, part) {
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
         }, { example, localName: part === "localname" });
+        if (part === "historyversion") {
+            const before = await p.evaluate(() => store.read());
+            signed.suites.push({ id: "meter", name: "Meter", draft: { ...example, project: "meter" } });
+            signed.suites[0].project.events.find((e) => e.cmd.type === "import").cmd.data.format = "procedure-review/2";
+            await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+            await p.setInputFiles("[name=file]", [pack(signed)]);
+            await inDialog("Import");
+            await p.waitForFunction(() => !busy);
+            assert.match(await p.innerText("dialog"), /needs a newer version of Procedure Review/);
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+            assert.deepEqual(errors, []);
+            console.log("PASS · a newer draft in backup history blocks the entire file");
+            return ctx.close();
+        }
         if (part === "notekey") {
             const before = await p.evaluate(() => store.read());
             const backup = { ...signed.suites[0].project, name: "Supply" };
@@ -1081,7 +1095,8 @@ async function run(browser, part) {
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
-            if (part === "fieldkeys") suites.splice(0, 1, { id: "project", name: "Supply" }, { id: "tests", name: "Other" });
+            const keys = part === "fieldkeys" || part === "fieldgaps";
+            if (keys) suites.splice(0, 1, { id: "project", name: "Supply" }, { id: "tests", name: "Other" });
             for (const broken of [true, false]) {
                 const expected = { ...example, project: "expected" };
                 if (broken) delete expected.format;
@@ -1099,8 +1114,9 @@ async function run(browser, part) {
                 } : part === "countwrapper" ? {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
                     backups: [second],
-                } : part === "fieldkeys" ? {
-                    entries: { project: JSON.stringify(expected), tests: { ...example, project: "other" } },
+                } : keys ? {
+                    entries: part === "fieldgaps" && broken ? { project: "", tests: null } :
+                        { project: JSON.stringify(expected), tests: { ...example, project: "other" } },
                     backups: [second],
                 } : custom ? { records: { intended }, backups: [second] } :
                     part === "cutwrapper" ? { batch: { intended: broken ? { data: encoded.slice(0, -1) } : expected }, backups: [second] } :
@@ -1125,7 +1141,7 @@ async function run(browser, part) {
                     const rows = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                     const tests = C.sheets(audit.data, rows).find((s) => s.name === "Tests").rows;
                     return [rows.map((s) => s.key), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
-                }), [[broken ? null : "expected", ...(part === "fieldkeys" ? ["other"] : []), "core"], ["Supply [core]"]]);
+                }), [[broken ? null : "expected", ...(keys ? [part === "fieldgaps" && broken ? null : "other"] : []), "core"], ["Supply [core]"]]);
             }
             assert.deepEqual(errors, []);
             console.log("PASS · an unreadable reference cannot take an independent signed review · " + part);
@@ -4072,6 +4088,8 @@ async function run(browser, part) {
         await run(browser, "draftwrapper");
         await run(browser, "countwrapper");
         await run(browser, "fieldkeys");
+        await run(browser, "fieldgaps");
+        await run(browser, "historyversion");
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");
