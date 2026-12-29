@@ -1008,7 +1008,7 @@ async function run(browser, part) {
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
-        "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels"];
+        "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1094,6 +1094,26 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
+            if (part === "tablepriority") {
+                const data = { ...signed, suites: [{ id: "backups", name: "Supply" }],
+                    drafts: [{ ...example, project: "Supply" }], backups: [second] };
+                await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                await p.setInputFiles("[name=file]", pack(data));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.match(await p.innerText("dialog"), /Still without a draft\s+Supply/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                const rows = await p.evaluate(() => audit.data.suites.map((s) =>
+                    [s.key, !!s.needsDraft, !!audit.projects.get(s.project)?.tests.some((t) => t.review)]));
+                assert.deepEqual(rows[0], [null, true, false]);
+                assert.deepEqual(rows.slice(1).sort(), [["Supply", false, false], ["core", false, true]]);
+                assert.deepEqual(errors, []);
+                console.log("PASS · matching the table name alone cannot choose between a draft and a signed review");
+                return ctx.close();
+            }
             if (part === "listedcopy" || part === "statuslabels") {
                 const manual = part === "listedcopy";
                 const data = { ...signed, suites: [{ id: "s1", name: "Supply", draft: { ...example, project: "expected" },
@@ -4651,6 +4671,7 @@ async function run(browser, part) {
         await run(browser, "tablegap");
         await run(browser, "listedcopy");
         await run(browser, "statuslabels");
+        await run(browser, "tablepriority");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

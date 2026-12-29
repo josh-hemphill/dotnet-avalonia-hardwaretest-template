@@ -800,11 +800,12 @@ const reviewFiles = (() => {
     // File parsing cannot replay a backup. If an invalid entry left a
     // tie, repeat the same matching rules for the readable candidates.
     // Keep the rejected payloads for diagnostics and rename protection.
-    function retryLoose(data, loads, manualConflicts) {
+    function retryLoose(data, loads, manualConflicts, returningBackup) {
         // Even a placed entry can have lost its exact ID to a tie and
         // fallen back to a name. Start from the original labels and hints.
         if (!data.unplaced?.length && !data.suites.some((s) => s.looseFile !== undefined || s.looseBackup)) return data;
         const contested = manualConflicts();
+        let retry = contested.size > 0;
         const valid = [], invalid = [], suites = [];
         const rows = [...data.suites, ...(data.unplaced ?? [])];
         for (const [i, s] of rows.entries()) {
@@ -818,11 +819,15 @@ const reviewFiles = (() => {
             const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
             const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "", entryKey: s.entryKey,
                 sourceTable: s.sourceTable };
+            if (slot && readable && returningBackup(s)) {
+                entry.skipGap = slot;
+                retry = true;
+            }
             if (contested.has(s)) entry.contested = true;
             if (readable) valid.push(entry);
             else invalid.push({ s, slot, entry, index: i - data.suites.length });
         }
-        if ((!invalid.length && !contested.size) || (!valid.length && invalid.length === 1)) return data;
+        if ((!invalid.length && !retry) || (!valid.length && invalid.length === 1)) return data;
         const { clashes = [], unplaced = [] } = place(suites, valid, invalid.map((x) => x.entry));
         for (const { s, slot, index } of invalid) {
             if (index >= 0) {
@@ -879,7 +884,10 @@ const reviewFiles = (() => {
         const reserved = new Set();
         const pending = new Set(invalid);
         const clashes = [], unplaced = [];
-        const fromTable = (s, x) => x.sourceTable && (s.id === x.sourceTable || s.hints?.includes(x.sourceTable));
+        // Only an explicit reference gives the table priority. A suite ID
+        // like "backups" can also be a table name. Keep that association
+        // for unassigned damage below, without preferring its namesakes.
+        const fromTable = (s, x) => x.sourceTable && s.hints?.includes(x.sourceTable);
         const tableName = (s, x) => fromTable(s, x) && exact(s, x);
         const tableSimilar = (s, x) => fromTable(s, x) && bySimilarity(s, x);
         const tableMatches = [...loose, ...invalid].some((x) => x.sourceTable) ? [tableName, tableSimilar] : [];
@@ -940,6 +948,7 @@ const reviewFiles = (() => {
             const pairs = loose
                 .filter((x) => !x.placed)
                 .flatMap((x) => free.filter((s) => matches(s, x) &&
+                    (x.skipGap !== s || !byName.includes(matches)) &&
                     (!s.needsDraft || x.field === "draft" || !byName.includes(matches)))
                     .map((s) => ({ s, x })));
             // Even a tie on the last name pass can leave a listing bare

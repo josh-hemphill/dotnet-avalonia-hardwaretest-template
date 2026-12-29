@@ -7560,6 +7560,43 @@ test("a reference to the files source map leaves a readable draft available", ()
     assert.deepEqual(r.without, []);
     assert.equal(w.col.suites.length, 1);
 });
+test("a table sharing a suite ID cannot give its signed backup priority over an exact draft", () => {
+    for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
+    for (const same of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), name = "Supply", p = M.project(same ? name : "supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const other = field === "drafts" ? "entries" : "drafts";
+        const entries = [[field, [M.record(p)]], [other, [draft(name)]]];
+        const data = { ...w.file(), suites: [{ id: field, name }], ...Object.fromEntries(reverse ? entries.reverse() : entries) };
+        const r = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+        assert.deepEqual(r.without, same ? [name] : []);
+        assert.equal(w.col.suites[0].key, same ? null : name);
+        assert.equal(!!w.file().suites[0].needsDraft, same);
+        assert.deepEqual(approvedSuites(w), [same ? "Supply [core]" : p.name]);
+    }
+});
+test("a returning exact namesake leaves the gap for a corrected draft or backup", () => {
+    for (const field of ["entries", "slot"]) for (const reverse of [true, false]) for (const backup of [true, false]) {
+        const w = world(), name = "Supply", held = M.project(name), fixed = M.project("supply");
+        M.apply(held, { type: "import", data: draft("core") });
+        review(held);
+        M.apply(fixed, { type: "import", data: draft("supply") });
+        const peer = { ...w.file(), suites: [{ id: field, name }] };
+        const load = (value) => {
+            const entries = [["entries", [value]], ["backups", [M.record(held)]]];
+            const data = { ...peer, ...Object.fromEntries(reverse ? entries.reverse() : entries) };
+            return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+        };
+        assert.deepEqual(load({ tests: draft("supply").tests, project: name }).without, [name]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        const retry = load(backup ? M.record(fixed) : draft("supply"));
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["supply", "core"]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+    }
+});
 test("a healthy table sharing a suite ID leaves its name match available", () => {
     const w = world();
     const data = { ...w.file(), suites: [{ id: "entries", name: "Power Supply" }, { id: "other", name: "Other" }],

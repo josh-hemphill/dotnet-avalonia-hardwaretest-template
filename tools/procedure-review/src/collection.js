@@ -1586,9 +1586,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
+        // On a corrected import the exact namesake may already be held
+        // separately from the missing suite. Give the corrected draft a
+        // chance to fill the gap before redirecting the returning backup.
+        function returningBackup(s) {
+            if (!s.project || s.referenced || !provisional(s) || !localGap(s, col.suites)) return false;
+            const key = packedKey(s);
+            return key && col.suites.some((row) => projects.has(row.project) && imports(projects.get(row.project)).includes(key));
+        }
         chosen = chosen.map((x) => x.kind === "collection" && loads(x)
             ? { ...x, data: retryLoose(x.data, loads, () =>
-                manualConflicts(x.data.suites, x.data.unplaced ?? [], replayed, col, projects)) } : x);
+                manualConflicts(x.data.suites, x.data.unplaced ?? [], replayed, col, projects), returningBackup) } : x);
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
         if (!copying) {
