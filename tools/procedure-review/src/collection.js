@@ -908,6 +908,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const origin = manualOrigin(row, data.id, sourceId(s));
         const knownProject = origin?.project === q.name && origin.label === s.name.trim();
         const sameProjectName = p?.name === q.name;
+        const incomingSigned = !p && hasSignOff(q);
         const depth = Math.max(1, manualRelation(p, q, true).common ?? 0);
         // An unrelated exact namesake must not hide a case or spacing
         // variant with the shared review. Rank only eligible histories.
@@ -917,24 +918,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const other of col.suites) {
             const saved = projects.get(other.project);
             if (other === row || !manualHistory(saved)) continue;
-            // Two boards may still carry the template's project name
-            // after a local rename. Only this peer knew the old label.
-            const labels = [other.name];
-            // A former label inherited from the project is still a
-            // template name. It cannot distinguish independently listed
-            // boards whose own records corroborate their placement.
-            if (data.id === col.id && other.previousNames)
-                labels.push(...other.previousNames.filter((x) => plain(x) !== plain(saved.name)));
-            for (const link of other.manualOrigins ?? []) {
-                if (link.collection !== data.id) continue;
-                if (link.label) labels.push(link.label);
-                if (link.name && link.name !== link.label) labels.push(link.name);
+            // A former local or peer label inherited from the template
+            // cannot distinguish two boards. A current suite name can.
+            const labels = [other.name], template = plain(saved.name) === name;
+            if (!template) {
+                if (data.id === col.id && other.previousNames) labels.push(...other.previousNames);
+                for (const link of other.manualOrigins ?? []) {
+                    if (link.collection !== data.id) continue;
+                    if (link.label) labels.push(link.label);
+                    if (link.name && link.name !== link.label) labels.push(link.name);
+                }
             }
             const board = labels.some((label) => plain(label) === name);
-            if (!board && plain(saved.name) !== name) continue;
+            if (!board && !template) continue;
             const relation = manualRelation(saved, q, true);
             const common = relation.common ?? 0;
-            if (common < depth || (!p && !relation.reviewWork)) continue;
+            if (common < depth) continue;
+            // A setup without review work can seed an independent board.
+            // Disclose it before accepting a first sign-off, but only
+            // a board label can contradict the listing on setup alone.
+            if (!p && !relation.reviewWork && !(board && sharesReview(relation, incomingSigned))) continue;
             // The saved project name supports its own listing on a tie.
             // A longer shared history can still identify a misplaced fork.
             if (sameProjectName && common === depth) continue;
@@ -1940,6 +1943,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // These comparisons also run before replay, while malformed entries
     // still occupy their listings. Do not assume the incoming events are valid.
     const manualName = (raw) => typeof raw?.name === "string" ? raw.name.trim() : undefined;
+    const hasSignOff = (p) => p.events.some(({ cmd }) => cmd.type === "review");
+    // A first approval can arrive before any findings. Require a shared
+    // setup beyond a coincidental first action, or a complete prefix.
+    const sharesReview = (relation, incomingSigned) => relation.reviewWork ||
+        (incomingSigned && (relation.shared || relation.common > 1));
     function manualRelation(p, incoming, byLabel = false) {
         const events = incoming?.events;
         if (!manualHistory(p) || (!byLabel && p.name !== manualName(incoming)) ||
@@ -2713,9 +2721,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // Portable exports do not carry local matches. A
                     // separate listing can still share a review
                     // after both its project and suite were renamed.
-                    if (manualHistory(restored))
+                    if (manualHistory(restored)) {
+                        const incomingSigned = hasSignOff(restored);
                         for (const other of listed)
-                            if (manualRelation(current(other), restored, true).reviewWork) related.push(other.name);
+                            if (sharesReview(manualRelation(current(other), restored, true), incomingSigned))
+                                related.push(other.name);
+                    }
                     if (related.length) change.related = [...new Set(related)];
                 }
                 change.absent = absent(result, drafts);

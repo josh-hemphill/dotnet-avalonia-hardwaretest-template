@@ -1905,7 +1905,7 @@ async function run(browser, part) {
     }
     const keyedBoards = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel",
         "sharedtemplate", "localrename", "emptyreference", "partialtemplate", "namesonly",
-        "deeptemplate", "blanktemplate", "formertemplate", "firstblank", "firstempty"].includes(part);
+        "deeptemplate", "blanktemplate", "formertemplate", "firstblank", "firstempty", "firstsetup"].includes(part);
     if (keyedBoards || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
         "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename"].includes(part)) {
         const collision = part === "signedcollision";
@@ -1932,7 +1932,7 @@ async function run(browser, part) {
                 projects.set(s.project, structuredClone(t));
                 await store.put(s.project, 0, M.record(t));
             }
-            const firstApproval = mode === "firstblank" || mode === "firstempty";
+            const firstApproval = ["firstblank", "firstempty", "firstsetup"].includes(mode);
             const approve = () => M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
             if (!firstApproval) approve();
             if (keyedBoards) {
@@ -1948,7 +1948,7 @@ async function run(browser, part) {
                         }
                         continue;
                     }
-                    if (deep && row.name === "Board B")
+                    if (deep && mode !== "firstsetup" && row.name === "Board B")
                         M.apply(signed, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "B1" });
                     row.project = "signed-" + row.id;
                     const template = deep || ["oldlabel", "localrename", "namesonly"].includes(mode) ||
@@ -2031,7 +2031,7 @@ async function run(browser, part) {
         }, { mode: part, keyedBoards });
         if (keyedBoards) {
             const first = part === "wrongkey" ? "Board A" : "Bench A";
-            const firstApproval = part === "firstblank" || part === "firstempty";
+            const firstApproval = ["firstblank", "firstempty", "firstsetup"].includes(part);
             const deep = firstApproval || ["deeptemplate", "blanktemplate", "formertemplate"].includes(part);
             if (part === "namesonly") {
                 const labels = await p.evaluate(() => {
@@ -2084,7 +2084,10 @@ async function run(browser, part) {
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
-            if (part === "sharedtemplate" || part === "partialtemplate") {
+            if (part === "firstsetup") {
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                assert.match(await p.innerText("dialog"), /Also shares review history with “Bench A”, “Board B”[\s\S]*Expected suite · Board D/);
+            } else if (part === "sharedtemplate" || part === "partialtemplate") {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 assert.match(await p.innerText("dialog"), /Project · Template[\s\S]*Expected suite · Board D/);
                 await inDialog("Use these matches");
@@ -5531,6 +5534,7 @@ async function run(browser, part) {
         await run(browser, "formertemplate");
         await run(browser, "firstblank");
         await run(browser, "firstempty");
+        await run(browser, "firstsetup");
         await run(browser, "partialtemplate");
         await run(browser, "omitted");
         await run(browser, "relayed");
