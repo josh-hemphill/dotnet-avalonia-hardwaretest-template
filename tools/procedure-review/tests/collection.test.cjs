@@ -7008,6 +7008,27 @@ test("an invalid listed record cannot take separate decisions by name · " + sha
         assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
     }
 });
+test("a refused duplicate protects its other filename even after an explicit match", () => {
+    const p = M.project("Thermal limits");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    for (const inline of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), peer = w.file();
+        for (const broken of [true, false]) {
+            const a = { id: "s1", name: "Supply" }, b = { id: "s2", name: p.name };
+            const pairs = [["Thermal_limits.json", draft(broken ? "psu" : "thermal")]];
+            if (inline) a.draft = draft("psu");
+            else pairs.push(["s1", draft("psu")]);
+            const data = { ...peer, suites: [a, b], entries: Object.fromEntries(reverse ? pairs.reverse() : pairs) };
+            if (broken) data.signed = [M.record(p)];
+            const r = w.load([{ file: "old.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+            assert.deepEqual(r.without, broken ? [a.name, b.name] : []);
+            if (broken) assert.ok(r.problems.some((x) => x.message.includes("“Supply”") && x.message.includes("“Thermal limits”")));
+            else assert.deepEqual(r.problems, []);
+            assert.deepEqual(approvedSuites(w), ["Thermal limits [core]"]);
+        }
+    }
+});
 test("a single record claimed by two listings leaves both missing before a name match", () => {
     for (const name of ["Meter", "meter"]) for (const reverse of [true, false]) {
         const w = world(), p = M.project("Meter");

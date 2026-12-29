@@ -886,6 +886,9 @@ const reviewFiles = (() => {
             // Only explicit matches outrank a duplicate refusal. The
             // source table itself can also contain a signed namesake.
             if (matches === byName[0]) {
+                // A duplicate may already be inline or placed by ID.
+                // Count those keys without counting an entry twice.
+                const assigned = new Set(suites.flatMap((s) => damagedKeys(s.draft ?? s.project)));
                 const groups = new Map();
                 for (const x of loose) {
                     if (x.placed) continue;
@@ -895,8 +898,8 @@ const reviewFiles = (() => {
                         groups.get(key).push(x);
                     }
                 }
-                for (const group of groups.values()) {
-                    if (group.length < 2) continue;
+                for (const [key, group] of groups) {
+                    if (group.length < 2 && !assigned.has(key)) continue;
                     for (const name of new Set(group.flatMap((x) => x.names))) {
                         const candidates = similar(suites, [name]);
                         if (candidates.length === 1 && !candidates[0].draft && !candidates[0].project)

@@ -726,19 +726,25 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
         }
         const refused = new Set();
+        const listings = entries.filter((s) => !s.loose);
         for (const [key, group] of groups) {
             if (group.length < 2 || !group.some(looseEntry)) continue;
             for (const s of group) refused.add(s);
             const names = new Set(group.flatMap((s) => [s.project?.name, s.draft?.project,
                 ...(s.looseFile ? stems(s.looseFile) : [])]));
-            const labels = entries.filter((s) => !s.loose && (group.includes(s) || s.id === key || s.hints?.includes(key) ||
-                (!s.draft && !s.project && names.has(s.name))))
+            const affected = new Set();
+            for (const name of names) {
+                if (!name) continue;
+                const matches = similar(listings, [name]);
+                if (matches.length === 1) affected.add(matches[0]);
+            }
+            const labels = listings.filter((s) => group.includes(s) || s.id === key || s.hints?.includes(key) ||
+                (!s.draft && !s.project && affected.has(s)))
                 .map((s) => "“" + s.name + "”");
             problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
                 key + (labels.length ? " in " + labels.join(", ") : "") +
                 ". None was loaded. Keep one entry for that project in the collection and import it again." });
         }
-        const listings = entries.filter((s) => !s.loose);
         const expected = [...col.suites, ...listings];
         const names = expected.flatMap((s) => [s.id, s.name]);
         const suiteIds = new Set(expected.map((s) => s.id));
