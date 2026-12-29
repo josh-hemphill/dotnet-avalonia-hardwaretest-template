@@ -71,7 +71,7 @@ const reviewFiles = (() => {
             }
         }
         checkFormat(item, readable);
-        return recordShape(item, declared);
+        return recordShape(item, declared) && item;
     }
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
@@ -508,14 +508,24 @@ const reviewFiles = (() => {
         // individual cells. Even when all cells are broken, a declared
         // table or keys matching real listings still identify each slot.
         function entryTable(field, value, literal) {
-            if (!value || typeof value !== "object" || Array.isArray(value) || marked(value)) return false;
+            if (!value || typeof value !== "object" || marked(value)) return false;
             if (literal && !tables.has(field)) {
-                // Older files can use a custom table name as a shared
-                // source. Exact suite keys on direct records distinguish
-                // these tables from an opaque wrapper around one record.
-                return Object.keys(value).some((key) =>
-                    key !== field && suiteIds.has(key) && recordCell(value[key], false, readable));
+                // Older tables may identify suites by filename or by
+                // distinct project IDs in separate records. A lone
+                // record under an arbitrary wrapper key is ambiguous.
+                const otherSuite = (id) => id !== field && suiteIds.has(id);
+                const ids = new Set();
+                for (const [key, item] of Object.entries(value)) {
+                    const record = recordCell(item, false, readable);
+                    if (!record) continue;
+                    if (!Array.isArray(value) && [key, ...stems(key)].some(otherSuite)) return true;
+                    const matches = [...new Set(damagedKeys(record).filter(otherSuite))];
+                    if (matches.length === 1) ids.add(matches[0]);
+                    if (ids.size > 1) return true;
+                }
+                return false;
             }
+            if (Array.isArray(value)) return false;
             if (!recordShape(value)) return tables.has(field);
             if (Object.values(value).some((item) => recordCell(item, tables.has(field) && field !== "files", readable))) return true;
             if (descriptions.has(field)) return false;
@@ -644,10 +654,7 @@ const reviewFiles = (() => {
                 // Unassigned damage is weaker than a specific broken
                 // cell. Try healthy entries from the named table first.
                 const field = s.hints?.find((hint) => damagedTables.has(hint));
-                if (field) {
-                    s.unreadTable = field;
-                    if (!s.unread.includes(field)) s.unread.push(field);
-                }
+                if (field) s.unreadTable = field;
                 continue;
             }
             const location = item.location || item.label || s.id;
@@ -750,6 +757,19 @@ const reviewFiles = (() => {
         const tableSimilar = (s, x) => fromTable(s, x) && bySimilarity(s, x);
         const tableMatches = [...loose, ...invalid].some((x) => x.sourceTable) ? [tableName, tableSimilar] : [];
         for (const matches of [byId, byLabel, referenced, ...tableMatches, exact, bySimilarity]) {
+            // Give the table's own entries the first chance to match.
+            // Before considering outside namesakes, protect any gaps
+            // left by damage found during either parsing or replay.
+            if (matches === exact) {
+                const damaged = new Set([...pending].map((x) => x.sourceTable).filter(Boolean));
+                for (const s of suites) {
+                    if (s.draft || s.project || s.several) continue;
+                    const field = s.unreadTable ?? s.hints?.find((hint) => damaged.has(hint));
+                    if (!field) continue;
+                    reserved.add(s);
+                    if (!s.unread.includes(field)) s.unread.push(field);
+                }
+            }
             const free = suites.filter((s) => !s.draft && !s.project && !s.several && !reserved.has(s));
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
@@ -768,10 +788,6 @@ const reviewFiles = (() => {
                 .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);
-            // A namesake from another field cannot fill a gap in a
-            // damaged table, even when it has an exact display name.
-            if (matches === tableSimilar || (matches === referenced && !tableMatches.length))
-                for (const s of free) if (s.unreadTable) reserved.add(s);
             if (matches !== bySimilarity)
                 for (const x of pending) {
                     if ((matches === exact || matches === tableName || matches === tableSimilar) && conflict(suites, x)) continue;

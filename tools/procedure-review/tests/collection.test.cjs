@@ -6650,14 +6650,17 @@ test("a damaged top-level review keeps its literal key even when the key names a
     }
 });
 test("legacy custom tables with exact suite keys still load through a shared source or suite ID", () => {
-    for (const shared of [false, true]) for (const reverse of [false, true]) {
+    for (const shared of [false, true]) for (const reverse of [false, true])
+    for (const shape of ["keys", "filenames", "array"]) {
         const w = world(), ref = shared ? { source: "batch" } : {};
         const suites = [{ id: "meter", name: "Meter", ...ref }, { id: "psu", name: "Supply", ...ref }];
         if (!shared) suites.push({ id: "batch", name: "Batch" });
         const peer = { ...w.file(), level: 2, suites, drafts: shared ? [] : [draft("batch")] };
         const load = (change) => {
             const cells = [["meter", draft("meter")], ["psu", draft("psu", change)]];
-            const batch = Object.fromEntries(reverse ? cells.reverse() : cells);
+            if (reverse) cells.reverse();
+            const batch = shape === "array" ? cells.map(([, value]) => value) :
+                Object.fromEntries(cells.map(([id, value]) => [shape === "keys" ? id : id + ".json", value]));
             const data = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
             const r = w.load([{ file: "older.json", ...data }]);
             assert.deepEqual(r.problems, []);
@@ -6698,7 +6701,8 @@ test("a healthy table referenced by name fills and refreshes its listed suite", 
 test("healthy drafts in a shared table survive unassigned damage and a signed namesake", () => {
     for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
     for (const ref of ["source", "draft"]) for (const array of [false, true])
-    for (const bad of ["{", { ...draft("meter"), tests: 1 }]) {
+    for (const bad of ["{", { ...draft("meter"), tests: 1 },
+        { format: "procedure-review/1", tests: [] }, { format: "hardwaretest-review/1", events: [{}] }]) {
         const w = world(), name = "Power Supply", p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
@@ -6706,7 +6710,9 @@ test("healthy drafts in a shared table survive unassigned damage and a signed na
         const peer = { ...w.file(), suites, signed: [M.record(p)] };
         const load = (broken, change) => {
             const supply = draft("power-supply", change), meter = broken ? bad : draft("meter");
-            const table = array ? [supply, meter] : { meter, "power-supply": supply };
+            const key = broken && bad.format && !bad.project ? "unknown" : "meter";
+            const table = array ? (ref === "source" ? [supply, meter] : [meter, supply]) :
+                { [key]: meter, "power-supply": supply };
             const data = files.open(Buffer.from(JSON.stringify(ref === "source" ?
                 { ...peer, [field]: table } : { [field]: table, ...peer })));
             const r = w.load([{ file: "peer.json", ...data }]);
