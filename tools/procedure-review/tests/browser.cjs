@@ -1883,10 +1883,10 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
-        "backupfirst", "peeroccupies"].includes(part)) {
+        "backupfirst", "peeroccupies", "relayed"].includes(part)) {
         const collision = part === "signedcollision";
         const occupied = part === "peeroccupies";
-        const identical = part === "unchangedreturn" || part === "backupfirst" || occupied;
+        const identical = part === "unchangedreturn" || part === "backupfirst" || occupied || part === "relayed";
         const returning = part === "renamedreturn" || identical || collision;
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1914,7 +1914,7 @@ async function run(browser, part) {
                 local.suites.push({ id: "new-c", name: "Supply", key: null, project: null });
                 peer.id = "peer";
             }
-            if (mode === "unchangedreturn" || mode === "backupfirst" || mode === "peeroccupies") {
+            if (["unchangedreturn", "backupfirst", "peeroccupies", "relayed"].includes(mode)) {
                 local.suites.push({ id: "local-c", name: "Board C", key: null, project: "signed-c" });
                 const backup = structuredClone(peer.suites[1].project);
                 if (mode === "backupfirst") backup.name = "Board C";
@@ -1961,6 +1961,7 @@ async function run(browser, part) {
                 M.apply(q, { type: "reopen", id: 1 });
                 return M.record(q);
             }, incoming.suites[1].project);
+            if (part === "relayed" && n === 2) incoming.suites[1].project.name = "Board C";
             await click("Import files");
             const batch = n && collision ? { ...incoming, suites: incoming.suites.slice(1) } : incoming;
             if (occupied && n === 1)
@@ -5274,6 +5275,7 @@ async function run(browser, part) {
         await run(browser, "signedcollision");
         await run(browser, "backupfirst");
         await run(browser, "peeroccupies");
+        await run(browser, "relayed");
         await run(browser, "solocopy");
         await run(browser, "restoreddraft");
         await run(browser, "bareid");

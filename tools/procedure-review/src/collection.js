@@ -690,13 +690,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const sourceId = (s) => s.loose ? "" : s[originalListingId] ?? s.id;
     const manualOrigin = (s, collection, listing) =>
         s.manualOrigins?.find((x) => x.collection === collection && x.listing === listing);
-    // A suite-labelled project download can differ from the name in
-    // the peer collection. Only a known source can bridge that gap.
+    // A suite-labelled download can be passed through another collection.
+    // The source listing and the common history survive those name changes.
     function rememberedHistory(owner, collection, entry, local, incoming) {
         if (!manualHistory(incoming) || !listedHistory(entry)) return;
         const link = manualOrigin(owner, collection, sourceId(entry));
         if (!link) return;
-        const { common } = manualRelation(local, incoming, link.project === incoming.name);
+        const { common } = manualRelation(local, incoming, true);
         if (common) return { link, common };
     }
     function rememberManualListing(col, owner, input, project, local, change) {
@@ -712,14 +712,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // establishes an origin without approving a later label change.
         let link = manualOrigin(owner, collection, listing);
         if (!link) {
-            if (listing === owner.id && project === local) return;
+            if (collection === col.id && listing === owner.id && project === local) return;
             link = { collection, listing };
             (owner.manualOrigins ??= []).push(link);
         }
-        // A project backup downloaded first may have supplied only the
-        // suite label here. Keep the peer's underlying name separately.
-        link.project = project;
-        if (change.action !== "unchanged") Object.assign(link, { name: input.name.trim(), destination: change.name });
+        link.label = input.name.trim();
+        if (change.action !== "unchanged")
+            Object.assign(link, { project, name: input.name.trim(), destination: change.name });
     }
     // A unique entry key assigned by suite ID or explicit reference
     // has the same intent as a manual history inside the suite row.
@@ -872,11 +871,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const p = projects.get(row?.project);
         // Route a divergence to the normal conflict check as well.
         if (p && rememberedHistory(row, data.id, s, p, q)) return row;
-        if (data.id !== col.id) return;
-        // A downloaded project may use its saved suite label in place
-        // of the underlying name. Still require the same history and ID.
-        if (p && (p.name === q.name || (row.name === s.name && p.name === row.name)) &&
-            continuesManual(row, p, s, q)) return row;
+        // A project download can retain the old suite label even when
+        // the local suite was renamed before its first exchange. An
+        // explicit key has the same placement checks as an inline row.
+        if (!p || !continuesManual(row, p, s, q)) return;
+        if (sourceId(s) === row.id && p.name === s.name.trim()) return row;
+        if (data.id === col.id && (p.name === q.name || (row.name === s.name && p.name === row.name))) return row;
     }
     const provisional = (s) => !s.loose && s.looseFile !== undefined &&
         s.looseFile !== s.id && packedKey(s) !== s.id;
@@ -1994,6 +1994,35 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const id = matches[0].id;
             claims.set(id, claims.has(id) ? null : s);
         }
+        // A renumbered file can reuse a remembered ID for a fresh
+        // template. Compare both ends before assigning the destination.
+        // Never take a row already identified by another association.
+        const claimed = new Set(claims.values());
+        const preferred = new Map();
+        for (const owner of owners) {
+            const entry = claims.get(owner.id);
+            if (!entry || collection === col.id) continue;
+            const link = manualOrigin(owner, collection, sourceId(entry));
+            const labels = [owner.name, link.label ?? link.name];
+            if (labels.includes(entry.name.trim())) continue;
+            const p = projects.get(owner.project);
+            const depth = manualRelation(p, replayed(entry.project), true).common;
+            const candidates = suites.filter((other) => {
+                if (claimed.has(other) || !other.project || !listedHistory(other) || !labels.includes(other.name.trim()))
+                    return false;
+                const q = replayed(other.project);
+                const common = manualRelation(p, q, true).common;
+                if (!common || common < depth) return false;
+                // A second board can already own the old label, even
+                // when it has not exchanged a file with this peer yet.
+                return !similar(col.suites, [other.name.trim()]).some((x) => x !== owner &&
+                    manualRelation(projects.get(x.project), q, true).common >= common);
+            });
+            if (candidates.length !== 1) continue;
+            const [better] = candidates;
+            preferred.set(better, preferred.has(better) ? null : owner.id);
+        }
+        for (const [entry, id] of preferred) if (id) claims.set(id, entry);
         const assigned = new Map();
         for (const [id, entry] of claims) if (entry) assigned.set(entry, id);
         return suites.map((s) => {
@@ -2420,9 +2449,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // its owner renames the board. Check the first new
                     // review work even if there is no second board here.
                     const origin = manualOrigin(s, input.foreignCollection ?? next.id, input.origin);
-                    const source = origin ?? (input.foreignCollection && s.manualSource);
+                    const source = origin?.name ? origin : (input.foreignCollection && input.origin === s.id && s.manualSource);
                     const accepted = source && source.collection === (input.foreignCollection ?? next.id) &&
-                        source.name === name?.trim() && source.destination === s.name;
+                        source.name === name?.trim() && source.destination === s.name &&
+                        (!source.project || source.project === restored.name);
                     const moved = input.listingId && (input.origin ?? input.listingId) !== s.id &&
                         name && plain(name) !== plain(s.name) && !accepted;
                     const renamedCopy = input.foreignCollection && input.listingId === s.id && name &&
