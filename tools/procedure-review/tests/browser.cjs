@@ -1009,7 +1009,8 @@ async function run(browser, part) {
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
-        "keyedmanual", "partialmanual", "partialkeys", "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
+        "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty",
+        "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1115,7 +1116,7 @@ async function run(browser, part) {
                 console.log("PASS · matching the table name alone cannot choose between a draft and a signed review");
                 return ctx.close();
             }
-            const partial = part === "partialmanual" || part === "partialkeys";
+            const partial = part.startsWith("partial");
             if (partial || ["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
                 const manual = part !== "statuslabels";
                 const retry = part.startsWith("manualretry");
@@ -1136,16 +1137,21 @@ async function run(browser, part) {
                     if (partial) {
                         const before = { ...original, events: original.events.slice(0, -1) };
                         data.suites = [{ id: "s1", name: "First", project: before }];
+                        if (part === "partialempty") data.suites.push({ id: "s2", name: "Second" });
                         await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                         await p.setInputFiles("[name=file]", pack(data));
                         await inDialog("Import");
                         await inDialog("Load decisions");
                         await p.waitForFunction(() => !busy);
-                        assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
+                        assert.doesNotMatch(await p.innerText("dialog"), /Not loaded/);
+                        if (part === "partialempty") assert.match(await p.innerText("dialog"), /Still without a draft\s+Second/);
+                        else assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft/);
                         await close();
                         data.id = await p.evaluate(() => audit.data.id);
                         data.edited = await p.evaluate(() => audit.data.edited);
-                        data.suites.push({ id: "s2", name: "Second", project: original });
+                        data.suites[1] = { id: "s2", name: "Second", project: original };
+                        if (part === "partialdamage") delete before.format;
+                        if (part === "partialempty") delete data.suites[0].project;
                         if (part === "partialkeys") {
                             data.entries = { s1: before, s2: original };
                             for (const s of data.suites) delete s.project;
@@ -1194,7 +1200,8 @@ async function run(browser, part) {
                     await inDialog("Use these matches");
                     await p.waitForFunction(() => !busy);
                 }
-                assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
+                if (part === "partialdamage") assert.match(await p.innerText("dialog"), /Not loaded\s+First/);
+                else assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
                 await close();
                 await p.reload();
                 await p.waitForSelector(".suites");
@@ -4773,6 +4780,8 @@ async function run(browser, part) {
         await run(browser, "keyedmanual");
         await run(browser, "partialmanual");
         await run(browser, "partialkeys");
+        await run(browser, "partialempty");
+        await run(browser, "partialdamage");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");

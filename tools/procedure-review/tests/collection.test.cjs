@@ -7186,6 +7186,80 @@ test("co-listed manual suites keep their own approvals when only one is saved", 
         check(world(), w.file());
     }
 });
+test("co-listed missing or damaged records cannot claim a sibling's sign-off", () => {
+    for (const route of ["inline", "keys", "top", "references"]) for (const reverse of [false, true])
+    for (const mode of ["missing", "marked", "damaged", "several", "export"]) for (const same of [false, true])
+    for (const fork of [false, true]) {
+        if (mode === "several" && route !== "inline") continue;
+        const w = world(), q = signedManual("Meter");
+        const p = M.replay({ ...M.record(q), events: q.events.slice(0, -1) });
+        const local = structuredClone(p);
+        if (fork) M.apply(local, { type: "evidence", kind: "Finding", actor: "Lee", id: 1, text: "First only" });
+        const a = { id: "s1", name: "First" }, b = { id: "s2", name: same ? "First" : "Second" };
+        const initial = [{ ...a, project: M.record(local) }];
+        if (mode === "missing") initial.push(b);
+        const input = (data) => file(data, "meter.json", "collection");
+        assert.deepEqual(w.load([input({ ...w.file(), suites: initial })]).problems, []);
+        const source = (corrected) => {
+            const first = { ...a, project: M.record(p) }, second = { ...b, project: M.record(q) };
+            const data = { ...w.file(), suites: reverse ? [second, first] : [first, second] };
+            if (!corrected) {
+                if (mode === "missing" || mode === "marked") delete first.project;
+                else if (mode === "several") first.backup = M.record(p);
+                else delete first.project.format;
+                if (mode === "marked") first.needsDraft = true;
+            }
+            if (route !== "inline") for (const s of data.suites) {
+                if (!s.project) continue;
+                if (route === "references") s.source = "file-" + s.id;
+                const table = route === "top" ? data : (data.entries ??= {});
+                table[s.source ?? s.id] = s.project;
+                delete s.project;
+            }
+            const opened = files.open(Buffer.from(JSON.stringify(data)), M.readable).data;
+            if (corrected || mode !== "export") return opened;
+            const fresh = world();
+            assert.equal(fresh.load([input(opened)]).problems.length, 1);
+            const saved = fresh.file();
+            assert.equal(saved.suites.find((s) => s.id === a.id).needsDraft, true);
+            return { ...saved, id: data.id };
+        };
+        const check = (target, data, damaged) => {
+            const r = target.load([input(data)]);
+            assert.equal(r.problems.length, damaged ? 1 : 0);
+            const rows = target.col.suites.map((s) => ({ ...s, project: target.projects.get(s.project) }));
+            assert.deepEqual(rows.map((s) => s.id).sort(), ["s1", "s2"]);
+            const first = rows.find((s) => s.id === a.id).project;
+            const missing = damaged && target !== w;
+            assert.deepEqual(r.without, missing ? [a.name] : []);
+            assert.deepEqual(first?.events, missing ? undefined : local.events);
+            assert.deepEqual(rows.find((s) => s.id === b.id).project.events, q.events);
+            const tests = C.sheets(target.col, rows).find((s) => s.name === "Tests").rows;
+            assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]), [same ? "First [s2]" : b.name]);
+        };
+        const damaged = mode === "damaged" || mode === "several";
+        const filled = C.fill(source(false), w.col, w.projects);
+        check(world({ ...C.read(filled.data), id: "copy" }), filled.data, damaged);
+        check(w, source(false), damaged);
+        check(w, source(true), false);
+        check(world(), w.file(), false);
+    }
+});
+test("refused sibling branches leave the missing suite visible", () => {
+    for (const reverse of [false, true]) {
+        const w = world(), q = signedManual("Meter"), other = forkManual(q);
+        const p = M.replay({ ...M.record(q), events: q.events.slice(0, -1) });
+        const start = { id: "s1", name: "First", project: M.record(p) };
+        w.load([file({ ...w.file(), suites: [start] }, "first.json", "collection")]);
+        const items = [q, other].map((project, i) => file({ ...w.file(), suites: [start,
+            { id: "s2", name: "Second", project: M.record(project) }] }, i + ".json", "collection"));
+        const result = w.load(reverse ? items.reverse() : items);
+        assert.deepEqual(result.without, ["Second"]);
+        assert.equal(result.problems.filter((x) => /Several histories/.test(x.message)).length, 2);
+        assert.deepEqual(w.project("First").events, p.events);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
 test("manual branches conflict before a signed namesake can take their destination", () => {
     const p = M.project("Supply"), q = signedManual("supply");
     M.apply(p, { type: "import", data: draft("core") });
