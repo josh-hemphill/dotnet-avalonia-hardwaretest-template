@@ -187,15 +187,15 @@ function room(data, projects, base, records, outcome, { checkMatches = false } =
         ids,
         check(stored) {
             const newer = stored.filter((x) => x.version !== base.versions.get(x.id));
+            if (newer.length) {
+                const latest = newer.map((x) => [x.id, x.data]);
+                C.fits(data, new Map([...projects, ...latest]), outcome, C.maxBytes, new Map([...base.projects, ...latest]));
+            }
             // An import compares histories across boards. A sibling's
             // decisions can invalidate the match without editing the
             // collection or any of the records this import will write.
             if (checkMatches && (newer.length || stored.length !== ids.length))
                 throw Error("Another tab changed a suite. Reopen the collection from Projects and try again. " + outcome);
-            if (newer.length) {
-                const latest = newer.map((x) => [x.id, x.data]);
-                C.fits(data, new Map([...projects, ...latest]), outcome, C.maxBytes, new Map([...base.projects, ...latest]));
-            }
         },
     };
 }

@@ -6071,6 +6071,18 @@ const looseManual = (...projects) => {
     const data = { ...world().file(), projects: projects.map((p) => M.record(p)) };
     return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
 };
+test("a longer setup alone does not imply a shared decision", () => {
+    const w = world(), q = signedManual("Template");
+    const base = { ...M.record(q), events: q.events.slice(0, -1) };
+    const a = { id: "a", name: "Board A", project: base };
+    const b = { id: "b", name: "Board B", project: { ...base, events: base.events.slice(0, 1) } };
+    const input = (suites) => file({ ...w.file(), suites }, "boards.json", "collection");
+    assert.deepEqual(w.load([input([a, b])]).problems, []);
+    const saved = w.file();
+    const r = w.load([input([{ ...b, project: M.record(q) }])]);
+    assert.match(r.problems[0].message, /more of its setup with “Board A”.*intended suite/);
+    assert.deepEqual(w.file().suites, saved.suites);
+});
 for (const action of ["sign", "withdraw", "finding"])
 test("compare listed histories from the same import before updating a shorter board · " + action, () => {
     for (const state of ["absent", "empty", "behind"]) for (const reverse of [true, false])

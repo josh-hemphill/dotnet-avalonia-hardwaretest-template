@@ -1953,13 +1953,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // relationship when either of them shares decisions with the backup.
     function sharedLabels() {
         const setups = new Set(), reviewed = new Set();
+        const setupOnly = (name) => setups.has(name) && !reviewed.has(name);
         return {
             add(name, reviewWork) {
                 if (reviewWork) reviewed.add(name);
                 else setups.add(name);
             },
+            setupOnly,
             describe(change) {
-                const onlySetup = [...setups].filter((name) => !reviewed.has(name));
+                const onlySetup = [...setups].filter(setupOnly);
                 if (onlySetup.length) change.sharedSetups = onlySetup;
             },
         };
@@ -2671,10 +2673,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     for (const other of col.suites) compare(other, current(other));
                     for (const other of histories)
                         if (other !== input) compare(other, replayed(other.data));
-                    if (closer.size)
-                        throw Error("This backup shares more review history with " +
-                            [...closer].map((label) => "“" + label + "”").join(", ") +
+                    if (closer.size) {
+                        const names = [...closer];
+                        const common = names.every(labels.setupOnly) ? "of its setup" :
+                            names.some(labels.setupOnly) ? "of its setup or review history" : "review history";
+                        throw Error("This backup shares more " + common + " with " +
+                            names.map((label) => "“" + label + "”").join(", ") +
                             ". Compare the reviews and load the backup from the intended suite.");
+                    }
                     const direct = originalListing && restored.name === s.name && name === s.name;
                     // A separate collection can retain the suite ID while
                     // its owner renames the board. Check the first new
