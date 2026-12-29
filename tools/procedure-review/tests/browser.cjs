@@ -1905,7 +1905,7 @@ async function run(browser, part) {
     }
     if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
         "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename",
-        "wrongkey"].includes(part)) {
+        "wrongkey", "renamedkey", "peerkey"].includes(part)) {
         const collision = part === "signedcollision";
         const twoLabels = part === "twolabels";
         const shifted = part === "shiftolder";
@@ -1931,18 +1931,19 @@ async function run(browser, part) {
                 await store.put(s.project, 0, M.record(t));
             }
             M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
-            if (mode === "wrongkey") {
+            if (["wrongkey", "renamedkey", "peerkey"].includes(mode)) {
                 const signed = projects.get("local-1");
                 for (const row of local.suites) {
                     row.project = "signed-" + row.id;
                     await store.put(row.project, 0, M.record({ ...signed, name: row.name }));
                 }
+                if (mode !== "wrongkey") local.suites[0].name = "Bench A";
                 await saveCollection(local, [], { version: 0 });
                 await openCollection(local.id);
                 M.apply(signed, { type: "reopen", id: 1 });
-                const { id, name } = local.suites[1];
-                return { ...C.record(C.create("Local"), new Map()), id: local.id,
-                    suites: [{ id, name }], entries: { [id]: M.record({ ...signed, name: "Board A" }) } };
+                const id = mode === "peerkey" ? "peer-d" : local.suites[1].id;
+                return { ...C.record(C.create("Local"), new Map()), id: mode === "peerkey" ? "peer" : local.id,
+                    suites: [{ id, name: "Board D" }], entries: { [id]: M.record({ ...signed, name: "Board A" }) } };
             }
             const peer = C.record(local, projects);
             Object.assign(peer.suites[1], { id: "new-c", name: "Board C" });
@@ -1980,13 +1981,14 @@ async function run(browser, part) {
             await openCollection(local.id);
             return peer;
         }, part);
-        if (part === "wrongkey") {
+        if (["wrongkey", "renamedkey", "peerkey"].includes(part)) {
+            const first = part === "wrongkey" ? "Board A" : "Bench A";
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(incoming));
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
-            assert.match(await p.innerText("dialog"), /file name fits “Board D” but its contents fit “Board A”/);
+            assert.ok((await p.innerText("dialog")).includes("file name fits “Board D” but its contents fit “" + first + "”"));
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
@@ -1994,9 +1996,9 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
-            }), ["Board A", "Board D"]);
+            }), [first, "Board D"]);
             assert.deepEqual(errors, []);
-            console.log("PASS · a partial collection cannot withdraw another board's review under a reused key");
+            console.log("PASS · a partial collection cannot withdraw another board's review · " + part);
             return ctx.close();
         }
         if (part === "renamedboards") {
@@ -5387,6 +5389,8 @@ async function run(browser, part) {
         await run(browser, "shiftolder");
         await run(browser, "samename");
         await run(browser, "wrongkey");
+        await run(browser, "renamedkey");
+        await run(browser, "peerkey");
         await run(browser, "omitted");
         await run(browser, "relayed");
         await run(browser, "solocopy");

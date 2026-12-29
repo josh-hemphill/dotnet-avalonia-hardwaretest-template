@@ -874,26 +874,35 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return !damaged(slot) && !listedHistory(slot);
         };
     }
+    // Renaming a suite leaves its project name intact. Check both names
+    // before a keyed backup can change another board with the same history.
+    function competingListing(data, s, q, col, projects, row, p) {
+        if ([s.name.trim(), row.name, p.name].includes(q.name)) return;
+        const depth = Math.max(1, manualRelation(p, q, true).common ?? 0);
+        const labels = [];
+        for (const other of col.suites) {
+            const saved = projects.get(other.project);
+            if (other === row || !manualHistory(saved)) continue;
+            labels.push({ name: other.name, other }, { name: saved.name, other });
+        }
+        for (const { other } of similar(labels, [q.name]))
+            if (manualRelation(projects.get(other.project), q, true).common >= depth) return other;
+        return similar(data.suites, [q.name]).find((x) => x !== s && !x.loose);
+    }
     // A reimport can have several owners of the same early history.
     // Honor the exact saved listing only when the history still agrees.
     function listedOwner(data, s, q, col, projects) {
         if (!listedHistory(s) || !manualHistory(q)) return;
-        const row = col.suites.find((x) => x.id === s.id);
-        const p = projects.get(row?.project);
+        const direct = col.suites.find((x) => x.id === s.id);
+        // Independently numbered peers can reach a saved board by name.
+        // Check for a contradiction there without granting it ID priority.
+        const matches = direct ? [direct] : similar(col.suites, [s.name.trim()]);
+        if (matches.length !== 1) return;
+        const row = matches[0], p = projects.get(row.project);
         if (!p) return;
-        // A shared template can make an entry under the wrong key
-        // appear to continue either board. Check the backup's own name
-        // before trusting a remembered listing or an explicit ID.
-        const labels = [s.name.trim(), row.name, p.name];
-        if (!labels.includes(q.name)) {
-            // An omitted empty namesake has no history to contradict
-            // the key. A saved sibling with the same evidence does.
-            const depth = manualRelation(p, q, true).common ?? 0;
-            const conflict = similar(col.suites, [q.name]).find((x) => x !== row &&
-                manualRelation(projects.get(x.project), q, true).common >= Math.max(1, depth)) ??
-                similar(data.suites, [q.name]).find((x) => x !== s && !x.loose);
-            if (conflict) return conflict;
-        }
+        const conflict = competingListing(data, s, q, col, projects, row, p);
+        if (conflict) return conflict;
+        if (!direct) return;
         // Route a divergence to the normal conflict check as well.
         if (rememberedHistory(row, data.id, s, p, q)) return row;
         // A suite-labelled download may have changed the project name

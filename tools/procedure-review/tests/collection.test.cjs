@@ -2232,6 +2232,48 @@ test("a misfiled keyed manual backup cannot change a sibling with shared history
         }
     }
 });
+for (const route of ["local", "remembered", "independent"])
+for (const fork of [false, true])
+test("a misfiled key cannot override a saved project name · " + route + (fork ? " fork" : " withdrawal"), () => {
+    for (const both of [false, true]) for (const reverse of [false, true]) for (const edited of [false, true]) {
+        const w = world(), q = signedManual("First");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const rows = [{ id: "a", name: "First" }, { id: "b", name: "Second" }];
+        const data = { ...w.file(), suites: rows.map((row) => ({ ...row, project: M.record({ ...q, name: row.name }) })) };
+        assert.deepEqual(w.load([input(data)]).problems, []);
+        if (route !== "local") data.id = "peer";
+        if (route === "remembered") assert.deepEqual(w.load([input(data)]).problems, []);
+        if (route === "independent") for (const row of rows) row.id = "peer-" + row.id;
+        const first = route === "independent" && !edited ? "First" : "Bench A";
+        w.col.suites[0].name = first;
+        const before = w.file().suites;
+        const incoming = fork ? forkManual(q) : structuredClone(q);
+        if (!fork) M.apply(incoming, { type: "reopen", id: 1 });
+        if (edited) incoming.name = "FIRST";
+        const suites = both ? rows.slice() : rows.slice(1);
+        if (reverse) suites.reverse();
+        const bad = rows[1].id;
+        const r = w.load([input({ ...data, suites, entries: { [bad]: M.record(incoming) } })]);
+        assert.equal(r.problems.length, 1);
+        assert.equal(r.problems[0].file, bad);
+        assert.match(r.problems[0].message, /fits “Second” but its contents fit “(First|Bench A)”/);
+        if (!both) assert.ok(r.problems[0].message.includes("contents fit “" + first + "”"));
+        const saved = w.file().suites;
+        assert.deepEqual(saved.slice(0, 2), before);
+        // An empty peer listing under the old name cannot prove a
+        // rename. It still reserves a missing suite for the next load.
+        const gap = both && first !== "First" && route !== "local";
+        assert.deepEqual(saved.slice(2).map((s) => [s.name, s.needsDraft]), gap ? [["First", true]] : []);
+        assert.deepEqual(approvedSuites(w), [first, "Second"]);
+        if (!fork) {
+            const corrected = { ...rows[0], name: first };
+            const backup = M.record({ ...incoming, name: first });
+            const retry = w.load([input({ ...data, suites: [corrected], entries: { [corrected.id]: backup } })]);
+            assert.deepEqual(retry.problems, []);
+            assert.deepEqual(approvedSuites(w), ["Second"]);
+        }
+    }
+});
 test("a same collection relay keeps the explicit listing across independent renames and forks", () => {
     for (const keyed of [true, false]) for (const fork of [false, true]) {
         const w = world(), q = signedManual(fork ? "Board C" : "Template");
