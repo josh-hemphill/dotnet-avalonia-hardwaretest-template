@@ -2350,6 +2350,8 @@ async function run(browser, part) {
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
+            // Board B comes from the file. There is no local Board B to match.
+            if (part === "sharedboth") assert.equal(await p.innerText("#dialogTitle"), "Import results");
             if (tied) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 if (download) assert.match(await p.innerText("dialog"),

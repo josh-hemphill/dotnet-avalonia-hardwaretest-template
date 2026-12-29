@@ -2733,8 +2733,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         }
                         if (setups.size) change.sharedSetups = [...setups];
                         // Matching names and reused IDs do not establish
-                        // ownership of work on an empty destination.
-                        if (related.length && incomingWork && target === null && s && !s.key && change.action !== "unchanged")
+                        // ownership of work on an existing empty destination.
+                        // A new suite brought in by the file has no local match to confirm.
+                        if (related.length && incomingWork && target === null && listed.includes(s) &&
+                            !s.key && change.action !== "unchanged")
                             change.confirmMatch ??= input.matchedName ?? s.name;
                     }
                     if (related.length) change.related = [...new Set(related)];
