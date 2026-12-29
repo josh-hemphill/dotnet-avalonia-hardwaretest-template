@@ -2340,7 +2340,7 @@ async function run(browser, part) {
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
-        "mixedpeerdistinctsign", "mixedpeerdistinctwithdraw"].includes(part)) {
+        "mixedpeerdistinctsign", "mixedpeerdistinctwithdraw", "mixedsnapshotsign", "mixedsnapshotwithdraw"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
@@ -2348,11 +2348,12 @@ async function run(browser, part) {
         const emptyBoard = part === "batchempty" || part === "batchblank";
         const mixed = part.startsWith("mixed");
         const peer = part.startsWith("mixedpeer");
+        const snapshot = part.startsWith("mixedsnapshot");
         const template = part.startsWith("mixedtemplate");
         const board = template ? "Template" : "Board B";
-        const emptyA = emptyBoard || part.startsWith("mixedempty") || peer || template;
+        const emptyA = emptyBoard || part.startsWith("mixedempty") || peer || template || snapshot;
         const fork = part.startsWith("mixedfork");
-        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, emptyA, fork, board, setup }) => {
+        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, emptyA, fork, board, setup, snapshot }) => {
             const local = C.expect(C.create("Original"), ["Board A", board]);
             const t = M.project(setup);
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -2362,6 +2363,7 @@ async function run(browser, part) {
             const sign = () => M.apply(t, { type: "review", id: 1, actor: "Mel" });
             if (withdraw) sign();
             const [a, b] = local.suites;
+            if (snapshot) local.suites.shift();
             if (!emptyBoard || blank) {
                 b.project = "b";
                 await store.put(b.project, 0, M.record(blank ? M.project("Template") : t));
@@ -2384,7 +2386,7 @@ async function run(browser, part) {
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: b.name, project }, ...(batch ? [sibling] : [])] };
         }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || part.startsWith("batch"),
-            emptyBoard, blank: part === "batchblank", emptyA, fork, board,
+            emptyBoard, blank: part === "batchblank", emptyA, fork, board, snapshot,
             setup: part.includes("own") ? "Board A" : "Template" });
         if (stale) {
             // The decision changes A's version without updating the collection.
@@ -2415,7 +2417,8 @@ async function run(browser, part) {
         if (mixed) {
             const sibling = incoming.suites.pop();
             const project = { ...sibling.project, name: template ? "Template" : sibling.name };
-            const download = peer ? { ...pack({ ...incoming, id: "peer",
+            const download = snapshot ? { ...pack({ ...incoming, suites: [{ ...sibling, project }] }), name: "snapshot.json" } :
+                peer ? { ...pack({ ...incoming, id: "peer",
                 suites: [{ ...sibling, id: part.includes("distinct") ? "peer-a" : incoming.suites[0].id, project }] }),
                 name: "peer.json" } : { ...pack(project),
                 name: emptyA || fork ? "Board_A.project.json" : "Board A.project.json" };
@@ -2441,6 +2444,24 @@ async function run(browser, part) {
             assert.deepEqual(await p.evaluate(() => store.read()), saved);
             assert.deepEqual(errors, []);
             console.log("PASS · a decision in another tab stops a stale match · " + part);
+            return ctx.close();
+        }
+        if (snapshot) {
+            assert.match(await p.innerText("dialog"), /more review history with “Board A”/);
+            await close();
+            assert.deepEqual(await approvals(), withdraw ? [board, "Board A"] : []);
+            assert.deepEqual(await p.evaluate(async () => (await store.read("b")).data.events.length), withdraw ? 3 : 2);
+            await click("Actions for Board A");
+            await inDialog("Load a newer draft or backup");
+            await p.setInputFiles("[name=file]", pack(incoming.suites[0].project));
+            await inDialog("Load");
+            await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            assert.match(await p.innerText("dialog"), /1 updated/);
+            await close();
+            assert.deepEqual(await approvals(), [withdraw ? board : "Board A"]);
+            assert.deepEqual(errors, []);
+            console.log("PASS · snapshots of distinct suites keep decisions separate · " + part);
             return ctx.close();
         }
         if (peer) {
@@ -5773,6 +5794,8 @@ async function run(browser, part) {
         await run(browser, "mixedforkownwithdraw");
         await run(browser, "mixedpeerdistinctsign");
         await run(browser, "mixedpeerdistinctwithdraw");
+        await run(browser, "mixedsnapshotsign");
+        await run(browser, "mixedsnapshotwithdraw");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");

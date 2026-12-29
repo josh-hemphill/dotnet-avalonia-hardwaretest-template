@@ -6226,18 +6226,20 @@ test("a peer ID or a shared template name cannot conceal another board's finding
     const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
     const finding = (p, text) => M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
     const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
-    for (const layout of ["peer", "peer distinct", "peer pair", "peer + download", "Board A.project.json", "Board_A.project.json", "loose"]) {
+    for (const layout of ["peer", "peer distinct", "peer pair", "peer + download", "peer original", "peer original template",
+        "Board A.project.json", "Board_A.project.json", "loose"]) {
         const peer = layout.startsWith("peer");
-        const first = { ...structuredClone(base), name: peer ? "Board A" : "Template" };
+        const template = layout.endsWith("template");
+        const first = { ...structuredClone(base), name: peer && !template ? "Board A" : "Template" };
         finding(first, "Board A only");
-        const next = { ...structuredClone(first), name: peer ? "Board B" : "Template" };
+        const next = { ...structuredClone(first), name: peer && !template ? "Board B" : "Template" };
         if (action === "sign") review(next);
         if (action === "withdraw") M.apply(next, { type: "reopen", id: 1 });
         if (action === "finding") finding(next, "Check again");
         for (const state of ["empty", "blank", "diverged", "missing", "renamed", "both empty", "both blank"])
         for (const reverse of [false, true]) {
             if (!peer && (state === "missing" || state === "renamed")) continue;
-            const w = world(), a = { id: "a", name: "Board A" }, b = { id: "b", name: next.name };
+            const w = world(), a = { id: "a", name: "Board A" }, b = { id: "b", name: peer ? "Board B" : next.name };
             const empty = state.startsWith("both");
             if (state.endsWith("blank")) a.project = M.record(M.project("Template"));
             if (state === "diverged") {
@@ -6253,6 +6255,10 @@ test("a peer ID or a shared template name cannot conceal another board's finding
             const original = { ...w.file(), suites: [{ ...b, project: M.record(next) }] };
             const other = { ...w.file(), id: "peer", suites: [{ id: b.id, name: "Board A", project: M.record(first) }] };
             if (layout === "peer distinct" || layout === "peer pair") other.suites[0].id = "p1";
+            if (layout.startsWith("peer original")) {
+                other.id = original.id;
+                other.suites[0].id = a.id;
+            }
             if (layout === "peer pair") {
                 original.id = "second-peer";
                 original.suites[0].id = "p2";

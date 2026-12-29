@@ -1672,6 +1672,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // That inferred owner cannot erase A's separate listing.
                 const distinct = label(x) !== label(y) && x.named.length && y.named.length;
                 if (distinct && (x.input !== y.input || x.p.name !== y.p.name)) return false;
+                // A suite ID is scoped to its collection. Different rows in
+                // two snapshots of that collection are separate boards too.
+                if (x.explicit && y.explicit && x.input.data.id === y.input.data.id &&
+                    sourceId(x.entry) !== sourceId(y.entry) && label(x) !== label(y)) return false;
                 // A one-row manifest from a peer is not proof of a rename.
                 // Check for a link to the locally identified board first.
                 if (x.explicit && y.explicit && x.input.data.id !== y.input.data.id &&
