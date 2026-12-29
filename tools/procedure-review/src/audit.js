@@ -10,7 +10,7 @@ const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
 const day = (at) => (at ? new Date(at).toLocaleDateString() : "");
 const suiteName = () => audit?.data.suites.find((s) => s.project === projectId)?.name ?? project.name;
 
-async function readCollection(id, optional = false, { allowDamaged = false } = {}) {
+async function readCollection(id, optional = false, { allowDamaged = false, cache = audit } = {}) {
     // One snapshot, so another tab can never save half way through the reading.
     const { saved, members } = await store.group(recordId(id));
     if (!saved && optional) return;
@@ -21,7 +21,7 @@ async function readCollection(id, optional = false, { allowDamaged = false } = {
         const found = members.get(s.project);
         if (!found) continue;
         // Replaying is the slow part. Reuse it while the stored version is unchanged.
-        const known = audit?.versions.get(s.project) === found.version && audit.projects.get(s.project);
+        const known = cache?.versions.get(s.project) === found.version && cache.projects.get(s.project);
         try {
             projects.set(s.project, known || M.replay(found.data));
         } catch (error) {
@@ -36,9 +36,15 @@ async function readCollection(id, optional = false, { allowDamaged = false } = {
     }
     return { data: saved.data, version: saved.version, projects, versions };
 }
-async function openCollection(id) {
-    const latest = await readCollection(id);
+async function openCollection(id, imported) {
+    // A failed read must leave the visible collection and its actions
+    // together. Only use the incoming projects as a replay cache.
+    const latest = await readCollection(id, false, { cache: imported });
     if (audit?.data.id !== id) leaveCollection();
+    if (imported) {
+        auditTab = "suites";
+        auditFilter = "";
+    }
     audit = latest;
     dirty = false;
     project = projectId = view = undefined;
@@ -392,7 +398,8 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
         result.next.suites[change.suite].project = id;
     }
     // Names, notes and new suites in the file take space too.
-    if (records.length || JSON.stringify(result.next) !== JSON.stringify(base.data) || !base.version) {
+    const changed = records.length > 0 || !base.version || JSON.stringify(result.next) !== JSON.stringify(base.data);
+    if (changed) {
         await saveCollection(
             result.next,
             records,
@@ -400,11 +407,6 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
             room(result.next, projects, base, records, "Nothing was loaded."),
         );
     }
-    // What was just built and saved does not need replaying when the overview opens.
-    audit = { ...base, data: result.next, projects, versions };
-    auditTab = "suites";
-    auditFilter = "";
-    await openCollection(result.next.id);
     const bare = inputs.some((x) => C.bare(x));
     // Ignore a plan when its matching draft passed validation and was
     // loaded or offered for the reviewer to choose.
@@ -438,8 +440,19 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
         for (const { label } of detailChanges(result.next, source))
             if (!updated.has(label)) retained.add(label);
     }
-    report({ ...result, updated: [...updated], retained: [...retained] }, [...shown, ...result.problems],
-        problems.length - shown.length, bare, carried, kept, versions);
+    const show = async () => {
+        await openCollection(result.next.id, { projects, versions });
+        report({ ...result, updated: [...updated], retained: [...retained] }, [...shown, ...result.problems],
+            problems.length - shown.length, bare, carried, kept, versions);
+    };
+    try {
+        await show();
+    } catch (err) {
+        if (!changed) throw err;
+        // Retry the read only. Repeating the import could create a second copy.
+        modal("Import saved", "<p>Saved “" + esc(result.next.name) + "” but could not open it. " +
+            esc(err.message) + "</p>", "Open saved collection", show);
+    }
 }
 // Drafts from the last import that were not loaded because their suite held them before,
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.

@@ -2390,6 +2390,78 @@ async function run(browser, part) {
         const [file] = await Promise.all([page.waitForEvent("download"), click(kind, page)]);
         return [file.suggestedFilename(), fs.readFileSync(await file.path(), "utf8")];
     };
+    if (part === "importread") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const incoming = await p.evaluate(async () => {
+            const a = C.expect(C.create("Rack A", "", "", "a"), ["Supply"]);
+            await saveCollection(a, [], { version: 0 });
+            await openCollection("a");
+            return C.record(C.expect(C.create("Rack B", "", "", "b"), ["Meter"]), new Map());
+        });
+        let savedVersion;
+        for (const existing of [false, true]) {
+            await click("Projects");
+            await inDialog("Open a file");
+            await p.setInputFiles("[name=file]", pack(incoming));
+            await p.evaluate((existing) => {
+                const group = store.group;
+                let skip = existing;
+                store.group = async (id) => {
+                    if (skip || id !== recordId("b")) {
+                        skip = false;
+                        return group(id);
+                    }
+                    store.group = group;
+                    throw new DOMException("Collection read interrupted", "AbortError");
+                };
+            }, existing);
+            await inDialog("Open");
+            if (existing) await inDialog("Continue");
+            await p.waitForFunction(() => !busy);
+            const message = await p.innerText("dialog");
+            assert.match(message, /Collection read interrupted/);
+            await close();
+            assert.equal(await p.innerText("h1"), "Rack A");
+            const data = JSON.parse(await download("Download collection file · JSON"));
+            assert.equal(data.id, "a");
+            assert.equal(await exported(p, "Download Excel workbook").then(([name]) => name), "Rack_A.review.xlsx");
+            savedVersion ??= await p.evaluate(async () => (await store.read(recordId("b"))).version);
+            assert.deepEqual(await p.evaluate(async () => [audit.data.id, (await store.read(recordId("b"))).version]), ["a", savedVersion]);
+            if (!existing) assert.match(message, /saved.*Rack B/i);
+        }
+        await click("Import files");
+        await p.setInputFiles("[name=file]", pack({ ...example, project: "supply" }));
+        await inDialog("Import");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(async () =>
+            [audit.data.id, audit.data.suites[0].key, (await store.read(recordId("b"))).version]), ["a", "supply", savedVersion]);
+        // Opening the just-saved collection must retry only the read.
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", pack({ ...incoming, id: "c", name: "Rack C" }));
+        await p.evaluate(() => {
+            const group = store.group;
+            store.group = async () => {
+                store.group = group;
+                throw new DOMException("Collection read interrupted", "AbortError");
+            };
+        });
+        await inDialog("Open");
+        await p.locator("#dialogTitle", { hasText: "Import saved" }).waitFor();
+        const committed = await p.evaluate(() => store.read());
+        await inDialog("Open saved collection");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        assert.equal(await p.innerText("h1"), "Rack C");
+        assert.deepEqual(await p.evaluate(() => store.read()), committed);
+        assert.deepEqual(errors, []);
+        console.log("PASS · failed import refresh leaves exports and subsequent changes on the visible collection");
+        return ctx.close();
+    }
     if (part === "firstsave") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -4046,6 +4118,7 @@ async function run(browser, part) {
         await run(browser, "reports");
         await run(browser, "storage");
         await run(browser, "firstsave");
+        await run(browser, "importread");
         await run(browser, "drafts");
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");
