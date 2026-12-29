@@ -6470,7 +6470,8 @@ test("unreadable containers keep their outer suite key on retry", () => {
     const fragment = '{"format":"procedure-review/1","project":"psu"';
     const intended = M.project("Other");
     M.apply(intended, { type: "import", data: draft("psu") });
-    for (const entry of [{ data: fragment }, [fragment], { draft: draft("psu") }, { backup: M.record(intended) },
+    for (const entry of ["{'format': 'procedure-review/1', 'project': 'psu'}", "{project: 'psu', tests: []}",
+        { data: "{'format': 'procedure-review/1'}" }, { data: fragment }, [fragment], { draft: draft("psu") }, { backup: M.record(intended) },
         { project: M.record(intended) }, { data: [{ draft: fragment }] }, { payload: draft("psu") },
         { data: JSON.stringify([JSON.stringify(draft("psu"))]).slice(0, -3) }])
     for (const table of [null, "batch"]) for (const byId of [false, true]) for (const reverse of [false, true]) {
@@ -6856,6 +6857,29 @@ test("a blank beside a keyed draft cannot give its suite a signed namesake", () 
         }
     }
 });
+for (const key of ["slot", "Meter.json", "Meter"]) for (const encoded of [false, true])
+test("a refused group reserves its listed cell " + key + (encoded ? " in JSON" : ""), () => {
+    const w = world(), p = M.project("Meter");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    const suites = [{ id: "slot", name: p.name }, { id: "batch", name: "Batch" }];
+    const peer = { ...w.file(), suites, drafts: [draft("batch")], signed: [M.record(p)] };
+    const group = { [key]: { data: draft("dmm-cal") } };
+    const copy = world();
+    for (const broken of [true, false]) {
+        const fields = broken ? { batch: encoded ? JSON.stringify(group) : group } : { entries: { slot: draft("dmm-cal") } };
+        const opened = files.open(Buffer.from(JSON.stringify({ ...peer, ...fields })), M.readable);
+        const target = broken ? w : copy;
+        const result = target.load([{ file: "wrapper.json", ...opened }]);
+        assert.deepEqual(approvedSuites(target), ["Meter [core]"]);
+        assert.deepEqual(target.col.suites.map((s) => s.key), [broken ? null : "dmm-cal", "batch", "core"]);
+        assert.deepEqual(result.without, broken ? [p.name] : []);
+        if (broken) {
+            assert.deepEqual(copy.load([file(w.file(), "saved.json", "collection")]).problems, []);
+            assert.deepEqual(approvedSuites(copy), ["Meter [core]"]);
+        }
+    }
+});
 test("one ambiguous key in a rejected wrapper cannot inherit a separate sign-off", () => {
     const d = draft("dmm-cal");
     for (const key of ["meter", "meter.json"]) for (const item of [d, "{", { data: d }, { data: "{" }, [d],
@@ -6954,7 +6978,9 @@ test("wrapper metadata named after another suite does not count as a second entr
         ["revision", "B"], ["note", "Draft"], ["owner", { name: "Author" }],
         ["note", "[Lee] Check range"], ["revision", "[Rev C] station.py"], ["note", "{TBD} range"],
         ["size", 0], ["ready", false], ["ready", true], ["note", ""], ["error", null], ["tags", []],
-        ["meta", {}], ["owner", '{"name":"Author"}'], ["tags", '["a","b"]']])
+        ["meta", {}], ["owner", '{"name":"Author"}'], ["tags", '["a","b"]'],
+        ["meta", { format: "json", path: "psu.json" }], ["meta", { project: "rack", revision: "B" }],
+        ["meta", '{"project":"rack","revision":"B"}']])
     for (const reverse of [false, true]) for (const byId of [false, true]) for (const byName of [false, true]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
@@ -7028,6 +7054,28 @@ test("a healthy table referenced by name fills and refreshes its listed suite", 
         const updated = load(draft(key, (d) => (d.tests[0].configuration = "new load")));
         assert.equal(updated.changes[0].reopened, 1);
         assert.equal(w.project(name).tests[0].review, null);
+    }
+});
+test("a shared table with a blank named cell keeps the other draft available", () => {
+    for (const blank of [null, "", 0, false]) for (const reverse of [false, true]) for (const suffix of ["", ".json"]) {
+        const w = world(), p = M.project("PSU");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name: "Meter", source: "batch" }, { id: "s2", name: p.name, source: "batch" }];
+        const peer = { ...w.file(), suites, backups: [M.record(p)] };
+        const load = (change) => {
+            const cells = [["Meter" + suffix, draft("dmm-cal", change)], ["PSU" + suffix, blank]];
+            const batch = Object.fromEntries(reverse ? cells.reverse() : cells);
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = w.load([{ file: "peer.json", ...opened }]);
+            assert.deepEqual(r.without, ["PSU"]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["dmm-cal", null, "core"]);
+            assert.deepEqual(approvedSuites(w), ["PSU [core]"]);
+            return r;
+        };
+        load();
+        review(w.project("Meter"));
+        assert.equal(load((d) => (d.tests[0].configuration = "revised")).changes.find((c) => c.name === "Meter").reopened, 1);
     }
 });
 test("healthy drafts in a shared table survive unassigned damage and a signed namesake", () => {

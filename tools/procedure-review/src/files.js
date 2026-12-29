@@ -75,7 +75,9 @@ const reviewFiles = (() => {
     }
     // Bracketed comments and revision labels are prose. Only a plausible
     // start of an encoded review is evidence of a truncated record.
-    const truncated = (text) => /^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*(?:$|"\s*[\[{]))/.test(text);
+    const recordField = (text) => /(?:\{|,)\s*["']?(?:format|project|events|tests)["']?\s*:/.test(text);
+    const truncated = (text) => /^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*(?:$|"\s*[\[{]))/.test(text) ||
+        (/^\s*(?:\[\s*)*\{/.test(text) && recordField(text));
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
     function wrappedRecords(value, readable, declared, descriptive) {
@@ -132,7 +134,7 @@ const reviewFiles = (() => {
             try {
                 value = JSON.parse(value);
             } catch {
-                if ((field === undefined && truncated(value)) || /"(format|project|events|tests)"\s*:/.test(value)) return { damaged: true };
+                if (field === undefined ? truncated(value) : recordField(value)) return { damaged: true };
                 return payload || (source && value.trim() === "{") ? { reserve: true, unsupported: true } : null;
             }
         checkFormat(value, readable);
@@ -144,7 +146,7 @@ const reviewFiles = (() => {
         if (value && typeof value === "object" &&
             (entry || payload || source || serialized || recordShape(value, inTable, descriptive))) {
             const wrapped = wrappedRecords(value, readable, payload || inTable, descriptive);
-            if (wrapped) return { damaged: true, data: wrapped };
+            if (wrapped) return { damaged: true, data: wrapped, container: value };
             // An unknown object can hold a place without competing with
             // a readable inline record. Lists of source paths are metadata.
             if (payload || (source && value.format && !value.path))
@@ -538,7 +540,11 @@ const reviewFiles = (() => {
             const listed = suites.filter((s) => suiteIds.has(s.id) && typeof s.name === "string");
             const names = new Map(listed.map((s) => [s, plain(s.name)]));
             const keyed = new Set(), identified = new Set(), placeholders = new Set();
-            const shared = referring.length > 1 && cells.filter(({ kind }) => kind !== "empty").length > 1;
+            // Two listings explicitly sharing this source can account
+            // for a blank sibling by its entry key or display filename.
+            const shared = referring.length > 1 && cells.filter(({ key, kind }) => kind !== "empty" ||
+                (!array && [key, ...stems(key)].some((label) =>
+                    referring.some((s) => s.id === label || s.name === label)))).length > 1;
             let hasRecord = false;
             for (const { key, item, kind } of cells) {
                 // Two distinct entry keys identify a table even when
@@ -609,9 +615,11 @@ const reviewFiles = (() => {
             if (typeof item === "string") return item.trim() ? "metadata" : "empty";
             if (typeof item !== "object") return typeof item === "number" && item !== 0 ? "metadata" : "empty";
             if (!Object.keys(item).length) return "empty";
-            // Before reading the table, a summary can still hide a
-            // nested record that must reserve its key.
-            if (checkNested && content(item, undefined, readable, true)) return "damaged";
+            // Before identifying a table, require an actual record or
+            // evidence of one inside a wrapper. File metadata can also
+            // have a format or project field. Once the table is known,
+            // even isolated record fields can indicate a damaged cell.
+            if (checkNested) return content(item, undefined, readable, true) ? "damaged" : "metadata";
             if (summary(item)) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
                 return "damaged";
@@ -631,9 +639,11 @@ const reviewFiles = (() => {
                     // A lone cell can still be an unsupported wrapper.
                     // Never load it as a table on its key alone, but
                     // protect both possible listings from a name match.
-                    if (literal && v && typeof v === "object" && !Array.isArray(v))
-                        for (const [key, item] of Object.entries(v)) {
-                            const labels = [key, ...stems(key)].filter((k) => suiteIds.has(k) || cellReference(k));
+                    // Use the decoded dictionary. Its labels can name
+                    // the suite by display name or filename as well as ID.
+                    if (single.container && !Array.isArray(single.container))
+                        for (const [key, item] of Object.entries(single.container)) {
+                            const labels = [key, ...stems(key)].filter((k) => suiteIds.has(k) || listedNames.has(k) || cellReference(k));
                             if (!labels.length) continue;
                             const kind = cell(item, true), location = field + "[" + key + "]";
                             if (kind === "damaged") remember(key, undefined, location, true);
@@ -721,7 +731,7 @@ const reviewFiles = (() => {
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
             // Use the same precedence as place, even if both records are broken.
-            const blank = blanks.get(s.id) ?? s.hints?.map((hint) => blanks.get(hint)).find(Boolean);
+            const blank = blanks.get(s.id) ?? s.hints?.map((hint) => blanks.get(hint)).find(Boolean) ?? blanks.get(s.name);
             if (blank && typeof s.name === "string" && backupNames.has(plain(s.name)) && !damaged(s.id))
                 remember(s.id, undefined, blank, true);
             const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(s.name);

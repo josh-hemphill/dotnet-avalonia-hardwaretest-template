@@ -1006,7 +1006,7 @@ async function run(browser, part) {
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
-        "wrappedcell", "zerometa"];
+        "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1100,6 +1100,9 @@ async function run(browser, part) {
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
             if (part === "tableref") suites[0].draft = "entries";
             const shared = part === "sharedtable";
+            if (part === "badtext") suites.splice(0, 1, { id: "slot", name: "Supply" });
+            const refused = part === "namedcell" || part === "encodedcell";
+            if (refused) suites.splice(0, 1, { id: "slot", name: "Supply" }, { id: "batch", name: "Batch" });
             const cellrefs = ["cellrefs", "cellids", "wrappedcell"].includes(part);
             if (cellrefs) suites.push({ id: "spare", name: "Other", source: "other.json" }, { id: "batch", name: "Batch" });
             if (part === "cellids" || part === "wrappedcell") {
@@ -1108,7 +1111,7 @@ async function run(browser, part) {
             }
             if (part === "topref") suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
                 { id: "spare", name: "Other", source: "data" });
-            const metaKey = part === "filemeta" ? "file" : part === "zerometa" ? "size" : null;
+            const metaKey = part === "filemeta" ? "file" : part === "zerometa" ? "size" : part === "formatmeta" ? "meta" : null;
             if (metaKey) suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
                 { id: "data", name: "Data" }, { id: metaKey, name: "File" });
             if (shared) suites.splice(0, 1, { id: "slot", name: "Supply", source: "entries" },
@@ -1135,11 +1138,20 @@ async function run(browser, part) {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
                     backups: [second],
                 } : metaKey ? {
-                    custom: broken ? { [metaKey]: metaKey === "size" ? 0 : "expected.json", data: { ...example, project: "expected" } } : expected,
+                    custom: broken ? {
+                        [metaKey]: metaKey === "size" ? 0 : metaKey === "meta" ? { format: "json", path: "expected.json" } : "expected.json",
+                        data: { ...example, project: "expected" },
+                    } : expected,
                     drafts: [{ ...example, project: metaKey }], backups: [second],
                 } : part === "topref" ? {
                     custom: broken ? { data: { ...example, project: "expected" } } : expected,
                     data: { ...example, project: "other" }, backups: [second],
+                } : part === "badtext" ? {
+                    slot: broken ? "{'format': 'procedure-review/1', 'project': 'expected'}" : expected, backups: [second],
+                } : refused ? {
+                    ...(broken ? { batch: part === "namedcell" ? { "Supply.json": { data: encoded } } :
+                        JSON.stringify({ slot: { data: encoded } }) } : { entries: { slot: expected } }),
+                    drafts: [{ ...example, project: "batch" }], backups: [second],
                 } : part === "wrappedcell" ? {
                     batch: { slot: broken ? { data: encoded } : expected, spare: { ...example, project: "other" } },
                     drafts: [{ ...example, project: "batch" }], backups: [second],
@@ -1191,6 +1203,7 @@ async function run(browser, part) {
                     ...(keys || shared ? [keys && part !== "fieldkeys" && broken ? null : "other"] : []),
                     ...(part === "topref" ? ["other"] : []),
                     ...(metaKey ? [null, metaKey] : []),
+                    ...(refused ? ["batch"] : []),
                     ...(cellrefs ? [part === "cellids" ? broken ? null : "auxiliary" : "other", "batch"] : []),
                     "core"], ["Supply [core]"]]);
             }
@@ -4455,9 +4468,13 @@ async function run(browser, part) {
         await run(browser, "cellrefs");
         await run(browser, "cellids");
         await run(browser, "wrappedcell");
+        await run(browser, "namedcell");
+        await run(browser, "encodedcell");
         await run(browser, "topref");
         await run(browser, "filemeta");
         await run(browser, "zerometa");
+        await run(browser, "formatmeta");
+        await run(browser, "badtext");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");
