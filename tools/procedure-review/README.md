@@ -108,6 +108,8 @@ For older files, keep one draft or backup per suite. A reference can identify a 
 
 If a backup’s entry key or file reference points to one suite and its name and review history point to another, the import report names both suites. Check the project name from before any suite rename. Two boards can share a template name. Include both boards with their own records when exchanging a collection. If you have only one backup, compare the reviews and load it from the intended suite’s menu. Change a key or reference only if you’ve verified that it’s wrong.
 
+If you only have a collection file, work from a copy. Find the affected entry in `entries` or `files` and save the complete backup object as a separate JSON file. For example, if the entry is `entries.d`, save the value of `d`, including its format, name, and full event history. Load that file from the intended suite’s menu.
+
 This browser keeps up to eight previous names of each hand-built suite to flag misplaced backups from the same collection. Those names stay out of downloads. When a sign-off matches another board, even an empty destination can produce a warning. To create a deliberate copy, open the intended suite’s menu and load the backup there. Check the sign-offs before exporting.
 
 If the entry filename and contents point to different suites, check the draft ID and load the draft from the intended suite’s menu. In an older collection with a reference to the draft ID, you can also put that draft in the `entries` array without a filename.

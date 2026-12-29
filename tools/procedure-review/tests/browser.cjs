@@ -1904,7 +1904,7 @@ async function run(browser, part) {
         return ctx.close();
     }
     const keyedBoards = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel",
-        "sharedtemplate", "localrename", "emptyreference", "partialtemplate"].includes(part);
+        "sharedtemplate", "localrename", "emptyreference", "partialtemplate", "namesonly"].includes(part);
     if (keyedBoards || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
         "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename"].includes(part)) {
         const collision = part === "signedcollision";
@@ -1941,11 +1941,11 @@ async function run(browser, part) {
                         continue;
                     }
                     row.project = "signed-" + row.id;
-                    const template = ["oldlabel", "localrename"].includes(mode) ||
+                    const template = ["oldlabel", "localrename", "namesonly"].includes(mode) ||
                         (["sharedtemplate", "partialtemplate"].includes(mode) && row.name !== "Board D");
                     await store.put(row.project, 0, M.record({ ...signed, name: template ? "Template" : row.name }));
                 }
-                if (!["wrongkey", "oldlabel", "localrename", "sharedtemplate", "partialtemplate"].includes(mode))
+                if (!["wrongkey", "oldlabel", "localrename", "namesonly", "sharedtemplate", "partialtemplate"].includes(mode))
                     local.suites[0].name = "Bench A";
                 if (mode === "shadowkey") {
                     local.suites.push({ id: "spare", name: "Spare", key: null, project: "template" });
@@ -1967,6 +1967,9 @@ async function run(browser, part) {
                 if (mode !== "emptyreference") M.apply(signed, { type: "reopen", id: 1 });
                 const id = mode === "peerkey" ? "peer-d" : local.suites[1].id;
                 const backup = M.record({ ...signed, name: mode === "shadowkey" ? "BOARD A" : "Board A" });
+                if (mode === "namesonly")
+                    return { ...C.record(C.create("Local"), new Map()), id: local.id,
+                        suites: [{ id, name: "Board D", file: "x17.json" }], files: { "x17.json": backup } };
                 if (mode === "partialtemplate") backup.name = "Template";
                 if (["wrongreference", "emptyreference", "partialtemplate"].includes(mode))
                     return { ...C.record(C.create("Peer"), new Map()), id: "peer",
@@ -2012,6 +2015,25 @@ async function run(browser, part) {
         }, { mode: part, keyedBoards });
         if (keyedBoards) {
             const first = part === "wrongkey" ? "Board A" : "Bench A";
+            if (part === "namesonly") {
+                const labels = await p.evaluate(() => {
+                    const { id, name, edited, suites } = audit.data;
+                    return { ...C.record(C.create(name), new Map()), id,
+                        edited: new Date(Date.parse(edited) + 1000).toISOString(),
+                        suites: [{ id: suites[0].id, name: "Bench A" }] };
+                });
+                await click("Projects");
+                await inDialog("Open a file");
+                await p.setInputFiles("[name=file]", pack(labels));
+                await inDialog("Open");
+                await inDialog("Continue");
+                await inDialog("Replace and import");
+                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.equal(await p.evaluate(() => audit.data.suites[0].name), first);
+            }
             if (part === "oldlabel") {
                 await click("Import files");
                 await p.setInputFiles("[name=file]", pack(incoming));
@@ -2052,7 +2074,7 @@ async function run(browser, part) {
                 assert.match(await p.innerText("dialog"), part === "sharedtemplate" ?
                     /1 updated · 1 unchanged/ : /1 updated · 0 unchanged/);
             } else {
-                const warning = ["wrongreference", "emptyreference"].includes(part) ? "reference is for “Board D” but the backup fits “" :
+                const warning = ["wrongreference", "emptyreference", "namesonly"].includes(part) ? "reference is for “Board D” but the backup fits “" :
                     "file name fits “Board D” but its contents fit “";
                 assert.ok((await p.innerText("dialog")).includes(warning + first + "”"));
             }
@@ -5464,6 +5486,7 @@ async function run(browser, part) {
         await run(browser, "oldlabel");
         await run(browser, "sharedtemplate");
         await run(browser, "localrename");
+        await run(browser, "namesonly");
         await run(browser, "emptyreference");
         await run(browser, "partialtemplate");
         await run(browser, "omitted");

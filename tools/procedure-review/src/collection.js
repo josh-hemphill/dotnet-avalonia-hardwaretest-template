@@ -267,7 +267,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const detail = referenced ? "The reference is for “" + filed + "” but the backup fits “" + meant + "”. " :
             "The file name fits “" + filed + "” but its contents fit “" + meant + "”. ";
         if (backup) return Error(detail + "Project “" + backup + "” may share a template. " +
-            "Compare the reviews and load the backup from the intended suite’s menu.");
+            "Compare the reviews. If the backup is inside a collection, save its complete record as a separate JSON file. " +
+            "Load the backup from the intended suite’s menu.");
         return Error(detail + (embedded ? "Correct the entry name in the collection and import it again." :
             "Load the file from the suite it belongs to."));
     }
@@ -3174,7 +3175,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (known && newer && s.unread && known.name !== proposed)
                 known.pendingName = { name: proposed, edited: source.edited };
             if (rename && !packed) {
-                known.name = rename;
+                renameSuite(known, rename, projects.get(known.project));
                 delete known.pendingName;
             }
             // Record every assignment across listing IDs before
