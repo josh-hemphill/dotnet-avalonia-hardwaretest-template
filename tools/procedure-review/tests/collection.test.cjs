@@ -7376,6 +7376,67 @@ test("a peer sign-off stays on its own row beside a " + kind + " history", () =>
         verify(w, w.load(swap ? inputs.reverse() : inputs));
     }
 });
+test("a populated third suite cannot authorize moving a sign-off to a bare listing", () => {
+    for (const same of [true, false]) for (const position of [0, 1, 2]) for (const reverse of [true, false])
+    for (const state of ["base", "finding", "approved"]) {
+        const w = world(), signed = signedManual("Meter");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const other = structuredClone(base);
+        if (state === "approved") review(other, 1, "Pat");
+        if (state === "finding") M.apply(other, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Third only" });
+        const first = { id: "s1", name: "First" }, third = { id: "s3", name: "Third", project: M.record(other) };
+        const local = [{ ...first, id: same ? "s1" : "u1", project: M.record(base) }, { ...third, id: same ? "s3" : "u3" }];
+        const input = (data) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) });
+        assert.deepEqual(w.load([input({ ...w.file(), suites: local })]).problems, []);
+        const saved = w.file(), suites = [first, { id: "s2", name: "Second", project: M.record(signed) }];
+        if (reverse) suites.reverse();
+        suites.splice(position, 0, third);
+        const check = (target, result) => {
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(result.without, []);
+            assert.equal(target.col.suites.length, 3);
+            assert.deepEqual(target.project("First").events, base.events);
+            assert.deepEqual(target.project("Second").events, signed.events);
+            assert.deepEqual(target.project("Third").events, other.events);
+            assert.deepEqual(approvedSuites(target), ["Second"]);
+        };
+        const data = input({ ...saved, suites }).data, copy = world({ ...C.read(data), id: "copy" });
+        check(copy, copy.load([file(C.fill(data, w.col, w.projects).data, "copy.json", "collection")]));
+        assert.deepEqual(w.file(), saved);
+        check(w, w.load([input({ ...saved, suites })]));
+        const restored = world();
+        check(restored, restored.load([input(w.file())]));
+    }
+});
+test("a returning manual review cannot consume an unrelated empty foreign ID", () => {
+    for (const reverse of [true, false]) for (const keyed of [false, true]) {
+        const w = world(), signed = signedManual("Meter");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const gap = { id: "s1", name: "Power Supply" }, first = { id: "s2", name: "First", project: M.record(base) };
+        const input = (data) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) });
+        assert.deepEqual(w.load([input({ ...w.file(), suites: [gap, first] })]).problems, []);
+        const suites = [{ ...first, id: "s1" }, { id: "s3", name: "Second", project: M.record(signed) }];
+        if (reverse) suites.reverse();
+        const data = { ...w.file(), id: "peer", suites };
+        if (keyed) for (const row of suites) {
+            (data.entries ??= {})[row.id] = row.project;
+            delete row.project;
+        }
+        const check = (target, r) => {
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, ["Power Supply"]);
+            assert.deepEqual(target.col.suites.map((s) => s.id), ["s1", "s2", "s3"]);
+            assert.equal(target.project("Power Supply"), undefined);
+            assert.deepEqual(target.project("First").events, base.events);
+            assert.deepEqual(target.project("Second").events, signed.events);
+            assert.deepEqual(approvedSuites(target), ["Second"]);
+        };
+        check(w, w.load([input(data)]));
+        check(w, w.load([input(data)]));
+        const restored = world();
+        check(restored, restored.load([input(w.file())]));
+    }
+});
 test("a reused peer ID cannot overrule the suite listed under the saved name", () => {
     for (const keyed of [false, true]) for (const reverse of [false, true])
     for (const empty of [false, true]) for (const name of ["First", "FIRST"])

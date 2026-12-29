@@ -1011,7 +1011,7 @@ async function run(browser, part) {
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
-        "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
+        "partialthird", "partialspare", "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1141,6 +1141,8 @@ async function run(browser, part) {
                         const before = { ...original, events: original.events.slice(0, -1) };
                         data.suites = [{ id: peer ? "u1" : "s1", name: "First", project: before }];
                         if (empty) data.suites.push({ id: "s2", name: "Second" });
+                        if (part === "partialthird") data.suites.push({ id: "s3", name: "Third", project: before });
+                        if (part === "partialspare") data.suites.push({ id: "s3", name: "Power Supply" });
                         await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                         await p.setInputFiles("[name=file]", pack(data));
                         await inDialog("Import");
@@ -1148,6 +1150,7 @@ async function run(browser, part) {
                         await p.waitForFunction(() => !busy);
                         assert.doesNotMatch(await p.innerText("dialog"), /Not loaded/);
                         if (empty) assert.match(await p.innerText("dialog"), /Still without a draft\s+Second/);
+                        else if (part === "partialspare") assert.match(await p.innerText("dialog"), /Still without a draft\s+Power Supply/);
                         else assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft/);
                         await close();
                         data.id = await p.evaluate(() => audit.data.id);
@@ -1162,6 +1165,15 @@ async function run(browser, part) {
                             data.suites.reverse();
                         }
                         if (part === "partialdamage") delete before.format;
+                        if (part === "partialthird") {
+                            delete data.suites[0].project;
+                            data.suites.push({ id: "s3", name: "Third", project: before });
+                        }
+                        if (part === "partialspare") {
+                            data.id = "peer";
+                            data.suites[0].id = "s3";
+                            data.suites.reverse();
+                        }
                         if (part === "partialcross") {
                             data.id = "peer";
                             data.suites[0].id = "s2";
@@ -1248,6 +1260,10 @@ async function run(browser, part) {
                 }
                 if (part === "partialdamage" || part === "partialsource") assert.match(await p.innerText("dialog"), /Not loaded\s+First/);
                 else if (part === "partialbatch") assert.match(await p.innerText("dialog"), /Not loaded[\s\S]*Several histories/);
+                else if (part === "partialspare") {
+                    assert.doesNotMatch(await p.innerText("dialog"), /Not loaded/);
+                    assert.match(await p.innerText("dialog"), /Still without a draft\s+Power Supply/);
+                }
                 else assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
                 await close();
                 await p.reload();
@@ -1256,8 +1272,13 @@ async function run(browser, part) {
                     [s.name, !!s.needsDraft, !!audit.projects.get(s.project)?.tests[0]?.review]));
                 if (partial) {
                     const finding = part === "partialfinding";
-                    assert.deepEqual(rows, [["First", false, false], ["Second", false, !finding && part !== "partialdraft"]]);
                     const ids = await p.evaluate(() => audit.data.suites.map((s) => s.id));
+                    if (part === "partialthird" || part === "partialspare") {
+                        assert.deepEqual(ids, ["s1", "s3", "s2"]);
+                        assert.deepEqual(rows.splice(1, 1), [[part === "partialthird" ? "Third" : "Power Supply", false, false]]);
+                        ids.splice(1, 1);
+                    }
+                    assert.deepEqual(rows, [["First", false, false], ["Second", false, !finding && part !== "partialdraft"]]);
                     assert.equal(ids[0], peer ? "u1" : "s1");
                     if (part === "partialcross") assert.notEqual(ids[1], ids[0]);
                     else assert.equal(ids[1], "s2");
@@ -4843,6 +4864,8 @@ async function run(browser, part) {
         await run(browser, "partialfinding");
         await run(browser, "partialdraft");
         await run(browser, "partialcross");
+        await run(browser, "partialthird");
+        await run(browser, "partialspare");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");

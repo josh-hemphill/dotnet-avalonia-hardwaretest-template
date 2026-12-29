@@ -697,11 +697,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Preserve a signed snapshot, a withdrawal or the transition to
     // a first draft under its own project ID. A shared prefix alone
     // cannot justify moving a sibling's new work onto an empty row.
-    function manualAlias(peer, p, entry, q, col, projects) {
+    function manualAlias(peer, p, entry, q, ambiguous) {
         if (peer.unread && (p.name !== entry.name || q.name !== entry.name)) return false;
         // Keep forks and competing owners visible for the conflict report.
         if (!startsWith(q.events, p.events)) return !peer.unread;
-        if (!peer.unread && manualOwners(col.suites, projects, entry, q).length > 1) return true;
+        if (!peer.unread && ambiguous(entry, q)) return true;
         if (!p.tests.some((t) => t.review)) return false;
         const added = q.events.slice(p.events.length);
         if (!added.length) return !peer.unread;
@@ -745,20 +745,40 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const related = manual.filter((s) => !saved.has(s.id) && continuesManual(owner, p, s, replayed(s.project)));
             if (new Set(related.map((s) => s.name)).size > 1) matched.set(owner.id, null);
         }
+        // Count only unresolved histories for an ambiguity warning.
+        // A populated or refused sibling is already accounted for.
+        const conflicts = new Map();
+        const ambiguous = (entry, q) => {
+            if (conflicts.has(entry)) return conflicts.get(entry);
+            const open = owners.filter((owner) => {
+                const row = paired.get(owner.id);
+                if (row) return row.id === entry.id || (!row.project && !row.draft && !damaged(row));
+                return !matched.has(owner.id) || matched.get(owner.id) === entry.id;
+            });
+            const multiple = manualOwners(open, projects, entry, q).length > 1;
+            conflicts.set(entry, multiple);
+            return multiple;
+        };
         // A bare alias may point at an occupied suite by name. That
         // does not establish a separate destination for a continuation.
         const identified = new Set(col.suites.flatMap((owner) => {
             const row = paired.get(owner.id);
             return row && (row.id === owner.id || (!owner.key && !owner.project)) ? [row.id] : [];
         }));
+        const destinations = new Set([...paired.values()].map((row) => row.id));
         return (entry, owner) => {
             if (entry.id === owner.id || !listedHistory(entry)) return true;
             const peer = paired.get(owner.id);
-            if (peer && peer.id !== entry.id && identified.has(entry.id)) return false;
-            if (peer && peer.id !== entry.id && !peer.needsDraft && !peer.several && !peer.unreadReference &&
-                !peer.project && !peer.draft && entry.project && data.id === col.id) {
-                const p = projects.get(owner.project), q = replayed(entry.project);
-                if (manualHistory(p) && manualHistory(q)) return manualAlias(peer, p, entry, q, col, projects);
+            if (peer && peer.id !== entry.id) {
+                if (identified.has(entry.id)) return false;
+                // Two matching labels are distinct destinations. A
+                // proposed rename must still expose competing owners.
+                if (destinations.has(entry.id) && plain(peer.name) === plain(owner.name)) return false;
+                if (!peer.needsDraft && !peer.several && !peer.unreadReference &&
+                    !peer.project && !peer.draft && entry.project && data.id === col.id) {
+                    const p = projects.get(owner.project), q = replayed(entry.project);
+                    if (manualHistory(p) && manualHistory(q)) return manualAlias(peer, p, entry, q, ambiguous);
+                }
             }
             if (matched.has(owner.id)) return matched.get(owner.id) === entry.id;
             const slot = listed.get(owner.id);
@@ -1675,6 +1695,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const here = local.get(s.id);
             if (!here || s.loose || here.name === s.name.trim() || here.key) return s;
             if (here.project && !manualHistory(projects.get(here.project))) return s;
+            // A foreign project returning to a different local review
+            // must not consume an unrelated empty slot by ordinal ID.
+            if (!here.project && Array.isArray(s.project?.events) && s.project.events[0]?.cmd &&
+                col.suites.some((other) => {
+                    const p = projects.get(other.project);
+                    return manualHistory(p) && sameEvent(p.events[0], s.project.events[0]);
+                })) return foreignListing(s, data.id, aliases);
             const matches = similar(rows, [here.name]);
             return matches.length && !matches.includes(s) ? foreignListing(s, data.id, aliases) : s;
         }) };
