@@ -1009,7 +1009,7 @@ async function run(browser, part) {
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
-        "keyedmanual", "manualretry"];
+        "keyedmanual", "manualretry", "manualretrycopy"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1115,8 +1115,9 @@ async function run(browser, part) {
                 console.log("PASS · matching the table name alone cannot choose between a draft and a signed review");
                 return ctx.close();
             }
-            if (["listedcopy", "statuslabels", "keyedmanual", "manualretry"].includes(part)) {
+            if (["listedcopy", "statuslabels", "keyedmanual", "manualretry", "manualretrycopy"].includes(part)) {
                 const manual = part !== "statuslabels";
+                const retry = part.startsWith("manualretry");
                 const data = { ...signed, suites: [{ id: "s1", name: "Supply", draft: { ...example, project: "expected" },
                     status: { project: "expected", tests: ["[HV] Check range"] } }] };
                 if (manual) {
@@ -1129,7 +1130,7 @@ async function run(browser, part) {
                         M.apply(own, { type: "review", id: 1, actor: "Mel" });
                         return M.record(own);
                     });
-                    if (part === "manualretry") {
+                    if (retry) {
                         data.suites = [{ id: "s1", name: original.name }];
                         data.backups = [original];
                         data.entries = [{ project: "Meter", tests: example.tests }];
@@ -1142,6 +1143,7 @@ async function run(browser, part) {
                         await close();
                         await p.reload();
                         await p.waitForSelector(".suites");
+                        data.id = await p.evaluate(() => audit.data.id);
                         data.entries = [{ ...example, project: "meter" }];
                     } else {
                         const keyed = part === "keyedmanual";
@@ -1151,9 +1153,18 @@ async function run(browser, part) {
                         else data.projects = [original, copy];
                     }
                 }
-                await p.getByRole("button", { name: "Import files", exact: true }).first().click();
-                await p.setInputFiles("[name=file]", pack(data));
-                await inDialog("Import");
+                if (part === "manualretrycopy") {
+                    await click("Projects");
+                    await inDialog("Open a file");
+                    await p.setInputFiles("[name=file]", pack(data));
+                    await inDialog("Open");
+                    await p.selectOption("[name=into]", "copy");
+                    await inDialog("Continue");
+                } else {
+                    await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                    await p.setInputFiles("[name=file]", pack(data));
+                    await inDialog("Import");
+                }
                 if (manual) await inDialog("Load decisions");
                 await p.waitForFunction(() => !busy);
                 assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
@@ -1162,9 +1173,15 @@ async function run(browser, part) {
                 await p.waitForSelector(".suites");
                 const rows = await p.evaluate(() => audit.data.suites.map((s) =>
                     [s.name, !!s.needsDraft, !!audit.projects.get(s.project)?.tests[0]?.review]));
-                if (part === "manualretry") {
+                if (retry) {
                     assert.deepEqual(rows, [["Meter", false, false], ["Meter", false, true]]);
                     assert.equal(await p.evaluate(() => audit.data.suites[0].id), "s1");
+                    if (part === "manualretrycopy") assert.notEqual(await p.evaluate(() => audit.data.id), data.id);
+                    assert.deepEqual(await p.evaluate(() => {
+                        const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                        const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                        return tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
+                    }), ["Meter [" + await p.evaluate(() => audit.data.suites[1].id) + "]"]);
                 } else assert.deepEqual(rows, data.suites.map((s) => [s.name, false, manual]));
                 assert.deepEqual(errors, []);
                 console.log("PASS · listed reviews survive import and reload · " + part);
@@ -4695,6 +4712,7 @@ async function run(browser, part) {
         await run(browser, "listedcopy");
         await run(browser, "keyedmanual");
         await run(browser, "manualretry");
+        await run(browser, "manualretrycopy");
         await run(browser, "statuslabels");
         await run(browser, "tablepriority");
         await run(browser, "historyversion");

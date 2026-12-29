@@ -1601,14 +1601,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         // On a corrected import the exact namesake may already be held
         // separately from the missing suite. Give the corrected draft a
-        // chance to fill the gap before redirecting the returning backup.
-        function returningBackup(s) {
-            if (!s.project || s.referenced || !provisional(s) || !localGap(s, col.suites)) return false;
+        // chance to fill the gap before redirecting the returning entry.
+        function returningEntry(s) {
+            if (s.referenced || !provisional(s) || !localGap(s, col.suites)) return false;
             return returningOwners(s, col, projects, replayed).length === 1;
         }
         chosen = chosen.map((x) => x.kind === "collection" && loads(x)
             ? { ...x, data: retryLoose(x.data, loads, () =>
-                manualConflicts(x.data.suites, x.data.unplaced ?? [], replayed, col, projects), returningBackup) } : x);
+                manualConflicts(x.data.suites, x.data.unplaced ?? [], replayed, col, projects), returningEntry) } : x);
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
         if (!copying) {

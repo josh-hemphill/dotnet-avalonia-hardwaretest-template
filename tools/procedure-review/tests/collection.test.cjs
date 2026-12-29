@@ -7652,6 +7652,38 @@ test("a returning manual review keeps its owner and the corrected listing keeps 
         assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]), [rename || name + " [" + ids[1] + "]"]);
     }
 });
+test("a returning draft leaves the corrected namesake in its original listing", () => {
+    for (const reverse of [true, false]) for (const backup of [true, false]) {
+        const w = world(), name = "Supply", fixed = M.project("supply");
+        M.apply(fixed, { type: "import", data: draft("supply") });
+        const peer = { ...w.file(), suites: [{ id: "slot", name }] };
+        const input = (value) => {
+            const pairs = [["entries", value ? [value] : []], ["drafts", [draft(name)]]];
+            const data = { ...peer, ...Object.fromEntries(reverse ? pairs.reverse() : pairs) };
+            return { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
+        };
+        assert.deepEqual(w.load([input({ tests: draft(name).tests, project: name })]).without, [name]);
+        const ids = w.col.suites.map((s) => s.id);
+        review(w.projects.get(w.col.suites[1].project));
+        assert.deepEqual(w.load([input()]).without, [name]);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+        const corrected = input(backup ? M.record(fixed) : draft("supply"));
+        const filled = C.fill(corrected.data, w.col, w.projects);
+        const copy = world({ ...C.read(filled.data), id: "copy" });
+        const fresh = copy.load([file(filled.data, "copy.json", "collection")]);
+        assert.deepEqual(fresh.problems, []);
+        assert.deepEqual(fresh.without, []);
+        assert.deepEqual(copy.col.suites.map((s) => s.key), ["supply", name]);
+        // Both drafts are present. Only the original holds a local decision.
+        assert.deepEqual(approvedSuites(copy), []);
+        const retry = w.load([corrected]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["supply", name]);
+        assert.deepEqual(approvedSuites(w), ["Supply [Supply]"]);
+    }
+});
 test("the 200 suite limit counts resolved listings after matching a returning backup", () => {
     const w = world(), name = "Supply", held = M.project(name);
     M.apply(held, { type: "import", data: draft("core") });

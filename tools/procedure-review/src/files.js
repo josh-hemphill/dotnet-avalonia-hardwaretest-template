@@ -800,7 +800,7 @@ const reviewFiles = (() => {
     // File parsing cannot replay a backup. If an invalid entry left a
     // tie, repeat the same matching rules for the readable candidates.
     // Keep the rejected payloads for diagnostics and rename protection.
-    function retryLoose(data, loads, manualConflicts, returningBackup) {
+    function retryLoose(data, loads, manualConflicts, returningEntry) {
         // Even a placed entry can have lost its exact ID to a tie and
         // fallen back to a name. Start from the original labels and hints.
         if (!data.unplaced?.length && !data.suites.some((s) => s.looseFile !== undefined || s.looseBackup)) return data;
@@ -819,7 +819,7 @@ const reviewFiles = (() => {
             const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
             const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "", entryKey: s.entryKey,
                 sourceTable: s.sourceTable };
-            if (slot && readable && returningBackup(s)) {
+            if (slot && readable && returningEntry(s)) {
                 entry.skipGap = slot;
                 retry = true;
             }
