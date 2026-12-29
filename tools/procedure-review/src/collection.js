@@ -1764,17 +1764,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const match = manualRelation(p, row.project, true);
             if (!match.common) return false;
             const a = byId(owner.id), b = byId(row.id);
-            // A peer can list this board's divergent work alongside
-            // another board still at the common template. Reserve the
-            // matching label so the unchanged template cannot hide it.
-            if (!match.shared && !match.signed && !a.shared) return false;
+            // If the peer lists both boards, either or both can have
+            // diverged from the template. Reserve the matching label
+            // even when neither branch contains a shared sign-off.
+            if (!match.shared && !match.signed && !a.common && match.common <= (b.common ?? 0)) return false;
             // A longer history still identifies its owner when the
             // copies diverged. Report that conflict on the original
             // review instead of extending a sibling's shorter template.
             if (a.common > match.common || b.common > match.common) return false;
-            // A suite-labelled backup may differ from the original
-            // project name. Two corroborated IDs still take precedence.
-            if (a.shared && b.shared && (p.name !== manualName(row.project) ||
+            // Only use corroborating IDs to break a tie. Two boards
+            // still at the template cannot overrule a longer history.
+            if (a.shared && b.shared && a.common === match.common && b.common === match.common &&
+                (p.name !== manualName(row.project) ||
                 !similar(rows, [local.get(row.id).name]).length ||
                 !similar(col.suites, [listed.get(owner.id).name]).length)) return false;
             return true;
@@ -2269,15 +2270,28 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     change.priorProject = before.name;
                     if (name && name !== s.name) change.sourceSuite = name;
                 }
-                // Another board can have all the destination's events
-                // plus later work of its own. A peer continuing that
-                // common history needs confirmation in either case.
-                if (input.foreignCollection && continuesHistory && manualHistory(before) && col.suites.some((other) => {
-                    const p = projects.get(other.project);
-                    return other.id !== s.id && p && startsWith(p.events, before.events);
-                })) {
-                    change.confirmMatch = s.name;
-                    change.sourceSuite = name;
+                // A project download has a suite label but no collection
+                // ID. Check the same shared history as a returning copy.
+                // If another board even shares the next event, a name
+                // alone cannot justify moving that work to this board.
+                if (target === null && continuesHistory && manualHistory(before) &&
+                    (input.foreignCollection || !input.listingId || input.inferred)) {
+                    const shared = col.suites.filter((other) => other.id !== s.id &&
+                        current(other) && startsWith(current(other).events, before.events));
+                    const n = before.events.length;
+                    const closer = shared.filter((other) => {
+                        const next = current(other).events[n];
+                        return next && sameEvent(next, restored.events[n]);
+                    });
+                    if (closer.length)
+                        throw Error("This backup shares more review history with " +
+                            closer.map((other) => "“" + other.name + "”").join(", ") +
+                            ". Compare the reviews and load the backup from the intended suite.");
+                    if (shared.length) {
+                        change.confirmMatch = s.name;
+                        change.sourceSuite = name;
+                        change.sharedSuites = shared.map((other) => other.name);
+                    }
                 }
                 // A signed continuation can be packed under its draft ID
                 // beside an empty listing. Show both labels before using

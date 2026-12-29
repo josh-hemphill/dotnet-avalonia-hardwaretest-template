@@ -1609,19 +1609,54 @@ test("a local decision on another board cannot suppress a shared history check �
         }
     }
 });
-for (const local of ["finding", "approval"])
-test("a peer template cannot conceal the co-listed board's divergent work · " + local, () => {
+test("a longer matching board history outranks two IDs at the common template", () => {
     for (const reverse of [true, false]) for (const keyed of [true, false]) {
+        const w = world(), signed = signedManual("Template");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const a = structuredClone(base);
+        M.apply(a, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Local A" });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const local = [{ id: "s1", name: "Board A", project: M.record(a) },
+            { id: "s2", name: "Board C", project: M.record(base) }];
+        assert.deepEqual(w.load([input({ ...w.file(), suites: local })]).problems, []);
+        review(a);
+        const suites = [{ id: "s1", name: "Board B", project: M.record(base) },
+            { id: "s2", name: "Board A", project: M.record(a) }];
+        const copy = { ...w.file(), id: "peer", suites };
+        if (keyed) for (const row of suites) {
+            (copy.entries ??= {})[row.id] = row.project;
+            delete row.project;
+        }
+        if (reverse) suites.reverse();
+        for (let i = 0; i < 2; i++) {
+            const result = w.load([input(copy)]);
+            assert.deepEqual(result.problems, []);
+            assert.ok(!result.changes.some((c) => c.confirmMatch === "Board C"));
+            assert.deepEqual(w.col.suites.map((s) => s.name), ["Board A", "Board C", "Board B"]);
+            assert.deepEqual(w.project("Board A").events, a.events);
+            for (const name of ["Board B", "Board C"]) assert.deepEqual(w.project(name).events, base.events);
+            assert.deepEqual(approvedSuites(w), ["Board A"]);
+        }
+    }
+});
+for (const local of ["finding", "approval"]) for (const peer of ["template", "finding", "approval"])
+test("a peer template cannot conceal the co-listed board's divergent work · " + local + " / " + peer, () => {
+    for (const reverse of [true, false]) for (const keyed of [true, false]) for (const prior of [false, true]) {
         const w = world(), signed = signedManual("Template");
         const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
         const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
         const a = structuredClone(base);
+        if (prior) M.apply(a, { type: "evidence", id: 1, actor: "Jo", kind: "Finding", text: "Specific to A" });
+        const incoming = structuredClone(a);
+        review(incoming);
         if (local === "approval") review(a, 1, "Lee");
         else M.apply(a, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Local only" });
         const saved = { id: "s1", name: "Board A", project: M.record(a) };
         assert.deepEqual(w.load([input({ ...w.file(), suites: [saved] })]).problems, []);
+        if (peer === "finding") M.apply(base, { type: "evidence", id: 1, actor: "Pat", kind: "Finding", text: "Board B only" });
+        if (peer === "approval") review(base, 1, "Pat");
         const suites = [{ id: "s1", name: "Board B", project: M.record(base) },
-            { id: "s2", name: "Board A", project: M.record(signed) }];
+            { id: "s2", name: "Board A", project: M.record(incoming) }];
         const copy = { ...w.file(), id: "peer", suites };
         if (keyed) for (const row of suites) {
             (copy.entries ??= {})[row.id] = row.project;
@@ -1638,6 +1673,13 @@ test("a peer template cannot conceal the co-listed board's divergent work · " +
             assert.deepEqual(w.project("Board B").events, base.events);
             assert.deepEqual(approvedSuites(w), []);
         }
+        const restored = world();
+        assert.deepEqual(restored.load([input(w.file())]).problems, []);
+        assert.deepEqual(restored.file().suites, w.file().suites);
+        const listed = restored.col.suites.map((s) => ({ ...s, project: restored.projects.get(s.project) }));
+        const tests = C.sheets(restored.col, listed).find((s) => s.name === "Tests").rows;
+        assert.deepEqual(tests.slice(1).map((r) => [r[0], r.includes("Lee"), r.includes("Pat"), r.includes("Mel")]),
+            [["Board A", local === "approval", false, false], ["Board B", false, peer === "approval", false]]);
     }
 });
 for (const action of ["sign", "withdraw"])
@@ -4710,6 +4752,63 @@ const looseManual = (...projects) => {
     const data = { ...world().file(), projects: projects.map((p) => M.record(p)) };
     return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
 };
+for (const action of ["sign", "withdraw"])
+test("a renamed project download cannot silently extend a shorter template · " + action, () => {
+    for (const mode of ["standalone", "loose", "peer"]) for (const state of ["same", "local", "longer", "fork"]) {
+        const w = world(), signed = signedManual("Template");
+        const base = action === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
+        const p = structuredClone(base);
+        const finding = (project, text) => M.apply(project, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
+        const stronger = state === "longer" || state === "fork";
+        if (stronger) finding(p, "Board A only");
+        const a = structuredClone(p);
+        if (state === "fork" || state === "local") finding(a, "Local change");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const suites = [{ id: "s1", name: "Board A", project: M.record(a) },
+            { id: "s2", name: "Board B", project: M.record(base) }];
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const saved = w.file();
+        if (action === "sign") review(p);
+        else M.apply(p, { type: "reopen", id: 1 });
+        if (mode === "peer") {
+            // The label and the longer history identify A even if
+            // the peer has reused B's ID and omitted the other row.
+            if (state !== "fork") continue;
+            const row = { id: "s2", name: "Board A", project: M.record(p) };
+            const r = w.load([input({ ...saved, id: "copy", suites: [row] })]);
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /Both copies.*review work/);
+            assert.deepEqual(w.file(), saved);
+            continue;
+        }
+        p.name = "Board B";
+        const backup = mode === "standalone" ? manualBackup(p) : looseManual(p);
+        const plan = C.plan(w.col, w.projects, [backup]);
+        assert.deepEqual(w.file(), saved);
+        if (stronger) {
+            assert.equal(plan.problems.length, 1);
+            assert.match(plan.problems[0].message, /more review history with “Board A”.*intended suite/);
+            assert.deepEqual(plan.changes, []);
+            assert.deepEqual(w.load([backup]).changes, []);
+            assert.deepEqual(w.file().suites, saved.suites);
+            if (state === "fork") continue;
+            const direct = w.load([manualBackup(p)], 0);
+            assert.deepEqual(direct.problems, []);
+            assert.deepEqual(w.project("Board A").events, p.events);
+            assert.deepEqual(w.project("Board B").events, base.events);
+        } else {
+            assert.deepEqual(plan.problems, []);
+            assert.equal(plan.changes[0].confirmMatch, "Board B");
+            assert.deepEqual(plan.changes[0].sharedSuites, ["Board A"]);
+            assert.deepEqual(w.load([backup]).problems, []);
+            assert.deepEqual(w.project("Board A").events, a.events);
+            assert.deepEqual(w.project("Board B").events, p.events);
+        }
+        const restored = world();
+        assert.deepEqual(restored.load([input(w.file())]).problems, []);
+        assert.deepEqual(approvedSuites(restored), [stronger === (action === "sign") ? "Board A" : "Board B"]);
+    }
+});
 function signedManual(name, at) {
     const p = M.project(name);
     M.apply(p, { type: "add", names: ["Meter"], group: "Own" }, at);

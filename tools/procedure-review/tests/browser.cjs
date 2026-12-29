@@ -1882,11 +1882,14 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer"].includes(part)) {
+    if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer", "sharedboth",
+        "backuptie", "backupfork"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const tied = part === "sharedtie" || part === "sharedlocal", fork = part === "sharedfork";
-        const peer = part === "sharedpeer";
+        const tied = ["sharedtie", "sharedlocal", "backuptie"].includes(part);
+        const fork = part === "sharedfork" || part === "backupfork";
+        const download = part === "backuptie" || part === "backupfork";
+        const peer = part === "sharedpeer" || part === "sharedboth";
         const incoming = await p.evaluate(async ({ tied, fork, peer, part }) => {
             const local = C.expect(C.create("Local"), ["Board A", "Board B"]);
             const t = M.project("Template");
@@ -1911,9 +1914,12 @@ async function run(browser, part) {
             await openCollection(local.id);
             if (peer) {
                 local.suites.push(sibling);
+                if (part === "sharedboth") finding(projects.get("local-0"), "Board B only");
                 M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
             }
             if (tied || fork) M.apply(projects.get("local-0"), { type: "review", id: 1, actor: "Mel" });
+            if (part === "backuptie" || part === "backupfork")
+                return M.record({ ...projects.get("local-0"), name: "Board B" });
             const copy = C.record(local, projects);
             copy.id = "copy";
             copy.suites[0].name = "Board B";
@@ -1930,16 +1936,20 @@ async function run(browser, part) {
             await p.waitForFunction(() => !busy);
             if (tied) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-                assert.match(await p.innerText("dialog"), /Saved suite · Board B[\s\S]+Expected suite · Board A/);
+                if (download) assert.match(await p.innerText("dialog"),
+                    /Also shares review history with “Board A”[\s\S]+Expected suite · Board B/);
+                else assert.match(await p.innerText("dialog"), /Saved suite · Board B[\s\S]+Expected suite · Board A/);
                 await inDialog(accept ? "Use these matches" : "Cancel");
                 if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
             }
         }
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-        if (peer) assert.match(await p.innerText("dialog"), /Not loaded\s+Board A[\s\S]*Both copies contain different review work/);
+        if (download) assert.match(await p.innerText("dialog"), fork ?
+            /Not loaded[\s\S]*more review history with “Board A”[\s\S]*intended suite/ : /0 new · 1 updated · 0 unchanged/);
+        else if (peer) assert.match(await p.innerText("dialog"), /Not loaded\s+Board A[\s\S]*Both copies contain different review work/);
         else if (fork) assert.match(await p.innerText("dialog"), /Both copies of “Board A” contain review work/);
         else assert.match(await p.innerText("dialog"), tied ? /0 new · 1 updated · 1 unchanged/ : /0 new · 0 updated · 2 unchanged/);
-        if (!fork && !peer) assert.match(await p.innerText("dialog"), /Board A[\s\S]*Saved suite · Board B/);
+        if (!download && !fork && !peer) assert.match(await p.innerText("dialog"), /Board A[\s\S]*Saved suite · Board B/);
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
@@ -1947,9 +1957,11 @@ async function run(browser, part) {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
-        }), [["Board A", !fork && !peer], ["Board B", false]]);
+        }), [["Board A", !fork && !peer && !download], ["Board B", download && tied]]);
         if (fork || peer || part === "sharedlocal") assert.equal(await p.evaluate((i) =>
             audit.projects.get(audit.data.suites[i].project).events.at(-1).cmd.text, fork || peer ? 0 : 1), "Local only");
+        if (part === "sharedboth") assert.equal(await p.evaluate(() =>
+            audit.projects.get(audit.data.suites[1].project).events.at(-1).cmd.text), "Board B only");
         assert.deepEqual(errors, []);
         console.log("PASS · a shared template cannot transfer an approval to a renamed board · " + part);
         return ctx.close();
@@ -5079,6 +5091,9 @@ async function run(browser, part) {
         await run(browser, "sharedlocal");
         await run(browser, "sharedfork");
         await run(browser, "sharedpeer");
+        await run(browser, "sharedboth");
+        await run(browser, "backuptie");
+        await run(browser, "backupfork");
         await run(browser, "restoreddraft");
         await run(browser, "bareid");
         await run(browser, "baremanual");

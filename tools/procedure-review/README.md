@@ -76,6 +76,8 @@ A blank project with no history cannot establish ownership. After confirmation, 
 
 If two suites start from the same hand-built template, the app compares their review histories when a copy comes back. If another suite shares the entire history of the proposed destination, check the match before accepting new work. This applies even if that other suite has more recent findings or decisions. For example, if someone renamed Board A to Board B in their copy, check which board they actually reviewed. If the proposed match is wrong, cancel and open the file as a separate copy to compare the suites. Rename them to match the originals before exporting again.
 
+A downloaded project backup can carry a renamed suite's label. If a different suite shares more of its review history, the import report names that suite and leaves the backup unloaded. Compare the histories, then load the backup from the intended suite's menu.
+
 Some collections list a hand-built suite without its project and store its continuation under the first draft’s ID. When **Confirm suite matches** shows both labels, check the saved suite, draft ID and expected suite before choosing **Use these matches**. If the two labels represent separate suites, cancel and load the backup from the intended suite’s menu.
 
 When another collection lists a suite without a draft or project, a reused ID alone cannot replace a different name. The page looks for the listed name and adds it to the missing suites if it finds no match. A file must list a suite for its suite ID to count. To place an unlisted draft in a specific suite, load it from that suite’s menu.

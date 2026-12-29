@@ -340,12 +340,13 @@ function detailChanges(before, after) {
 // Check the proposed destinations together, before writing any records.
 function confirmMatches(placements, save) {
     const matches = [];
-    for (const { expected, project, file, sourceSuite, priorProject } of placements) {
+    for (const { expected, project, file, sourceSuite, priorProject, sharedSuites } of placements) {
         const key = C.keyOf(project);
         matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
             (key && key !== project.name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
+            (sharedSuites ? `<small>Also shares review history with ${sharedSuites.map((n) => "“" + esc(n) + "”").join(", ")}.</small>` : "") +
             (priorProject ? `<small>This will update “${esc(priorProject)}” with work from a separate copy.</small>` : "") +
             (file ? `<small>File · ${esc(file)}</small>` : "") +
             `<p>Expected suite · ${esc(expected)}</p></div>`);
@@ -368,7 +369,7 @@ async function load(base, chosen, target) {
         // A new pairing can require confirmation even when its project
         // is unchanged and therefore absent from the pending writes.
         .map((c) => ({ expected: c.confirmMatch, project: c.project ?? base.projects.get(c.id), file: c.sourceFile,
-            sourceSuite: c.sourceSuite, priorProject: c.priorProject }));
+            sourceSuite: c.sourceSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();
     const show = (value) => value ? esc(value) : "<i>(empty)</i>";
