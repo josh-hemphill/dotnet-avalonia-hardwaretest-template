@@ -2815,8 +2815,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 // An inline project can be packed under the wrong original
                 // ID. Compare histories before breaking ties by name and ID.
-                const originalListing = !input.foreignCollection && !input.inferred &&
-                    (input.origin ?? input.listingId) === s?.id;
+                // A batch can assign a temporary ID to a peer's row. Use
+                // its original listing for every placement confirmation.
+                const listing = input.origin ?? input.listingId;
+                const originalListing = !input.foreignCollection && !input.inferred && listing === s?.id;
                 if (target === null && continuesHistory && manualHistory(before)) {
                     const shared = new Set(), closer = new Set(), labels = sharedLabels();
                     const n = before.events.length;
@@ -2848,9 +2850,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const accepted = source && source.collection === (input.foreignCollection ?? next.id) &&
                         source.name === name?.trim() && source.destination === s.name &&
                         (!source.project || source.project === restored.name);
-                    const moved = input.listingId && (input.origin ?? input.listingId) !== s.id &&
+                    const moved = listing && listing !== s.id &&
                         name && plain(name) !== plain(s.name) && !accepted;
-                    const renamedCopy = input.foreignCollection && input.listingId === s.id && name &&
+                    const renamedCopy = input.foreignCollection && listing === s.id && name &&
                         name.trim() !== s.name && !accepted && (change.reopened ||
                             restored.events.slice(n).some(({ cmd }) => cmd.type !== "import"));
                     if ((shared.size && !direct) || moved || renamedCopy) {
@@ -2953,8 +2955,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     renames.set(s, input.rename);
                 // Only an accepted update can establish a local pairing.
                 if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
-                if (change.confirmMatch && input.foreignCollection && input.listingId === s.id &&
-                    (!input.origin || input.origin === s.id) &&
+                if (change.confirmMatch && input.foreignCollection && listing === s.id &&
                     input.name !== s.name && manualHistory(restored))
                     s.manualSource = { collection: input.foreignCollection, name: input.name.trim(), destination: s.name };
                 // Remember the peer's original listing locally, never the

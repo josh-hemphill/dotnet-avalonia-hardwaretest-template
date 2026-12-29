@@ -2520,17 +2520,18 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer", "sharedboth",
-        "backuptie", "backupfork", "relistedtie", "relistedfork", "solocopy"].includes(part)) {
+        "backuptie", "backupfork", "relistedtie", "relistedfork", "solocopy", "solocopybatch"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const tied = ["sharedtie", "sharedlocal", "backuptie", "relistedtie", "solocopy"].includes(part);
+        const solo = part.startsWith("solocopy");
+        const tied = solo || ["sharedtie", "sharedlocal", "backuptie", "relistedtie"].includes(part);
         const fork = ["sharedfork", "backupfork", "relistedfork"].includes(part);
         const download = part.startsWith("backup") || part.startsWith("relisted");
         const peer = part === "sharedpeer" || part === "sharedboth";
-        const incoming = await p.evaluate(async ({ tied, fork, peer, part }) => {
+        const incoming = await p.evaluate(async ({ tied, fork, peer, part, solo }) => {
             const local = C.expect(C.create("Local"), ["Board A", "Board B"]);
-            if (part === "solocopy") local.suites.pop();
-            const t = M.project("Template");
+            if (solo) local.suites.pop();
+            const t = M.project(part === "solocopybatch" ? "Board A" : "Template");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
             const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
             M.apply(t, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
@@ -2566,15 +2567,19 @@ async function run(browser, part) {
             }
             copy.id = "copy";
             copy.suites[0].name = "Board B";
-            if (part === "solocopy") return copy;
+            if (solo) return copy;
             if (fork) copy.suites.pop();
             else copy.suites[1].name = peer ? "Board A" : "Board C";
             return copy;
-        }, { tied, fork, peer, part });
+        }, { tied, fork, peer, part, solo });
         const before = await p.evaluate(() => store.read());
+        const batch = part === "solocopybatch" && [
+            { ...pack(await p.evaluate(() => C.record(audit.data, audit.projects))), name: "original.json" },
+            pack(incoming),
+        ];
         for (const accept of tied ? [false, true] : [true]) {
             await click("Import files");
-            await p.setInputFiles("[name=file]", pack(incoming));
+            await p.setInputFiles("[name=file]", batch || pack(incoming));
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
@@ -2590,7 +2595,7 @@ async function run(browser, part) {
             }
         }
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-        if (download || part === "solocopy") assert.match(await p.innerText("dialog"), fork ?
+        if (download || solo) assert.match(await p.innerText("dialog"), fork ?
             /Not loaded[\s\S]*more review history with “Board A”[\s\S]*intended suite/ : /0 new · 1 updated · 0 unchanged/);
         else if (peer) assert.match(await p.innerText("dialog"), /Not loaded\s+Board A[\s\S]*Both copies contain different review work/);
         else if (fork) assert.match(await p.innerText("dialog"), /Both copies of “Board A” contain review work/);
@@ -2603,9 +2608,9 @@ async function run(browser, part) {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
-        }), part === "solocopy" ? [["Board A", true]] :
+        }), solo ? [["Board A", true]] :
             [["Board A", !fork && !peer && !download], ["Board B", download && tied]]);
-        if (part === "solocopy") {
+        if (solo) {
             for (const withdraw of [false, true]) {
                 if (withdraw) incoming.suites[0].project = await p.evaluate((data) => {
                     const q = M.replay(data);
@@ -5835,6 +5840,7 @@ async function run(browser, part) {
         await run(browser, "omitted");
         await run(browser, "relayed");
         await run(browser, "solocopy");
+        await run(browser, "solocopybatch");
         await run(browser, "restoreddraft");
         await run(browser, "bareid");
         await run(browser, "baremanual");

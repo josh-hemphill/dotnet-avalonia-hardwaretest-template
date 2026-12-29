@@ -2882,6 +2882,49 @@ test("a separate collection with one renamed board confirms new manual work on t
         assert.equal(plan().confirmMatch, "Board F");
     }
 });
+for (const action of ["sign", "withdraw", "finding"])
+test("a renamed copy still needs confirmation beside its original · " + action, () => {
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const name of ["Board D", "Template"]) for (const original of ["unchanged", "names", "shared"])
+    for (const local of ["a", "z"]) for (const reverse of [false, true]) {
+        const w = world(), signed = signedManual(name);
+        w.col.id = local;
+        const base = action === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
+        w.load([input({ ...w.file(), suites: [{ id: "d", name: "Board D", project: M.record(base) }] }, "saved.json")]);
+        const saved = w.file(), other = w.file(), q = structuredClone(base);
+        const find = (text) => M.apply(q, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text });
+        if (original === "names") delete other.suites[0].project;
+        if (original === "shared") {
+            find("Shared finding");
+            other.suites[0].project = structuredClone(M.record(q));
+        }
+        if (action === "sign") review(q);
+        if (action === "withdraw") M.apply(q, { type: "reopen", id: 1 });
+        if (action === "finding") find("New finding");
+        const copy = input({ ...saved, id: "copy", suites: [{ id: "d", name: "Board C", project: M.record(q) }] }, "copy.json");
+        const batch = [input(other, "original.json"), copy];
+        if (reverse) batch.reverse();
+        const plan = C.plan(w.col, w.projects, batch);
+        // An unchanged template may win the tie. The suggested retry
+        // of the newer file alone must still confirm the destination.
+        const retry = plan.changes[0].action === "unchanged";
+        if (retry) {
+            assert.equal(name, "Template");
+            assert.equal(original, "unchanged");
+            assert.match(plan.problems[0].message, /newer backup on its own/);
+        }
+        const chosen = retry ? [copy] : batch;
+        const first = retry ? C.plan(w.col, w.projects, chosen) : plan;
+        for (const result of [first, C.plan(w.col, w.projects, chosen)]) {
+            assert.equal(result.changes[0].confirmMatch, "Board D");
+            assert.equal(result.changes[0].sourceSuite, "Board C");
+            assert.deepEqual(w.file(), saved);
+        }
+        w.load(chosen);
+        assert.deepEqual(w.project("Board D").events, q.events);
+        assert.equal(w.load([copy]).changes[0].confirmMatch, undefined);
+    }
+});
 for (const id of ["d", "c"])
 test("a renamed destination cannot use a stale confirmation to bypass a competing board · " + id, () => {
     const w = world(), q = signedManual("Template");
