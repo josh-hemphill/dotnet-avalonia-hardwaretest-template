@@ -197,17 +197,40 @@ public sealed class TimedWaitWorkflowTests
 
     private static async Task ClickAsync(Window window, Button button, int count)
     {
-        var point = button.TranslatePoint(new(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
-        window.MouseMove(point);
-        for (var click = 0; click < count; click++)
-        {
-            window.MouseDown(point, MouseButton.Left);
-            window.MouseUp(point, MouseButton.Left);
-            // Clicks belong together only within the double-click time, so do not wait between them.
-            Dispatcher.UIThread.RunJobs();
-        }
-
+        var point = await ReachAsync(window, button);
+        for (var click = 1; click <= count; click++) ClickAt(window, point, click);
         await E2EHarness.PumpUiAsync();
+    }
+
+    private static Button? ButtonAt(Window window, Point point)
+    {
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick(1); // Hit testing follows the rendered frame.
+        return (window.InputHitTest(point) as Visual)?.GetSelfAndVisualAncestors().OfType<Button>().FirstOrDefault();
+    }
+
+    /// The center of the button, once the layout has settled and a press there reaches it.
+    private static async Task<Point> ReachAsync(Window window, Button button)
+    {
+        Point point = default;
+        await E2EHarness.WaitUntilAsync(() =>
+        {
+            point = button.TranslatePoint(new(button.Bounds.Width / 2, button.Bounds.Height / 2), window) ?? default;
+            return button.IsEffectivelyEnabled && ButtonAt(window, point) == button;
+        }, failureMessage: $"A press does not reach {button.Name}.");
+        return point;
+    }
+
+    /// Clicks the button that is at the point now. The caller says which click of a series it is,
+    /// so the result does not depend on how fast the computer is.
+    private static void ClickAt(Window window, Point point, int clickCount)
+    {
+        var button = Assert.IsAssignableFrom<Button>(ButtonAt(window, point));
+        using var pointer = new Pointer(1, PointerType.Mouse, true);
+        button.RaiseEvent(new PointerPressedEventArgs(button, pointer, window, point, 1,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None, clickCount));
+        button.RaiseEvent(new PointerReleasedEventArgs(button, pointer, window, point, 2,
+            new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        Dispatcher.UIThread.RunJobs();
     }
 
     private static bool IsStepVisible(Window window, string name)
@@ -522,45 +545,18 @@ public sealed class TimedWaitWorkflowTests
         startButton.Command = null; // No program runs here that could answer. The test swaps the card itself.
         startButton.Click += (_, _) => skips = -100;
         window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "SkipWaitButton").Click += (_, _) => skips++;
-        TimeSpan between;
-        Point point;
-        var attempt = 0;
-        do
-        {
-            skips = 0;
-            card.Apply(OperatorInteractionRequest.ForWait("Let it settle.", "Settle", 0.4, canSkip: true, running: false), null);
-            await E2EHarness.PumpUiAsync();
-            point = startButton.TranslatePoint(new(startButton.Bounds.Width / 2, startButton.Bounds.Height / 2), window)!.Value;
-            await Task.Delay(700); // Longer than a double-click, so the next press is a first one.
-            var first = System.Diagnostics.Stopwatch.GetTimestamp();
-            Click();
-            Assert.Equal(-100, skips);
-            // The running card is already active when the second press lands on it.
-            card.Apply(OperatorInteractionRequest.ForWait("Let it settle.", "Settle", 0.4, canSkip: true, running: true), null);
-            await E2EHarness.WaitUntilAsync(() =>
-            {
-                AvaloniaHeadlessPlatform.ForceRenderTimerTick(1); // Hit testing follows the rendered frame.
-                return (window.InputHitTest(point) as Visual)?.GetSelfAndVisualAncestors().OfType<Button>().FirstOrDefault()
-                    is { Name: "SkipWaitButton", IsEffectivelyEnabled: true };
-            }, failureMessage: "Skip wait did not take the place of Start wait.");
-            skips = 0;
-            Click();
-            between = System.Diagnostics.Stopwatch.GetElapsedTime(first);
-        }
-        while (between > TimeSpan.FromMilliseconds(350) && ++attempt < 20); // A busy computer made it two separate clicks.
-
-        Assert.True(between <= TimeSpan.FromMilliseconds(350), "The computer was too busy to make a double-click, so this run says nothing about one.");
+        var point = await ReachAsync(window, startButton);
+        ClickAt(window, point, 1);
+        Assert.Equal(-100, skips);
+        // The running card is already active when the second press lands on it, and Skip wait is where Start wait was.
+        card.Apply(OperatorInteractionRequest.ForWait("Let it settle.", "Settle", 0.4, canSkip: true, running: true), null);
+        await E2EHarness.WaitUntilAsync(() => ButtonAt(window, point) is { Name: "SkipWaitButton", IsEffectivelyEnabled: true },
+            failureMessage: "Skip wait did not take the place of Start wait.");
+        skips = 0;
+        ClickAt(window, point, 2);
         Assert.Equal(0, skips);
-        await Task.Delay(700);
-        Click();
+        ClickAt(window, point, 1);
         Assert.Equal(1, skips);
-        void Click()
-        {
-            window.MouseDown(point, MouseButton.Left);
-            window.MouseUp(point, MouseButton.Left);
-            Dispatcher.UIThread.RunJobs();
-        }
-
         card.Clear();
         card.IsAwaitingOperator = false;
     }
@@ -583,43 +579,20 @@ public sealed class TimedWaitWorkflowTests
         var confirm = window.GetVisualDescendants().OfType<Button>().Single(button => button is { Name: "ContinueButton", IsEffectivelyVisible: true });
         confirm.Command = null; // No program runs here that could answer. The test swaps the card itself.
         confirm.Click += (_, _) => answers++;
-        TimeSpan between;
-        Point point;
-        var attempt = 0;
-        do
-        {
-            answers = 0;
-            card.Apply(door, null);
-            await E2EHarness.PumpUiAsync();
-            Capture(window, "parallel-newest-prompt-900");
-            point = confirm.TranslatePoint(new(confirm.Bounds.Width / 2, confirm.Bounds.Height / 2), window)!.Value;
-            await Task.Delay(700); // Longer than a double-click, so the next press is a first one.
-            var first = System.Diagnostics.Stopwatch.GetTimestamp();
-            Click();
-            Assert.Equal(1, answers);
-            card.SubmittedId = door.Id;
-            card.Apply(valve, null);
-            Dispatcher.UIThread.RunJobs();
-            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1); // Hit testing follows the rendered frame.
-            Assert.True(card.ActionsReady && confirm.IsEffectivelyEnabled);
-            Click();
-            between = System.Diagnostics.Stopwatch.GetElapsedTime(first);
-        }
-        while (between > TimeSpan.FromMilliseconds(350) && ++attempt < 20); // A busy computer made it two separate clicks.
-
-        Assert.True(between <= TimeSpan.FromMilliseconds(350), "The computer was too busy to make a double-click, so this run says nothing about one.");
+        card.Apply(door, null);
+        await E2EHarness.PumpUiAsync();
+        Capture(window, "parallel-newest-prompt-900");
+        var point = await ReachAsync(window, confirm);
+        ClickAt(window, point, 1);
+        Assert.Equal(1, answers);
+        card.SubmittedId = door.Id;
+        card.Apply(valve, null);
+        Assert.Equal(point, await ReachAsync(window, confirm));
+        ClickAt(window, point, 2);
         Assert.Equal(1, answers);
         Capture(window, "parallel-covered-prompt-returns-900");
-        await Task.Delay(700);
-        Click();
+        ClickAt(window, point, 1);
         Assert.Equal(2, answers);
-        void Click()
-        {
-            window.MouseDown(point, MouseButton.Left);
-            window.MouseUp(point, MouseButton.Left);
-            Dispatcher.UIThread.RunJobs();
-        }
-
         card.Clear();
         card.IsAwaitingOperator = false;
     }

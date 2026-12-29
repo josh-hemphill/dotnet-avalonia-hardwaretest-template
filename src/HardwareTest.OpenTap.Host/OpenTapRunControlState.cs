@@ -164,6 +164,7 @@ public sealed class OpenTapRunControlState : IDisposable
             _cancelLeases[source] = 0;
             _ = source.Token.Register(() => OnRunCancelled(source));
             // Callbacks run in the opposite order, so this one precedes everything that the run's own token starts.
+            // A stop that the session relays calls Abort instead, which also ends the countdowns first.
             _stopRegistration = externalToken.Register(() =>
             {
                 lock (_sync)

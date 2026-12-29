@@ -72,9 +72,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     // Entries of a prompt that another one covered, by request. A Safety prompt starts over when it returns.
     private readonly Dictionary<string, InteractionFieldViewModel[]> _coveredFields = new(StringComparer.Ordinal);
 
-    /// Steps whose countdown a pause freezes, also while another card covers them.
-    private readonly HashSet<Guid> _freezingSteps = [];
-    internal IReadOnlyCollection<Guid> FreezingSteps => _freezingSteps;
+    /// Steps whose countdown a pause freezes, by request, also while another card covers them.
+    private readonly Dictionary<string, Guid> _freezingSteps = new(StringComparer.Ordinal);
+    internal IReadOnlyCollection<Guid> FreezingSteps => _freezingSteps.Values;
 
     internal string? RequestId { get; private set; }
     /// The request that the operator has answered. What follows it does not cover it.
@@ -139,7 +139,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             ? Diagram is null ? $"Diagram unavailable. {diagram.Description}" : diagram.Description
             : null;
         ProducerStepId = request?.ProducerStepId;
-        if (ProducerStepId is { } step) _ = _waitPause == WaitPausePolicy.FreezeCountdown ? _freezingSteps.Add(step) : _freezingSteps.Remove(step);
+        if (ProducerStepId is { } step && _waitPause == WaitPausePolicy.FreezeCountdown) _freezingSteps[request!.Id] = step;
         ProducerStepName = request?.ProducerStepName;
         InteractionValidationError = null;
         InteractionTitle = request?.Title ?? "Operator attention";
@@ -162,13 +162,24 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         RequestFocusFirstField?.Invoke(this, EventArgs.Empty);
     }
 
-    /// An answered prompt does not return, so its entries must not fill a later one with the same ID.
-    internal void Forget(string requestId) => _ = _coveredFields.Remove(requestId);
+    /// A request that is over does not return, so its entries must not fill a later one with the same ID.
+    internal void Forget(string requestId)
+    {
+        _ = _coveredFields.Remove(requestId);
+        _ = _freezingSteps.Remove(requestId);
+    }
 
+    /// For a new or finished run, which has no covered requests.
     public void Clear()
     {
         _coveredFields.Clear();
         _freezingSteps.Clear();
+        CloseCard();
+    }
+
+    /// Takes the shown request off the card. The requests that it covered can still return.
+    internal void CloseCard()
+    {
         SettleActions(null);
         RequestId = null;
         _severity = OperatorPromptSeverity.Normal;

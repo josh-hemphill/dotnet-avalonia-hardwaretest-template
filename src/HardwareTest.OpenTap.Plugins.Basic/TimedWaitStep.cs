@@ -108,11 +108,12 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
         HoldIfPaused();
     }
 
-    /// Holds here, not in the next step: not every step can pause before it touches hardware.
+    /// Holds here, not in the next step: not every step can pause before it touches hardware. The pause comes first,
+    /// because the program goes on after a Time Guard that ended this step. A stopped run ends the pause itself.
     private void HoldIfPaused()
     {
-        TapThread.ThrowIfAborted();
         WaitIfPaused();
+        TapThread.ThrowIfAborted();
     }
 
     private void Finish(string outcome, double elapsed)

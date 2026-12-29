@@ -224,8 +224,9 @@ public partial class RunTestViewModel
     private void CompleteOperatorResponse(string? requestId)
     {
         ClearPendingOperatorState(requestId);
+        if (requestId is not null) Interaction.Forget(requestId);
         if (Interaction.RequestId != requestId) return;
-        Interaction.Clear();
+        Interaction.CloseCard();
         Interaction.IsAwaitingOperator = false;
         Interaction.OperatorPromptMessage = null;
         ScheduleScrollToCurrentStep(changeScope: false);

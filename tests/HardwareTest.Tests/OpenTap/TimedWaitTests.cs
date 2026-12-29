@@ -450,18 +450,7 @@ public sealed class TimedWaitTests
     [InlineData(WaitSkipPolicy.BeforeStart)]
     public async Task Time_Guard_that_runs_out_ends_the_wait_and_the_program_goes_on(WaitSkipPolicy skip)
     {
-        OpenTapPluginSearch.SearchSerialized();
-        var guard = EngineStep("TimeGuardStep");
-        guard.Name = "Guard";
-        void Set(string property, object value)
-        {
-            guard.GetType().GetProperty(property)!.SetValue(guard, value);
-        }
-
-        Set("Timeout", 1.0);
-        Set("StopOnTimeout", false);
-        Set("TimeoutVerdict", Verdict.Inconclusive); // An error would end the plan by its default break condition.
-        guard.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip });
+        var guard = Guard(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip });
         using var control = new OpenTapRunControlState();
         var ids = new ConcurrentBag<string>();
         var closed = new ConcurrentBag<string>();
@@ -477,6 +466,49 @@ public sealed class TimedWaitTests
         Assert.Equal((TimedWaitResult.Stopped, "Cancelled"), (wait.TimedWait!.Outcome, wait.OutcomeLabel));
         if (skip == WaitSkipPolicy.Never) Assert.InRange(wait.TimedWait.WaitedSeconds, 0.5, 30);
         else Assert.Equal(0, wait.TimedWait.WaitedSeconds);
+    }
+
+    /// A Time Guard that lets the program go on when its second is up.
+    private static ITestStep Guard(ITestStep child)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var guard = EngineStep("TimeGuardStep");
+        guard.Name = "Guard";
+        void Set(string property, object value)
+        {
+            guard.GetType().GetProperty(property)!.SetValue(guard, value);
+        }
+
+        Set("Timeout", 1.0);
+        Set("StopOnTimeout", false);
+        Set("TimeoutVerdict", Verdict.Inconclusive); // An error would end the plan by its default break condition.
+        guard.ChildTestSteps.Add(child);
+        return guard;
+    }
+
+    [Theory]
+    [InlineData(WaitSkipPolicy.Never, false)]
+    [InlineData(WaitSkipPolicy.Never, true)]
+    [InlineData(WaitSkipPolicy.BeforeStart, false)]
+    public async Task Pause_still_holds_the_program_when_a_Time_Guard_runs_out(WaitSkipPolicy skip, bool stop)
+    {
+        using var control = new OpenTapRunControlState();
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = 0;
+        var running = RunPlanAsync(Plan(Guard(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip, Pause = WaitPausePolicy.FreezeCountdown }),
+            new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
+        {
+            if (value.InteractionRequest is not null && !value.IsInteractionUpdate) context.Pause();
+            if (value.ClosedInteractionId is not null) _ = closed.TrySetResult();
+        }, control: control);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(500)));
+        Assert.Equal((0, true), (next, control.IsPaused));
+        if (stop) control.Abort();
+        else control.Resume(transportOnly: true);
+        var run = await running;
+        Assert.Equal((stop ? 0 : 1, stop), (next, run.Result == RunResult.Cancelled));
+        Assert.Equal(TimedWaitResult.Stopped, run.Steps.Single(step => step.StepType == "Soak").TimedWait!.Outcome);
     }
 
     [Theory]

@@ -487,6 +487,10 @@ public sealed class MainWindowViewModelTests
         openTap.BeginInteraction(OperatorInteractionRequest.ConfirmOnly("Install fixture"));
 
         Assert.Equal("Review prompt", vm.PauseResumeLabel);
+        openTap.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false));
+        Assert.Equal("Review wait", vm.PauseResumeLabel);
+        openTap.Resume(OperatorInteractionResponse.Skip(openTap.PendingInteraction!.Id));
+        Assert.Equal("Review prompt", vm.PauseResumeLabel);
         Assert.True(vm.ShowContinueIcon);
         Assert.False(vm.ShowPauseIcon);
         Assert.False(vm.ShowResumeIcon);

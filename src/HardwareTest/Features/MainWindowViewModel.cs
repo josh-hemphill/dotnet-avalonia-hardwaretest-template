@@ -205,10 +205,10 @@ public partial class MainWindowViewModel : ReactiveObject
         get
         {
             if (IsUnpausableWait) return "View wait";
-
             if (PromptOwnsTransport)
             {
-                return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true ? "Continue" : "Review prompt";
+                return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true ? "Continue"
+                    : _openTap.PendingInteraction?.Wait is null ? "Review prompt" : "Review wait";
             }
 
             // Nothing is held yet, so there is nothing to resume.

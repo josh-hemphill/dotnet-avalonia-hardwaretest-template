@@ -2306,27 +2306,36 @@ public sealed class RunTestViewModelTests
             return vm.StepTree.FindStepById(ids[name].ToString())!.ChipText;
         }
 
-        void Open(OperatorInteractionRequest request, string name)
+        string Open(OperatorInteractionRequest request, string name)
         {
             _ = vm.StepTree.ApplyLiveStep(ids[name].ToString(), null, request.Wait is { Running: true } ? "Running" : "Awaiting operator", null, null);
             session.BeginInteraction(request with { ProducerStepId = ids[name], ProducerStepName = name });
             vm.RevealWaitingOperatorRequest();
+            return request.Id;
         }
 
-        Open(OperatorInteractionRequest.ForWait("Oven", "Oven", 90, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown), "Oven");
-        Open(OperatorInteractionRequest.ForWait("Settle", "Settle", 90, canSkip: false, running: true, WaitPausePolicy.AfterWait), "Settle");
-        Open(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown), "Soak");
+        _ = Open(OperatorInteractionRequest.ForWait("Oven", "Oven", 90, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown), "Oven");
+        _ = Open(OperatorInteractionRequest.ForWait("Settle", "Settle", 90, canSkip: false, running: true, WaitPausePolicy.AfterWait), "Settle");
+        // A countdown that ends on the card leaves the ones that it covered alone.
+        var brief = Open(OperatorInteractionRequest.ForWait("Soak", "Soak", 1, canSkip: true, running: true), "Soak");
+        session.Resume(OperatorInteractionResponse.Skip(brief));
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = brief });
+        control.Pause();
+        Assert.Equal("Paused", Row("Oven"));
+        control.Resume();
+        var soak = Open(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown), "Soak");
         control.Pause();
         // The host freezes every countdown that allows it, also the one that is out of sight.
         Assert.Equal(("Paused", "Running", "Paused"), (Row("Oven"), Row("Settle"), Row("Soak")));
 
-        Open(OperatorInteractionRequest.ConfirmOnly("Close the door"), "Door");
+        _ = Open(OperatorInteractionRequest.ConfirmOnly("Close the door"), "Door");
         control.Resume();
         Assert.Equal(("Running", "Running", "Running", "Awaiting"), (Row("Oven"), Row("Settle"), Row("Soak"), Row("Door")));
 
         // One that has finished behind the prompt keeps its outcome, and an offer that repeats a step is not a countdown.
         _ = vm.StepTree.ApplyLiveStep(ids["Oven"].ToString(), null, "Pass", "Pass", null);
-        Open(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false, WaitPausePolicy.FreezeCountdown), "Soak");
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = soak });
+        _ = Open(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false, WaitPausePolicy.FreezeCountdown), "Soak");
         control.Pause();
         Assert.Equal(("Pass", "Awaiting"), (Row("Oven"), Row("Soak")));
 
@@ -2428,6 +2437,39 @@ public sealed class RunTestViewModelTests
         Assert.True(vm.Interaction.ReadoutReady);
         await vm.ContinueOperatorAttentionAsync();
         Assert.Equal(3, session.LastInteractionResponse!.ReadoutSequence);
+    }
+
+    [Theory]
+    [InlineData(OperatorPromptSeverity.Normal, "FIX-42", "B", true)]
+    [InlineData(OperatorPromptSeverity.Normal, "FIX-42", "B", false)]
+    [InlineData(OperatorPromptSeverity.Safety, "", null, true)]
+    public void Offer_that_ends_unanswered_leaves_the_entries_of_the_prompt_behind_it_alone(OperatorPromptSeverity severity, string text, string? choice, bool closedFirst)
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        var ask = OperatorInteractionRequest.ConfirmOnly("Fit the fixture") with
+        {
+            Severity = severity,
+            Fields = [new() { Id = "fixture", Label = "Fixture" }, new() { Id = "slot", Label = "Slot", Choices = ["A", "B"] }],
+        };
+        session.BeginInteraction(ask);
+        vm.RevealWaitingOperatorRequest();
+        vm.Interaction.InteractionFields[0].Value = "FIX-42";
+        vm.Interaction.InteractionFields[1].SelectedChoice = "B";
+        var offer = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false);
+        session.BeginInteraction(offer);
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal(offer.Id, vm.Interaction.RequestId);
+
+        // A Time Guard ends the offer. The operator has not answered anything.
+        session.Resume(OperatorInteractionResponse.Skip(offer.Id));
+        if (!closedFirst) vm.RevealWaitingOperatorRequest();
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = offer.Id });
+        if (closedFirst) vm.RevealWaitingOperatorRequest();
+        Assert.Equal((ask.Id, true), (vm.Interaction.RequestId, vm.Interaction.IsAwaitingOperator));
+        Assert.Equal((text, choice), (vm.Interaction.InteractionFields[0].Value, vm.Interaction.InteractionFields[1].SelectedChoice));
     }
 
     [Fact]
