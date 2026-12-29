@@ -1183,6 +1183,27 @@ async function run(browser, part) {
                         return tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
                     }), ["Meter [" + await p.evaluate(() => audit.data.suites[1].id) + "]"]);
                 } else assert.deepEqual(rows, data.suites.map((s) => [s.name, false, manual]));
+                if (part === "keyedmanual") {
+                    data.id = await p.evaluate(() => audit.data.id);
+                    await click("Projects");
+                    await inDialog("Open a file");
+                    await p.setInputFiles("[name=file]", pack(data));
+                    await inDialog("Open");
+                    await p.selectOption("[name=into]", "copy");
+                    await inDialog("Continue");
+                    await inDialog("Load decisions");
+                    await p.waitForFunction(() => !busy);
+                    assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
+                    await close();
+                    await p.reload();
+                    await p.waitForSelector(".suites");
+                    assert.notEqual(await p.evaluate(() => audit.data.id), data.id);
+                    assert.deepEqual(await p.evaluate(() => {
+                        const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                        const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                        return tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
+                    }), ["Meter", "PSU 2"]);
+                }
                 assert.deepEqual(errors, []);
                 console.log("PASS · listed reviews survive import and reload · " + part);
                 return ctx.close();

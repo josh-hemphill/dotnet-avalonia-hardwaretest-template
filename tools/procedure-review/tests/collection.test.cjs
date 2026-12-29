@@ -7089,6 +7089,7 @@ test("manual copies use their listed names without introducing false gaps", () =
     }
 });
 test("two manual histories listed under their own suite IDs survive a copy rename", () => {
+    for (const present of [null, "s1", "s2"]) for (const empty of present ? [true, false] : [false])
     for (const reverse of [true, false]) for (const continued of [true, false]) for (const inline of [true, false]) {
         const w = world(), original = signedManual("Meter"), copy = { ...structuredClone(original), name: "PSU 2" };
         if (continued) M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Check again" });
@@ -7097,19 +7098,55 @@ test("two manual histories listed under their own suite IDs survive a copy renam
         if (inline) suites[0].project = M.record(original);
         else entries.push(["s1", M.record(original)]);
         const data = { ...w.file(), suites, entries: Object.fromEntries(reverse ? entries.reverse() : entries) };
+        if (present) {
+            const partial = suites.flatMap(({ id, name }) => id === present
+                ? [{ id, name, project: M.record(id === "s1" ? original : copy) }] : empty ? [{ id, name }] : []);
+            assert.deepEqual(w.load([file({ ...w.file(), suites: partial }, "partial.json", "collection")]).problems, []);
+        }
+        const filled = C.fill(files.open(Buffer.from(JSON.stringify(data)), M.readable).data, w.col, w.projects);
+        const separate = world({ ...C.read(filled.data), id: "copy" });
+        const result = separate.load([file(filled.data, "copy.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, []);
         const r = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
         assert.deepEqual(r.problems, []);
         assert.deepEqual(r.without, []);
         const again = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
         assert.deepEqual(again.problems, []);
         assert.deepEqual(again.without, []);
+        const after = C.fill(files.open(Buffer.from(JSON.stringify(data)), M.readable).data, w.col, w.projects);
+        const both = world({ ...C.read(after.data), id: "both" });
+        assert.deepEqual(both.load([file(after.data, "both.json", "collection")]).problems, []);
         const reopened = world();
         assert.deepEqual(reopened.load([file(w.file(), "saved.json", "collection")]).problems, []);
-        for (const target of [w, reopened]) {
-            assert.deepEqual(approvedSuites(target), [original.name, copy.name]);
+        for (const target of [w, reopened, separate, both]) {
+            assert.deepEqual(approvedSuites(target).sort(), [original.name, copy.name]);
+            assert.deepEqual(target.col.suites.map((s) => [s.id, s.name]).sort(), [["s1", original.name], ["s2", copy.name]]);
             assert.deepEqual(target.project(original.name).events, original.events);
             assert.deepEqual(target.project(copy.name).events, copy.events);
         }
+    }
+});
+test("explicit manual histories with matching names stay distinct on update and copy", () => {
+    for (const route of ["keys", "top", "references"]) for (const sameLabel of [false, true]) {
+        const w = world(), original = signedManual("Meter"), second = structuredClone(original);
+        M.apply(second, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Second" });
+        const suites = [{ id: "s1", name: "First" }, { id: "s2", name: sameLabel ? "First" : "Second" }];
+        if (route === "references") for (const s of suites) s.source = "file-" + s.id;
+        const records = { [suites[0].source ?? "s1"]: M.record(original), [suites[1].source ?? "s2"]: M.record(second) };
+        const data = { ...w.file(), suites, ...(route === "top" ? records : { entries: records }) };
+        const open = () => files.open(Buffer.from(JSON.stringify(data)), M.readable).data;
+        const check = (target, input) => {
+            const result = target.load([file(input, "meter.json", "collection")]);
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(result.without, []);
+            assert.deepEqual(target.col.suites.map((s) => s.id), ["s1", "s2"]);
+            assert.deepEqual(target.col.suites.map((s) => target.projects.get(s.project).events), [original.events, second.events]);
+        };
+        check(w, open());
+        check(w, open());
+        const filled = C.fill(open(), w.col, w.projects);
+        check(world({ ...C.read(filled.data), id: "copy" }), filled.data);
     }
 });
 test("manual branches conflict before a signed namesake can take their destination", () => {
@@ -7622,6 +7659,7 @@ test("a returning exact namesake leaves the gap for a corrected draft or backup"
     }
 });
 test("a returning manual review keeps its owner and the corrected listing keeps its ID", () => {
+    for (const firstDraft of [false, true])
     for (const key of ["supply", "Supply"]) for (const rename of ["", "Core supply", "SUPPLY"])
     for (const backup of [false, true]) for (const reverse of [false, true]) {
         const w = world(), name = "Supply", held = signedManual(name), fixed = M.project(key);
@@ -7636,21 +7674,38 @@ test("a returning manual review keeps its owner and the corrected listing keeps 
         const ids = w.col.suites.map((s) => s.id);
         assert.equal(ids.length, 2);
         if (rename) w.col.suites[1].name = rename;
+        if (firstDraft) M.apply(held, { type: "import", data: draft("core") });
+        const heldKey = firstDraft ? "core" : null;
         const corrected = input(backup ? M.record(fixed) : draft(key));
         const filled = C.fill(corrected.data, w.col, w.projects);
         const copy = world({ ...C.read(filled.data), id: "copy" });
         assert.deepEqual(copy.load([file(filled.data, "copy.json", "collection")]).problems, []);
-        assert.deepEqual(copy.col.suites.map((s) => s.key), [key, null]);
+        assert.deepEqual(copy.col.suites.map((s) => s.key), [key, heldKey]);
         assert.deepEqual(copy.col.suites.map((s) => !!copy.projects.get(s.project)?.tests[0]?.review), [false, true]);
         const retry = w.load([corrected]);
         assert.deepEqual(retry.problems, []);
         assert.deepEqual(retry.without, []);
         assert.deepEqual(w.col.suites.map((s) => s.id), ids);
-        assert.deepEqual(w.col.suites.map((s) => s.key), [key, null]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [key, heldKey]);
         const rows = w.col.suites.map((s) => ({ ...s, project: w.projects.get(s.project) }));
         const tests = C.sheets(w.col, rows).find((s) => s.name === "Tests").rows;
-        assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]), [rename || name + " [" + ids[1] + "]"]);
+        assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]), [rename || name + " [" + (heldKey ?? ids[1]) + "]"]);
     }
+});
+test("a divergent manual review cannot use its first draft to replace saved decisions", () => {
+    const w = world(), held = signedManual("Supply"), fork = forkManual(held);
+    M.apply(fork, { type: "import", data: draft("core") });
+    const peer = { ...w.file(), suites: [{ id: "slot", name: held.name }] };
+    const load = (value, backup) => {
+        const data = { ...peer, entries: [value], backups: [M.record(backup)] };
+        return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+    };
+    assert.deepEqual(load({ tests: draft("supply").tests, project: "Supply" }, held).without, ["Supply"]);
+    const id = w.col.suites[1].project;
+    const retry = load(draft("supply"), fork);
+    assert.ok(retry.problems.some((p) => /different review work/.test(p.message)));
+    assert.deepEqual(w.projects.get(id).events, held.events);
+    assert.ok(!w.col.suites.some((s) => s.key === "core"));
 });
 test("a returning draft leaves the corrected namesake in its original listing", () => {
     for (const reverse of [true, false]) for (const backup of [true, false]) {
