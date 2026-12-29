@@ -478,6 +478,7 @@ function report({ changes, without, updated, retained }, problems, ignored, bare
     const describe = (c) =>
         [
             (c.kind === "backup" || !c.revisionFile) && source(c),
+            c.sourceSuite && c.sourceSuite !== c.name && "Saved suite · " + c.sourceSuite,
             revision(c),
             c.related && "This copy shares review history with " + c.related.map((n) => "“" + n + "”").join(", ") +
                 ". It was kept separate. To update the original, load the backup from that suite.",
@@ -509,7 +510,8 @@ function report({ changes, without, updated, retained }, problems, ignored, bare
      [
          ...kept.map((x, index) => [x.file, [revision(x) || source(x), older].filter(Boolean).join(" · "), use(index)]),
          ...of("unchanged")
-             .filter((c) => c.absent || c.offered || c.revisionFile || c.sourceName !== c.name)
+             .filter((c) => c.absent || c.offered || c.revisionFile || c.sourceName !== c.name ||
+                 (c.sourceSuite && c.sourceSuite !== c.name))
              .map(row),
      ],
  )}${offered.length > 1 ? `<div class="actions">${button("usedrafts", "Use all " + offered.length + " drafts from the file")}</div>` : ""}${section(

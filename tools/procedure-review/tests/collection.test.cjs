@@ -1565,6 +1565,79 @@ test("a returning separate copy keeps shared template histories when labels are 
         }
     }
 });
+for (const local of ["finding", "approval"])
+test("a local decision on another board cannot suppress a shared history check · " + local, () => {
+    for (const removed of [true, false]) for (const reverse of [true, false]) for (const keyed of [true, false]) {
+        const w = world(), signed = signedManual("Template");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "copy.json" });
+        const suites = ["Board A", "Board B"].map((name, i) => ({ id: "u" + i, name, project: M.record(base) }));
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const copy = { ...w.file(), id: "copy" };
+        const b = w.project("Board B");
+        if (local === "approval") review(b, 1, "Lee");
+        else M.apply(b, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Local only" });
+        const saved = w.file();
+        copy.suites[0].project = M.record(signed);
+        copy.suites[0].name = "Board B";
+        if (removed) copy.suites.pop();
+        else copy.suites[1].name = "Board C";
+        if (keyed) for (const row of copy.suites) {
+            (copy.entries ??= {})[row.id] = row.project;
+            delete row.project;
+        }
+        if (reverse) copy.suites.reverse();
+        const plan = C.plan(w.col, w.projects, [input(copy)]);
+        assert.deepEqual(plan.problems, []);
+        assert.deepEqual(plan.changes.filter((c) => c.confirmMatch).map((c) => [c.sourceSuite, c.confirmMatch]),
+            [["Board B", "Board A"]]);
+        assert.deepEqual(w.file(), saved);
+        for (let i = 0; i < 2; i++) {
+            const result = w.load([input(copy)]);
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(w.project("Board A").events, signed.events);
+            assert.deepEqual(w.project("Board B").events, saved.suites[1].project.events);
+            assert.deepEqual(approvedSuites(w), ["Board A"]);
+        }
+    }
+});
+for (const action of ["sign", "withdraw"])
+test("a fork on a renamed board cannot extend a sibling's shorter history · " + action, () => {
+    for (const rename of ["shifted", "swapped", "removed"]) for (const reverse of [true, false])
+    for (const keyed of [true, false]) {
+        const w = world(), signed = signedManual("Template");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "copy.json" });
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const board = structuredClone(base);
+        const finding = (p, text) => M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text });
+        finding(board, "Board A only");
+        if (action === "withdraw") review(board);
+        const suites = [{ id: "u0", name: "Board A", project: M.record(board) },
+            { id: "u1", name: "Board B", project: M.record(base) }];
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const copy = { ...w.file(), id: "copy" };
+        finding(w.project("Board A"), "Local change");
+        const saved = w.file();
+        if (action === "withdraw") M.apply(board, { type: "reopen", id: 1 });
+        else review(board);
+        copy.suites[0].project = M.record(board);
+        copy.suites[0].name = "Board B";
+        if (rename === "removed") copy.suites.pop();
+        else copy.suites[1].name = rename === "shifted" ? "Board C" : "Board A";
+        if (keyed) for (const row of copy.suites) {
+            (copy.entries ??= {})[row.id] = row.project;
+            delete row.project;
+        }
+        if (reverse) copy.suites.reverse();
+        for (let i = 0; i < 2; i++) {
+            const result = w.load([input(copy)]);
+            assert.equal(result.problems.length, 1, JSON.stringify({ rename, reverse, keyed, i }));
+            assert.match(result.problems[0].message, /Both copies.*contain.*review work\. The one here was kept/);
+            assert.deepEqual(w.file().suites, saved.suites);
+            assert.deepEqual(approvedSuites(w), action === "withdraw" ? ["Board A"] : []);
+        }
+    }
+});
 test("the confirmation identifies the backup entry inside the collection file", () => {
     const w = world(C.expect(C.create("Rack"), ["CH 1-4 V range"]));
     const label = "CH 1, 4 V range.review.json";

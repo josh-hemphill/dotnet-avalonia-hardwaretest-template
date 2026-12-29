@@ -1764,7 +1764,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const match = manualRelation(p, row.project, true);
             if (!match.shared && !match.signed) return false;
             const a = byId(owner.id), b = byId(row.id);
-            if ((a.shared && a.common > match.common) || (b.shared && b.common > match.common)) return false;
+            // A longer history still identifies its owner when the
+            // copies diverged. Report that conflict on the original
+            // review instead of extending a sibling's shorter template.
+            if (a.common > match.common || b.common > match.common) return false;
             // A suite-labelled backup may differ from the original
             // project name. Two corroborated IDs still take precedence.
             if (a.shared && b.shared && (p.name !== manualName(row.project) ||
@@ -1797,7 +1800,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Two listed suites may share even a signed prefix. An
                 // independent destination for that history outranks a
                 // coincident ordinal ID in either direction.
-                if (signed || shared || returning) {
+                if (common) {
                     if (similar(rows, [here.name]).some((row) => row !== s &&
                         ((!row.project && !row.draft && !returning) || competing(here, row))) ||
                         own.some((other) => other !== here && competing(other, s)))
@@ -1811,7 +1814,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A separate copy can move several labels at once.
                 // Preserve an unambiguous history on its original ID
                 // when the competing label belongs to unrelated work.
-                if (shared && own.every((other) => other.project)) return s;
+                if (common && own.every((other) => other.project)) return s;
                 if (!draftOnly && own.length && !own.includes(here)) return foreignListing(s, data.id, aliases);
             }
             // A foreign project returning to a different local review
@@ -2262,14 +2265,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     change.priorProject = before.name;
                     if (name && name !== s.name) change.sourceSuite = name;
                 }
-                // Two boards can be built from the same template. If
-                // their saved histories tie, a renamed copy and a peer
-                // reusing their IDs can look identical. Show the proposed
-                // placement before applying any new decisions.
+                // Another board can have all the destination's events
+                // plus later work of its own. A peer continuing that
+                // common history needs confirmation in either case.
                 if (input.foreignCollection && continuesHistory && manualHistory(before) && col.suites.some((other) => {
                     const p = projects.get(other.project);
-                    return other.id !== s.id && p?.events.length === before.events.length &&
-                        startsWith(p.events, before.events);
+                    return other.id !== s.id && p && startsWith(p.events, before.events);
                 })) {
                     change.confirmMatch = s.name;
                     change.sourceSuite = name;
@@ -2351,6 +2352,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     input.name !== s.name && manualHistory(restored) && !s.key)
                     s.manualSource = { collection: input.foreignCollection, name: input.name.trim() };
                 change.name = renames.get(s) ?? s.name;
+                if (input.foreignCollection && name && name !== change.name) change.sourceSuite ??= name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
                 if (input.entryFile) change.sourceFile += " · " + input.entryFile;
