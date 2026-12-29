@@ -360,6 +360,7 @@ const reviewFiles = (() => {
     const shorten = (name, limit) =>
         name.trim().toWellFormed().slice(0, limit).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
     const suiteLabel = (name) => shorten(name, 160);
+    const suiteNames = (name) => typeof name !== "string" ? [] : name.length > 160 ? [name, suiteLabel(name)] : [name];
     const copyName = (name, limit) => shorten(name, limit) + " (copy)";
     // The names a file could stand for, most exact first. Only the endings this app and its
     // commands use are dropped, because "DMM.A" can be the name of a suite.
@@ -475,10 +476,7 @@ const reviewFiles = (() => {
                 item.manual = { name: value.name, events: value.events };
             if (!hintOnly) damage.push(item);
             if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
-            for (const record of records) if (typeof record?.name === "string") {
-                damagedNames.set(record.name, item);
-                if (record.name.length > 160) damagedNames.set(suiteLabel(record.name), item);
-            }
+            for (const record of records) for (const name of suiteNames(record?.name)) damagedNames.set(name, item);
             for (const key of item.keys) damagedIds.set(key, item);
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
@@ -535,8 +533,8 @@ const reviewFiles = (() => {
                 // A listing called "tests" makes a damaged draft look
                 // like a table. Its own identity still protects any
                 // listing that refers to it, independently of the cells.
-                const outerRecord = table && recordShape(v, tables.has(field) && field !== "files", descriptions.has(field)) &&
-                    (damagedKeys(v).some((id) => listed.has(id)) || listed.has(v.name));
+                const outerRecord = table && recordShape(v, tables.has(field) && (literal || field !== "files"), descriptions.has(field)) &&
+                    (literal || damagedKeys(v).some((id) => listed.has(id)) || suiteNames(v.name).some((name) => listed.has(name)));
                 // The table cells have their own diagnostics. Retain the
                 // outer identity only as a hint for unmatched listings.
                 if (outerRecord) remember(field, v, field, true);
@@ -561,6 +559,7 @@ const reviewFiles = (() => {
                 // Numeric dictionary keys can be suite IDs. Only an array
                 // index has no meaning as a label.
                 const unknown = [];
+                let damagedCell = false;
                 const entries = Object.entries(v).flatMap(([key, item]) => {
                     const label = Array.isArray(v) ? "" : key;
                     // A status or comment may start with brackets or include
@@ -569,15 +568,24 @@ const reviewFiles = (() => {
                     const descriptive = descriptions.has(field);
                     const entry = content(item, descriptive ? field : undefined, readable, true,
                         !descriptive && (table || tables.has(field)) && field !== "files");
-                    if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
-                    else if (entry) return [{ label, ...entry }];
+                    if (entry?.damaged) {
+                        damagedCell = true;
+                        remember(label, entry.data, field + "[" + key + "]");
+                    } else if (entry) return [{ label, ...entry }];
                     else if (!descriptive) unknown.push({ label, item, kind: cell(item), location: field + "[" + key + "]" });
                     return [];
                 });
                 // Older manifests can use a table of paths instead of
                 // payloads. A status table can also be keyed by suite ID.
                 const container = entries.length || table || tables.has(field);
-                if (literal && references.has(field) && !container) remember(field, v);
+                // A reference can name the table itself. A damaged
+                // wrapper can also be the entire value of a suite ID.
+                // A healthy dictionary sharing that ID is still a table.
+                if (literal && !outerRecord && !entries.some((x) => x.label === field)) {
+                    if (!container && references.has(field)) remember(field, v);
+                    else if (references.has(field) || (!entries.length && damagedCell))
+                        remember(field, undefined, field, true);
+                }
                 const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
                 for (const { label, item, kind, location } of unknown) {
                     const keys = label ? [label, ...stems(label)] : [];
@@ -676,8 +684,7 @@ const reviewFiles = (() => {
             const backup = x.field === "project" && typeof x.data.name === "string";
             const { label, picks } = outer(x.label, backup ? x.data.name : "", listed, listedIds);
             x.file = label[0] ?? "";
-            x.inside = [backup ? x.data.name : x.key].filter((n) => typeof n === "string" && n);
-            if (backup && x.data.name.length > 160) x.inside.push(suiteLabel(x.data.name));
+            x.inside = backup ? suiteNames(x.data.name).filter(Boolean) : [x.key].filter((n) => typeof n === "string" && n);
             x.reference = x.file && picks[0];
             x.names = x.reference ? [...x.inside, x.reference] : x.inside;
         }

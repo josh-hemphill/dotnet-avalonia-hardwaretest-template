@@ -1005,7 +1005,7 @@ async function run(browser, part) {
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
-        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias"];
+        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1097,6 +1097,7 @@ async function run(browser, part) {
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
+            if (part === "tableref") suites[0].draft = "entries";
             const keys = ["fieldkeys", "fieldgaps", "fieldalias"].includes(part);
             const alias = part === "fieldalias";
             if (keys) suites.splice(0, 1, alias ? { id: "slot", name: "Supply", source: "expected" } :
@@ -1118,6 +1119,8 @@ async function run(browser, part) {
                 } : part === "countwrapper" ? {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
                     backups: [second],
+                } : part === "tableref" ? {
+                    entries: broken ? { data: expected } : expected, backups: [second],
                 } : alias ? {
                     entries: broken ? expected : { slot: expected, tests: { ...example, project: "other" } },
                     backups: [second],
@@ -4194,6 +4197,7 @@ async function run(browser, part) {
         await run(browser, "fieldkeys");
         await run(browser, "fieldgaps");
         await run(browser, "fieldalias");
+        await run(browser, "tableref");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

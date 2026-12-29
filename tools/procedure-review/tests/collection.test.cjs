@@ -6622,6 +6622,72 @@ test("a record missing its marker retains its own draft ID alongside literal fie
         assert.deepEqual(approvedSuites(copy), ["Supply [core]"]);
     }
 });
+test("a damaged top-level review keeps its literal key even when the key names a table", () => {
+    const bad = draft("expected");
+    delete bad.format;
+    for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
+    for (const byId of [true, false]) for (const reverse of [false, true])
+    for (const item of [{ project: "expected", tests: 2 }, { data: bad }, bad]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const row = byId ? { id: field, name: p.name } : { id: "slot", name: p.name, draft: field };
+        const suites = [row];
+        if (item === bad) suites.push({ id: "tests", name: "Other" });
+        if (reverse) suites.reverse();
+        const peer = { ...w.file(), suites, signed: [M.record(p)] };
+        const open = (value) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, [field]: value }))) });
+        const r = w.load([open(item)]);
+        assert.ok(r.without.includes(p.name), field);
+        assert.ok(r.problems.find((x) => x.file === p.name)?.message.includes(field));
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        const copy = world();
+        copy.load([file(w.file(), "saved.json", "collection")]);
+        const retry = copy.load([open(draft("expected"))]);
+        assert.deepEqual(retry.problems, []);
+        assert.equal(copy.col.suites.find((s) => s.name === p.name).key, "expected");
+        assert.deepEqual(approvedSuites(copy), ["Supply [core]"]);
+    }
+});
+test("a healthy table sharing a suite ID leaves its name match available", () => {
+    const w = world();
+    const data = { ...w.file(), suites: [{ id: "entries", name: "Power Supply" }, { id: "other", name: "Other" }],
+        entries: { other: draft("other") }, drafts: [draft("power-supply")] };
+    const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+    assert.deepEqual(r.problems, []);
+    assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", "other"]);
+});
+test("a manual backup keeps its shortened name when a field also names a suite", () => {
+    for (const key of ["events", "name"]) for (const reverse of [true, false]) {
+        const w = world(), name = "A".repeat(170), label = files.suiteLabel(name);
+        const p = M.project(label), intended = M.project(name);
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        M.apply(intended, { type: "add", names: ["By hand"], group: "Own" });
+        const suites = [{ id: "slot", name: label }, { id: key, name: "Other" }];
+        if (reverse) suites.reverse();
+        const peer = { ...w.file(), suites, backups: [M.record(p)] };
+        for (const broken of [true, false]) {
+            const backup = M.record(intended);
+            if (broken) delete backup.format;
+            // Without a draft ID the two backups share the same display
+            // name. Identify the repaired manual history by its suite ID.
+            const entries = broken ? backup : { slot: backup };
+            const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) }]);
+            assert.deepEqual(r.without, broken ? suites.map((s) => s.name) : ["Other"]);
+            assert.deepEqual(approvedSuites(w), [label + " [core]"]);
+            if (broken) {
+                const input = files.open(Buffer.from(JSON.stringify({ ...peer, entries: M.record(intended) })));
+                const ambiguous = C.plan(w.col, w.projects, [{ file: "peer.json", ...input }]);
+                assert.deepEqual(ambiguous.without, r.without);
+                assert.ok(ambiguous.changes.some((c) => c.confirmMatch === label));
+            } else {
+                assert.deepEqual(r.problems, []);
+                assert.deepEqual(w.project(label).events, intended.events);
+            }
+        }
+    }
+});
 test("explicit review entries with a broken list still protect the draft ID", () => {
     for (const entries of [{ project: "psu", tests: 2 }, { other: { project: "psu", tests: 2 } },
         { project: "", tests: { project: "psu", tests: 2 } }]) {
