@@ -6649,6 +6649,32 @@ test("a damaged top-level review keeps its literal key even when the key names a
         assert.deepEqual(approvedSuites(copy), ["Supply [core]"]);
     }
 });
+test("legacy custom tables with exact suite keys still load through a shared source or suite ID", () => {
+    for (const shared of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), ref = shared ? { source: "batch" } : {};
+        const suites = [{ id: "meter", name: "Meter", ...ref }, { id: "psu", name: "Supply", ...ref }];
+        if (!shared) suites.push({ id: "batch", name: "Batch" });
+        const peer = { ...w.file(), level: 2, suites, drafts: shared ? [] : [draft("batch")] };
+        const load = (change) => {
+            const cells = [["meter", draft("meter")], ["psu", draft("psu", change)]];
+            const batch = Object.fromEntries(reverse ? cells.reverse() : cells);
+            const data = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = w.load([{ file: "older.json", ...data }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), suites.map((s) => s.id));
+        };
+        load();
+        review(w.project("Meter"));
+        review(w.project("Supply"));
+        load((d) => (d.tests[0].configuration = "new load"));
+        assert.deepEqual(approvedSuites(w), ["Meter"]);
+        const copy = world();
+        assert.deepEqual(copy.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        assert.deepEqual(approvedSuites(copy), ["Meter"]);
+        assert.equal(copy.project("Supply").tests[0].config, "new load");
+    }
+});
 test("a healthy table referenced by name fills and refreshes its listed suite", () => {
     for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
     for (const ref of ["source", "draft"]) for (const array of [false, true]) {
@@ -6757,6 +6783,28 @@ test("a manual backup keeps its shortened or trimmed name when a field also name
                 assert.deepEqual(w.project(label).events, intended.events);
             }
         }
+    }
+});
+test("a healthy sibling beside a broken list cannot release the signed namesake", () => {
+    for (const reverse of [true, false]) for (const backup of [true, false]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const slot = { id: "slot", name: p.name, ...(backup ? {} : { source: "psu" }) };
+        const peer = { ...w.file(), suites: [slot], backups: [M.record(p)] };
+        const load = (value) => {
+            const other = draft("other");
+            const entries = reverse ? { other, ...value } : { ...value, other };
+            return w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) }]);
+        };
+        const r = load(backup ? { name: p.name, events: 2 } : { project: "psu", tests: 2 });
+        assert.deepEqual(r.without, [p.name]);
+        assert.ok(r.problems.some((x) => x.file === p.name));
+        assert.equal(w.col.suites.find((s) => s.name === "other").key, "other");
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        assert.deepEqual(load({ slot: draft("psu") }).problems, []);
+        assert.equal(w.col.suites.find((s) => s.id === slot.id).key, "psu");
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
     }
 });
 test("explicit review entries with a broken list still protect the draft ID", () => {
@@ -7896,6 +7944,18 @@ test("a collection file never takes a suite back to a draft it held before witho
     assert.equal(w.load([file(again.offered)]).changes[0].action, "updated");
     assert.equal(w.project("psu").tests[0].config, "v3");
     assert.equal(w.load([build("v3")]).changes[0].offered, undefined);
+});
+test("a loose draft in a folder can restore an earlier revision and reopen its sign-off", () => {
+    const w = world();
+    const supply = (config) => file(draft("psu", (d) => (d.tests[0].configuration = config)), "psu.json");
+    w.load([supply("v1")]);
+    w.load([supply("v2")]);
+    review(w.project("psu"));
+    const r = w.load([supply("v1"), file(draft("other"), "other.json")]);
+    const change = r.changes.find((c) => c.name === "psu");
+    assert.deepEqual([change.action, change.reopened, change.offered], ["updated", 1, undefined]);
+    assert.equal(w.project("psu").tests[0].config, "v1");
+    assert.equal(w.project("psu").tests[0].review, null);
 });
 test("a draft that changed no test is recognized when its file is opened again", () => {
     const build = (change) => file({ ...world().file(), suites: [{ id: "s0", name: "psu", draft: draft("psu", change) }] }, "rack.json", "collection");

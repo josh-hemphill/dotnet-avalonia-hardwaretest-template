@@ -200,7 +200,15 @@ async function loadProject(id) {
 }
 async function welcome() {
     // No project is open here. Nothing is stored until the reviewer picks one.
-    const saved = offline ? 0 : await store.count();
+    let saved = 0;
+    if (!offline) {
+        try {
+            saved = await store.count();
+        } catch {
+            offline = true;
+            notice("Could not read saved work. Export a backup before leaving. Reload when browser storage is available.");
+        }
+    }
     dirty = false;
     project = projectId = view = undefined;
     if (!offline) store.remember("last", null);

@@ -2393,6 +2393,64 @@ async function run(browser, part) {
         const [file] = await Promise.all([page.waitForEvent("download"), click(kind, page)]);
         return [file.suggestedFilename(), fs.readFileSync(await file.path(), "utf8")];
     };
+    if (part === "startread") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const saved = await p.evaluate(async () => {
+            await store.put("prior", 0, M.record(M.project("Prior review")));
+            return store.read();
+        });
+        await p.addInitScript(() => {
+            if (sessionStorage.getItem("interrupted")) return;
+            sessionStorage.setItem("interrupted", "yes");
+            IDBObjectStore.prototype.count = () => { throw new DOMException("Read interrupted", "AbortError"); };
+        });
+        await p.reload();
+        await p.waitForSelector("#notice");
+        assert.equal(await p.locator("button.choice").count(), 4);
+        assert.match(await p.innerText("#notice"), /Export.*Reload/);
+        await p.locator("[data-action=openfile]").click();
+        await p.setInputFiles("[name=file]", pack(example));
+        await inDialog("Open");
+        await p.waitForSelector(".row");
+        assert.match(await p.innerText("main"), /File mode/);
+        const backup = JSON.parse(await download("Download project backup · JSON"));
+        assert.equal(backup.events[0].cmd.data.project, example.project);
+        assert.deepEqual(await p.evaluate(() => store.read()), saved);
+        await p.reload();
+        await click("Open saved work (1)");
+        await p.locator("dialog .saved", { hasText: "Prior review" }).waitFor();
+        assert.deepEqual(await p.evaluate(() => store.read()), saved);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a failed count after storage opens still allows draft recovery and export");
+        return ctx.close();
+    }
+    if (part === "renameread") {
+        await p.goto(url);
+        await p.locator("[data-action=newcollection]").click();
+        await fill("name", "Original rack");
+        await submit("Create collection");
+        await click("Collection actions");
+        await inDialog("Rename collection");
+        await fill("name", "Rack");
+        await p.evaluate(() => {
+            const group = store.group;
+            store.group = async () => {
+                store.group = group;
+                throw new DOMException("Rename read interrupted", "AbortError");
+            };
+        });
+        await inDialog("Rename");
+        await p.waitForFunction(() => !busy);
+        assert.match(await p.innerText("dialog"), /Saved “Rack”.*Rename read interrupted/);
+        const saved = await p.evaluate(() => store.collections());
+        await submit("Open saved collection");
+        assert.equal(await p.innerText("h1"), "Rack");
+        assert.deepEqual(await p.evaluate(() => store.collections()), saved);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a committed rename retries only the read");
+        return ctx.close();
+    }
     if (part === "createread") {
         await p.goto(url);
         await p.locator("[data-action=newcollection]").click();
@@ -4190,6 +4248,8 @@ async function run(browser, part) {
         await run(browser, "importread");
         await run(browser, "switchread");
         await run(browser, "createread");
+        await run(browser, "startread");
+        await run(browser, "renameread");
         await run(browser, "drafts");
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");

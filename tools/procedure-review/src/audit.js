@@ -450,8 +450,8 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
 }
 // Retry only the read. Repeating a successful save can create another
 // collection or report a version conflict with the user's own change.
-async function showSavedCollection(data, { cache, saved = true, title = "Collection saved", afterOpen } = {}) {
-    const open = () => openCollection(data.id, cache);
+async function showSavedCollection(data, { cache, saved = true, title = "Collection saved", afterOpen,
+    open = () => openCollection(data.id, cache) } = {}) {
     try {
         await open();
     } catch (err) {
@@ -731,24 +731,23 @@ async function renameCollection(id) {
             const longer = M.size(data.name) > M.size(saved.data.name);
             const opened = longer && await readCollection(id, false, { allowDamaged: true });
             await saveCollection(data, [], saved, opened ? roomFor(data.name, saved.data.name, data, opened) : undefined);
-            if (audit?.data.id === id) {
-                if (!project) await openCollection(id);
-                else {
-                    const latest = await readCollection(id);
-                    // Never combine an older sign-off in this tab with
-                    // newer decisions in the rest of the collection.
-                    if (latest.projects.has(projectId)) {
-                        audit = latest;
-                        install(projectId, audit.versions.get(projectId), audit.projects.get(projectId), view);
-                    } else {
-                        // This may be the last copy of a removed project.
-                        leaveCollection();
-                        render();
-                    }
-                    await projectMenu();
+            const refresh = async () => {
+                if (audit?.data.id !== id) return projectMenu();
+                if (!project) return openCollection(id);
+                const latest = await readCollection(id);
+                // Never combine an older sign-off in this tab with
+                // newer decisions in the rest of the collection.
+                if (latest.projects.has(projectId)) {
+                    audit = latest;
+                    install(projectId, audit.versions.get(projectId), audit.projects.get(projectId), view);
+                } else {
+                    // This may be the last copy of a removed project.
+                    leaveCollection();
+                    render();
                 }
-            } else await projectMenu();
-            toast("Collection renamed");
+                await projectMenu();
+            };
+            await showSavedCollection(data, { open: refresh, afterOpen: () => toast("Collection renamed") });
         },
     );
 }

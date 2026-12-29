@@ -50,13 +50,14 @@ const reviewFiles = (() => {
     const tally = (value) => (Object.hasOwn(value, "tests") || Object.hasOwn(value, "events")) &&
         (!Object.hasOwn(value, "tests") || progress(value.tests)) && (!Object.hasOwn(value, "events") || progress(value.events));
     const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
-    function recordShape(value, declared = false, descriptive = false) {
+    function recordShape(value, declared = false, descriptive = false, entries = []) {
         if (!value || typeof value !== "object") return false;
         if (marked(value)) return true;
         // A status or comment can use the same keys as a record. In
         // descriptive fields only actual lists suggest an unmarked review.
         if (!declared && !descriptive && tally(value)) return false;
-        const list = (key) => descriptive ? Array.isArray(value[key]) : Object.hasOwn(value, key);
+        const list = (key) => descriptive ? Array.isArray(value[key]) :
+            Object.hasOwn(value, key) && !entries.some((entry) => entry.label === key);
         return (typeof value.project === "string" && list("tests")) || (typeof value.name === "string" && list("events"));
     }
     // A dictionary can have literal suite IDs "project" and "tests" or
@@ -471,7 +472,8 @@ const reviewFiles = (() => {
             return unread.length ? { ...kept, unread, ...(hints.some(Boolean) && { hints }) } : kept;
         });
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
-        const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
+        const suiteIds = new Set(suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id));
+        const literalKeys = new Set([...references, ...suiteIds]);
         const listedNames = new Set(suites.map((s) => s.name).filter(Boolean));
         const isListed = (key) => literalKeys.has(key) || listedNames.has(key);
         // Keep the diagnostic with the damaged record. A matching listing
@@ -506,7 +508,13 @@ const reviewFiles = (() => {
         // table or keys matching real listings still identify each slot.
         function entryTable(field, value, literal) {
             if (!value || typeof value !== "object" || Array.isArray(value) || marked(value)) return false;
-            if (literal && !tables.has(field)) return false;
+            if (literal && !tables.has(field)) {
+                // Older files can use a custom table name as a shared
+                // source. Exact suite keys on direct records distinguish
+                // these tables from an opaque wrapper around one record.
+                return Object.keys(value).some((key) =>
+                    key !== field && suiteIds.has(key) && recordCell(value[key], false, readable));
+            }
             if (!recordShape(value)) return tables.has(field);
             if (Object.values(value).some((item) => recordCell(item, tables.has(field) && field !== "files", readable))) return true;
             if (descriptions.has(field)) return false;
@@ -556,7 +564,7 @@ const reviewFiles = (() => {
                 }
                 // Top-level keys are literal references, never guessed filenames.
                 if (single) return [{ label: "", entryKey: field, ...single }];
-                if (literal && (!tables.has(field) || !v || typeof v !== "object" || !Object.keys(v).length)) {
+                if (literal && !table && (!tables.has(field) || !v || typeof v !== "object" || !Object.keys(v).length)) {
                     // A filename beside a wrapped draft does not turn that
                     // draft into a separate loose record keyed by "data".
                     const kind = cell(v);
@@ -591,8 +599,8 @@ const reviewFiles = (() => {
                 // A listing called "tests" can make a damaged draft look
                 // like a table. A real record in that cell settles the
                 // ambiguity in favor of the table.
-                const outerRecord = table && (!entries.length || Array.isArray(v.tests) || Array.isArray(v.events)) &&
-                    recordShape(v, tables.has(field) && (literal || field !== "files"), descriptions.has(field)) &&
+                const outerRecord = table &&
+                    recordShape(v, tables.has(field) && (literal || field !== "files"), descriptions.has(field), entries) &&
                     (literal || damagedKeys(v).some(isListed) || suiteNames(v.name).some(isListed));
                 if (outerRecord) remember(field, v, field, true);
                 const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
