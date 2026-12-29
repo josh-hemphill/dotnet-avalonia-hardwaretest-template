@@ -1007,7 +1007,7 @@ async function run(browser, part) {
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
-        "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment"];
+        "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1093,6 +1093,31 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
+            if (part === "lateconflict") {
+                const rack = (project) => pack({ ...signed, suites: [
+                    { id: "a", name: "Other", draft: { ...example, project: "other" } },
+                    { id: "b", name: "Supply", draft: { ...example, project } },
+                ] });
+                for (const [i, data] of [rack("other"), pack(second), rack("expected")].entries()) {
+                    await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                    await p.setInputFiles("[name=file]", data);
+                    await inDialog("Import");
+                    if (i === 1) await inDialog("Load decisions");
+                    await p.waitForFunction(() => !busy);
+                    const report = await p.innerText("dialog");
+                    if (i === 0) assert.match(report, /Not loaded/);
+                    if (i < 2) assert.match(report, /Still without a draft\s+Supply/);
+                    else assert.doesNotMatch(report, /Still without a draft|Not loaded/);
+                    await close();
+                    await p.reload();
+                    await p.waitForSelector(".suites");
+                    const rows = await p.evaluate(() => audit.data.suites.map((s) => [s.key, !!s.needsDraft]));
+                    assert.deepEqual(rows, [["other", false], [i < 2 ? null : "expected", i < 2], ...(i ? [["core", false]] : [])]);
+                }
+                assert.deepEqual(errors, []);
+                console.log("PASS · a late draft conflict survives reload, a separate backup and a corrected retry");
+                return ctx.close();
+            }
             if (part === "savedgap" || part === "foreigngap") {
                 await p.evaluate(async (data) => {
                     await store.put("saved", 0, data);
@@ -1169,7 +1194,8 @@ async function run(browser, part) {
             }
             if (part === "topref") suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
                 { id: "spare", name: "Other", source: "data" });
-            const metaKey = part === "filemeta" ? "file" : part === "zerometa" ? "size" : part === "formatmeta" ? "meta" : null;
+            const metaKey = part === "filemeta" ? "file" : part === "zerometa" ? "size" :
+                part === "pathmeta" ? "owner" : part === "formatmeta" ? "meta" : null;
             if (metaKey) suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
                 { id: "data", name: "Data" }, { id: metaKey, name: "File" });
             if (shared) suites.splice(0, 1, { id: "slot", name: "Supply", source: "entries" },
@@ -1199,7 +1225,8 @@ async function run(browser, part) {
                     backups: [second],
                 } : metaKey ? {
                     custom: broken ? {
-                        [metaKey]: metaKey === "size" ? 0 : metaKey === "meta" ? { format: "json", path: "expected.json" } : "expected.json",
+                        [metaKey]: metaKey === "owner" ? { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] } :
+                            metaKey === "size" ? 0 : metaKey === "meta" ? { format: "json", path: "expected.json" } : "expected.json",
                         data: { ...example, project: "expected" },
                     } : expected,
                     drafts: [{ ...example, project: metaKey }], backups: [second],
@@ -1647,7 +1674,7 @@ async function run(browser, part) {
         console.log("PASS · confirm unsigned manual history once before its signed continuation · " + part);
         return ctx.close();
     }
-    if (["copydraft", "copymatch", "loosematch", "blankcopy", "unrelatedcopy"].includes(part)) {
+    if (["copydraft", "copymatch", "loosematch", "blankcopy", "unrelatedcopy", "copygap"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async ({ part, example }) => {
@@ -1670,6 +1697,8 @@ async function run(browser, part) {
             await store.put("local", 0, M.record(local));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
+            if (part === "copygap") return { ...C.record(data, new Map()),
+                suites: [{ id: "external", name: own.name, needsDraft: true }] };
             return { ...C.record(data, new Map()), suites: [{ id: "external", name }],
                 ...(!unsigned && part !== "copymatch" && { backups: [M.record(own)] }) };
         }, { part, example });
@@ -1689,6 +1718,7 @@ async function run(browser, part) {
             assert.ok(text.includes("Expected suite · " + data.suites[0].name), text);
             if (part === "blankcopy" || part === "unrelatedcopy") assert.ok(text.includes("Project · " + data.backups[0].name), text);
             else assert.ok(text.includes("Saved suite · CH 1-4"), text);
+            if (part === "copygap") assert.ok(text.includes("Includes sign-offs"), text);
             if (part === "copydraft") {
                 assert.ok(text.includes("Saved suite · CH 1-4 V range"), text);
                 assert.ok(text.includes("Draft ID · ch-1-4-v-range"), text);
@@ -4483,6 +4513,7 @@ async function run(browser, part) {
         await run(browser, "renameprogress");
         await run(browser, "staleprogress");
         await run(browser, "copymatch");
+        await run(browser, "copygap");
         await run(browser, "copydraft");
         await run(browser, "manualplacement");
         await run(browser, "manualcarry");
@@ -4560,6 +4591,8 @@ async function run(browser, part) {
         await run(browser, "savedgap");
         await run(browser, "foreigngap");
         await run(browser, "nestedfragment");
+        await run(browser, "pathmeta");
+        await run(browser, "lateconflict");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

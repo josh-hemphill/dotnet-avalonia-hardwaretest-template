@@ -43,18 +43,22 @@ const reviewFiles = (() => {
     const count = (n) => (Number.isInteger(n) && n >= 0) || (typeof n === "string" && /^\s*\d+\s*$/.test(n));
     function progress(value) {
         if (typeof value === "string") return !!value.trim() && !/^\s*[\[{]/.test(value);
-        if (!value || typeof value !== "object" || Array.isArray(value)) return count(value);
+        // Coverage lists and calendar entries can contain plain labels.
+        // Empty, structured or JSON-encoded lists can be broken records.
+        if (Array.isArray(value)) return value.length > 0 && value.every((x) => typeof x === "string" && progress(x));
+        if (!value || typeof value !== "object") return count(value);
         const totals = Object.values(value);
         return totals.length > 0 && totals.every(count);
     }
     const tally = (value) => (Object.hasOwn(value, "tests") || Object.hasOwn(value, "events")) &&
         (!Object.hasOwn(value, "tests") || progress(value.tests)) && (!Object.hasOwn(value, "events") || progress(value.events));
     const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
-    // A generator or structured source records can survive the loss
-    // of the tests list. A list of paths alone is descriptive.
+    // A generator can accompany a list of paths in provenance metadata.
+    // Look for a source identity or role from the review schema.
     const sourceFragment = (value) => Array.isArray(value.sources) &&
-        (Object.hasOwn(value, "generator") || (typeof value.project === "string" &&
-            value.sources.some((source) => source && typeof source === "object")));
+        (Object.hasOwn(value, "generator") || typeof value.project === "string") &&
+        value.sources.some((source) => source && typeof source === "object" &&
+            (Object.hasOwn(source, "id") || Object.hasOwn(source, "role")));
     // A damaged list can lose its project or name. Use the same test
     // for a direct cell and its contents inside any number of wrappers.
     const fragment = (value) => sourceFragment(value) ||
@@ -896,14 +900,12 @@ const reviewFiles = (() => {
                 .flatMap((x) => free.filter((s) => matches(s, x) &&
                     (!s.needsDraft || x.field === "draft" || matches === byId || matches === byLabel || matches === referenced))
                     .map((s) => ({ s, x })));
-            // A tie can leave a collector's row bare. Keep the stronger
-            // ID or reference ahead of later name-only backup matches.
-            if (matches === byId || matches === byLabel || matches === referenced) {
-                const claimed = new Set();
-                for (const { s } of pairs) {
-                    if (claimed.has(s)) s.needsDraft = true;
-                    claimed.add(s);
-                }
+            // Even a tie on the last name pass can leave a listing bare
+            // after duplicate refusal. Protect it on subsequent imports.
+            const claimed = new Set();
+            for (const { s } of pairs) {
+                if (claimed.has(s)) s.needsDraft = true;
+                claimed.add(s);
             }
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);

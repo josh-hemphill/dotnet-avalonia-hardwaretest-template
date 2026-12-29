@@ -1945,7 +1945,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         // A separate copy can inherit an unsigned history.
                         // Later decisions follow it, even without a draft ID.
                         const owner = input.copiedFrom;
-                        if (owner.id !== s.id && owner.name !== expected) {
+                        if (owner.id !== s.id && (owner.name !== expected || owner.needsDraft)) {
                             change.confirmMatch = expected;
                             change.sourceSuite = owner.name;
                         }
@@ -2002,12 +2002,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (input.alias) aliases.add(input.alias);
                 changes.push(change);
             } catch (err) {
+                // A readable packed entry can still lose a project ID to
+                // another listing during placement. Preserve the gap on
+                // export just as for a rejection during parsing or replay.
+                const slot = id && next.suites.find((x) => x.id === id);
+                if (slot && input.listingId && !input.deferred && !current(slot) && !touched.has(slot))
+                    slot.needsDraft = true;
                 const proposed = input.rename ?? input.onRefusal;
-                if (proposed && input.edited === next.edited) {
-                    const suite = next.suites.find((x) => x.id === id);
-                    if (suite && suite.name !== proposed)
-                        suite.pendingName = { name: proposed, edited: input.edited };
-                }
+                if (slot && proposed && input.edited === next.edited && slot.name !== proposed)
+                    slot.pendingName = { name: proposed, edited: input.edited };
                 problems.push({ file, message: err.message });
             }
         }
@@ -2595,7 +2598,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const name = s.unread ? from.name : s.name;
             carried.push(name);
             return { id: s.id, name, project: M.record(projects.get(from.project)),
-                [carriedProject]: from[copiedOwner] };
+                [carriedProject]: { ...from[copiedOwner], needsDraft: !!(s.needsDraft || s.unread || s.unreadReference) } };
         });
         return { data: { ...data, suites, [copyProblems]: problems }, carried };
     }

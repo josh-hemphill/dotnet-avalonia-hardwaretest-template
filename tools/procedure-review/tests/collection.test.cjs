@@ -3437,6 +3437,9 @@ test("healthy legacy drafts still match by name through refresh · " + shape, ()
 for (const route of ["inline", "backup", "loose"])
 test("legacy source paths and descriptive fields do not compete with healthy work · " + route, () => {
     const extras = [{ source: ["a.bas", "b.c"] }, { source: "[Rev C] station.py" }, { notes: "{TBD}" }];
+    extras.push({ provenance: { generator: "agent/1", sources: ["legacy/psu.py"] } },
+        { coverage: { tests: ["Check range"] } }, { meta: { events: ["Bench booked"] } },
+        { info: { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] } });
     extras.push({ notes: "[Lee, tests: 12 of 14 done]" }, { notes: "{project: Rack 4} check wiring" });
     extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
         { status: { project: "power-supply", tests: "12/14" } }, { status: { name: "Power Supply", events: { passed: 12, failed: 2 } } },
@@ -3512,6 +3515,9 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["assignments", { owner: "Lee", project: "Rack 4" }], ["owners", { name: "Lee", events: 3 }],
         ["assignments", { name: "Lee", project: "Rack 4" }], ["assignments", { project: "psu", revision: "B" }],
         ["info", { project: "Rack 4", owner: "Lee", sources: ["a.bas"] }],
+        ["info", { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] }],
+        ["info", { generator: "agent/1", sources: ["legacy/psu.py"] }],
+        ["coverage", { tests: ["Check range"] }], ["meta", { events: ["Bench booked"] }],
         ["counts", JSON.stringify({ project: "power-supply", tests: 12 })],
         ["assignments", JSON.stringify({ project: "Rack 4", owner: "Lee" })],
         ["status", { project: "power-supply", tests: "12/14" }], ["status", { project: "power-supply", tests: { passed: 12, failed: 2 } }],
@@ -6927,7 +6933,8 @@ test("a blank beside a keyed draft cannot give its suite a signed namesake", () 
         }
     }
 });
-for (const shape of ["draft", "backup", "conflicting", "entry", "packed and loose", "two loose", "two referenced"])
+for (const shape of ["draft", "backup", "conflicting", "entry", "packed and loose", "two loose", "two referenced",
+    "exact names", "similar names"])
 test("an invalid listed record cannot take separate decisions by name · " + shape, () => {
     for (const route of ["first", "last", "later", "reopened", "target"]) {
         let w = world();
@@ -6935,6 +6942,7 @@ test("an invalid listed record cannot take separate decisions by name · " + sha
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
         const peer = w.file();
+        const duplicateName = shape === "exact names" ? "Meter" : shape === "similar names" ? "meter" : null;
         const manifest = (broken) => {
             const d = draft("dmm-cal");
             const row = { id: shape === "two loose" ? d.project : "s1", name: "Meter" };
@@ -6949,6 +6957,9 @@ test("an invalid listed record cannot take separate decisions by name · " + sha
             } else if (shape === "two loose" || shape === "two referenced") {
                 if (shape === "two referenced") row.source = d.project;
                 data.entries = [d, d];
+            } else if (duplicateName) {
+                const other = draft(duplicateName);
+                data.entries = [other, other];
             } else data.entries = { s1: { ...d, tests: null } };
             return { file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
         };
@@ -6956,7 +6967,7 @@ test("an invalid listed record cannot take separate decisions by name · " + sha
         const r = w.load(route === "first" ? [backup, manifest(true)] :
             route === "last" ? [manifest(true), backup] : [manifest(true)]);
         assert.ok(r.problems.some((x) => x.file === p.name || x.file === "s1" ||
-            x.message.includes("more than one draft or backup for project ID dmm-cal")), JSON.stringify(r.problems));
+            x.message.includes("more than one draft or backup for project ID " + (duplicateName ?? "dmm-cal"))), JSON.stringify(r.problems));
         if (shape === "packed and loose" || shape === "two loose")
             assert.ok(r.problems.some((x) => x.message.includes("“Meter”")));
         if (route === "target") {
@@ -6991,6 +7002,27 @@ test("a separate draft can still fill a blank metadata namesake", () => {
         assert.ok(!result.problems.some((x) => x.file === "File Check"));
         assert.equal(w.col.suites[2].key, "file-check");
         assert.equal(w.file().suites[2].needsDraft, undefined);
+    }
+});
+test("copying a saved gap checks the signed namesake when its listing ID differs", () => {
+    for (const same of [true, false]) for (const manual of [true, false]) {
+        const p = manual ? signedManual("Meter") : M.project("Meter");
+        if (!manual) {
+            M.apply(p, { type: "import", data: draft("core") });
+            review(p);
+        }
+        const w = world(C.attach(C.create("Local"), new Map(), [["saved", p]]));
+        w.projects.set("saved", p);
+        const id = same ? w.col.suites[0].id : "s1";
+        const peer = { ...w.file(), suites: [{ id, name: p.name, needsDraft: true }] };
+        const opened = files.open(Buffer.from(JSON.stringify(peer)), M.readable);
+        const filled = C.fill(opened.data, w.col, w.projects);
+        const copy = world();
+        const r = copy.load([file(filled.data, "copy.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.equal(r.changes[0].confirmMatch, same ? undefined : p.name);
+        assert.deepEqual(approvedSuites(copy), [p.name]);
+        assert.deepEqual(approvedSuites(w), [p.name]);
     }
 });
 test("an older manifest cannot silently assign a backup by name to a saved gap", () => {
@@ -7175,6 +7207,9 @@ test("wrapper metadata named after another suite does not count as a second entr
         ["meta", {}], ["owner", '{"name":"Author"}'], ["tags", '["a","b"]'],
         ["meta", { format: "json", path: "psu.json" }], ["meta", { project: "rack", revision: "B" }],
         ["owner", { name: "Author", project: "Rack 4" }], ["owner", '{"name":"Author","project":"Rack 4"}'],
+        ["owner", { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] }],
+        ["meta", { generator: "agent/1", sources: ["legacy/psu.py"] }],
+        ["coverage", { tests: ["Check range"] }], ["meta", { events: ["Bench booked"] }],
         ["meta", '{"project":"rack","revision":"B"}']])
     for (const reverse of [false, true]) for (const byId of [false, true]) for (const byName of [false, true]) {
         const w = world(), p = M.project("Supply");
@@ -8124,6 +8159,39 @@ test("shared project IDs cannot erase distinct expected suites or co-listed entr
         assert.equal(r.problems.length, 1);
         assert.equal(r.without.length, 1);
         assert.deepEqual(w.col.suites.map((s) => s.name), [a.name, b.name]);
+    }
+});
+test("a packed listing refused during placement remains missing after a separate signed import", () => {
+    const p = M.project("Thermal limits");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    const backup = file(M.record(p), "Thermal limits.project.json", "backup");
+    const a = { id: "a", name: "Power supply", draft: draft("psu") };
+    const b = { id: "b", name: p.name, draft: draft("psu") };
+    for (const route of ["later", "reopened", "first", "last", "target"]) for (const existing of [false, true]) {
+        let w = world();
+        const rack = manualCollection("both", a, b);
+        if (existing) w.load([manualCollection("initial", { id: a.id, name: a.name }, { id: b.id, name: b.name })]);
+        const result = w.load(route === "first" ? [backup, rack] : route === "last" ? [rack, backup] : [rack]);
+        assert.deepEqual(result.without, [b.name], route + " existing=" + existing);
+        assert.equal(result.problems.length, 1);
+        if (route === "reopened") {
+            const saved = w.file();
+            w = world();
+            w.load([{ file: "saved.json", ...files.open(Buffer.from(JSON.stringify(saved)), M.readable) }]);
+        }
+        if (route === "target") {
+            w.load([backup], 1);
+            assert.deepEqual(approvedSuites(w), [p.name]);
+            assert.equal(w.file().suites[1].needsDraft, undefined);
+            continue;
+        }
+        if (route === "reopened" || route === "later") w.load([backup]);
+        assert.deepEqual(approvedSuites(w), ["Thermal limits [core]"]);
+        assert.equal(w.file().suites[1].needsDraft, true);
+        assert.deepEqual(w.load([manualCollection("fixed", a, { ...b, draft: draft("thermal") })]).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", "thermal", "core"]);
+        assert.deepEqual(approvedSuites(w), ["Thermal limits [core]"]);
     }
 });
 test("two exports of the same drafted suite suggest retrying the newer file", () => {
