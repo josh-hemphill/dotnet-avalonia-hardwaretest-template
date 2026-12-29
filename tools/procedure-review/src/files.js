@@ -496,7 +496,7 @@ const reviewFiles = (() => {
             if (descriptions.has(field)) return false;
             // A lone unmarked backup can also occur under "entries".
             // Preserve its own name and imported IDs if no key is used.
-            return Object.keys(value).some((key) => literalKeys.has(key) || stems(key).some((s) => literalKeys.has(s)));
+            return Object.keys(value).some((key) => listed.has(key) || stems(key).some((s) => listed.has(s)));
         }
         // Classify values that did not identify themselves as complete records.
         // A bare suite ID is also a common key for counts, owners and paths.

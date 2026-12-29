@@ -6574,6 +6574,28 @@ test("unreadable literal " + first + " and " + second + " keys reserve both list
         assert.deepEqual(approvedSuites(saved), ["Supply [core]"]);
     }
 });
+for (const [first, second] of [["project", "tests"], ["name", "events"]])
+test("damaged cells using suite names " + first + " and " + second + " keep sign-offs separate", () => {
+    for (const reverse of [false, true]) for (const truncated of [false, true]) {
+        const w = world(), p = M.project(second);
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name: first }, { id: "s2", name: second }];
+        const peer = { ...w.file(), suites, backups: [M.record(p)] };
+        const open = (broken) => {
+            const pairs = [first, second].map((name) => [name, broken ?
+                (truncated ? JSON.stringify(draft(name)).slice(0, -1) : "") : draft(name)]);
+            const entries = Object.fromEntries(reverse ? pairs.reverse() : pairs);
+            return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) };
+        };
+        const r = w.load([open(true)]);
+        assert.deepEqual(r.without, [first, second]);
+        assert.deepEqual(approvedSuites(w), [second + " [core]"]);
+        assert.deepEqual(w.load([open(false)]).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [first, second, "core"]);
+        assert.deepEqual(approvedSuites(w), [second + " [core]"]);
+    }
+});
 test("a record missing its marker retains its own draft ID alongside literal field keys", () => {
     for (const reverse of [false, true])
     for (const backup of [false, true]) for (const key of [null, ...(backup ? ["events", "name"] : ["tests", "project"])]) {
