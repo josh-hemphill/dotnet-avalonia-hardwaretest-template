@@ -1362,6 +1362,40 @@ test("foreign suite IDs require confirmation before filling a different label ·
         assert.ok(again.changes.every((change) => !change.confirmMatch));
     }
 });
+test("a confirmed foreign manual placement survives retries with overlapping timestamps", () => {
+    for (const pair of [false, true]) for (const overlap of [0, 1, 3]) {
+        const labels = ["Power rails", "Thermal limits"];
+        const w = world(C.expect(C.create("Rack"), labels));
+        const suites = w.col.suites.map((slot, i) => {
+            slot.id = "s-" + i;
+            const name = labels[1 - i], project = M.record(signedManual(name));
+            project.events.forEach((e, j) => {
+                e.at = new Date(Date.UTC(2025, 1, 1, 1, 1, j + (j < overlap ? 0 : i * 5))).toISOString();
+            });
+            return { id: slot.id, name, project };
+        });
+        if (!pair) suites.pop();
+        const data = { ...world().file(), suites };
+        const input = () => ({ ...files.open(Buffer.from(JSON.stringify(data))), file: "peer.json" });
+        const planned = C.plan(w.col, w.projects, [input()]);
+        assert.deepEqual(planned.changes.map((c) => c.confirmMatch), labels.slice(0, suites.length));
+        assert.ok(w.col.suites.every((s) => !s.manualSource));
+        assert.deepEqual(w.load([input()]).problems, []);
+        w.col = JSON.parse(JSON.stringify(w.col));
+        const saved = w.file(), again = w.load([input()]);
+        assert.deepEqual(again.problems, []);
+        assert.ok(again.changes.every((c) => c.action === "unchanged" && !c.confirmMatch));
+        assert.deepEqual(w.file(), saved);
+        const revised = M.replay(suites[0].project);
+        M.apply(revised, { type: "reopen", id: 1 });
+        suites[0].project = M.record(revised);
+        const update = w.load([input()]);
+        assert.deepEqual(update.problems, []);
+        assert.deepEqual(w.project(labels[0]).events, revised.events);
+        assert.deepEqual(w.col.suites.map((s) => s.name), labels);
+        assert.deepEqual(approvedSuites(w), pair ? [labels[1]] : []);
+    }
+});
 test("the confirmation identifies the backup entry inside the collection file", () => {
     const w = world(C.expect(C.create("Rack"), ["CH 1-4 V range"]));
     const label = "CH 1, 4 V range.review.json";

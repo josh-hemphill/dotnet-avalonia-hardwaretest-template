@@ -1716,6 +1716,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // follows its listing through the normal confirmation path.
             const events = s.project?.events, held = projects.get(here.project);
             if (Array.isArray(events) && events[0]?.cmd && events[0].cmd.type !== "import") {
+                // A reviewer can explicitly pair two differently named
+                // suites. Preserve that choice for this peer's listing
+                // only. Normal validation and conflict checks still apply.
+                const confirmed = here.manualSource;
+                if (held && confirmed?.collection === data.id && confirmed.name === s.name &&
+                    held.name === s.project.name && sameEvent(held.events[0], events[0])) return s;
                 const draftOnly = held && s.project.name === held.name && events.length > held.events.length &&
                     held.events.every((e, i) => events[i]?.cmd && sameEvent(e, events[i])) &&
                     events.slice(held.events.length).every((e) => e?.cmd?.type === "import");
@@ -2239,6 +2245,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     renames.set(s, input.rename);
                 // Only an accepted update can establish a local pairing.
                 if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
+                if (change.confirmMatch && input.foreignCollection && input.listingId === s.id &&
+                    input.name !== s.name && manualHistory(restored) && !s.key)
+                    s.manualSource = { collection: input.foreignCollection, name: input.name };
                 change.name = renames.get(s) ?? s.name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
@@ -2741,6 +2750,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     deferred: deferred ? known : undefined,
                     shared: sharedListings.get(s),
                     listingId: s.id,
+                    foreignCollection: source.id !== next.id ? source.id : undefined,
                     packedLabel: s[packedLabel],
                     matchedName,
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && (!s.referenced || !!s.project),
