@@ -255,7 +255,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
-    const misfiled = ({ filed, meant }, embedded = false) =>
+    const misfiled = ({ filed, meant, referenced }, embedded = false) =>
+        referenced ? Error("The reference is for “" + filed + "” but the backup fits “" + meant +
+            "”. Correct the reference in the collection and import it again.") :
         Error("The file name fits “" + filed + "” but its contents fit “" + meant + "”. " +
             (embedded ? "Correct the entry name in the collection and import it again." :
                 "Load the file from the suite it belongs to."));
@@ -879,15 +881,28 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     function competingListing(data, s, q, col, projects, row, p) {
         if ([s.name.trim(), row.name, p.name].includes(q.name)) return;
         const depth = Math.max(1, manualRelation(p, q, true).common ?? 0);
-        const labels = [];
+        // An unrelated exact namesake must not hide a case or spacing
+        // variant with the shared review. Rank only eligible histories.
+        const name = plain(q.name);
+        let near;
         for (const other of col.suites) {
             const saved = projects.get(other.project);
             if (other === row || !manualHistory(saved)) continue;
-            labels.push({ name: other.name, other }, { name: saved.name, other });
+            // Two boards may still carry the template's project name
+            // after a local rename. Only this peer knew the old label.
+            const labels = [other.name, saved.name];
+            for (const link of other.manualOrigins ?? []) {
+                if (link.collection !== data.id) continue;
+                if (link.label) labels.push(link.label);
+                if (link.name && link.name !== link.label) labels.push(link.name);
+            }
+            const exact = labels.includes(q.name);
+            if (!exact && !labels.some((label) => plain(label) === name)) continue;
+            if ((manualRelation(saved, q, true).common ?? 0) < depth) continue;
+            if (exact) return other;
+            near ??= other;
         }
-        for (const { other } of similar(labels, [q.name]))
-            if (manualRelation(projects.get(other.project), q, true).common >= depth) return other;
-        return similar(data.suites, [q.name]).find((x) => x !== s && !x.loose);
+        return near ?? similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0];
     }
     // A reimport can have several owners of the same early history.
     // Honor the exact saved listing only when the history still agrees.
@@ -901,21 +916,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const row = matches[0], p = projects.get(row.project);
         if (!p) return;
         const conflict = competingListing(data, s, q, col, projects, row, p);
-        if (conflict) return conflict;
+        if (conflict) return { clash: { filed: s.name, meant: conflict.name,
+            referenced: s.referenced && s.looseFile !== sourceId(s) } };
         if (!direct) return;
         // Route a divergence to the normal conflict check as well.
-        if (rememberedHistory(row, data.id, s, p, q)) return row;
+        if (rememberedHistory(row, data.id, s, p, q)) return { owner: row };
         // A suite-labelled download may have changed the project name
         // on the other copy. With the same collection and listing, route
         // both continuations and forks through the inline history check.
         if (data.id === col.id && sourceId(s) === row.id &&
-            !manualCopy(row, p, s, q) && manualRelation(p, q, true).common) return row;
+            !manualCopy(row, p, s, q) && manualRelation(p, q, true).common) return { owner: row };
         // A project download can retain the old suite label even when
         // the local suite was renamed before its first exchange. An
         // explicit key has the same placement checks as an inline row.
         if (!continuesManual(row, p, s, q)) return;
-        if (sourceId(s) === row.id && p.name === s.name.trim()) return row;
-        if (data.id === col.id && (p.name === q.name || (row.name === s.name && p.name === row.name))) return row;
+        if (sourceId(s) === row.id && p.name === s.name.trim()) return { owner: row };
+        if (data.id === col.id && (p.name === q.name || (row.name === s.name && p.name === row.name))) return { owner: row };
     }
     const provisional = (s) => !s.loose && s.looseFile !== undefined &&
         s.looseFile !== s.id && packedKey(s) !== s.id;
@@ -1242,7 +1258,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 let owners;
                 try {
                     const listed = listedOwner(data, s, replayed(s.project), col, projects);
-                    owners = listed ? [listed] : destination(s, canOwn);
+                    // An explicit reference is evidence even when its
+                    // filename alone would not identify either suite.
+                    if (listed?.clash) {
+                        refused.add(s);
+                        clashes.push({ file: s.looseFile, ...listed.clash });
+                        return { id: s.id, name: s.name, unread: [] };
+                    }
+                    owners = listed?.owner ? [listed.owner] : destination(s, canOwn);
                 } catch (error) {
                     // An unassigned record has no inferred destination to
                     // protect. A listed history may settle it in manualCopies.
@@ -1475,9 +1498,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const { label: filed, picks } = x.entry === x.input
                     ? labels(x.input, expectedNames)
                     : entryLabels(x.entry, x.p.name, references, suiteIds);
+                const listed = x.entry.looseFile && listedOwner(x.input.data, x.entry, x.p, col, projects);
+                if (listed?.clash) {
+                    rejected.set(x.entry, { file, message: misfiled(listed.clash, true).message });
+                    continue;
+                }
                 if (!filed.length) continue;
-                const stored = x.entry.looseFile ? listedOwner(x.input.data, x.entry, x.p, col, projects) ??
-                    destination(x, true) : x.stored;
+                const stored = x.entry.looseFile ? listed?.owner ?? destination(x, true) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
                     !(x.explicit && x.input === y.input) &&
                     !copies(x, y) && (startsWith(y.p.events, x.p.events) || startsWith(x.p.events, y.p.events)));

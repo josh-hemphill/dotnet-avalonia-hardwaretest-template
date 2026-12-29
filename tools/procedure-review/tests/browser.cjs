@@ -1903,9 +1903,9 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
-        "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename",
-        "wrongkey", "renamedkey", "peerkey"].includes(part)) {
+    const misplaced = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel"].includes(part);
+    if (misplaced || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
+        "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename"].includes(part)) {
         const collision = part === "signedcollision";
         const twoLabels = part === "twolabels";
         const shifted = part === "shiftolder";
@@ -1917,7 +1917,7 @@ async function run(browser, part) {
         const returning = part === "renamedreturn" || identical || collision;
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async (mode) => {
+        const incoming = await p.evaluate(async ({ mode, misplaced }) => {
             const local = C.expect(C.create("Local"), ["Board A", "Board D"]);
             const t = M.project("Template (copy)");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -1931,19 +1931,31 @@ async function run(browser, part) {
                 await store.put(s.project, 0, M.record(t));
             }
             M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
-            if (["wrongkey", "renamedkey", "peerkey"].includes(mode)) {
+            if (misplaced) {
                 const signed = projects.get("local-1");
                 for (const row of local.suites) {
                     row.project = "signed-" + row.id;
-                    await store.put(row.project, 0, M.record({ ...signed, name: row.name }));
+                    await store.put(row.project, 0, M.record({ ...signed, name: mode === "oldlabel" ? "Template" : row.name }));
                 }
-                if (mode !== "wrongkey") local.suites[0].name = "Bench A";
+                if (mode !== "wrongkey" && mode !== "oldlabel") local.suites[0].name = "Bench A";
+                if (mode === "shadowkey") {
+                    local.suites.push({ id: "spare", name: "Spare", key: null, project: "template" });
+                    await store.put("template", 0, M.record({ ...t, name: "BOARD A" }));
+                }
                 await saveCollection(local, [], { version: 0 });
                 await openCollection(local.id);
+                if (mode === "oldlabel")
+                    return { ...C.record(C.create("Peer"), new Map()), id: "peer",
+                        suites: local.suites.map(({ name }, i) => ({ id: i ? "peer-d" : "peer-a",
+                            name, project: M.record({ ...signed, name: "Template" }) })) };
                 M.apply(signed, { type: "reopen", id: 1 });
                 const id = mode === "peerkey" ? "peer-d" : local.suites[1].id;
+                const backup = M.record({ ...signed, name: mode === "shadowkey" ? "BOARD A" : "Board A" });
+                if (mode === "wrongreference")
+                    return { ...C.record(C.create("Peer"), new Map()), id: "peer",
+                        suites: [{ id: "peer-d", name: "Board D", file: "x17.json" }], files: { "x17.json": backup } };
                 return { ...C.record(C.create("Local"), new Map()), id: mode === "peerkey" ? "peer" : local.id,
-                    suites: [{ id, name: "Board D" }], entries: { [id]: M.record({ ...signed, name: "Board A" }) } };
+                    suites: [{ id, name: "Board D" }], entries: { [id]: backup } };
             }
             const peer = C.record(local, projects);
             Object.assign(peer.suites[1], { id: "new-c", name: "Board C" });
@@ -1980,15 +1992,40 @@ async function run(browser, part) {
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             return peer;
-        }, part);
-        if (["wrongkey", "renamedkey", "peerkey"].includes(part)) {
+        }, { mode: part, misplaced });
+        if (misplaced) {
             const first = part === "wrongkey" ? "Board A" : "Bench A";
+            if (part === "oldlabel") {
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(incoming));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.match(await p.innerText("dialog"), /2 unchanged/);
+                await close();
+                await click("Actions for Board A");
+                await inDialog("Rename");
+                await fill("name", first);
+                await inDialog("Rename");
+                await p.waitForFunction(() => !busy);
+                await p.reload();
+                await p.waitForSelector(".suites");
+                const backup = await p.evaluate((raw) => {
+                    const q = M.replay(raw);
+                    M.apply(q, { type: "reopen", id: 1 });
+                    return M.record({ ...q, name: "Board A" });
+                }, incoming.suites[0].project);
+                incoming.suites = [{ id: "peer-d", name: "Board D" }];
+                incoming.entries = { "peer-d": backup };
+            }
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(incoming));
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
-            assert.ok((await p.innerText("dialog")).includes("file name fits “Board D” but its contents fit “" + first + "”"));
+            const warning = part === "wrongreference" ? "reference is for “Board D” but the backup fits “" :
+                "file name fits “Board D” but its contents fit “";
+            assert.ok((await p.innerText("dialog")).includes(warning + first + "”"));
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
@@ -5391,6 +5428,9 @@ async function run(browser, part) {
         await run(browser, "wrongkey");
         await run(browser, "renamedkey");
         await run(browser, "peerkey");
+        await run(browser, "shadowkey");
+        await run(browser, "wrongreference");
+        await run(browser, "oldlabel");
         await run(browser, "omitted");
         await run(browser, "relayed");
         await run(browser, "solocopy");
