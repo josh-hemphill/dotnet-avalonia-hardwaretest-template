@@ -641,6 +641,11 @@ async function run(browser, part) {
         await p.selectOption("[name=into]", copy ? "copy" : "update");
         await inDialog("Continue");
         await inDialog("Load decisions");
+        if (!copy) {
+            await p.locator("#dialogTitle", { hasText: "Confirm suite matches" }).waitFor();
+            assert.match(await p.innerText("dialog"), /Saved suite · Power Supply[\s\S]*Expected suite · DC supply/);
+            await inDialog("Use these matches");
+        }
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         const result = await p.innerText("dialog");
         await close();
