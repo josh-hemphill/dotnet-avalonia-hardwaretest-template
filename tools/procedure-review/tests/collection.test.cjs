@@ -2073,23 +2073,26 @@ test("a renumbered peer cannot replace the returning board with a fresh template
         }
     }
 });
-for (const layout of ["absent", "empty", "draft", "unrelated", "swap", "shift", "two steps"])
+function peerFile(w, keyed, reverse) {
+    return (suites) => {
+        const data = { ...w.file(), id: "peer", suites: structuredClone(suites) };
+        if (reverse) data.suites.reverse();
+        if (keyed) for (const row of data.suites) if (row.project) {
+            (data.entries ??= {})[row.id] = row.project;
+            delete row.project;
+        }
+        return { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" };
+    };
+}
+for (const layout of ["absent", "empty", "draft", "unrelated", "swap", "shift", "shift older", "shift fork", "two steps"])
 test("renumbered peer keeps all boards across a local rename · " + layout, () => {
     for (const keyed of [false, true]) for (const reverse of [true, false]) for (const both of [false, true]) {
         const w = world(), q = signedManual("Template"), signed = structuredClone(M.record(q));
-        const pair = layout === "swap" || layout === "shift";
+        const pair = layout === "swap" || layout.startsWith("shift");
         const local = [{ id: "d", name: "Board C", project: signed }];
         if (pair) local.push({ id: "e", name: "Board B", project: signed });
         w.load([file({ ...w.file(), suites: local }, "base.json", "collection")]);
-        const peer = (suites) => {
-            const data = { ...w.file(), id: "peer", suites: structuredClone(suites) };
-            if (reverse) data.suites.reverse();
-            if (keyed) for (const row of data.suites) if (row.project) {
-                (data.entries ??= {})[row.id] = row.project;
-                delete row.project;
-            }
-            return { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" };
-        };
+        const peer = peerFile(w, keyed, reverse);
         const initial = local.map((s, i) => ({ ...s, id: String(i + 1) }));
         assert.deepEqual(w.load([peer(initial)]).problems, []);
         if (layout === "two steps")
@@ -2099,6 +2102,8 @@ test("renumbered peer keeps all boards across a local rename · " + layout, () =
         const names = w.col.suites.map((s) => s.name);
         const incoming = [];
         if (pair) incoming.push({ ...initial[1], id: layout === "swap" ? "1" : "3" });
+        if (layout === "shift older") incoming[0].project = { ...signed, events: signed.events.slice(0, -1) };
+        if (layout === "shift fork") incoming[0].project = M.record(forkManual(q));
         if (!["absent", "swap"].includes(layout)) {
             const row = { id: "1", name: "Board A" };
             if (layout === "draft") row.draft = draft("board-a");
@@ -2112,11 +2117,64 @@ test("renumbered peer keeps all boards across a local rename · " + layout, () =
         for (const first of [true, false]) {
             w.col = structuredClone(w.col);
             const r = w.load([peer(incoming)]);
-            assert.deepEqual(r.problems, []);
+            if (layout === "shift fork") {
+                assert.equal(r.problems.length, 1);
+                assert.match(r.problems[0].message, /Both copies.*review work/);
+            } else assert.deepEqual(r.problems, []);
+            if (pair) assert.deepEqual(w.project(names[1]).events, signed.events);
             assert.deepEqual(w.col.suites.map((s) => s.name), names);
             if (first) assert.equal(r.changes.find((x) => x.action === "updated").confirmMatch, "Bench C");
             assert.deepEqual(w.project("Bench C").events, q.events);
             assert.deepEqual(approvedSuites(w), pair ? [names[1]] : layout === "unrelated" ? ["Board A"] : []);
+        }
+    }
+});
+for (const spare of ["empty", "draft", "unrelated"])
+test("a renumbered peer ignores an exact label without matching history · " + spare, () => {
+    for (const keyed of [true, false]) for (const reverse of [false, true]) for (const reused of [true, false])
+    for (const label of reused ? ["BOARD C", "Board  C", "Rig C"] : ["BOARD C", "Board  C"]) {
+        const w = world(), q = signedManual("Template");
+        const peer = peerFile(w, keyed, reverse);
+        w.load([file({ ...w.file(), suites: [{ id: "d", name: "Board C" }] }, "base.json", "collection")]);
+        w.load([peer([{ id: "1", name: "Board C", project: M.record(q) }])]);
+        w.col.suites[0].name = "Bench C";
+        const other = { id: "3", name: "Board C" };
+        if (spare === "draft") other.draft = draft("board-c");
+        if (spare === "unrelated") other.project = M.record(signedManual("Other", "2024-01-02T00:00:00.000Z"));
+        const rows = [other];
+        if (reused) rows.push({ id: "1", name: "Board A", project: { ...M.record(q), events: q.events.slice(0, -1) } });
+        M.apply(q, { type: "reopen", id: 1 });
+        rows.push({ id: "2", name: label, project: M.record(q) });
+        for (const first of [true, false]) {
+            const r = w.load([peer(rows)]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(w.col.suites.map((s) => s.name).sort(), rows.map((s) => s.id === "2" ? "Bench C" : s.name).sort());
+            if (first) assert.equal(r.changes.find((x) => x.action === "updated")?.confirmMatch, "Bench C");
+            assert.deepEqual(w.project("Bench C").events, q.events);
+            assert.deepEqual(approvedSuites(w), spare === "unrelated" ? ["Board C"] : []);
+        }
+    }
+});
+for (const reused of ["Board A", "Bench C", "Board C"])
+test("a renumbered peer lists both current and former labels beside a withdrawal · " + reused, () => {
+    for (const keyed of [false, true]) for (const reverse of [true, false]) for (const label of ["Board C", "BOARD C"]) {
+        const w = world(), q = signedManual("Template");
+        const template = { ...M.record(q), events: q.events.slice(0, -1) };
+        const peer = peerFile(w, keyed, reverse);
+        w.load([file({ ...w.file(), suites: [{ id: "d", name: "Board C" }] }, "base.json", "collection")]);
+        w.load([peer([{ id: "2", name: "Board C", project: M.record(q) }])]);
+        w.col.suites[0].name = "Bench C";
+        M.apply(q, { type: "reopen", id: 1 });
+        const rows = [{ id: "2", name: reused, project: template },
+            { id: "3", name: label, project: M.record(q) },
+            { id: "4", name: reused === "Bench C" ? "Board A" : "Bench C", project: template }];
+        for (const first of [true, false]) {
+            const r = w.load([peer(rows)]);
+            assert.deepEqual(r.problems, []);
+            assert.equal(w.col.suites.length, 3);
+            if (first) assert.equal(r.changes.find((x) => x.action === "updated")?.confirmMatch, "Bench C");
+            assert.deepEqual(w.projects.get(w.col.suites[0].project).events, q.events);
+            assert.deepEqual(approvedSuites(w), []);
         }
     }
 });
@@ -2138,6 +2196,32 @@ test("renumbered peer cannot infer an owner from a different unit or tied histor
         assert.deepEqual(approvedSuites(w), ["Bench C"]);
         assert.equal(w.col.suites.length, rows.length);
         assert.deepEqual(w.project("10 MΩ").events, q.events);
+    }
+});
+test("a same collection relay keeps the explicit listing across independent renames and forks", () => {
+    for (const keyed of [true, false]) for (const fork of [false, true]) {
+        const w = world(), q = signedManual(fork ? "Board C" : "Template");
+        const input = (row) => {
+            const data = { ...w.file(), suites: [row] };
+            if (keyed) {
+                data.entries = { c: row.project };
+                delete row.project;
+            }
+            return { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "incoming.json" };
+        };
+        w.load([input({ id: "c", name: "Board C", project: M.record(q) })]);
+        w.col.suites[0].name = "Bench C";
+        const p = w.project("Bench C");
+        if (fork) M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Local" });
+        const before = structuredClone(p.events);
+        M.apply(q, { type: "reopen", id: 1 });
+        const r = w.load([input({ id: "c", name: fork ? "Board C" : "Rig C",
+            project: M.record({ ...q, name: fork ? "Template" : "Board C" }) })]);
+        if (fork) assert.match(r.problems[0].message, /Both copies.*review work/);
+        else assert.deepEqual(r.problems, []);
+        assert.equal(w.col.suites.length, 1);
+        assert.deepEqual(w.project("Bench C").events, fork ? before : q.events);
+        assert.deepEqual(approvedSuites(w), fork ? ["Bench C"] : []);
     }
 });
 test("a remembered old label cannot take a withdrawal from its new owner", () => {

@@ -1904,11 +1904,14 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
-        "backupfirst", "peeroccupies", "relayed", "renumberedreturn"].includes(part)) {
+        "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder"].includes(part)) {
         const collision = part === "signedcollision";
+        const twoLabels = part === "twolabels";
+        const shifted = part === "shiftolder";
         const occupied = part === "peeroccupies";
         const renumbered = part === "renumberedreturn";
-        const identical = part === "unchangedreturn" || part === "backupfirst" || occupied || part === "relayed" || renumbered;
+        const identical = part === "unchangedreturn" || part === "backupfirst" || occupied || part === "relayed" ||
+            renumbered || twoLabels || shifted;
         const returning = part === "renamedreturn" || identical || collision;
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1937,7 +1940,12 @@ async function run(browser, part) {
                 peer.id = "peer";
             }
             if (mode === "renumberedreturn") peer.suites[0].id = "peer-a";
-            if (["unchangedreturn", "backupfirst", "peeroccupies", "relayed", "renumberedreturn"].includes(mode)) {
+            if (mode === "shiftolder") {
+                local.suites[0].project = "signed-a";
+                await store.put("signed-a", 0, peer.suites[1].project);
+                Object.assign(peer.suites[0], { id: "peer-a", project: peer.suites[1].project });
+            }
+            if (["unchangedreturn", "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder"].includes(mode)) {
                 local.suites.push({ id: "local-c", name: "Board C", key: null, project: "signed-c" });
                 const backup = structuredClone(peer.suites[1].project);
                 if (mode === "backupfirst") backup.name = "Board C";
@@ -1971,6 +1979,13 @@ async function run(browser, part) {
         }
         for (let n = 0; n < (returning ? 3 : 2); n++) {
             if (n === 1 && returning) {
+                if (shifted) {
+                    await click("Actions for Board A");
+                    await inDialog("Rename");
+                    await fill("name", "Bench A");
+                    await inDialog("Rename");
+                    await p.waitForFunction(() => !busy);
+                }
                 await click("Actions for Board C");
                 await inDialog("Rename");
                 await fill("name", "Bench C");
@@ -1985,6 +2000,19 @@ async function run(browser, part) {
                 return M.record(q);
             }, incoming.suites[1].project);
             if (part === "relayed" && n === 2) incoming.suites[1].project.name = "Board C";
+            if (shifted && n === 2) {
+                const template = structuredClone(incoming.suites[0].project);
+                template.events.pop();
+                Object.assign(incoming.suites[0], { id: "moved-a", project: template });
+                Object.assign(incoming.suites[1], { id: "peer-a", name: "BOARD C" });
+                incoming.suites.push({ id: "new-c", name: "Board B", project: template },
+                    { id: "spare", name: "Board C" });
+            }
+            if (twoLabels && n === 2) {
+                incoming.suites[1].id = "moved-c";
+                incoming.suites.push({ id: "new-c", name: "Board B", project: incoming.suites[0].project },
+                    { id: "spare", name: "Bench C", project: incoming.suites[0].project });
+            }
             if (renumbered && n === 1) {
                 incoming.suites[0].id = "newer-a";
                 Object.assign(incoming.suites[1], { id: "peer-a", name: "BOARD C" });
@@ -2005,7 +2033,7 @@ async function run(browser, part) {
             }
             if (n === 2) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-                assert.match(await p.innerText("dialog"), renumbered ?
+                assert.match(await p.innerText("dialog"), renumbered || shifted ?
                     /Saved suite · BOARD C[\s\S]*Expected suite · Bench C/ :
                     /Saved suite · Board C[\s\S]*Expected suite · Bench C/);
                 if (part === "backupfirst") {
@@ -2026,13 +2054,16 @@ async function run(browser, part) {
                 await p.waitForFunction(() => !busy);
             }
             assert.equal(await p.innerText("#dialogTitle"), "Import results");
-            assert.match(await p.innerText("dialog"), n && (occupied || renumbered) ?
+            assert.match(await p.innerText("dialog"), twoLabels && n === 2 ? /2 new · 1 updated · 1 unchanged/ :
+                shifted && n === 2 ? /1 new · 1 updated · 1 unchanged/ :
+                n && (occupied || renumbered) ?
                 (n === 2 ? /0 new · 1 updated · 2 unchanged/ : /1 new · 0 updated · 2 unchanged/) :
                 n && collision ?
                 (n === 2 ? /0 new · 1 updated · 0 unchanged/ : /0 new · 0 updated · 1 unchanged/) :
                 n === 2 ? /0 new · 1 updated · 1 unchanged/ :
                 n || identical ? /0 new · 0 updated · 2 unchanged/ : /1 new · 0 updated · 1 unchanged/);
             if (part === "boardcollision") assert.match(await p.innerText("dialog"), /Still without a draft\s+Supply/);
+            if (shifted && n === 2) assert.match(await p.innerText("dialog"), /Still without a draft\s+Board C/);
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
@@ -2040,9 +2071,13 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
-            }), [["Board A", collision], ["Board D", false], [n && returning ? "Bench C" : "Board C", n !== 2],
+            }), twoLabels && n === 2 ?
+                [["Board A", false], ["Board D", false], ["Bench C [local-c]", false], ["Board B", false],
+                    ["Bench C [spare]", false]] :
+                [[n && shifted ? "Bench A" : "Board A", collision || shifted], ["Board D", false],
+                [n && returning ? "Bench C" : "Board C", n !== 2],
                 ...(n && occupied ? [["Board E", false]] : []),
-                ...(n && renumbered ? [["Board B", false]] : [])]);
+                ...(n && renumbered || n === 2 && shifted ? [["Board B", false]] : [])]);
         }
         assert.deepEqual(errors, []);
         console.log("PASS · independently attached template boards keep their own reviews · " + part);
@@ -5307,6 +5342,8 @@ async function run(browser, part) {
         await run(browser, "backupfirst");
         await run(browser, "peeroccupies");
         await run(browser, "renumberedreturn");
+        await run(browser, "twolabels");
+        await run(browser, "shiftolder");
         await run(browser, "omitted");
         await run(browser, "relayed");
         await run(browser, "solocopy");
