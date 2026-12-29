@@ -6695,6 +6695,41 @@ test("a healthy table referenced by name fills and refreshes its listed suite", 
         assert.equal(w.project(name).tests[0].review, null);
     }
 });
+test("healthy drafts in a shared table survive unassigned damage and a signed namesake", () => {
+    for (const field of ["entries", "drafts", "projects", "files", "records", "backups"])
+    for (const ref of ["source", "draft"]) for (const array of [false, true])
+    for (const bad of ["{", { ...draft("meter"), tests: 1 }]) {
+        const w = world(), name = "Power Supply", p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name, [ref]: field }, { id: "s2", name: "Meter", [ref]: field }];
+        const peer = { ...w.file(), suites, signed: [M.record(p)] };
+        const load = (broken, change) => {
+            const supply = draft("power-supply", change), meter = broken ? bad : draft("meter");
+            const table = array ? [supply, meter] : { meter, "power-supply": supply };
+            const data = files.open(Buffer.from(JSON.stringify(ref === "source" ?
+                { ...peer, [field]: table } : { [field]: table, ...peer })));
+            const r = w.load([{ file: "peer.json", ...data }]);
+            assert.deepEqual(r.without, broken ? ["Meter"] : []);
+            assert.ok(!r.problems.some((x) => x.file === name));
+            if (broken) assert.ok(r.problems.some((x) => x.file.toLowerCase() === "meter"));
+            else assert.deepEqual(r.problems, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", broken ? null : "meter", "core"]);
+            return r;
+        };
+        load(true);
+        review(w.project(name));
+        const change = (d) => (d.tests[0].configuration = "new load");
+        assert.equal(load(true, change).changes.find((c) => c.name === name).reopened, 1);
+        assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+        const restored = world();
+        restored.load([file(w.file(), "saved.json", "collection")]);
+        assert.deepEqual(restored.col.suites.map((s) => s.key), ["power-supply", null, "core"]);
+        assert.deepEqual(approvedSuites(restored), ["Meter [core]"]);
+        load(false, change);
+        assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+    }
+});
 test("a reference to the files source map leaves a readable draft available", () => {
     const w = world();
     const peer = { ...w.file(), suites: [{ id: "s1", name: "Supply", source: "files" }],

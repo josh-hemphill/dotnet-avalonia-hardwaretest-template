@@ -503,6 +503,7 @@ const reviewFiles = (() => {
             return labels.some(isListed) || item.keys.some(isListed) || names.some((name) => listedNames.has(name));
         };
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
+        const damagedTables = new Set();
         // Decide whether an unmarked object is a table before reading
         // individual cells. Even when all cells are broken, a declared
         // table or keys matching real listings still identify each slot.
@@ -626,9 +627,10 @@ const reviewFiles = (() => {
                 // itself. A broken sibling already has its own listing.
                 if (literal && !outerRecord && !entries.some((x) => x.label === field)) {
                     if (!container && references.has(field)) remember(field, v);
-                    else if (unassignedDamage && (references.has(field) || !entries.length))
-                        remember(field, undefined, field, true);
+                    else if (unassignedDamage && references.has(field) && entries.length) damagedTables.add(field);
+                    else if (unassignedDamage && !entries.length) remember(field, undefined, field, true);
                 }
+                if (references.has(field)) for (const entry of entries) entry.sourceTable = field;
                 return entries;
             });
         // A broken value can have lost even its format marker. A row
@@ -638,7 +640,16 @@ const reviewFiles = (() => {
             if (s.draft || s.project || s.several) continue;
             // Use the same precedence as place, even if both records are broken.
             const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(s.name);
-            if (!item) continue;
+            if (!item) {
+                // Unassigned damage is weaker than a specific broken
+                // cell. Try healthy entries from the named table first.
+                const field = s.hints?.find((hint) => damagedTables.has(hint));
+                if (field) {
+                    s.unreadTable = field;
+                    if (!s.unread.includes(field)) s.unread.push(field);
+                }
+                continue;
+            }
             const location = item.location || item.label || s.id;
             s.unread ??= [];
             if (!s.unread.includes(location)) s.unread.push(location);
@@ -672,7 +683,8 @@ const reviewFiles = (() => {
             if (slot) suites.push(slot);
             const field = s.project ? "project" : "draft";
             const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
-            const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "", entryKey: s.entryKey };
+            const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "", entryKey: s.entryKey,
+                sourceTable: s.sourceTable };
             if (readable) valid.push(entry);
             else invalid.push({ s, slot, entry, index: i - data.suites.length });
         }
@@ -733,7 +745,11 @@ const reviewFiles = (() => {
         const reserved = new Set();
         const pending = new Set(invalid);
         const clashes = [], unplaced = [];
-        for (const matches of [byId, byLabel, referenced, exact, bySimilarity]) {
+        const fromTable = (s, x) => x.sourceTable && s.hints?.includes(x.sourceTable);
+        const tableName = (s, x) => fromTable(s, x) && exact(s, x);
+        const tableSimilar = (s, x) => fromTable(s, x) && bySimilarity(s, x);
+        const tableMatches = [...loose, ...invalid].some((x) => x.sourceTable) ? [tableName, tableSimilar] : [];
+        for (const matches of [byId, byLabel, referenced, ...tableMatches, exact, bySimilarity]) {
             const free = suites.filter((s) => !s.draft && !s.project && !s.several && !reserved.has(s));
             // A file name that fits one suite around contents that fit another says nothing.
             // Only a suite whose own ID is the project ID settles it.
@@ -744,7 +760,7 @@ const reviewFiles = (() => {
                 clashes.push({ file: x.label, ...clash });
                 // A stored project ID or review history can still settle
                 // this when the receiving collection is known.
-                unplaced.push({ looseFile: x.label, [x.field]: x.data });
+                unplaced.push({ looseFile: x.label, [x.field]: x.data, ...(x.sourceTable && { sourceTable: x.sourceTable }) });
                 x.placed = true;
             }
             const pairs = loose
@@ -752,9 +768,13 @@ const reviewFiles = (() => {
                 .flatMap((x) => free.filter((s) => matches(s, x)).map((s) => ({ s, x })));
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);
+            // A namesake from another field cannot fill a gap in a
+            // damaged table, even when it has an exact display name.
+            if (matches === tableSimilar || (matches === referenced && !tableMatches.length))
+                for (const s of free) if (s.unreadTable) reserved.add(s);
             if (matches !== bySimilarity)
                 for (const x of pending) {
-                    if (matches === exact && conflict(suites, x)) continue;
+                    if ((matches === exact || matches === tableName || matches === tableSimilar) && conflict(suites, x)) continue;
                     const claims = suites.filter((s) => matches(s, x));
                     if (claims.length) pending.delete(x);
                     for (const s of claims) reserved.add(s);
@@ -763,7 +783,8 @@ const reviewFiles = (() => {
                 if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
                     s[x.field] = x.data;
                     if (x.entryKey) s.entryKey = x.entryKey;
-                    if (matches !== bySimilarity) s.exactPlacement = true;
+                    if (x.sourceTable) s.sourceTable = x.sourceTable;
+                    if (matches !== bySimilarity && matches !== tableSimilar) s.exactPlacement = true;
                     // Keep the source of a draft even when its ID settles
                     // the destination. Another manifest can hold its review.
                     if (x.field === "draft" || s.id !== x.key) s.looseFile = x.label;
@@ -778,7 +799,8 @@ const reviewFiles = (() => {
                     if (byLabel(s, x) || referenced(s, x)) s.referenced = true;
                     if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints,
                         unreadReference: s.unreadReference, unreadKeys: s.unreadKeys, unreadLabel: s.unreadLabel,
-                        unreadManual: s.unreadManual };
+                        unreadManual: s.unreadManual, unreadTable: s.unreadTable };
+                    delete s.unreadTable;
                     delete s.unread;
                     x.placed = true;
                 }
@@ -798,7 +820,7 @@ const reviewFiles = (() => {
         // values in the payload for validation without breaking the manifest.
         const usable = (v, limit) =>
             typeof v === "string" && v.length <= limit && v.isWellFormed() && v.trim() && !/[\r\n\0]/.test(v);
-        for (const { placed, key, field, label, entryKey, data: inner } of loose)
+        for (const { placed, key, field, label, entryKey, sourceTable, data: inner } of loose)
             if (!placed) {
                 const valid = typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(key);
                 // This is only a place to hold an unlisted entry. A project
@@ -810,7 +832,8 @@ const reviewFiles = (() => {
                 const name = usable(title, 180)
                     ? suiteLabel(title)
                     : usable(label, 160) ? label : "Entry " + (suites.length + 1);
-                suites.push({ id, name, [field]: inner, loose: true, looseFile: label, ...(entryKey && { entryKey }) });
+                suites.push({ id, name, [field]: inner, loose: true, looseFile: label, ...(entryKey && { entryKey }),
+                    ...(sourceTable && { sourceTable }) });
             }
         for (const s of suites) if (s.beforePlacement || !s.hints?.length) delete s.hints;
         return { suites, ...(clashes.length ? { clashes, unplaced } : {}) };
