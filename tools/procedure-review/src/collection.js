@@ -694,6 +694,23 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (s[resolvedLoose]) return !!s[keyedHistory];
         return s.looseFile === undefined || s.referenced || s.looseFile === sourceId(s) || s.entryKey === sourceId(s);
     }
+    // Preserve a signed snapshot, a withdrawal or the transition to
+    // a first draft under its own project ID. A shared prefix alone
+    // cannot justify moving a sibling's new work onto an empty row.
+    function manualAlias(peer, p, entry, q, col, projects) {
+        if (peer.unread && (p.name !== entry.name || q.name !== entry.name)) return false;
+        // Keep forks and competing owners visible for the conflict report.
+        if (!startsWith(q.events, p.events)) return !peer.unread;
+        if (!peer.unread && manualOwners(col.suites, projects, entry, q).length > 1) return true;
+        if (!p.tests.some((t) => t.review)) return false;
+        const added = q.events.slice(p.events.length);
+        if (!added.length) return !peer.unread;
+        const firstDraft = !keyOf(p) && added[0].cmd.type === "import";
+        const changes = firstDraft ? added.slice(1) : added;
+        if (changes.every(({ cmd }) => cmd.type === "reopen") && lost(p, q)) return true;
+        return !peer.unread && firstDraft && entry.name === keyOf(q) &&
+            changes.every(({ cmd }) => cmd.id > p.tests.length && q.tests[cmd.id - 1]?.key);
+    }
     // An empty alias can identify the saved owner of a separately
     // packed review. A damaged record or a known pair of suite IDs
     // instead describes two different suites, even with shared history.
@@ -738,25 +755,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (entry.id === owner.id || !listedHistory(entry)) return true;
             const peer = paired.get(owner.id);
             if (peer && peer.id !== entry.id && identified.has(entry.id)) return false;
-            // An empty alias can accompany a withdrawal, a disputed
-            // history or a first draft in the same collection. Never
-            // credit a new approval to an existing test on that basis.
             if (peer && peer.id !== entry.id && !peer.needsDraft && !peer.several && !peer.unreadReference &&
                 !peer.project && !peer.draft && entry.project && data.id === col.id) {
                 const p = projects.get(owner.project), q = replayed(entry.project);
-                if (manualHistory(p) && manualHistory(q)) {
-                    if (peer.unread) return p.name === entry.name && q.name === entry.name &&
-                        startsWith(q.events, p.events) && !q.tests.some((t) => t.review) && lost(p, q);
-                    if (!startsWith(q.events, p.events)) return true;
-                    const approved = q.tests.some((t) => {
-                        if (!t.review) return false;
-                        const before = p.tests[t.id - 1];
-                        if (!before) return !t.key; // New draft tests have their own identity.
-                        return !before.review || M.canonical(before.review) !== M.canonical(t.review);
-                    });
-                    // Keep multiple candidates visible for the ambiguity warning.
-                    return !approved || manualOwners(col.suites, projects, entry, q).length > 1;
-                }
+                if (manualHistory(p) && manualHistory(q)) return manualAlias(peer, p, entry, q, col, projects);
             }
             if (matched.has(owner.id)) return matched.get(owner.id) === entry.id;
             const slot = listed.get(owner.id);
@@ -1656,6 +1658,27 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             return { ...input, data: { ...data, suites } };
         });
     }
+    function foreignListing(s, collection, aliases) {
+        if (!aliases.has(collection)) aliases.set(collection, new Map());
+        const ids = aliases.get(collection);
+        if (!ids.has(s.id)) ids.set(s.id, crypto.randomUUID());
+        return { ...s, [originalListingId]: sourceId(s), id: ids.get(s.id) };
+    }
+    // Independently numbered collections can reuse a local manual ID
+    // for another suite. A co-listed namesake takes precedence over
+    // that coincidence, including when both histories start alike.
+    function separateManualIds(data, col, projects, aliases = new Map()) {
+        if (data.id === col.id || !col.suites.some((s) => manualHistory(projects.get(s.project)))) return data;
+        const local = new Map(col.suites.map((s) => [s.id, s]));
+        const rows = data.suites.filter((s) => !s.loose);
+        return { ...data, suites: data.suites.map((s) => {
+            const here = local.get(s.id);
+            if (!here || s.loose || here.name === s.name.trim() || here.key) return s;
+            if (here.project && !manualHistory(projects.get(here.project))) return s;
+            const matches = similar(rows, [here.name]);
+            return matches.length && !matches.includes(s) ? foreignListing(s, data.id, aliases) : s;
+        }) };
+    }
     // A foreign listing with no contents cannot confirm a rename.
     // Release a conflicting ID before reserving destinations so a
     // sibling can still take its exact name, in either row order.
@@ -1663,6 +1686,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // unread fields must still be reported under their missing suite.
     function separateListings(data, col, projects, loads, replayed, { aliases = new Map(), histories = data.suites } = {}) {
         if (data.id === col.id || !col.suites.length) return data;
+        data = separateManualIds(data, col, projects, aliases);
         const local = new Map(col.suites.map((s) => [s.id, s]));
         const conflict = (s) => {
             const here = local.get(s.id);
@@ -1691,13 +1715,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         // A populated snapshot can still fill its earlier listing.
         // Two bare names alone cannot establish a rename.
-        return { ...data, suites: data.suites.map((s) => {
-            if (!conflict(s)) return s;
-            if (!aliases.has(data.id)) aliases.set(data.id, new Map());
-            const ids = aliases.get(data.id);
-            if (!ids.has(s.id)) ids.set(s.id, crypto.randomUUID());
-            return { ...s, [originalListingId]: sourceId(s), id: ids.get(s.id) };
-        }) };
+        return { ...data, suites: data.suites.map((s) => conflict(s) ? foreignListing(s, data.id, aliases) : s) };
     }
     function prepareEntries(col, projects, chosen, problems, copying = false) {
         const tried = new Map();
@@ -2734,6 +2752,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // A separate copy of a file that omits some drafts takes them from the collection
     // already stored here, with the review work done on them.
     function fill(data, col, projects) {
+        data = separateManualIds(data, col, projects);
         const mapped = mapListings(data, col, projects).map((row, i) => {
             const { id, name } = col.suites[i];
             return { ...row, [copiedOwner]: { id, name } };

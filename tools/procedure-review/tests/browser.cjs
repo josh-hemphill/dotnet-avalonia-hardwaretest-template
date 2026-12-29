@@ -1010,7 +1010,7 @@ async function run(browser, part) {
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
-        "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch",
+        "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1162,6 +1162,28 @@ async function run(browser, part) {
                             data.suites.reverse();
                         }
                         if (part === "partialdamage") delete before.format;
+                        if (part === "partialcross") {
+                            data.id = "peer";
+                            data.suites[0].id = "s2";
+                            data.suites[1].id = "s1";
+                        }
+                        if (part === "partialfinding" || part === "partialdraft") {
+                            delete data.suites[0].project;
+                            data.suites[1].project = await p.evaluate(({ before, example, part }) => {
+                                const project = M.replay(before);
+                                if (part === "partialfinding")
+                                    M.apply(project, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Second only" });
+                                else {
+                                    M.apply(project, { type: "import", data: { ...example, project: "psu" } });
+                                    const test = project.tests[1];
+                                    while (test.questions.some((q) => !q.answer))
+                                        M.apply(project, { type: "resolve", id: test.id,
+                                            index: test.questions.findIndex((q) => !q.answer), actor: "Mel", answer: "CR-1" });
+                                    M.apply(project, { type: "review", id: test.id, actor: "Mel" });
+                                }
+                                return M.record(project);
+                            }, { before, example, part });
+                        }
                         if (empty) delete data.suites[0].project;
                         if (part === "partialkeys") {
                             data.entries = { s1: before, s2: original };
@@ -1233,14 +1255,18 @@ async function run(browser, part) {
                 const rows = await p.evaluate(() => audit.data.suites.map((s) =>
                     [s.name, !!s.needsDraft, !!audit.projects.get(s.project)?.tests[0]?.review]));
                 if (partial) {
-                    assert.deepEqual(rows, [["First", false, false], ["Second", false, true]]);
-                    assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.id)),
-                        [peer ? "u1" : "s1", "s2"]);
-                    assert.deepEqual(await p.evaluate(() => {
+                    const finding = part === "partialfinding";
+                    assert.deepEqual(rows, [["First", false, false], ["Second", false, !finding && part !== "partialdraft"]]);
+                    const ids = await p.evaluate(() => audit.data.suites.map((s) => s.id));
+                    assert.equal(ids[0], peer ? "u1" : "s1");
+                    if (part === "partialcross") assert.notEqual(ids[1], ids[0]);
+                    else assert.equal(ids[1], "s2");
+                    assert.deepEqual(await p.evaluate((finding) => {
                         const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
-                        const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
-                        return tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
-                    }), ["Second"]);
+                        const name = finding ? "Findings and evidence" : "Tests";
+                        const rows = C.sheets(audit.data, listed).find((s) => s.name === name).rows;
+                        return rows.filter((r) => r.includes(finding ? "Second only" : "Mel")).map((r) => r[0]);
+                    }, finding), ["Second"]);
                 } else if (retry) {
                     assert.deepEqual(rows, [["Meter", false, false], [lower ? "meter" : "Meter", false, true]]);
                     assert.equal(await p.evaluate(() => audit.data.suites[0].id), "s1");
@@ -4814,6 +4840,9 @@ async function run(browser, part) {
         await run(browser, "partialcase");
         await run(browser, "partialsource");
         await run(browser, "partialbatch");
+        await run(browser, "partialfinding");
+        await run(browser, "partialdraft");
+        await run(browser, "partialcross");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");
