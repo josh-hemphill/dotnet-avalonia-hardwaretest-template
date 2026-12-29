@@ -1904,7 +1904,8 @@ async function run(browser, part) {
         return ctx.close();
     }
     const keyedBoards = ["wrongkey", "renamedkey", "peerkey", "shadowkey", "wrongreference", "oldlabel",
-        "sharedtemplate", "localrename", "emptyreference", "partialtemplate", "namesonly", "deeptemplate"].includes(part);
+        "sharedtemplate", "localrename", "emptyreference", "partialtemplate", "namesonly",
+        "deeptemplate", "blanktemplate", "formertemplate"].includes(part);
     if (keyedBoards || ["attachedboards", "renamedboards", "boardcollision", "renamedreturn", "unchangedreturn", "signedcollision",
         "backupfirst", "peeroccupies", "relayed", "renumberedreturn", "twolabels", "shiftolder", "samename"].includes(part)) {
         const collision = part === "signedcollision";
@@ -1934,11 +1935,15 @@ async function run(browser, part) {
             M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
             if (keyedBoards) {
                 const signed = projects.get("local-1");
-                const deep = mode === "deeptemplate";
+                const deep = ["deeptemplate", "blanktemplate", "formertemplate"].includes(mode);
                 if (mode === "partialtemplate" || deep) local.suites.push({ id: "b", name: "Board B", key: null });
                 for (const row of local.suites) {
                     if ((mode === "emptyreference" || deep) && row.name === "Board D") {
                         row.project = null;
+                        if (mode === "blanktemplate") {
+                            row.project = "blank";
+                            await store.put(row.project, 0, M.record(M.project("Template")));
+                        }
                         continue;
                     }
                     if (deep && row.name === "Board B")
@@ -1950,6 +1955,11 @@ async function run(browser, part) {
                 }
                 if (!["wrongkey", "oldlabel", "localrename", "namesonly", "sharedtemplate", "partialtemplate"].includes(mode))
                     local.suites[0].name = "Bench A";
+                if (mode === "formertemplate") {
+                    const row = local.suites[0];
+                    row.name = "Template";
+                    C.renameSuite(row, "Bench A", { ...signed, name: "Template" });
+                }
                 if (mode === "shadowkey") {
                     local.suites.push({ id: "spare", name: "Spare", key: null, project: "template" });
                     await store.put("template", 0, M.record({ ...t, name: "BOARD A" }));
@@ -1970,10 +1980,10 @@ async function run(browser, part) {
                 if (mode !== "emptyreference" && !deep) M.apply(signed, { type: "reopen", id: 1 });
                 const id = mode === "peerkey" ? "peer-d" : local.suites[1].id;
                 const backup = M.record({ ...signed, name: mode === "shadowkey" ? "BOARD A" : "Board A" });
-                if (mode === "namesonly")
+                if (mode === "partialtemplate" || deep) backup.name = "Template";
+                if (["namesonly", "blanktemplate", "formertemplate"].includes(mode))
                     return { ...C.record(C.create("Local"), new Map()), id: local.id,
                         suites: [{ id, name: "Board D", file: "x17.json" }], files: { "x17.json": backup } };
-                if (mode === "partialtemplate" || deep) backup.name = "Template";
                 if (deep || ["wrongreference", "emptyreference", "partialtemplate"].includes(mode))
                     return { ...C.record(C.create("Peer"), new Map()), id: "peer",
                         suites: [{ id: "peer-d", name: "Board D", file: "x17.json" }], files: { "x17.json": backup } };
@@ -2018,6 +2028,7 @@ async function run(browser, part) {
         }, { mode: part, keyedBoards });
         if (keyedBoards) {
             const first = part === "wrongkey" ? "Board A" : "Bench A";
+            const deep = ["deeptemplate", "blanktemplate", "formertemplate"].includes(part);
             if (part === "namesonly") {
                 const labels = await p.evaluate(() => {
                     const { id, name, edited, suites } = audit.data;
@@ -2077,9 +2088,9 @@ async function run(browser, part) {
                 assert.match(await p.innerText("dialog"), part === "sharedtemplate" ?
                     /1 updated · 1 unchanged/ : /1 updated · 0 unchanged/);
             } else {
-                const warning = ["wrongreference", "emptyreference", "namesonly", "deeptemplate"].includes(part) ? "reference is for “Board D” but the backup fits “" :
+                const warning = deep || ["wrongreference", "emptyreference", "namesonly"].includes(part) ? "reference is for “Board D” but the backup fits “" :
                     "file name fits “Board D” but its contents fit “";
-                assert.ok((await p.innerText("dialog")).includes(warning + (part === "deeptemplate" ? "Board B" : first) + "”"));
+                assert.ok((await p.innerText("dialog")).includes(warning + (deep ? "Board B" : first) + "”"));
             }
             await close();
             await p.reload();
@@ -2089,7 +2100,7 @@ async function run(browser, part) {
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
             }), part === "sharedtemplate" ? ["Board A"] : part === "partialtemplate" ? ["Board A", "Board B"] :
-                part === "deeptemplate" ? [first, "Board B"] : part === "emptyreference" ? [first] : [first, "Board D"]);
+                deep ? [first, "Board B"] : part === "emptyreference" ? [first] : [first, "Board D"]);
             assert.deepEqual(errors, []);
             console.log("PASS · keyed reviews keep the right board's approval · " + part);
             return ctx.close();
@@ -5492,6 +5503,8 @@ async function run(browser, part) {
         await run(browser, "namesonly");
         await run(browser, "emptyreference");
         await run(browser, "deeptemplate");
+        await run(browser, "blanktemplate");
+        await run(browser, "formertemplate");
         await run(browser, "partialtemplate");
         await run(browser, "omitted");
         await run(browser, "relayed");

@@ -2204,13 +2204,14 @@ test("renumbered peer cannot infer an owner from a different unit or tied histor
         assert.deepEqual(w.project("10 MΩ").events, q.events);
     }
 });
-for (const route of ["several", "remembered", "empty"])
+for (const route of ["several", "remembered", "empty", "blank"])
 test("a partial backup can keep a shared template name · " + route, () => {
     for (const reverse of [true, false]) for (const ref of [true, false]) {
         const w = world(), p = signedManual("Template");
         const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
         const suites = [{ id: "a", name: "Board A", project: M.record(p) }, { id: "d", name: "Board D" }];
-        if (route !== "empty") suites[1].project = M.record({ ...p, name: "Board D" });
+        if (route === "blank") suites[1].project = M.record(M.project("Template"));
+        else if (route !== "empty") suites[1].project = M.record({ ...p, name: "Board D" });
         if (route !== "remembered") suites.push({ id: "b", name: "Board B", project: M.record(p) });
         if (reverse) suites.reverse();
         assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
@@ -2226,6 +2227,8 @@ test("a partial backup can keep a shared template name · " + route, () => {
         const r = w.load([input({ ...peer, entries: { [row.file ?? row.id]: M.record(q) } })]);
         assert.deepEqual(r.problems, []);
         assert.equal(r.changes[0].confirmMatch, "Board D");
+        if (route === "blank" || route === "empty")
+            assert.deepEqual(r.changes[0].related.slice().sort(), ["Board A", "Board B"]);
         assert.deepEqual(w.project("Board D").events, q.events);
         assert.deepEqual(approvedSuites(w).sort(), route === "remembered" ? ["Board A"] : ["Board A", "Board B"]);
     }
@@ -2252,8 +2255,8 @@ test("a longer shared review distinguishes similar former board labels", () => {
         assert.deepEqual(r.without, ["Board D"]);
     }
 });
-for (const empty of [true, false])
-test("a deeper template history identifies the misplaced backup · empty " + empty, () => {
+for (const kind of ["empty", "blank", "diverged", "former template", "former label"])
+test("a deeper template history identifies the misplaced backup · " + kind, () => {
     for (const reverse of [true, false]) for (const peer of [true, false]) for (const ref of [true, false]) {
         const w = world(), base = signedManual("Template");
         const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
@@ -2263,24 +2266,28 @@ test("a deeper template history identifies the misplaced backup · empty " + emp
             return { ...p, name };
         };
         const b = branch("Template", "B1"), d = { id: "d", name: "Board D" };
-        const suites = [{ id: "a", name: "Board A", project: M.record(base) },
+        const first = kind.startsWith("former") ? "Template" : "Board A";
+        const a = kind === "former label" ? { ...base, name: "Meter" } : base;
+        const suites = [{ id: "a", name: first, project: M.record(a) },
             { id: "b", name: "Board B", project: M.record(b) }];
         if (reverse) suites.reverse();
-        suites.push(empty ? d : { ...d, project: M.record(branch("Board D", "D1")) });
+        const diverged = kind === "diverged", blank = kind === "blank";
+        const local = diverged ? branch("Board D", "D1") : blank ? M.project("Template") : null;
+        suites.push(local ? { ...d, project: M.record(local) } : d);
         assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        if (first === "Template") C.renameSuite(w.col.suites.find((x) => x.id === "a"), "Board A", w.project(first));
         const before = w.file(), row = { ...d }, q = structuredClone(b);
-        if (!empty) M.apply(q, { type: "reopen", id: 1 });
+        if (diverged) M.apply(q, { type: "reopen", id: 1 });
         if (peer) row.id = "peer-d";
         if (ref) row.file = "x17.json";
         const data = { ...before, id: peer ? "peer" : before.id, suites: [row], files: { [row.file ?? row.id]: M.record(q) } };
         const r = w.load([input(data)]);
         assert.equal(r.problems.length, 1);
         assert.match(r.problems[0].message, /Board D.*Board B/);
-        if (empty) before.suites[2].needsDraft = true;
+        if (!local) before.suites[2].needsDraft = true;
         assert.deepEqual(w.file().suites, before.suites);
-        assert.deepEqual(approvedSuites(w).sort(), empty ? ["Board A", "Board B"] : ["Board A", "Board B", "Board D"]);
-        if (empty) {
-            assert.equal(w.file().suites[2].needsDraft, true);
+        assert.deepEqual(approvedSuites(w).sort(), diverged ? ["Board A", "Board B", "Board D"] : ["Board A", "Board B"]);
+        if (!diverged) {
             assert.deepEqual(w.load([file(M.record(q), "own.json", "backup")], 2).problems, []);
             assert.deepEqual(w.project("Board D").events, q.events);
         }
@@ -2382,8 +2389,11 @@ test("separately listed boards can return under a common template name · " + ac
         const p = action === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
         const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
         const a = { id: "a", name: "Board A" }, d = { id: "d", name: "Board D" };
-        const saved = [{ ...a, project: M.record(p) }, { ...d, project: M.record({ ...p, name: d.name }) }];
+        const renamed = route === "local" && reverse;
+        const saved = [{ id: a.id, name: renamed ? "Template" : a.name, project: M.record(p) },
+            { ...d, project: M.record({ ...p, name: d.name }) }];
         assert.deepEqual(w.load([input({ ...w.file(), suites: saved })]).problems, []);
+        if (renamed) C.renameSuite(w.col.suites[0], a.name, w.project("Template"));
         const before = w.file().suites;
         const q = structuredClone(p);
         if (action === "sign") review(q);

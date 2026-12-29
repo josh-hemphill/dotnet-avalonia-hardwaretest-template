@@ -909,15 +909,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // An unrelated exact namesake must not hide a case or spacing
         // variant with the shared review. Rank only eligible histories.
         const name = plain(q.name);
-        let named, namedDepth = 0, exact = false;
-        let template, templateDepth = 0, shared = false;
+        let best, bestDepth = 0, bestLabel = 0, shared = false;
         for (const other of col.suites) {
             const saved = projects.get(other.project);
             if (other === row || !manualHistory(saved)) continue;
             // Two boards may still carry the template's project name
             // after a local rename. Only this peer knew the old label.
             const labels = [other.name];
-            if (data.id === col.id && other.previousNames) labels.push(...other.previousNames);
+            // A former label inherited from the project is still a
+            // template name. It cannot distinguish independently listed
+            // boards whose own records corroborate their placement.
+            if (data.id === col.id && other.previousNames)
+                labels.push(...other.previousNames.filter((x) => plain(x) !== plain(saved.name)));
             for (const link of other.manualOrigins ?? []) {
                 if (link.collection !== data.id) continue;
                 if (link.label) labels.push(link.label);
@@ -928,27 +931,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const relation = manualRelation(saved, q, true);
             const common = relation.common ?? 0;
             if (common < depth || (!p && !relation.signed)) continue;
-            if (board) {
-                const match = labels.includes(q.name);
-                if (common > namedDepth || (common === namedDepth && match && !exact)) {
-                    named = other;
-                    namedDepth = common;
-                    exact = match;
-                }
-                continue;
-            }
+            if (common < bestDepth) continue;
             // A peer can explicitly list the original alongside a new
             // empty board. Keep those independent even if the original
             // has no record yet. A template name cannot join the rows.
-            if (!p && data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(other.name))) continue;
+            if (!board && !p && data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(other.name))) continue;
             // A template project name shared by several boards does
             // not distinguish them. Keep checking for a board label.
-            if (knownProject && common === depth) continue;
+            if (!board && knownProject && common === depth) continue;
             // Two separately listed boards can carry the same template
             // name. A suite-labelled download may have replaced that name
             // on just one local board. Require both records to corroborate
             // the pairing before setting the template name aside.
-            if (p && common === depth && peerRecord(row, data, col) === s &&
+            if (!board && p && common === depth && peerRecord(row, data, col) === s &&
                 continuesManual(row, p, s, q)) {
                 const sibling = peerRecord(other, data, col);
                 const record = sibling && listedHistory(sibling) && replayed(sibling.project);
@@ -956,13 +951,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // Count ties only at the longest matching history. A finding
             // added after copying the template can distinguish its owner.
-            if (common > templateDepth) {
-                template = other;
-                templateDepth = common;
+            // A label breaks a tie, never a longer shared history.
+            const label = labels.includes(q.name) ? 2 : board ? 1 : 0;
+            if (common > bestDepth || label > bestLabel) {
+                best = other;
+                bestDepth = common;
+                bestLabel = label;
                 shared = false;
-            } else if (common === templateDepth) shared = true;
+            } else if (!label && !bestLabel) shared = true;
         }
-        return named ?? (shared ? undefined : template) ??
+        return (shared ? undefined : best) ??
             (p && similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0]);
     }
     // A reimport can have several owners of the same early history.
@@ -974,7 +972,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Check for a contradiction there without granting it ID priority.
         const matches = direct ? [direct] : similar(col.suites, [s.name.trim()]);
         if (matches.length !== 1) return;
-        const row = matches[0], p = projects.get(row.project);
+        // Opening a blank project gives it a name but no evidence
+        // that a signed backup belongs to this suite.
+        const row = matches[0], saved = projects.get(row.project);
+        const p = saved?.events.length ? saved : undefined;
         const conflict = competingListing(data, s, q, col, projects, row, p, replayed);
         if (conflict) return { clash: { filed: s.name, meant: conflict.name,
             backup: q.name, referenced: s.referenced && s.looseFile !== sourceId(s) } };
@@ -2686,7 +2687,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         }
                     }
                 }
-                if (restored && !before) {
+                if (restored && !before?.events.length) {
                     const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
                     // Portable exports do not carry local matches. A
                     // separate listing can still share a signed review
