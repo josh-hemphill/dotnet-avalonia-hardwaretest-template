@@ -140,7 +140,8 @@ function suiteDone() {
     if (!count(project.tests) || reviewable(project).length) return "";
     const next = followingSuite(),
         waiting = unreviewed(project).length,
-        missing = audit.data.suites.filter((s) => !audit.projects.has(s.project)).length;
+        missing = audit.data.suites.filter((s) => !audit.projects.has(s.project)).length,
+        blank = audit.data.suites.filter((s) => audit.projects.get(s.project)?.tests.length === 0).length;
     const head = waiting
         ? `<b>${plural(waiting, "test")} left.</b> ${waiting === 1 ? "It needs" : "They need"} an answer, setup or code first.`
         : "<b>Suite complete.</b> Every listed test is reviewed.";
@@ -151,7 +152,8 @@ function suiteDone() {
         action = button("nextsuite", "Next suite " + icon("right"), waiting ? "" : "primary");
     } else {
         text = audit.progressUnavailable ? "Could not check the other suites. Reopen the overview to check progress." :
-            (waiting ? "No other suite has tests left to review." : "So is every other suite with a draft.") +
+            (waiting || blank ? "No other suite has tests left to review." : "So is every other suite with a draft.") +
+            (blank ? " " + plural(blank, "suite") + (blank === 1 ? " has" : " have") + " no tests yet." : "") +
             (missing ? " " + plural(missing, "suite") + (missing === 1 ? " has" : " have") + " no draft yet." : "");
         action = button("collection", "Back to overview", waiting ? "" : "primary", audit.data.id);
     }
@@ -336,17 +338,26 @@ function detailChanges(before, after) {
         if (names.has(s.id)) compare("suite names", names.get(s.id), s.name);
     return changes;
 }
+// Sharing the initial setup does not mean that a decision was copied.
+function sharedWorkText(names, setups) {
+    const history = names.filter((name) => !setups?.includes(name));
+    const list = (items) => items.map((n) => "“" + n + "”").join(", ");
+    return [
+        history.length && "review history with " + list(history),
+        setups?.length && "its setup with " + list(setups),
+    ].filter(Boolean).join(" and ");
+}
 // A normalized name can hide a distinction the reviewer cares about.
 // Check the proposed destinations together, before writing any records.
 function confirmMatches(placements, save) {
     const matches = [];
-    for (const { expected, project, file, sourceSuite, priorProject, sharedSuites } of placements) {
+    for (const { expected, project, file, sourceSuite, priorProject, sharedSuites, sharedSetups } of placements) {
         const key = C.keyOf(project);
         matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
             (key && key !== project.name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
-            (sharedSuites ? `<small>Also shares review history with ${sharedSuites.map((n) => "“" + esc(n) + "”").join(", ")}.</small>` : "") +
+            (sharedSuites ? `<small>Also shares ${esc(sharedWorkText(sharedSuites, sharedSetups))}.</small>` : "") +
             (priorProject ? `<small>This will update “${esc(priorProject)}” with work from a separate copy.</small>` : "") +
             (file ? `<small>File · ${esc(file)}</small>` : "") +
             `<p>Expected suite · ${esc(expected)}</p></div>`);
@@ -369,7 +380,8 @@ async function load(base, chosen, target) {
         // A new pairing can require confirmation even when its project
         // is unchanged and therefore absent from the pending writes.
         .map((c) => ({ expected: c.confirmMatch, project: c.project ?? base.projects.get(c.id), file: c.sourceFile,
-            sourceSuite: c.sourceSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites ?? c.related }));
+            sourceSuite: c.sourceSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites ?? c.related,
+            sharedSetups: c.sharedSetups }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();
     const show = (value) => value ? esc(value) : "<i>(empty)</i>";
@@ -481,8 +493,8 @@ function report({ changes, without, updated, retained }, problems, ignored, bare
             (c.kind === "backup" || !c.revisionFile) && source(c),
             c.sourceSuite && c.sourceSuite !== c.name && "Saved suite · " + c.sourceSuite,
             revision(c),
-            c.related && "This copy shares review history with " + c.related.map((n) => "“" + n + "”").join(", ") +
-                ". It was kept separate. To update the original, load the backup from that suite.",
+            c.related && "This copy shares " + sharedWorkText(c.related, c.sharedSetups) +
+                ". It was kept separate." + (c.sharedSetups ? "" : " To update the original, load the backup from that suite."),
             c.added && plural(c.added, "test") + " added",
             c.reopened && plural(c.reopened, "review") + " reopened",
             c.offered && older,

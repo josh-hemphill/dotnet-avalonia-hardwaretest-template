@@ -117,6 +117,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     // Anything beyond loading a draft is work a person did.
     const human = (p) => p.events.some((e) => e.cmd.type !== "import");
+    const reviewActions = new Set(["review", "resolve", "flag", "evidence", "amend"]);
+    const hasReviewWork = (p) => p.events.some((e) => reviewActions.has(e.cmd.type));
     function stats(p) {
         const counts = {};
         const open = [],
@@ -137,7 +139,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             counts,
             open,
             findings,
-            started: p.events.some((e) => ["review", "resolve", "flag", "evidence", "amend"].includes(e.cmd.type)),
+            started: hasReviewWork(p),
             reviewers: [...reviewers],
             last,
         };
@@ -904,11 +906,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // Renaming a suite leaves its project name intact. Check both names
     // before a keyed backup can change another board with the same history.
     function competingListing(data, s, q, col, projects, row, p, replayed) {
-        if ([s.name.trim(), row.name].includes(q.name)) return;
+        const sameLabel = p && [s.name.trim(), row.name].includes(q.name);
         const origin = manualOrigin(row, data.id, sourceId(s));
         const knownProject = origin?.project === q.name && origin.label === s.name.trim();
         const sameProjectName = p?.name === q.name;
-        const incomingSigned = !p && hasSignOff(q);
+        const incomingWork = !p && hasReviewWork(q);
         const depth = Math.max(1, manualRelation(p, q, true).common ?? 0);
         // An unrelated exact namesake must not hide a case or spacing
         // variant with the shared review. Rank only eligible histories.
@@ -935,12 +937,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const common = relation.common ?? 0;
             if (common < depth) continue;
             // A setup without review work can seed an independent board.
-            // Disclose it before accepting a first sign-off, but only
+            // Disclose it before accepting new review work, but only
             // a board label can contradict the listing on setup alone.
-            if (!p && !relation.reviewWork && !(board && sharesReview(relation, incomingSigned))) continue;
+            if (!p && !relation.reviewWork && !(board && sharesReview(relation, incomingWork))) continue;
             // The saved project name supports its own listing on a tie.
             // A longer shared history can still identify a misplaced fork.
-            if (sameProjectName && common === depth) continue;
+            if ((sameProjectName || sameLabel) && common === depth) continue;
             // A template project name shared by several boards does
             // not distinguish them. Keep checking for a board label.
             if (!board && knownProject && common === depth) continue;
@@ -978,7 +980,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 data.suites.some((x) => x !== s && !x.loose && plain(x.name) === plain(best[0].name))) return;
             return [best[0].name];
         }
-        if (p && !sameProjectName) {
+        if (p && !sameProjectName && !sameLabel) {
             const other = similar(data.suites.filter((x) => x !== s && !x.loose), [q.name])[0];
             if (other) return [other.name];
         }
@@ -1943,11 +1945,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // These comparisons also run before replay, while malformed entries
     // still occupy their listings. Do not assume the incoming events are valid.
     const manualName = (raw) => typeof raw?.name === "string" ? raw.name.trim() : undefined;
-    const hasSignOff = (p) => p.events.some(({ cmd }) => cmd.type === "review");
-    // A first approval can arrive before any findings. Require a shared
+    // The first review action may be a question or a finding. Require a shared
     // setup beyond a coincidental first action, or a complete prefix.
-    const sharesReview = (relation, incomingSigned) => relation.reviewWork ||
-        (incomingSigned && (relation.shared || relation.common > 1));
+    const sharesReview = (relation, incomingWork) => relation.reviewWork ||
+        (incomingWork && (relation.shared || relation.common > 1));
     function manualRelation(p, incoming, byLabel = false) {
         const events = incoming?.events;
         if (!manualHistory(p) || (!byLabel && p.name !== manualName(incoming)) ||
@@ -1960,7 +1961,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!events[i]?.cmd || !sameEvent(p.events[i], events[i])) return { signed, reviewWork, common: i };
             const type = p.events[i].cmd.type;
             if (type === "review") signed = true;
-            if (signed || type === "flag" || type === "resolve" || type === "evidence" || type === "amend") reviewWork = true;
+            if (reviewActions.has(type)) reviewWork = true;
         }
         return { signed, reviewWork, shared: true, common };
     }
@@ -2722,10 +2723,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // separate listing can still share a review
                     // after both its project and suite were renamed.
                     if (manualHistory(restored)) {
-                        const incomingSigned = hasSignOff(restored);
-                        for (const other of listed)
-                            if (sharesReview(manualRelation(current(other), restored, true), incomingSigned))
-                                related.push(other.name);
+                        const incomingWork = hasReviewWork(restored);
+                        const setups = new Set();
+                        for (const other of listed) {
+                            const relation = manualRelation(current(other), restored, true);
+                            if (!sharesReview(relation, incomingWork)) continue;
+                            related.push(other.name);
+                            if (!relation.reviewWork) setups.add(other.name);
+                        }
+                        if (setups.size) change.sharedSetups = [...setups];
+                        // Matching names and reused IDs do not establish
+                        // ownership of work on an empty destination.
+                        if (related.length && incomingWork && target === null && s && !s.key && change.action !== "unchanged")
+                            change.confirmMatch ??= input.matchedName ?? s.name;
                     }
                     if (related.length) change.related = [...new Set(related)];
                 }

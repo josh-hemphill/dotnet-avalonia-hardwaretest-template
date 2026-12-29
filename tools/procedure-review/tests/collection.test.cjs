@@ -2255,6 +2255,50 @@ test("a longer shared review distinguishes similar former board labels", () => {
         assert.deepEqual(r.without, ["Board D"]);
     }
 });
+for (const kind of ["signed", "finding", "question", "inline", "same label", "setup", "named finding", "named question"])
+test("shared manual work is checked before saving to a matching label or ID · " + kind, () => {
+    for (const blank of [true, false]) for (const peer of [true, false]) for (const ref of [false, true]) {
+        const named = kind.startsWith("named");
+        const w = world(), signed = signedManual(named ? "Board A" : "Template");
+        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const q = structuredClone(base);
+        if (kind.endsWith("question")) M.apply(q, { type: "flag", id: 1, owner: "Lee", text: "Which input?" });
+        if (kind.endsWith("finding") || ["inline", "same label"].includes(kind))
+            M.apply(q, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Input A" });
+        const shared = ["signed", "inline", "same label"].includes(kind);
+        if (kind === "signed") review(q);
+        const a = { id: "a", name: "Board A", project: structuredClone(M.record(shared ? q : base)) };
+        const d = { id: "d", name: kind === "inline" || named ? "Board D" : "Template" };
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const suites = [a, blank ? { ...d, project: M.record(M.project("Template")) } : d];
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        if (["inline", "same label"].includes(kind)) review(q);
+        const before = w.file(), row = { ...d };
+        const data = { ...before, id: peer ? "peer" : before.id, suites: [row] };
+        if (kind === "inline") row.project = M.record(q);
+        else {
+            if (peer) row.id = "peer-d";
+            if (ref) row.file = "x17.json";
+            data.files = { [row.file ?? row.id]: M.record(q) };
+        }
+        const plan = C.plan(w.col, w.projects, [input(data)]);
+        if (named || kind === "signed" || kind === "same label") {
+            assert.equal(plan.problems.length, 1);
+            assert.match(plan.problems[0].message, named ? /Board D.*Board A/ : /Template.*Board A/);
+        } else {
+            assert.deepEqual(plan.problems, []);
+            const change = plan.changes.find((x) => x.name === d.name);
+            if (kind === "setup") assert.equal(change.related, undefined);
+            else {
+                assert.equal(change.confirmMatch, d.name);
+                assert.deepEqual(change.related, ["Board A"]);
+                assert.deepEqual(change.sharedSetups, kind === "inline" ? undefined : ["Board A"]);
+            }
+        }
+        assert.deepEqual(w.file().suites, before.suites);
+        assert.deepEqual(approvedSuites(w), kind === "signed" ? ["Board A"] : []);
+    }
+});
 for (const kind of ["board", "template", "twins", "listed"])
 test("a first sign-off identifies its unsigned setup · " + kind, () => {
     for (const blank of [true, false]) for (const peer of [true, false]) for (const ref of [true, false]) {

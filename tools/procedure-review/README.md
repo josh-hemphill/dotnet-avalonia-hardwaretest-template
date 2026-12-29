@@ -108,7 +108,9 @@ For older files, keep one draft or backup per suite. A reference can identify a 
 
 If a backup’s entry key or file reference points to one suite and its name and review history point to another, the import report names both suites. Check the project name from before any suite rename. Two boards can share a template name. A finding or an answered question recorded after the boards were copied can identify the right board even before its first sign-off. A blank project with the same name has no review history to compare. If the report lists several matching boards, check their findings and answers before choosing where to load the backup.
 
-Include both boards with their own records when exchanging a collection. A shared setup alone can belong to several boards. Before accepting a first sign-off, check the related suites in **Confirm suite matches**. If the expected suite is wrong, cancel and load the backup from the intended suite’s menu. Change a key or reference only if you’ve verified that it’s wrong.
+Include both boards with their own records when exchanging a collection. A shared setup alone can belong to several boards. Before accepting findings, questions or sign-offs, check the related suites in **Confirm suite matches**. If the expected suite is wrong, cancel and load the backup from the intended suite’s menu. Change a key or reference only if you’ve verified that it’s wrong.
+
+Even when both boards are listed, a backup named for one board but filed under the other can be refused. To make a deliberate copy, verify the backup and load it directly from the destination suite’s menu.
 
 If you only have a collection file, work from a copy. Find the affected entry in `entries` or `files` and save the complete backup object as a separate JSON file. For example, if the entry is `entries.d`, save the value of `d`, including its format, name, and full event history. Load that file from the intended suite’s menu.
 
