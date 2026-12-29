@@ -4,7 +4,7 @@ using Avalonia.Interactivity;
 
 namespace HardwareTest.Features.Shell;
 
-/// Keeps the second click of a double-click from undoing the first on a button that toggles.
+/// Keeps the second click of a double-click from undoing the first, or from answering the next card.
 internal static class RepeatedClicks
 {
     public static void Ignore(params Button[] buttons)

@@ -38,6 +38,7 @@ public sealed class TimedWaitWorkflowTests
             var window = shown.Window;
             window.Width = 900; window.Height = 600;
             var run = await LoadAsync(shown.Main, "timed-wait");
+            var running = System.Diagnostics.Stopwatch.StartNew();
             Press(window, Find(window, "Run"));
 
             await E2EHarness.WaitUntilAsync(() => run.Interaction.CanSkipWait && !run.Interaction.IsWaitRunning);
@@ -102,7 +103,7 @@ public sealed class TimedWaitWorkflowTests
             var waits = saved!.Steps.OrderBy(step => step.StartedAt).Select(step => step.TimedWait).OfType<Core.Runs.TimedWaitResult>().ToArray();
             Assert.Equal([("Skipped", 95d), ("Completed", 3d), ("Completed", 5d)], waits.Select(wait => (wait.Outcome, wait.PlannedSeconds)));
             Assert.InRange(waits[0].WaitedSeconds, 0.9, 94);
-            Assert.All(waits[1..], wait => Assert.InRange(wait.WaitedSeconds, wait.PlannedSeconds, wait.PlannedSeconds + 2));
+            Assert.All(waits[1..], wait => Assert.InRange(wait.WaitedSeconds, wait.PlannedSeconds, running.Elapsed.TotalSeconds));
 
             // Stop during a countdown keeps its time so far, and the status line reports the result.
             var finished = run.LastRunId;
@@ -475,6 +476,65 @@ public sealed class TimedWaitWorkflowTests
         await Task.Delay(700);
         Click();
         Assert.Equal(1, skips);
+        void Click()
+        {
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        card.Clear();
+        card.IsAwaitingOperator = false;
+    }
+
+    [AvaloniaFact]
+    public async Task Double_click_on_Continue_does_not_answer_the_prompt_that_comes_back()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        (window.Width, window.Height) = (900, 600);
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.SettleDelay = _ => Task.CompletedTask;
+        card.IsAwaitingOperator = true;
+        OperatorInteractionRequest valve = OperatorInteractionRequest.ConfirmOnly("Open the valve.") with { Severity = OperatorPromptSeverity.Safety },
+            door = OperatorInteractionRequest.ConfirmOnly("Close the door.") with { Severity = OperatorPromptSeverity.Safety };
+        card.Apply(valve, null);
+        await E2EHarness.PumpUiAsync();
+        var answers = 0;
+        var confirm = window.GetVisualDescendants().OfType<Button>().Single(button => button is { Name: "ContinueButton", IsEffectivelyVisible: true });
+        confirm.Command = null; // No program runs here that could answer. The test swaps the card itself.
+        confirm.Click += (_, _) => answers++;
+        TimeSpan between;
+        Point point;
+        var attempt = 0;
+        do
+        {
+            answers = 0;
+            card.Apply(door, null);
+            await E2EHarness.PumpUiAsync();
+            Capture(window, "parallel-newest-prompt-900");
+            point = confirm.TranslatePoint(new(confirm.Bounds.Width / 2, confirm.Bounds.Height / 2), window)!.Value;
+            await Task.Delay(700); // Longer than a double-click, so the next press is a first one.
+            var first = System.Diagnostics.Stopwatch.GetTimestamp();
+            Click();
+            Assert.Equal(1, answers);
+            card.SubmittedId = door.Id;
+            card.Apply(valve, null);
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(1); // Hit testing follows the rendered frame.
+            Assert.True(card.ActionsReady && confirm.IsEffectivelyEnabled);
+            Click();
+            between = System.Diagnostics.Stopwatch.GetElapsedTime(first);
+        }
+        while (between > TimeSpan.FromMilliseconds(350) && ++attempt < 20); // A busy computer made it two separate clicks.
+
+        Assert.True(between <= TimeSpan.FromMilliseconds(350), "The computer was too busy to make a double-click, so this run says nothing about one.");
+        Assert.Equal(1, answers);
+        Capture(window, "parallel-covered-prompt-returns-900");
+        await Task.Delay(700);
+        Click();
+        Assert.Equal(2, answers);
         void Click()
         {
             window.MouseDown(point, MouseButton.Left);

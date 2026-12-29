@@ -71,7 +71,13 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     // Entries of a prompt that another one covered, by request. A Safety prompt starts over when it returns.
     private readonly Dictionary<string, InteractionFieldViewModel[]> _coveredFields = new(StringComparer.Ordinal);
 
+    /// Steps whose countdown a pause freezes, also while another card covers them.
+    private readonly HashSet<Guid> _freezingSteps = [];
+    internal IReadOnlyCollection<Guid> FreezingSteps => _freezingSteps;
+
     internal string? RequestId { get; private set; }
+    /// The request that the operator has answered. What follows it does not cover it.
+    internal string? SubmittedId { get; set; }
     internal Guid? ProducerStepId { get; private set; }
     internal string? ProducerStepName { get; private set; }
 
@@ -131,6 +137,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             ? Diagram is null ? $"Diagram unavailable. {diagram.Description}" : diagram.Description
             : null;
         ProducerStepId = request?.ProducerStepId;
+        if (ProducerStepId is { } step) _ = _waitPause == WaitPausePolicy.FreezeCountdown ? _freezingSteps.Add(step) : _freezingSteps.Remove(step);
         ProducerStepName = request?.ProducerStepName;
         InteractionValidationError = null;
         InteractionTitle = request?.Title ?? "Operator attention";
@@ -159,6 +166,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     public void Clear()
     {
         _coveredFields.Clear();
+        _freezingSteps.Clear();
         SettleActions(null);
         RequestId = null;
         _severity = OperatorPromptSeverity.Normal;
@@ -260,7 +268,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     {
         if (IsWait) _waitCardClosedAt = Environment.TickCount64;
         var generation = ++_settleGeneration;
-        if (next is null || (next.Wait is null && !(Environment.TickCount64 - _waitCardClosedAt < SettleTime.TotalMilliseconds)))
+        // A card that covers an unanswered one can come up under a click that was meant for the other.
+        var covers = RequestId is not null && RequestId != SubmittedId;
+        if (next is null || (next.Wait is null && !covers && !(Environment.TickCount64 - _waitCardClosedAt < SettleTime.TotalMilliseconds)))
         {
             ActionsReady = true;
             return;

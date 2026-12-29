@@ -208,7 +208,7 @@ public sealed class OpenTapRunControlState : IDisposable
             if (_stopping && pending is not null) return false;
             if (transportOnly && pending is not null)
             {
-                if (pending.Wait is null && !_manualPause) return false;
+                if (!_manualPause) return false;
                 // Withdraw the operator's pause. The request itself stays open. A pause stops live readings, so a
                 // prompt that needs one could otherwise never be answered. It must be read again after the pause.
                 _manualPause = false;
@@ -576,6 +576,10 @@ public sealed class OpenTapRunControlState : IDisposable
         {
             _readoutTimestamp = null;
             _readoutPeriod++;
+            // Its value must not come back either, or the card would offer Continue for it.
+            var covered = _open.FindIndex(request => request.Id == _shownId);
+            if (covered >= 0 && _open[covered] is { Wait: null, Readout: { } reading } request)
+                _open[covered] = request with { Readout = reading with { Value = null } };
         }
 
         _shownId = shown?.Id;

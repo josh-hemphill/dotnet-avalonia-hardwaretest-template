@@ -77,10 +77,13 @@ public partial class RunTestViewModel
     {
         Interaction.RefreshPause();
         if (OpenWaitStatus() is { } waiting) Status = waiting;
-        if (_runSession.PendingInteraction is { Wait: { Running: true, Pause: WaitPausePolicy.FreezeCountdown }, ProducerStepId: { } step })
+        // No progress arrives while a countdown is frozen or covered, so its row follows the pause here.
+        var open = _runSession.PendingInteraction;
+        foreach (var step in open is null ? [] : Interaction.FreezingSteps)
         {
-            _ = StepTree.ApplyLiveStep(step.ToString(), null, Interaction.IsWaitFrozen ? "Paused" : "Running", null, null);
-            StepTree.RollupParentStatuses(); // No progress arrives while the countdown is frozen.
+            if (step != open!.ProducerStepId && StepTree.FindStepById(step.ToString()) is { } covered && StatusChip.IsTerminal(covered.ChipText)) continue;
+            _ = StepTree.ApplyLiveStep(step.ToString(), null, _runControl.IsPaused ? "Paused" : "Running", null, null);
+            StepTree.RollupParentStatuses();
         }
 
         SyncShownDetail();
@@ -158,6 +161,7 @@ public partial class RunTestViewModel
         var acknowledged = false;
         var pauseChanges = Volatile.Read(ref _pauseChanges);
         _submittingOperatorResponse = true;
+        Interaction.SubmittedId = request.Id;
         try
         {
             acknowledged = await _runSession.SubmitOperatorResponseAsync(
@@ -170,6 +174,7 @@ public partial class RunTestViewModel
             await RunOnUiAsync(() =>
             {
                 _submittingOperatorResponse = false;
+                if (!acknowledged) Interaction.SubmittedId = null;
                 // An answered prompt ends a pause, as it does in the host. The host keeps a pause requested during
                 // a wait, or after the answer.
                 void EndPause()

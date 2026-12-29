@@ -37,8 +37,8 @@ public partial class InteractionHostView : UserControl
             }, RoutingStrategies.Tunnel);
         }
 
-        // A short wait enables its actions within the time of a double-click on Start wait.
-        RepeatedClicks.Ignore(PauseWaitButton, SkipWaitButton);
+        // The next card can be ready within the time of a double-click.
+        RepeatedClicks.Ignore(ContinueButton, PauseWaitButton, SkipWaitButton, CancelPromptButton);
         AddHandler(KeyDownEvent, OnChoiceKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyDownEvent, OnReadKeyDown);
         DataContextChanged += OnDataContextChanged;

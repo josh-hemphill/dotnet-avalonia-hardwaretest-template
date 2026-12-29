@@ -89,6 +89,7 @@ public sealed class ParallelInteractionTests
         control.BeginPendingInteraction(question);
         Assert.True(Answer(control, question));
         Assert.False(control.TryResume(Reply(1), transportOnly: false)); // The reading is from before the prompt covered it.
+        Assert.Equal((1, null), (control.PendingInteraction!.ReadoutSequence, control.PendingInteraction.Readout!.Value));
 
         var soak = Wait("Soak", 60);
         control.BeginPendingInteraction(soak);

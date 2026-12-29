@@ -60,7 +60,7 @@
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                   ToolTip.Tip="Skip this wait and record it as skipped. A pause you asked for still applies."
                   AutomationProperties.Name="Skip wait" />
-          <Button Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
+          <Button x:Name="CancelPromptButton" Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
                   IsEnabled="{Binding Interaction.ActionsReady}"
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                   AutomationProperties.Name="Cancel prompt" />

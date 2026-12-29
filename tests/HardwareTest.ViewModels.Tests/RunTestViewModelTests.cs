@@ -2271,6 +2271,109 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public void Row_of_a_covered_countdown_follows_the_pause()
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.IsRunning = true;
+        session.Tree.Clear();
+        var ids = new Dictionary<string, Guid>();
+        var branches = new OpenTapStepNode { Id = Guid.NewGuid().ToString(), Name = "Branches", Path = "Branches" };
+        session.Tree.Add(branches);
+        foreach (var name in new[] { "Oven", "Soak", "Settle", "Door" })
+        {
+            ids[name] = Guid.NewGuid();
+            branches.Children.Add(new() { Id = ids[name].ToString(), Name = name, Path = "Branches/" + name });
+        }
+
+        vm.StepTree.RebuildFromHost();
+        string Row(string name)
+        {
+            return vm.StepTree.FindStepById(ids[name].ToString())!.ChipText;
+        }
+
+        void Open(OperatorInteractionRequest request, string name)
+        {
+            _ = vm.StepTree.ApplyLiveStep(ids[name].ToString(), null, request.Wait is { Running: true } ? "Running" : "Awaiting operator", null, null);
+            session.BeginInteraction(request with { ProducerStepId = ids[name], ProducerStepName = name });
+            vm.RevealWaitingOperatorRequest();
+        }
+
+        Open(OperatorInteractionRequest.ForWait("Oven", "Oven", 90, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown), "Oven");
+        Open(OperatorInteractionRequest.ForWait("Settle", "Settle", 90, canSkip: false, running: true, WaitPausePolicy.AfterWait), "Settle");
+        Open(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown), "Soak");
+        control.Pause();
+        // The host freezes every countdown that allows it, also the one that is out of sight.
+        Assert.Equal(("Paused", "Running", "Paused"), (Row("Oven"), Row("Settle"), Row("Soak")));
+
+        Open(OperatorInteractionRequest.ConfirmOnly("Close the door"), "Door");
+        control.Resume();
+        Assert.Equal(("Running", "Running", "Running", "Awaiting"), (Row("Oven"), Row("Settle"), Row("Soak"), Row("Door")));
+
+        // One that has finished behind the prompt keeps its outcome, and an offer that repeats a step is not a countdown.
+        _ = vm.StepTree.ApplyLiveStep(ids["Oven"].ToString(), null, "Pass", "Pass", null);
+        Open(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false, WaitPausePolicy.FreezeCountdown), "Soak");
+        control.Pause();
+        Assert.Equal(("Pass", "Awaiting"), (Row("Oven"), Row("Soak")));
+
+        // A stopped run has the last word.
+        session.Abort();
+        control.Resume();
+        Assert.Equal("Pass", Row("Oven"));
+    }
+
+    [Theory]
+    [InlineData(OperatorPromptSeverity.Normal)]
+    [InlineData(OperatorPromptSeverity.Safety)]
+    public async Task Prompt_that_covers_an_open_one_waits_before_it_takes_an_answer(OperatorPromptSeverity severity)
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        TaskCompletionSource settle = new();
+        vm.Interaction.SettleDelay = _ => settle.Task;
+        var valve = OperatorInteractionRequest.ConfirmOnly("Open the valve") with { Severity = severity };
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        session.BeginInteraction(valve);
+        vm.RevealWaitingOperatorRequest();
+        Assert.True(vm.Interaction.ActionsReady);
+
+        // A parallel branch asks just before the operator selects Continue, so the click reaches the wrong card.
+        session.BeginInteraction(door);
+        vm.RevealWaitingOperatorRequest();
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Null(session.LastInteractionResponse);
+        settle.SetResult();
+        await WaitUntilAsync(() => vm.Interaction.ActionsReady);
+
+        // A refused answer leaves the prompt open, so the next one covers it again.
+        session.AcknowledgeOperatorResponse = _ => Task.FromResult(false);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        settle = new();
+        var cover = OperatorInteractionRequest.ConfirmOnly("Fit the cover");
+        session.BeginInteraction(cover);
+        vm.RevealWaitingOperatorRequest();
+        Assert.False(vm.Interaction.ActionsReady);
+        settle.SetResult();
+        await WaitUntilAsync(() => vm.Interaction.ActionsReady);
+
+        // What comes back after an answer is ready at once, like any prompt that follows another.
+        settle = new();
+        session.AcknowledgeOperatorResponse = null;
+        foreach (var next in new[] { door, valve })
+        {
+            await vm.ContinueOperatorCommand.ExecuteAsync();
+            Assert.Equal((next.Id, true), (vm.Interaction.RequestId, vm.Interaction.ActionsReady));
+        }
+
+        Assert.Equal((door.Id, valve.Id), (session.LastInteractionResponse!.RequestId, session.PendingInteraction!.Id));
+    }
+
+    [Fact]
     public async Task Paused_reading_says_so_and_the_card_can_resume_it()
     {
         var session = new FakeOpenTapSession();
@@ -2347,6 +2450,42 @@ public sealed class RunTestViewModelTests
         vm.RevealWaitingOperatorRequest();
         Assert.Equal((second.Id, ""), (vm.Interaction.RequestId, vm.Interaction.InteractionFields[0].Value));
         session.Abort();
+    }
+
+    [Fact]
+    public async Task Guarded_prompt_that_returns_waits_for_a_new_reading()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        var guarded = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { LimitLow = 0.995, LimitHigh = 1.005, Format = "F3", RequireInRange = true },
+        };
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        void Publish(long sequence)
+        {
+            Assert.True(session.UpdateReadout(guarded with { ReadoutSequence = sequence, Readout = guarded.Readout with { Value = 1 } }));
+            vm.RevealWaitingOperatorRequest();
+        }
+
+        session.BeginInteraction(guarded);
+        Publish(1);
+        Assert.True(vm.Interaction.ReadoutReady);
+        session.BeginInteraction(door);
+        vm.RevealWaitingOperatorRequest();
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+
+        // The host refuses the reading from before, so the card must not offer it.
+        Assert.Equal((guarded.Id, false), (vm.Interaction.RequestId, vm.Interaction.ReadoutReady));
+        Assert.EndsWith("unavailable · Waiting for an in-range reading", vm.Interaction.ReadoutText, StringComparison.Ordinal);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Equal(door.Id, session.LastInteractionResponse!.RequestId);
+        Publish(2);
+        Assert.True(vm.Interaction.ReadoutReady);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Equal(guarded.Id, session.LastInteractionResponse!.RequestId);
     }
 
     [Fact]
