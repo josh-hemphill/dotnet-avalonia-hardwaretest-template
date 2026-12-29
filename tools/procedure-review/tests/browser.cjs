@@ -1008,7 +1008,7 @@ async function run(browser, part) {
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
-        "directfragment", "duplicatestem"];
+        "directfragment", "duplicatestem", "tableduplicate", "coverage"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1178,7 +1178,7 @@ async function run(browser, part) {
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
-            if (part === "tableref" || part === "directfragment") suites[0].draft = "entries";
+            if (["tableref", "directfragment", "tableduplicate"].includes(part)) suites[0].draft = "entries";
             if (part === "duplicatestem") delete suites[0].draft;
             const shared = part === "sharedtable";
             const separate = part === "blankfile";
@@ -1197,7 +1197,7 @@ async function run(browser, part) {
             if (part === "topref") suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
                 { id: "spare", name: "Other", source: "data" });
             const metaKey = part === "filemeta" ? "file" : part === "zerometa" ? "size" :
-                part === "pathmeta" ? "owner" : part === "formatmeta" ? "meta" : null;
+                part === "coverage" ? "coverage" : part === "pathmeta" ? "owner" : part === "formatmeta" ? "meta" : null;
             if (metaKey) suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
                 { id: "data", name: "Data" }, { id: metaKey, name: "File" });
             if (shared) suites.splice(0, 1, { id: "slot", name: "Supply", source: "entries" },
@@ -1227,7 +1227,8 @@ async function run(browser, part) {
                     backups: [second],
                 } : metaKey ? {
                     custom: broken ? {
-                        [metaKey]: metaKey === "owner" ? { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] } :
+                        [metaKey]: metaKey === "coverage" ? { tests: ["[HV] Check range"] } :
+                            metaKey === "owner" ? { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] } :
                             metaKey === "size" ? 0 : metaKey === "meta" ? { format: "json", path: "expected.json" } : "expected.json",
                         data: { ...example, project: "expected" },
                     } : expected,
@@ -1259,6 +1260,10 @@ async function run(browser, part) {
                         { ...example, project: "supply" }], backups: [second],
                 } : part === "directfragment" ? {
                     entries: broken ? { tests: expected.tests } : expected, backups: [second],
+                } : part === "tableduplicate" ? {
+                    entries: broken ? { "supply.json": { ...expected, format: example.format },
+                        "supply.draft.json": { ...expected, format: example.format }, "Supply.project.json": second } :
+                        { slot: expected },
                 } : part === "duplicatestem" ? {
                     entries: broken ? { "Supply.json": { ...expected, format: example.format },
                         "Supply.draft.json": { ...expected, format: example.format } } : { slot: expected },
@@ -1288,13 +1293,13 @@ async function run(browser, part) {
                     inputs.push({ ...pack(second), name: "Supply.project.json" });
                 await p.setInputFiles("[name=file]", inputs);
                 await inDialog("Import");
-                await inDialog("Load decisions");
+                if (part !== "tableduplicate" || broken) await inDialog("Load decisions");
                 if (byName && !broken) await inDialog("Use these matches");
                 await p.waitForFunction(() => !busy);
                 const report = await p.innerText("dialog");
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
-                    assert.match(report, duplicate || part === "duplicatestem" ? /more than one draft or backup/ :
+                    assert.match(report, duplicate || part === "duplicatestem" || part === "tableduplicate" ? /more than one draft or backup/ :
                         invalid ? /Not loaded/ : /cannot read/);
                     if (separate || fragment) assert.match(report, /batch\[slot\]/);
                 } else if (separate) {
@@ -4604,6 +4609,8 @@ async function run(browser, part) {
         await run(browser, "lateconflict");
         await run(browser, "directfragment");
         await run(browser, "duplicatestem");
+        await run(browser, "tableduplicate");
+        await run(browser, "coverage");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

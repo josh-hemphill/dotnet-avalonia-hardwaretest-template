@@ -3439,6 +3439,8 @@ test("legacy source paths and descriptive fields do not compete with healthy wor
     const extras = [{ source: ["a.bas", "b.c"] }, { source: "[Rev C] station.py" }, { notes: "{TBD}" }];
     extras.push({ provenance: { generator: "agent/1", sources: ["legacy/psu.py"] } },
         { coverage: { tests: ["Check range"] } }, { meta: { events: ["Bench booked"] } },
+        { coverage: { tests: ["[HV] Check range", "{TBD} range"] } }, { meta: { events: ["[Lee] Bench booked"] } },
+        { coverage: { tests: "[HV] Check range" } }, { meta: { events: "{TBD} Book bench" } },
         { info: { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] } });
     extras.push({ notes: "[Lee, tests: 12 of 14 done]" }, { notes: "{project: Rack 4} check wiring" });
     extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
@@ -3518,6 +3520,8 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["info", { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] }],
         ["info", { generator: "agent/1", sources: ["legacy/psu.py"] }],
         ["coverage", { tests: ["Check range"] }], ["meta", { events: ["Bench booked"] }],
+        ["coverage", { tests: ["[HV] Check range"] }], ["meta", { events: ["[Lee] Bench booked"] }],
+        ["info", { events: "{TBD} Book bench" }],
         ["counts", JSON.stringify({ project: "power-supply", tests: 12 })],
         ["assignments", JSON.stringify({ project: "Rack 4", owner: "Lee" })],
         ["status", { project: "power-supply", tests: "12/14" }], ["status", { project: "power-supply", tests: { passed: 12, failed: 2 } }],
@@ -6879,6 +6883,7 @@ test("a fragment beside a keyed draft keeps its place without sharing a sign-off
         { tests: [] }, { project: null, tests: [] }, JSON.stringify({ tests: d.tests }), { tests: null },
         { events: M.record(signedManual("Meter")).events }, { name: null, events: [] }, { events: null },
         { data: { tests: d.tests } }, [{ tests: null }], { draft: { events: [] } }, { data: '{"tests":null}' },
+        { tests: JSON.stringify(d.tests) }, { events: ['{"cmd":'] }, { tests: ['{"id":"t1"}'] },
         { data: { project: d.project, sources: d.sources, generator: d.generator } }])
     for (const supplied of [true, false]) for (const reverse of [false, true]) {
         const w = world(), p = M.project("Meter");
@@ -6936,7 +6941,8 @@ test("a blank beside a keyed draft cannot give its suite a signed namesake", () 
 for (const shape of ["draft", "backup", "conflicting", "entry", "packed and loose", "two loose", "two referenced",
     "exact names", "similar names", "file names", "lowercase file names", "backup names"])
 test("an invalid listed record cannot take separate decisions by name · " + shape, () => {
-    for (const route of ["first", "last", "later", "reopened", "target", ...(shape.endsWith(" names") ? ["inside"] : [])]) {
+    const embedded = shape.endsWith(" names") ? ["inside", "shared", "shared reversed"] : [];
+    for (const route of ["first", "last", "later", "reopened", "target", ...embedded]) {
         let w = world();
         const p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });
@@ -6968,6 +6974,12 @@ test("an invalid listed record cannot take separate decisions by name · " + sha
                 data.entries = [other, other];
             } else data.entries = { s1: { ...d, tests: null } };
             if (route === "inside" && broken) data.backups = [M.record(p)];
+            if (route.startsWith("shared") && broken) {
+                row.source = "entries";
+                const records = [...Object.entries(data.entries), ["Meter.project.json", M.record(p)]];
+                if (route === "shared reversed") records.reverse();
+                data.entries = Array.isArray(data.entries) ? records.map(([, item]) => item) : Object.fromEntries(records);
+            }
             return { file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
         };
         const backup = file(M.record(p), "Meter.project.json", "backup");
@@ -6983,7 +6995,7 @@ test("an invalid listed record cannot take separate decisions by name · " + sha
             assert.equal(w.file().suites[0].needsDraft, undefined);
             continue;
         }
-        if (route === "reopened") {
+        if (route === "reopened" || route.startsWith("shared")) {
             const copy = world();
             copy.load([{ file: "saved.json", ...files.open(Buffer.from(JSON.stringify(w.file())), M.readable) }]);
             w = copy;
@@ -7261,6 +7273,8 @@ test("wrapper metadata named after another suite does not count as a second entr
         ["owner", { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] }],
         ["meta", { generator: "agent/1", sources: ["legacy/psu.py"] }],
         ["coverage", { tests: ["Check range"] }], ["meta", { events: ["Bench booked"] }],
+        ["coverage", { tests: ["[HV] Check range"] }], ["meta", { events: ["[Lee] Bench booked"] }],
+        ["coverage", { tests: "{TBD} Check range" }], ["meta", { events: "[Lee] Bench booked" }],
         ["meta", '{"project":"rack","revision":"B"}']])
     for (const reverse of [false, true]) for (const byId of [false, true]) for (const byName of [false, true]) {
         const w = world(), p = M.project("Supply");

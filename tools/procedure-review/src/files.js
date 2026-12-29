@@ -42,7 +42,19 @@ const reviewFiles = (() => {
     // A blank or serialized list can still be an unreadable record.
     const count = (n) => (Number.isInteger(n) && n >= 0) || (typeof n === "string" && /^\s*\d+\s*$/.test(n));
     function progress(value) {
-        if (typeof value === "string") return !!value.trim() && !/^\s*[\[{]/.test(value);
+        if (typeof value === "string") {
+            if (!value.trim()) return false;
+            if (!/^\s*[\[{]/.test(value)) return true;
+            // A leading tag such as [HV] is common in checklist labels.
+            // Distinguish it from serialized or truncated records just
+            // as we do for a string occupying the entire cell.
+            try {
+                JSON.parse(value);
+                return false;
+            } catch {
+                return !truncated(value);
+            }
+        }
         // Coverage lists and calendar entries can contain plain labels.
         // Empty, structured or JSON-encoded lists can be broken records.
         if (Array.isArray(value)) return value.length > 0 && value.every((x) => typeof x === "string" && progress(x));
@@ -869,15 +881,11 @@ const reviewFiles = (() => {
         const tableName = (s, x) => fromTable(s, x) && exact(s, x);
         const tableSimilar = (s, x) => fromTable(s, x) && bySimilarity(s, x);
         const tableMatches = [...loose, ...invalid].some((x) => x.sourceTable) ? [tableName, tableSimilar] : [];
-        for (const matches of [byId, byLabel, referenced, ...tableMatches, exact, bySimilarity]) {
-            // Give the table's own entries the first chance to match.
-            // Before considering outside namesakes, protect any gaps
-            // left by damage found during either parsing or replay.
-            if (matches === exact) {
-                const damaged = new Set([...pending].map((x) => x.sourceTable).filter(Boolean));
-                // Duplicate entries will be refused together. Protect
-                // their names before a separate backup can take one
-                // just by spelling it more precisely.
+        const byName = [...tableMatches, exact, bySimilarity];
+        for (const matches of [byId, byLabel, referenced, ...byName]) {
+            // Only explicit matches outrank a duplicate refusal. The
+            // source table itself can also contain a signed namesake.
+            if (matches === byName[0]) {
                 const groups = new Map();
                 for (const x of loose) {
                     if (x.placed) continue;
@@ -895,6 +903,12 @@ const reviewFiles = (() => {
                             candidates[0].needsDraft = true;
                     }
                 }
+            }
+            // Give the table's own entries the first chance to match.
+            // Before considering outside namesakes, protect any gaps
+            // left by damage found during either parsing or replay.
+            if (matches === exact) {
+                const damaged = new Set([...pending].map((x) => x.sourceTable).filter(Boolean));
                 for (const s of suites) {
                     if (s.draft || s.project || s.several) continue;
                     const field = s.unreadTable ?? s.hints?.find((hint) => damaged.has(hint));
@@ -921,7 +935,7 @@ const reviewFiles = (() => {
             const pairs = loose
                 .filter((x) => !x.placed)
                 .flatMap((x) => free.filter((s) => matches(s, x) &&
-                    (!s.needsDraft || x.field === "draft" || matches === byId || matches === byLabel || matches === referenced))
+                    (!s.needsDraft || x.field === "draft" || !byName.includes(matches)))
                     .map((s) => ({ s, x })));
             // Even a tie on the last name pass can leave a listing bare
             // after duplicate refusal. Protect it on subsequent imports.
