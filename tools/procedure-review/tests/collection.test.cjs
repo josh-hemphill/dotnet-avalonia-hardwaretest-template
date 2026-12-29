@@ -1786,37 +1786,154 @@ test("a remembered peer listing survives a local ID collision · " + mode, () =>
         assert.deepEqual(approvedSuites(w), mode === "signed" ? ["Board A"] : []);
     }
 });
-for (const action of ["same", "sign", "withdraw", "fork"])
-test("a suite-labelled project backup between peer exports preserves the manual match · " + action, () => {
-    for (const keyed of [true, false]) for (const target of [null, 0]) {
+for (const form of ["empty", "template", "signed"])
+test("a second peer board cannot take the remembered destination ID · " + form, () => {
+    for (const reverse of [true, false]) for (const keyed of [true, false])
+    for (const local of [true, false]) for (const collision of ["none", "draft", "signed"]) {
+        const w = world(), q = signedManual("Template");
+        const signed = structuredClone(M.record(q));
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const rows = [{ id: "d", name: "Board C" }];
+        if (collision === "draft") rows.unshift({ id: "c", name: "Supply", draft: draft("psu") });
+        if (collision === "signed") rows.unshift({ id: "c", name: "Board A", project: signed });
+        assert.deepEqual(w.load([input({ ...w.file(), suites: rows })]).problems, []);
+        const peer = (first = false) => {
+            const suites = [{ id: "c", name: first || local ? "Board C" : "Bench C", project: M.record(q) }];
+            if (first && collision === "signed") suites.push({ id: "a", name: "Board A", project: signed });
+            if (!first) {
+                const extra = { id: "d", name: "Board E" };
+                if (form === "signed") extra.project = signed;
+                if (form === "template") extra.project = { ...signed, events: signed.events.slice(0, -1) };
+                suites.push(extra);
+            }
+            if (reverse) suites.reverse();
+            const data = { ...w.file(), id: "peer", suites };
+            if (keyed) for (const s of suites) if (s.project) {
+                (data.entries ??= {})[s.id] = s.project;
+                delete s.project;
+            }
+            return input(data);
+        };
+        assert.deepEqual(w.load([peer(true)]).problems, []);
+        const owner = w.col.suites.at(-1);
+        if (local) owner.name = "Bench C";
+        const before = w.file().suites;
+        for (const step of ["same", "withdraw", "repeat"]) {
+            if (step === "withdraw") M.apply(q, { type: "reopen", id: 1 });
+            const r = w.load([peer()]);
+            const context = JSON.stringify({ form, reverse, keyed, local, collision, step, changes: actions(r) });
+            assert.deepEqual(r.problems, [], context);
+            assert.deepEqual(w.col.suites.map((s) => s.name), [...before.map((s) => s.name), "Board E"], context);
+            if (collision !== "none") assert.deepEqual(w.file().suites[0], before[0], context);
+            if (step === "withdraw") assert.equal(r.changes.find((c) => c.action === "updated")?.confirmMatch, owner.name, context);
+            assert.deepEqual(w.project(owner.name).events, q.events, context);
+            const expected = collision === "signed" ? ["Board A"] : [];
+            if (step === "same") expected.push(owner.name);
+            if (form === "signed") expected.push("Board E");
+            assert.deepEqual(approvedSuites(w), expected, context);
+            w.col = structuredClone(w.col);
+        }
+    }
+});
+test("a peer ID swap keeps both manual boards after both destinations are renamed", () => {
+    for (const reverse of [true, false]) for (const keyed of [true, false]) for (const empty of [true, false]) {
+        const w = world(), c = signedManual("Template"), d = structuredClone(c);
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        const local = [{ id: "d", name: "Board C" }, { id: "c", name: "Board D" }];
+        if (!empty) for (const row of local) row.project = M.record(c);
+        assert.deepEqual(w.load([input({ ...w.file(), suites: local })]).problems, []);
+        const peer = () => {
+            const suites = [{ id: "c", name: "Board C", project: M.record(c) },
+                { id: "d", name: "Board D", project: M.record(d) }];
+            if (reverse) suites.reverse();
+            const data = { ...w.file(), id: "peer", suites };
+            if (keyed) for (const row of suites) {
+                (data.entries ??= {})[row.id] = row.project;
+                delete row.project;
+            }
+            return input(data);
+        };
+        assert.deepEqual(w.load([peer()]).problems, []);
+        for (const s of w.col.suites) s.name = s.name.replace("Board", "Bench");
+        M.apply(c, { type: "reopen", id: 1 });
+        for (const first of [true, false]) {
+            const r = w.load([peer()]);
+            assert.deepEqual(r.problems, []);
+            if (first) assert.equal(r.changes.find((x) => x.action === "updated").confirmMatch, "Bench C");
+            assert.deepEqual(w.col.suites.map((s) => s.id), ["d", "c"]);
+            assert.deepEqual(approvedSuites(w), ["Bench D"]);
+        }
+    }
+});
+test("a returning fork keeps its destination beside a new draft reusing the local ID", () => {
+    for (const keyed of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), q = signedManual("Template");
+        const peer = (extra) => {
+            const row = { id: "c", name: "Board C" };
+            const data = { ...w.file(), id: "peer", suites: [row] };
+            if (keyed) data.entries = { c: M.record(q) };
+            else row.project = M.record(q);
+            if (extra) data.suites.push({ id: "d", name: "Power Supply", draft: draft("psu") });
+            if (reverse) data.suites.reverse();
+            return { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" };
+        };
+        w.load([file({ ...w.file(), suites: [{ id: "d", name: "Board C" }] }, "base.json", "collection")]);
+        assert.deepEqual(w.load([peer(false)]).problems, []);
+        w.col.suites[0].name = "Bench C";
+        M.apply(w.project("Bench C"), { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Local" });
+        M.apply(q, { type: "reopen", id: 1 });
+        const before = w.file().suites[0];
+        for (const action of ["new", "unchanged"]) {
+            const r = w.load([peer(true)]);
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /Both copies.*review work/);
+            assert.deepEqual(actions(r), ["Power Supply " + action]);
+            assert.deepEqual(w.file().suites[0], before);
+            assert.deepEqual(approvedSuites(w), ["Bench C"]);
+            assert.equal(w.col.suites[1].key, "psu");
+        }
+    }
+});
+for (const order of ["before", "between"]) for (const action of ["same", "sign", "withdraw", "finding", "fork"])
+test("a suite-labelled project backup " + order + " peer exports preserves the manual match · " + action, () => {
+    for (const id of ["c", "d"])
+    for (const local of [true, false]) for (const keyed of [true, false]) for (const target of [null, 0]) {
         const w = world(), signed = signedManual("Template");
         const q = action === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) : signed;
         const peer = (name) => {
-            const row = { id: "c", name };
+            const row = { id, name };
             const data = { ...w.file(), id: "peer", suites: [row] };
-            if (keyed) data.entries = { c: M.record(q) };
+            if (keyed) data.entries = { [id]: M.record(q) };
             else row.project = M.record(q);
             return { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" };
         };
         w.load([file({ ...w.file(), suites: [{ id: "d", name: "Board C" }] }, "base.json", "collection")]);
-        assert.equal(w.load([peer("Board C")]).changes[0].confirmMatch, "Board C");
+        if (order === "between") {
+            const first = w.load([peer("Board C")]);
+            assert.deepEqual(actions(first), ["Board C new"]);
+            assert.equal(first.changes[0].confirmMatch, id === "d" && !keyed ? undefined : "Board C");
+        }
         const finding = (p, text) => M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text });
         finding(q, "From the peer");
         const backup = file(M.record({ ...q, name: "Board C" }), "Board C.project.json", "backup");
-        assert.equal(w.load([backup], target).changes[0].action, "updated");
+        assert.equal(w.load([backup], target).changes[0].action, order === "before" ? "new" : "updated");
+        if (order === "before") assert.deepEqual(actions(w.load([peer("Board C")])), ["Board C unchanged"]);
+        if (local) w.col.suites[0].name = "Bench C";
+        const destination = w.col.suites[0].name;
         w.col = JSON.parse(JSON.stringify(w.col));
-        if (action === "fork") finding(w.project("Board C"), "Local only");
+        if (action === "fork") finding(w.project(destination), "Local only");
+        if (action === "finding") finding(q, "Later finding");
         if (action === "sign") review(q);
         if (action === "withdraw" || action === "fork") M.apply(q, { type: "reopen", id: 1 });
-        const r = w.load([peer("Bench C")]);
+        const r = w.load([peer(local ? "Board C" : "Bench C")]);
         assert.deepEqual(w.col.suites.map((s) => s.id), ["d"]);
         if (action === "fork") assert.match(r.problems[0].message, /Both copies.*review work/);
         else {
             assert.deepEqual(r.problems, []);
-            if (action !== "same") assert.equal(r.changes[0].confirmMatch, "Board C");
-            assert.deepEqual(w.project("Board C").events, q.events);
+            if (action !== "same") assert.equal(r.changes[0].confirmMatch, destination);
+            assert.deepEqual(w.project(destination).events, q.events);
         }
-        assert.deepEqual(approvedSuites(w), action === "withdraw" ? [] : ["Board C"]);
+        assert.deepEqual(approvedSuites(w), action === "withdraw" ? [] : [destination]);
     }
 });
 test("a newly listed board identifies a shared sign-off after both projects were renamed", () => {
