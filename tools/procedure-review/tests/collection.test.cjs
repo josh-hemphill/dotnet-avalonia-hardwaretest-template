@@ -6728,6 +6728,34 @@ test("custom sources with one referring row accept identifiable records independ
         assert.deepEqual(approvedSuites(w), size > 1 ? ["PSU"] : []);
     }
 });
+test("legacy tables recognize explicit project references independently of suite IDs and names", () => {
+    for (const ref of ["draft", "source"]) for (const reverse of [false, true])
+    for (const shape of ["array", "filename", "neutral", "single array", "single filename"]) {
+        const w = world(), single = shape.startsWith("single");
+        const suites = single ? [{ id: "s1", name: "Supply", source: "batch", draft: "psu" }] :
+            [{ id: "s1", name: "Supply", [ref]: "psu" }, { id: "s2", name: "Meter", [ref]: "dmm" }];
+        if (!single) suites.push({ id: "batch", name: "Batch" });
+        const peer = { ...w.file(), level: 2, suites, drafts: single ? [] : [draft("batch")] };
+        const load = (change) => {
+            const items = [draft("psu", change)];
+            if (!single) items.push(draft("dmm"));
+            if (reverse) items.reverse();
+            const batch = shape.endsWith("array") ? items : Object.fromEntries(items.map((item, i) =>
+                [shape === "neutral" ? "ab"[i] : item.project + ".json", item]));
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = w.load([{ file: "legacy.json", ...opened }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), single ? ["psu"] : ["psu", "dmm", "batch"]);
+        };
+        load();
+        review(w.project("Supply"));
+        if (!single) review(w.project("Meter"));
+        load((d) => (d.tests[0].configuration = "revised"));
+        assert.equal(w.project("Supply").tests[0].config, "revised");
+        assert.deepEqual(approvedSuites(w), single ? [] : ["Meter"]);
+    }
+});
 test("explicit cell references survive a custom table named after an unrelated suite", () => {
     for (const ref of ["source", "draft"]) for (const reverse of [false, true])
     for (const broken of [0, 1, 2]) {
@@ -6833,21 +6861,28 @@ test("a wrapper property matching an unrelated suite ID cannot turn it into a cu
         review(p);
         const slot = byId ? { id: "custom", name: p.name } : { id: "s1", name: p.name, source: "custom" };
         const suites = [slot, { name: "Data", ...(hint ? { id: "s2", [hint]: key } : { id: key }) }];
-        const peer = { ...w.file(), suites, signed: [M.record(p)], drafts: loaded ? [draft(key)] : [] };
+        const drafts = loaded ? [draft(key)] : [];
+        const filename = shape === "filename" || shape === "truncated";
+        if (filename) {
+            suites.push(hint ? { id: "s3", name: "File", [hint]: "file" } : { id: "file", name: "File Check" });
+            drafts.push(draft(hint ? "file" : "file-check"));
+        }
+        const extra = filename ? [drafts.at(-1).project] : [];
+        const peer = { ...w.file(), suites, signed: [M.record(p)], drafts };
         const load = (custom) => {
             const opened = files.open(Buffer.from(JSON.stringify({ ...peer, custom })));
             return w.load([{ file: "wrapper.json", ...opened }]);
         };
         const cell = { ...intended };
         if (shape === "unmarked") delete cell.format;
-        const r = load({ ...(shape === "filename" && { file: "psu.json" }), [key]: shape === "truncated" ? "{" : cell });
+        const r = load({ ...(filename && { file: "psu.json" }), [key]: shape === "truncated" ? "{" : cell });
         assert.deepEqual(r.without, loaded ? [p.name] : [p.name, "Data"]);
         assert.ok(r.problems.some((x) => x.file === p.name));
-        assert.deepEqual(w.col.suites.map((s) => s.key), [null, loaded ? key : null, "core"]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, loaded ? key : null, ...extra, "core"]);
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
         const corrected = load(intended);
         assert.deepEqual(corrected.problems.map((x) => x.file), hint && !loaded ? ["Data"] : []);
-        assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", loaded ? key : null, "core"]);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", loaded ? key : null, ...extra, "core"]);
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
     }
 });
@@ -6912,13 +6947,15 @@ test("wrapper metadata named after another suite does not count as a second entr
     }
 });
 test("a single wrapped draft cannot move to an unrelated listing on an ID or name match", () => {
-    for (const byId of [false, true]) for (const otherById of [false, true])
+    for (const byId of [false, true]) for (const match of ["name", "id", "reference"])
     for (const loaded of [false, true]) for (const marked of [false, true]) {
         const w = world(), p = M.project("Supply"), intended = draft("psu");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
         const slot = byId ? { id: "custom", name: p.name } : { id: "s1", name: p.name, source: "custom" };
-        const other = otherById ? { id: "psu", name: "Other" } : { id: "s2", name: "PSU" };
+        const otherById = match === "id";
+        const other = otherById ? { id: "psu", name: "Other" } : match === "reference" ?
+            { id: "s2", name: "Other", source: "psu" } : { id: "s2", name: "PSU" };
         const peer = { ...w.file(), suites: [slot, other], signed: [M.record(p)], drafts: loaded ? [draft("psu")] : [] };
         const load = (custom) => {
             const opened = files.open(Buffer.from(JSON.stringify({ ...peer, custom })));
@@ -6933,8 +6970,8 @@ test("a single wrapped draft cannot move to an unrelated listing on an ID or nam
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
         // An existing owner or a literal PSU suite ID still takes
         // priority on retry. Give Supply its own ID in those cases.
-        const corrected = otherById || loaded ? draft("supply") : intended;
-        assert.deepEqual(load(corrected).problems, []);
+        const corrected = match !== "name" || loaded ? draft("supply") : intended;
+        assert.deepEqual(load(corrected).problems.map((x) => x.file), match === "reference" && !loaded ? ["Other"] : []);
         assert.deepEqual(w.col.suites.map((s) => s.key), [corrected.project, loaded ? "psu" : null, "core"]);
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
     }

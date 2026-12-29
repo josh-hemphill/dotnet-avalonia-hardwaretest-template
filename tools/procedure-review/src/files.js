@@ -525,8 +525,9 @@ const reviewFiles = (() => {
                 // Two distinct entry keys identify a table even when
                 // both records are truncated or look like field names.
                 const labels = array ? [] : [key, ...stems(key)];
+                const hint = labels.find(cellReference);
                 const slot = labels.find((label) => suiteIds.has(label)) ??
-                    (cellReference(key) && !array ? listed.find((s) => s.hints?.includes(key))?.id : undefined);
+                    (hint && listed.find((s) => s.hints?.includes(hint))?.id);
                 if (slot) keyed.add(slot);
                 if (keyed.size > 1) return true;
 
@@ -538,7 +539,11 @@ const reviewFiles = (() => {
                 // identify the same suite even in a one-record table.
                 if (slot && marked(record) && ids.includes(slot)) return true;
                 const inside = [...ids, ...suiteNames(record.name)].map(plain);
-                const matches = listed.filter((s) => ids.includes(s.id) || inside.includes(names.get(s)));
+                // A manifest may name the project independently of
+                // both the suite ID and its display name.
+                const hints = ids.filter(cellReference);
+                const matches = listed.filter((s) => ids.includes(s.id) || inside.includes(names.get(s)) ||
+                    hints.some((id) => s.hints?.includes(id)));
                 // A single record needs corroboration from the suite
                 // pointing at this source, including for a one-item list.
                 const consistent = array || labels.some((label) => inside.includes(plain(label)));
