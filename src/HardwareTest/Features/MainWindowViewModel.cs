@@ -228,7 +228,7 @@ public partial class MainWindowViewModel : ReactiveObject
             if (PromptOwnsTransport)
             {
                 return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true
-                    ? "Continue the operator prompt" : "Review the waiting prompt on Run";
+                    ? "Continue the operator prompt" : $"Review the {(_openTap.PendingInteraction?.Wait is null ? "waiting prompt" : "timed wait")} on Run";
             }
 
             return IsPaused ? "Resume the run" : "Pause the run";

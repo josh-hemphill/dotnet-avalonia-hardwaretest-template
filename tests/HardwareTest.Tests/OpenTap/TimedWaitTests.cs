@@ -483,7 +483,8 @@ public sealed class TimedWaitTests
         Assert.Equal(Assert.Single(ids), Assert.Single(closed));
         var wait = run.Steps.Single(step => step.StepType == "Soak");
         Assert.Equal((TimedWaitResult.Stopped, "Cancelled"), (wait.TimedWait!.Outcome, wait.OutcomeLabel));
-        if (skip == WaitSkipPolicy.Never) Assert.InRange(wait.TimedWait.WaitedSeconds, 0.5, 30);
+        // The guard's second also covers the start of its step. Another test checks the counted time with a clock of its own.
+        if (skip == WaitSkipPolicy.Never) Assert.InRange(wait.TimedWait.WaitedSeconds, 0, 30);
         else Assert.Equal(0, wait.TimedWait.WaitedSeconds);
     }
 
@@ -528,6 +529,37 @@ public sealed class TimedWaitTests
         var run = await running;
         Assert.Equal((stop ? 0 : 1, stop), (next, run.Result == RunResult.Cancelled));
         Assert.Equal(TimedWaitResult.Stopped, run.Steps.Single(step => step.StepType == "Soak").TimedWait!.Outcome);
+    }
+
+    [Theory]
+    [InlineData(WaitSkipPolicy.Never)]
+    [InlineData(WaitSkipPolicy.BeforeStart)]
+    [InlineData(WaitSkipPolicy.WhileWaiting)]
+    public async Task Time_Guard_that_runs_out_during_a_later_pause_leaves_the_finished_wait_alone(WaitSkipPolicy skip)
+    {
+        var skipped = skip != WaitSkipPolicy.Never;
+        using var control = new OpenTapRunControlState();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = 0;
+        var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = skipped ? 600 : 0.3, Skip = skip, Pause = WaitPausePolicy.AfterWait };
+        var running = RunPlanAsync(Plan(Guard(wait), new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
+        {
+            if (value.Verdict is "Pass" or "Skipped") _ = finished.TrySetResult();
+            if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
+            context.Pause();
+            if (skipped) context.Resume(OperatorInteractionResponse.Skip(request.Id));
+        }, control: control);
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        // The guard's second passes while the program is held.
+        Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(1500)));
+        Assert.Equal((0, true), (next, control.IsPaused));
+        control.Resume(transportOnly: true);
+        var run = await running;
+        Assert.Equal(1, next);
+        var step = run.Steps.Single(step => step.StepType == "Soak");
+        Assert.Equal((skipped ? "Skipped" : "Pass", !skipped), (step.OutcomeLabel, step.Passed));
+        Assert.Equal(skipped ? TimedWaitResult.Skipped : TimedWaitResult.Completed, step.TimedWait!.Outcome);
+        Assert.NotEqual(RunResult.Cancelled, run.Result);
     }
 
     [Theory]
@@ -788,10 +820,11 @@ public sealed class TimedWaitTests
 
     [Theory]
     [InlineData("Within_Run", 2)]
+    [InlineData("Within_Run", 0)]
     [InlineData("Across_Runs", 1)]
     public async Task Preflight_counts_the_rows_that_a_sweep_runs(string behaviour, int rows)
     {
-        // One swept setting with three rows, one of them switched off.
+        // One swept setting with three rows, one or all of them switched off.
         ITestStep Sweep(ITestStep child)
         {
             OpenTapPluginSearch.SearchSerialized();
@@ -808,13 +841,14 @@ public sealed class TimedWaitTests
             _ = parameters.Add(Activator.CreateInstance(parameters.GetType().GetGenericArguments()[0],
                 [new[] { TypeData.GetTypeData(child).GetMember("Name") }, new object[] { "One", "Two", "Three" }]));
             _ = Property("SweepParameters", parameters);
-            _ = Property("EnabledRows", new[] { true, false, true });
+            _ = Property("EnabledRows", new[] { rows > 0, false, rows > 0 });
             _ = Property("CrossPlan", Enum.Parse(sweep.GetType().GetProperty("CrossPlan")!.PropertyType, behaviour));
             return sweep;
         }
 
         PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 900 })));
-        PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 1800d / rows })));
+        if (rows > 0) PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 1800d / rows })));
+        else PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 1800 }), new TimedWaitStep { DurationSeconds = 1800 }));
         Assert.Equal(rows == 2, Record.Exception(() => PlanExecutionBudget.Validate(Plan(Sweep(new TimedWaitStep { DurationSeconds = 1000 })))) is InvalidDataException);
         var times = 0;
         _ = await RunPlanAsync(Plan(Sweep(new QuietStep { Name = "Child", Act = () => times++ })), (_, _) => { });

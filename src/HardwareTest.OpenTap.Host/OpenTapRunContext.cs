@@ -265,7 +265,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             Control.Token.ThrowIfCancellationRequested();
         }
         Control.BeginPendingInteraction(request);
-        Announce();
+        Announce(opened: request);
         if (request.Wait is { } wait) return PresentWait(request, wait);
         var update = request;
         var response = Control.WaitForInteractionResponse(request.Id, read is null ? null : () =>
@@ -295,7 +295,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 });
             }
         });
-        Announce();
+        Announce(answered: request.Id);
         if (!response.Cancelled && notice is not null)
         {
             Control.Token.ThrowIfCancellationRequested();
@@ -342,12 +342,28 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     /// Tells the client which request is on screen now, also when one returns after a parallel prompt covered it.
     /// Reading and reporting under one lock keeps the frames of parallel branches in order.
-    private void Announce(string? closed = null)
+    private void Announce(string? closed = null, OperatorInteractionRequest? opened = null, string? answered = null)
     {
         lock (_announceSync)
         {
             if (closed is not null) _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closed });
+            // A step of another branch can already have asked again with the same ID.
+            if (answered is not null && _announcedId == answered) _announcedId = null;
             var shown = Control.PendingInteraction;
+            // Covered from the start: it has no card yet, but its row must show its state and follow a pause.
+            if (opened is not null && shown is not null && shown.Id != opened.Id)
+            {
+                _progress?.Report(new OpenTapProgress
+                {
+                    Message = string.Empty,
+                    StepId = opened.ProducerStepId?.ToString(),
+                    AwaitingOperator = true,
+                    InteractionRequest = opened,
+                    IsInteractionUpdate = true,
+                    StatusText = RowStatus(opened),
+                });
+            }
+
             if (shown?.Id == _announcedId) return;
             _announcedId = shown?.Id;
             if (shown is null) return;
@@ -359,10 +375,12 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 AwaitingOperator = true,
                 OperatorPromptMessage = shown.Message,
                 InteractionRequest = shown,
-                StatusText = shown.Wait is { Running: true } ? "Running" : "Awaiting operator",
+                StatusText = RowStatus(shown),
             });
         }
     }
+
+    private static string RowStatus(OperatorInteractionRequest request) => request.Wait is { Running: true } ? "Running" : "Awaiting operator";
 
     public Task<OpenTapRunSummary> ExecuteAsync(
         TestPlan plan,

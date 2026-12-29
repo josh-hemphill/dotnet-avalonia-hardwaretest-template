@@ -37,8 +37,8 @@ public partial class InteractionHostView : UserControl
             }, RoutingStrategies.Tunnel);
         }
 
-        // The next card can be ready within the time of a double-click.
-        RepeatedClicks.Ignore(ContinueButton, PauseWaitButton, SkipWaitButton, CancelPromptButton);
+        // The next card can be ready within the time of a double-click, and a second click would undo a toggle.
+        RepeatedClicks.Ignore(ContinueButton, PauseWaitButton, SkipWaitButton, CancelPromptButton, ReadMessageButton);
         AddHandler(KeyDownEvent, OnChoiceKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyDownEvent, OnReadKeyDown);
         DataContextChanged += OnDataContextChanged;

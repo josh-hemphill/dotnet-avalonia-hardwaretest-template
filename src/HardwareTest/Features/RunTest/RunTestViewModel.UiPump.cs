@@ -45,9 +45,11 @@ public partial class RunTestViewModel
 
     public void IngestProgress(OpenTapProgress progress)
     {
+        if (progress.InteractionRequest is { Wait.Running: true, ReadoutSequence: 0 }) PostToUi(() => TrackCountdown(progress.InteractionRequest));
         if (progress.IsInteractionUpdate)
         {
-            IngestReadout(progress.InteractionRequest);
+            if (progress.StatusText is not null) IngestCovered(progress);
+            else IngestReadout(progress.InteractionRequest);
             return;
         }
 

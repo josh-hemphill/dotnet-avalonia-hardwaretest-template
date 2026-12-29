@@ -1,4 +1,5 @@
 using System.Threading.Tasks;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Features.RunTest;
@@ -125,8 +126,29 @@ public partial class RunTestViewModel
 
     /// The engine can report a step as started after that step has already asked the operator.
     private string? StepStatus(StepUpdate update)
-        => update.Status == "Running" && _runSession.PendingInteraction is { Wait: { } wait } open && open.ProducerStepId?.ToString() == update.Id
-            ? !wait.Running ? "Awaiting operator" : Interaction.IsWaitFrozen ? "Paused" : update.Status : update.Status;
+    {
+        if (update.Status != "Running" || _runSession.PendingInteraction is not { } open) return update.Status;
+        if (open.Wait is { Running: false } && open.ProducerStepId?.ToString() == update.Id) return "Awaiting operator";
+        return _runControl.IsPaused && Interaction.FreezingSteps.Any(step => step.ToString() == update.Id) ? "Paused" : update.Status;
+    }
+
+    private void TrackCountdown(OperatorInteractionRequest started)
+    {
+        Interaction.Track(started);
+        if (_runControl.IsPaused) RefreshPauseState(); // Its row can already say Running.
+    }
+
+    /// A request that another one covers from the start has a row, but no card yet.
+    private void IngestCovered(OpenTapProgress opened)
+    {
+        lock (_progressSync)
+        {
+            RememberStepUpdate(opened);
+            _pendingForceFlush = true;
+        }
+
+        ScheduleUiFlush();
+    }
 
     private async Task ContinueOperatorAsync(bool skipWait = false)
     {
@@ -161,7 +183,7 @@ public partial class RunTestViewModel
         var acknowledged = false;
         var pauseChanges = Volatile.Read(ref _pauseChanges);
         _submittingOperatorResponse = true;
-        Interaction.SubmittedId = request.Id;
+        Interaction.Submit(request.Id);
         try
         {
             acknowledged = await _runSession.SubmitOperatorResponseAsync(
@@ -174,7 +196,7 @@ public partial class RunTestViewModel
             await RunOnUiAsync(() =>
             {
                 _submittingOperatorResponse = false;
-                if (!acknowledged) Interaction.SubmittedId = null;
+                if (!acknowledged) Interaction.AnswerRefused();
                 // An answered prompt ends a pause, as it does in the host. The host keeps a pause requested during
                 // a wait, or after the answer.
                 void EndPause()

@@ -68,7 +68,7 @@ public static class AuthoringIssueService
 
         // Text that is not a usable time yet has its own issue below, which also shows the text.
         foreach (var (nodeId, wait) in AuthoringWaits.In(draft).Where(item => !BasicExecutionLimits.IsValidWait(item.Wait.DurationSeconds)
-            && !draft.AuthoringState.IncompleteNumericText.ContainsKey(AuthoringDocumentState.FieldKey(item.NodeId, nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)))))
+            && !AuthoringWaits.HasUnfinishedTime(draft, item.NodeId)))
         {
             issues.Add(WaitDurationIssue(nodeId, wait, string.Empty));
         }

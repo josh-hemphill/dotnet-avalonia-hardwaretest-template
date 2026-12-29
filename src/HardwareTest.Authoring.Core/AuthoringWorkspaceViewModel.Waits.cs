@@ -53,7 +53,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             string Find()
             {
                 return !BasicExecutionLimits.IsValidWait(wait.DurationSeconds)
-                    || program.AuthoringState.IncompleteNumericText.ContainsKey(AuthoringDocumentState.FieldKey(nodeId, nameof(WaitDurationSeconds)))
+                    || AuthoringWaits.HasUnfinishedTime(program, nodeId)
                     ? AuthoringWaits.DurationRequirement
                     : AuthoringWaits.TotalIssue(program)?.Message ?? string.Empty;
             }

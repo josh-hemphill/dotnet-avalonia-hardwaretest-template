@@ -40,12 +40,7 @@ public static class OpenTapLoopProgress
             }
         }
 
-        if (TryReadEnabledRowCount(step, out var rows) && rows > 0)
-        {
-            return rows;
-        }
-
-        return null;
+        return TryReadEnabledRowCount(step, out var rows) ? rows : null;
     }
 
     public static string? FormatIteration(int index, int? total)
@@ -148,9 +143,9 @@ public static class OpenTapLoopProgress
                 }
             }
 
-            if (enabled > 0 || any > 0)
+            if (any > 0)
             {
-                count = enabled > 0 ? enabled : any;
+                count = enabled; // The engine runs nothing when every row is switched off.
                 return true;
             }
         }

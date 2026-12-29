@@ -79,7 +79,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     internal string? RequestId { get; private set; }
     /// The request that the operator has answered. What follows it does not cover it.
     /// Cleared when the card changes, because a later request can have the same ID.
-    internal string? SubmittedId { get; set; }
+    internal string? SubmittedId { get; private set; }
+    /// The card that followed that request before the host confirmed the answer.
+    private int _followed;
     internal Guid? ProducerStepId { get; private set; }
     internal string? ProducerStepName { get; private set; }
 
@@ -139,7 +141,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             ? Diagram is null ? $"Diagram unavailable. {diagram.Description}" : diagram.Description
             : null;
         ProducerStepId = request?.ProducerStepId;
-        if (ProducerStepId is { } step && _waitPause == WaitPausePolicy.FreezeCountdown) _freezingSteps[request!.Id] = step;
+        Track(request);
         ProducerStepName = request?.ProducerStepName;
         InteractionValidationError = null;
         InteractionTitle = request?.Title ?? "Operator attention";
@@ -160,6 +162,13 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
 
         HasInteractionFields = InteractionFields.Count > 0;
         RequestFocusFirstField?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// A pause also freezes a countdown that another request covers before its card has been drawn.
+    internal void Track(OperatorInteractionRequest? request)
+    {
+        if (request is { ProducerStepId: { } step, Wait: { Running: true, Pause: WaitPausePolicy.FreezeCountdown } })
+            _freezingSteps[request.Id] = step;
     }
 
     /// A request that is over does not return, so its entries must not fill a later one with the same ID.
@@ -277,22 +286,43 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     /// Brings keyboard and screen reader focus to the open card.
     internal void RequestAttention() => RequestFocusFirstField?.Invoke(this, EventArgs.Empty);
 
+    internal void Submit(string requestId)
+    {
+        SubmittedId = requestId;
+        _followed = 0;
+    }
+
+    /// The host refused the answer, so a card that came up in the meantime covers a request that is still open.
+    internal void AnswerRefused()
+    {
+        SubmittedId = null;
+        if (_followed == _settleGeneration) Settle(SettleTime);
+    }
+
     private void SettleActions(OperatorInteractionRequest? next)
     {
         if (IsWait) _waitCardClosedAt = Milliseconds();
-        var generation = ++_settleGeneration;
+        _settleGeneration++;
         // A card that covers an unanswered one can come up under a click that was meant for the other.
-        var covers = RequestId is not null && RequestId != SubmittedId;
+        var answered = RequestId is not null && RequestId == SubmittedId;
+        var covers = RequestId is not null && !answered;
         SubmittedId = null;
         if (next is null || (next.Wait is null && !covers && !(Milliseconds() - _waitCardClosedAt < SettleTime.TotalMilliseconds)))
         {
             ActionsReady = true;
+            if (next is not null && answered) _followed = _settleGeneration;
             return;
         }
 
         // A short countdown must leave time to use the actions it offers.
-        var delay = SettleDelay(next.Wait is { Running: true } wait && wait.Seconds / 2 < SettleTime.TotalSeconds
+        Settle(next.Wait is { Running: true } wait && wait.Seconds / 2 < SettleTime.TotalSeconds
             ? TimeSpan.FromSeconds(wait.Seconds / 2) : SettleTime);
+    }
+
+    private void Settle(TimeSpan time)
+    {
+        var generation = _settleGeneration;
+        var delay = SettleDelay(time);
         // Read once. A delay that ends between two readings would leave the actions off for good.
         var settled = delay.IsCompleted;
         ActionsReady = settled;

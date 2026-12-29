@@ -167,8 +167,8 @@ public sealed class TimedWaitWorkflowTests
             }
 
             // The whole message can cover the list. Asking for the step brings it back.
-            run.Interaction.IsMessageExpanded = true;
-            await E2EHarness.PumpUiAsync();
+            await ClickAsync(window, Find(window, "Read all"), 2);
+            Assert.True(run.Interaction.IsMessageExpanded);
             Assert.False(IsStepVisible(window, "Soak"));
             Press(window, Find(window, "Show this step"));
             await E2EHarness.PumpUiAsync();
@@ -585,7 +585,7 @@ public sealed class TimedWaitWorkflowTests
         var point = await ReachAsync(window, confirm);
         ClickAt(window, point, 1);
         Assert.Equal(1, answers);
-        card.SubmittedId = door.Id;
+        card.Submit(door.Id);
         card.Apply(valve, null);
         Assert.Equal(point, await ReachAsync(window, confirm));
         ClickAt(window, point, 2);

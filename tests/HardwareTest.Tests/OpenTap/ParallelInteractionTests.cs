@@ -435,21 +435,15 @@ public sealed class ParallelInteractionTests
         OperatorInteractionRequest question = OperatorInteractionRequest.ConfirmOnly("Close the door"), soak = Wait("Soak", 60);
         var ask = new AskStep { Name = "Door", Request = question, Before = () => { _ = started.SignalAndWait(Limit); if (!countdownLast) _ = asked.Wait(Limit); } };
         var wait = new AskStep { Name = "Soak", Request = soak, Before = () => { _ = started.SignalAndWait(Limit); if (countdownLast) _ = asked.Wait(Limit); } };
-        var parallel = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.ParallelStep").CreateInstance();
-        parallel.ChildTestSteps.Add(ask);
-        parallel.ChildTestSteps.Add(wait);
-        var plan = new TestPlan();
-        plan.ChildTestSteps.Add(parallel);
-
         var shown = new List<string>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var running = Task.Run(() => context.ExecuteAsync(plan, "parallel", null, null, new Observer(value =>
+        var running = RunBranches(context, ask, wait, value =>
         {
             worker.ApplyFromProgress(value);
             if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
             lock (shown) shown.Add(request.Message);
             asked.Set();
-        }), timeout.Token, "parallel-run", (_, _, _, _, _) => { }, (_, name) => name, null, null, null));
+        }, timeout.Token);
 
         // The countdown owns its clock, behind the question or in front of it.
         await time.Counting.WaitAsync(Limit);
@@ -474,6 +468,130 @@ public sealed class ParallelInteractionTests
         Assert.False(ask.Response!.Cancelled);
         Assert.Equal(RunResult.Passed, run.Result);
         Assert.Equal(countdownLast ? [question.Message] : [soak.Message, question.Message, soak.Message], shown);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Client_learns_of_a_request_that_is_covered_before_it_is_announced(bool countdown)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true });
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        using var started = new Barrier(2);
+        using ManualResetEventSlim opened = new(), covered = new();
+        OperatorInteractionRequest first = countdown ? Wait("Soak", 60) : OperatorInteractionRequest.ConfirmOnly("Open the valve"),
+            second = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        // The first branch stops between opening its request and announcing it, until the other one has announced its own.
+        control.OperatorStateChanged += () =>
+        {
+            if (opened.IsSet || control.PendingInteraction?.Id != first.Id) return;
+            opened.Set();
+            Assert.True(covered.Wait(Limit));
+        };
+        var early = new AskStep { Name = "First", Request = first, Before = () => started.SignalAndWait(Limit) };
+        var late = new AskStep { Name = "Second", Request = second, Before = () => { _ = started.SignalAndWait(Limit); _ = opened.Wait(Limit); } };
+        var frames = new List<(string Message, string? Status, bool Covered)>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = RunBranches(context, early, late, value =>
+        {
+            worker.ApplyFromProgress(value);
+            if (value.InteractionRequest is not { } request || value.StatusText is null) return;
+            lock (frames) frames.Add((request.Message, value.StatusText, value.IsInteractionUpdate));
+            if (request.Id == second.Id) covered.Set();
+        }, timeout.Token);
+        var status = countdown ? "Running" : "Awaiting operator";
+        await Until(() => { lock (frames) return frames.Count == 2; });
+        // The card keeps the newer request.
+        Assert.Equal(second.Id, worker.PendingInteraction?.Id);
+        Assert.True(Answer(control, second));
+        await Until(() => worker.PendingInteraction?.Id == first.Id);
+        if (countdown) time.Advance(60);
+        else Assert.True(Answer(control, first));
+        Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);
+        Assert.Equal([(second.Message, "Awaiting operator", false), (first.Message, status, true), (first.Message, status, false)], frames);
+    }
+
+    [Fact]
+    public async Task Client_sees_the_newer_of_two_countdowns_and_then_the_other_one_again()
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        using var started = new Barrier(2);
+        using var announced = new ManualResetEventSlim();
+        OperatorInteractionRequest first = Wait("Soak", 60), second = Wait("Settle", 30);
+        // A countdown starts a moment after its card. The second read of the time in a branch shows that its clock runs.
+        var reads = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        time.BeforeRead = () => _ = reads.AddOrUpdate(Environment.CurrentManagedThreadId, 1, (_, count) => count + 1);
+        var early = new AskStep { Name = "First", Request = first, Before = () => started.SignalAndWait(Limit) };
+        var late = new AskStep { Name = "Second", Request = second, Before = () => { _ = started.SignalAndWait(Limit); _ = announced.Wait(Limit); } };
+        var shown = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = RunBranches(context, early, late, value =>
+        {
+            if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
+            shown.Enqueue(request.Id);
+            announced.Set();
+        }, timeout.Token);
+        await Until(() => reads.Count(branch => branch.Value > 1) == 2);
+        time.Advance(30);
+        await Until(() => shown.Count == 3);
+        time.Advance(30);
+        Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);
+        Assert.Equal([first.Id, second.Id, first.Id], shown);
+    }
+
+    [Fact]
+    public async Task Client_sees_a_prompt_that_reuses_the_ID_of_one_that_was_just_answered()
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        using var control = new OpenTapRunControlState();
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        using var started = new Barrier(2);
+        using ManualResetEventSlim cancelled = new(), reused = new();
+        OperatorInteractionRequest first = OperatorInteractionRequest.ConfirmOnly("Open the valve") with { Id = "confirm" },
+            second = OperatorInteractionRequest.ConfirmOnly("Close the door") with { Id = "confirm" };
+        // The first branch has taken its answer and stops before it says so, until the other branch has asked with the same ID.
+        var branch = 0;
+        control.OperatorStateChanged += () =>
+        {
+            if (control.PendingInteraction?.Message == second.Message) reused.Set();
+            if (Environment.CurrentManagedThreadId != branch || control.LastInteractionResponse?.Cancelled != true) return;
+            cancelled.Set();
+            Assert.True(reused.Wait(Limit));
+        };
+        var early = new AskStep { Name = "First", Request = first, Before = () => { branch = Environment.CurrentManagedThreadId; _ = started.SignalAndWait(Limit); } };
+        var late = new AskStep { Name = "Second", Request = second, Before = () => { _ = started.SignalAndWait(Limit); _ = cancelled.Wait(Limit); } };
+        var shown = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = RunBranches(context, early, late, value =>
+        {
+            if (value.InteractionRequest is { } request) shown.Enqueue(request.Message);
+        }, timeout.Token);
+        await Until(() => !shown.IsEmpty);
+        Assert.True(control.TryResume(OperatorInteractionResponse.Cancel(first.Id), transportOnly: false));
+        await Until(() => shown.Count == 2);
+        Assert.Equal([first.Message, second.Message], shown);
+        Assert.True(Answer(control, second));
+        _ = await running.WaitAsync(Limit);
+    }
+
+    private static Task<OpenTapRunSummary> RunBranches(OpenTapRunContext context, ITestStep one, ITestStep two, Action<OpenTapProgress> report, CancellationToken stop)
+    {
+        var parallel = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.ParallelStep").CreateInstance();
+        parallel.ChildTestSteps.Add(one);
+        parallel.ChildTestSteps.Add(two);
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(parallel);
+        return Task.Run(() => context.ExecuteAsync(plan, "parallel", null, null, new Observer(report), stop, "parallel-run",
+            (_, _, _, _, _) => { }, (_, name) => name, null, null, null));
     }
 
     private static async Task Until(Func<bool> condition)

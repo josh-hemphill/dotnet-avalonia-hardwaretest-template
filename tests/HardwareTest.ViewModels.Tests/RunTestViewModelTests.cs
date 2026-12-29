@@ -2346,6 +2346,60 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void Row_of_a_covered_countdown_that_never_had_a_card_follows_the_pause(bool coveredFromTheStart, bool pausedFirst)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        // The window draws only after both frames have arrived.
+        var drawing = new Queue<Action>();
+        vm.UiScheduler = drawing.Enqueue;
+        void Draw()
+        {
+            while (drawing.TryDequeue(out var action)) action();
+        }
+
+        vm.IsRunning = true;
+        session.Tree.Clear();
+        Guid soak = Guid.NewGuid(), door = Guid.NewGuid();
+        session.Tree.Add(new() { Id = soak.ToString(), Name = "Soak", Path = "Soak" });
+        session.Tree.Add(new() { Id = door.ToString(), Name = "Door", Path = "Door" });
+        vm.StepTree.RebuildFromHost();
+        var countdown = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown) with { ProducerStepId = soak };
+        var question = OperatorInteractionRequest.ConfirmOnly("Close the door") with { ProducerStepId = door };
+        OpenTapProgress Frame(OperatorInteractionRequest request, string status, bool covered)
+        {
+            return new() { Message = covered ? "" : request.Message, StepId = request.ProducerStepId.ToString(), AwaitingOperator = true, InteractionRequest = request, IsInteractionUpdate = covered, StatusText = status };
+        }
+
+        OpenTapProgress asked = Frame(question, "Awaiting operator", false), counting = Frame(countdown, "Running", coveredFromTheStart);
+        session.BeginInteraction(question);
+        if (pausedFirst) control.Pause();
+        foreach (var frame in coveredFromTheStart ? new[] { asked, counting } : [counting, asked]) vm.IngestProgress(frame);
+        (string, string) Rows()
+        {
+            return (vm.StepTree.FindStepById(soak.ToString())!.ChipText, vm.StepTree.FindStepById(door.ToString())!.ChipText);
+        }
+
+        Draw();
+        Assert.Equal((pausedFirst ? "Paused" : "Running", "Awaiting"), Rows());
+        if (!pausedFirst) control.Pause();
+        Draw();
+        Assert.Equal(question.Id, vm.Interaction.RequestId);
+        Assert.Equal(("Paused", "Awaiting"), Rows());
+        control.Resume();
+        Draw();
+        Assert.Equal(("Running", "Awaiting"), Rows());
+        session.Abort();
+    }
+
+    [Theory]
     [InlineData(OperatorPromptSeverity.Normal)]
     [InlineData(OperatorPromptSeverity.Safety)]
     public async Task Prompt_that_covers_an_open_one_waits_before_it_takes_an_answer(OperatorPromptSeverity severity)
@@ -2371,8 +2425,9 @@ public sealed class RunTestViewModelTests
 
         // A refused answer leaves the prompt open, so the next one covers it again.
         session.AcknowledgeOperatorResponse = _ => Task.FromResult(false);
-        await vm.ContinueOperatorCommand.ExecuteAsync();
         settle = new();
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.True(vm.Interaction.ActionsReady);
         var cover = OperatorInteractionRequest.ConfirmOnly("Fit the cover");
         session.BeginInteraction(cover);
         vm.RevealWaitingOperatorRequest();
@@ -2380,10 +2435,30 @@ public sealed class RunTestViewModelTests
         settle.SetResult();
         await WaitUntilAsync(() => vm.Interaction.ActionsReady);
 
-        // What comes back after an answer is ready at once, like any prompt that follows another.
+        // A prompt that arrives while an answer is on its way covers that request if the host then refuses the answer.
         settle = new();
+        var reply = new TaskCompletionSource<bool>();
+        session.AcknowledgeOperatorResponse = _ => reply.Task;
+        var refused = vm.ContinueOperatorCommand.ExecuteAsync();
+        var lid = OperatorInteractionRequest.ConfirmOnly("Close the lid");
+        session.BeginInteraction(lid);
+        vm.RevealWaitingOperatorRequest();
+        reply.SetResult(false);
+        await refused;
         session.AcknowledgeOperatorResponse = null;
-        foreach (var next in new[] { door, valve })
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Equal((lid.Id, false), (session.PendingInteraction?.Id, vm.Interaction.ActionsReady));
+        Assert.NotEqual(lid.Id, session.LastInteractionResponse?.RequestId);
+        settle.SetResult();
+        await WaitUntilAsync(() => vm.Interaction.ActionsReady);
+        settle = new();
+        session.AcknowledgeOperatorResponse = _ => Task.FromResult(false);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Equal((lid.Id, true), (vm.Interaction.RequestId, vm.Interaction.ActionsReady));
+        session.AcknowledgeOperatorResponse = null;
+
+        // What comes back after an answer is ready at once, like any prompt that follows another.
+        foreach (var next in new[] { cover, door, valve })
         {
             await vm.ContinueOperatorCommand.ExecuteAsync();
             Assert.Equal((next.Id, true), (vm.Interaction.RequestId, vm.Interaction.ActionsReady));

@@ -81,12 +81,17 @@ public static class AuthoringWaits
         return text;
     }
 
+    /// The field holds text that is not a usable time. The wait keeps its last usable time meanwhile.
+    internal static bool HasUnfinishedTime(ProgramDraft draft, Guid nodeId)
+        => draft.AuthoringState.IncompleteNumericText.ContainsKey(AuthoringDocumentState.FieldKey(nodeId, nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)));
+
     /// Operator refuses a program whose waits and timed acquisitions exceed the run's dwell budget.
     /// Reported only when a wait contributes, at the wait that takes the most time. A wait
     /// with an unusable time is its own problem, so the total waits until that is fixed.
     internal static (Guid NodeId, bool Editable, string Message)? TotalIssue(ProgramDraft draft)
     {
         if (!In(draft).Any() && !HasImportedWait(draft.Measure)) return null;
+        if (In(draft).Any(wait => HasUnfinishedTime(draft, wait.NodeId))) return null;
         var parts = draft.Setup.OfType<TimedWaitSetup>()
             .Select(action => (action.NodeId, IsWait: true, Editable: true, Milliseconds: WaitMilliseconds(action.Wait)))
             .Concat(Dwell(draft.Measure, 1)).ToArray();

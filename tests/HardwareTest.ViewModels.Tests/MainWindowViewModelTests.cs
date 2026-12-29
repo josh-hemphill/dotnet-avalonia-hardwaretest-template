@@ -488,7 +488,7 @@ public sealed class MainWindowViewModelTests
 
         Assert.Equal("Review prompt", vm.PauseResumeLabel);
         openTap.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false));
-        Assert.Equal("Review wait", vm.PauseResumeLabel);
+        Assert.Equal(("Review wait", "Review the timed wait on Run"), (vm.PauseResumeLabel, vm.PauseResumeTip));
         openTap.Resume(OperatorInteractionResponse.Skip(openTap.PendingInteraction!.Id));
         Assert.Equal("Review prompt", vm.PauseResumeLabel);
         Assert.True(vm.ShowContinueIcon);

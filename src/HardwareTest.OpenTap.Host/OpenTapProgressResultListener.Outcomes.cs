@@ -60,11 +60,11 @@ internal sealed partial class ProgressResultListener
         if (!_waits.TryGetValue(runId, out var wait)) return;
         step.TimedWait = wait;
         step.OutcomeDetail = wait.Describe();
-        // A stop while the program is held after the wait ends the run, not the finished wait.
+        // A stop or a Time Guard that runs out while the program is held after the wait does not change the finished wait.
         var verdict = (wait.Outcome, step.Message) switch
         {
-            (TimedWaitResult.Completed, "Cancelled") => nameof(Verdict.Pass),
-            (TimedWaitResult.Skipped, "Cancelled" or nameof(Verdict.NotSet)) => ObservationVerdict.Skipped,
+            (TimedWaitResult.Completed, "Cancelled" or nameof(Verdict.Aborted)) => nameof(Verdict.Pass),
+            (TimedWaitResult.Skipped, "Cancelled" or nameof(Verdict.Aborted) or nameof(Verdict.NotSet)) => ObservationVerdict.Skipped,
             _ => null,
         };
         if (verdict is null) return;

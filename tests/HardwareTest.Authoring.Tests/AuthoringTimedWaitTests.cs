@@ -199,6 +199,12 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         PlanExecutionBudget.Validate(TestPlan.Load(path));
         var exact = draft with { Setup = [], Measure = [first, new WaitNode(new("Rest", "Resting", 800))] };
         Assert.Null(AuthoringWaits.TotalIssue(exact));
+
+        // While a time is being retyped, the last usable one is not part of a definite total. The unfinished field has its own finding.
+        var retyped = new AuthoringDocumentState();
+        retyped.IncompleteNumericText[AuthoringDocumentState.FieldKey(first.NodeId, nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds))] = "";
+        Assert.Equal([AuthoringCompileCodes.WaitDuration], AuthoringIssueService.GetIssues(over with { AuthoringState = retyped })
+            .Select(item => item.Code).Where(code => code is AuthoringCompileCodes.WaitDuration or AuthoringCompileCodes.WaitTotal));
         ProgramDraft Fractions(double seconds)
         {
             return exact with { Measure = [new WaitNode(new("Rest", "Resting", seconds)), new WaitNode(new("Soak", "Soaking", 1783.9))] };
