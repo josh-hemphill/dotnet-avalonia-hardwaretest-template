@@ -6836,6 +6836,26 @@ test("custom table with an unrelated outer ID preserves " + (keyed ? "suite keys
         load(world(), false);
     }
 });
+test("a blank beside a keyed draft cannot give its suite a signed namesake", () => {
+    for (const supplied of [true, false]) for (const blank of [null, false, "", 0]) for (const reverse of [false, true]) {
+        const w = world(), p = M.project("Meter");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "s1", name: p.name }, { id: "s2", name: "PSU" }, { id: "batch", name: "Batch" }];
+        const peer = { ...w.file(), suites, drafts: supplied ? [draft("batch")] : [], signed: [M.record(p)] };
+        for (const broken of [true, false]) {
+            const pairs = [["s1", broken ? blank : draft("dmm-cal")], ["s2", draft("power-out")]];
+            const batch = Object.fromEntries(reverse ? pairs.reverse() : pairs);
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })));
+            const r = w.load([{ file: "legacy.json", ...opened }]);
+            assert.deepEqual(approvedSuites(w), ["Meter [core]"]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [
+                broken ? null : "dmm-cal", broken && !supplied ? null : "power-out", supplied ? "batch" : null, "core",
+            ]);
+            assert.deepEqual(r.without, supplied ? (broken ? [p.name] : []) : (broken ? [p.name, "PSU", "Batch"] : ["Batch"]));
+        }
+    }
+});
 test("one ambiguous key in a rejected wrapper cannot inherit a separate sign-off", () => {
     const d = draft("dmm-cal");
     for (const key of ["meter", "meter.json"]) for (const item of [d, "{", { data: d }, { data: "{" }, [d],
@@ -6891,7 +6911,8 @@ test("a wrapper property matching an unrelated suite ID cannot turn it into a cu
     }
 });
 test("metadata under a suite ID leaves independent drafts available for review and refresh", () => {
-    for (const reverse of [false, true]) for (const values of [["Rev A", "Rev B"], [3, 4], [{ owner: "A" }, { owner: "B" }]]) {
+    for (const reverse of [false, true]) for (const values of [["Rev A", "Rev B"], [3, 4], [{ owner: "A" }, { owner: "B" }],
+        ["[Rev A]", "[Rev B]"], ['{"name":"A"}', '{"name":"B"}'], ['["a"]', '["b"]']]) {
         const w = world(), suites = [{ id: "s1", name: "Meter" }, { id: "s2", name: "PSU" }, { id: "batch", name: "Batch" }];
         const pairs = values.map((v, i) => [suites[i].id, v]);
         const peer = { ...w.file(), level: 2, suites, batch: Object.fromEntries(reverse ? pairs.reverse() : pairs) };
@@ -6931,26 +6952,30 @@ test("a single dictionary entry with matching key, suite ID and project ID remai
 test("wrapper metadata named after another suite does not count as a second entry", () => {
     for (const [key, value] of [["file", "psu.json"], ["path", "src/psu"], ["size", 2500],
         ["revision", "B"], ["note", "Draft"], ["owner", { name: "Author" }],
-        ["note", "[Lee] Check range"], ["revision", "[Rev C] station.py"], ["note", "{TBD} range"]])
-    for (const reverse of [false, true]) for (const byId of [false, true]) {
+        ["note", "[Lee] Check range"], ["revision", "[Rev C] station.py"], ["note", "{TBD} range"],
+        ["size", 0], ["ready", false], ["ready", true], ["note", ""], ["error", null], ["tags", []],
+        ["meta", {}], ["owner", '{"name":"Author"}'], ["tags", '["a","b"]']])
+    for (const reverse of [false, true]) for (const byId of [false, true]) for (const byName of [false, true]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
         const slot = byId ? { id: "custom", name: p.name } : { id: "s1", name: p.name, source: "custom" };
-        const suites = [slot, { id: "data", name: "Data" }, { id: key, name: "File" }];
-        const peer = { ...w.file(), suites, signed: [M.record(p)], drafts: [draft(key)] };
+        const suites = [slot, { id: "data", name: "Data" }, { id: key, name: "File Check" }];
+        const other = byName ? "file-check" : key;
+        const peer = { ...w.file(), suites, signed: [M.record(p)], drafts: [draft(other)] };
         for (const broken of [true, false]) {
             const intended = draft("psu");
-            const custom = !broken ? intended : reverse ? { data: intended, [key]: value } : { [key]: value, data: intended };
+            const property = byName ? "payload" : "data";
+            const custom = !broken ? intended : reverse ? { [property]: intended, [key]: value } : { [key]: value, [property]: intended };
             const opened = files.open(Buffer.from(JSON.stringify({ ...peer, custom })));
             const r = w.load([{ file: "wrapper.json", ...opened }]);
-            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", null, key, "core"]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", null, other, "core"]);
             assert.deepEqual(r.without, broken ? [p.name, "Data"] : ["Data"]);
             assert.equal(r.problems.some((x) => x.file === p.name), broken);
             assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
             const copy = world();
             assert.deepEqual(copy.load([file(w.file(), "saved.json", "collection")]).problems, []);
-            assert.deepEqual(copy.col.suites.map((s) => s.key), [broken ? null : "psu", null, key, "core"]);
+            assert.deepEqual(copy.col.suites.map((s) => s.key), [broken ? null : "psu", null, other, "core"]);
             assert.deepEqual(approvedSuites(copy), ["Supply [core]"]);
         }
     }

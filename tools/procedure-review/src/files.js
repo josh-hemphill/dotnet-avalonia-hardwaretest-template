@@ -132,7 +132,7 @@ const reviewFiles = (() => {
             try {
                 value = JSON.parse(value);
             } catch {
-                if (field === undefined || /"(format|project|events|tests)"\s*:/.test(value)) return { damaged: true };
+                if ((field === undefined && truncated(value)) || /"(format|project|events|tests)"\s*:/.test(value)) return { damaged: true };
                 return payload || (source && value.trim() === "{") ? { reserve: true, unsupported: true } : null;
             }
         checkFormat(value, readable);
@@ -508,17 +508,21 @@ const reviewFiles = (() => {
         // A reference already naming a top-level entry tells us nothing
         // about a property with the same spelling inside another entry.
         const cellReference = (key) => references.has(key) && (known.includes(key) || !Object.hasOwn(data, key));
-        // A summary or other object can wrap a real or truncated review.
-        // Apply the same check as the entry reader before ignoring its key.
-        function entryCell(item) {
-            if (typeof item === "string" && /^\s*[\[{]/.test(item)) {
-                try {
-                    item = JSON.parse(item);
-                } catch {
-                    return truncated(item);
+        // A separate, directly identified record can account for a
+        // table's own name when one of its two listed cells is blank.
+        let supplied;
+        function suppliedSeparately(field) {
+            if (supplied) return supplied.has(field);
+            supplied = new Set();
+            for (const key of tables) {
+                const table = data[key];
+                if (!table || typeof table !== "object" || marked(table)) continue;
+                for (const item of Object.values(table)) {
+                    const record = recordCell(item, false, readable);
+                    if (record && marked(record)) for (const id of damagedKeys(record)) supplied.add(id);
                 }
             }
-            return cell(item) !== "metadata" || !!content(item, undefined, readable, true);
+            return supplied.has(field);
         }
         // A custom field that names a suite can also be the name of a
         // table. Resolve the evidence for the whole container before
@@ -528,24 +532,30 @@ const reviewFiles = (() => {
             const array = Array.isArray(value);
             // A path, count or note alongside a wrapped draft is not
             // evidence of another entry, even if its key is a suite ID.
-            const cells = Object.entries(value).filter(([, item]) => entryCell(item));
+            const cells = Object.entries(value).map(([key, item]) => ({ key, item, kind: cell(item, true) }))
+                .filter(({ kind }) => kind !== "metadata");
             const referring = suites.filter((s) => s.hints?.includes(field));
             const listed = suites.filter((s) => suiteIds.has(s.id) && typeof s.name === "string");
             const names = new Map(listed.map((s) => [s, plain(s.name)]));
-            const keyed = new Set(), identified = new Set();
-            const shared = referring.length > 1 && cells.length > 1;
-            for (const [key, item] of cells) {
+            const keyed = new Set(), identified = new Set(), placeholders = new Set();
+            const shared = referring.length > 1 && cells.filter(({ kind }) => kind !== "empty").length > 1;
+            let hasRecord = false;
+            for (const { key, item, kind } of cells) {
                 // Two distinct entry keys identify a table even when
                 // both records are truncated or look like field names.
                 const labels = array ? [] : [key, ...stems(key)];
                 const hint = labels.find(cellReference);
                 const slot = labels.find((label) => suiteIds.has(label)) ??
                     (hint && listed.find((s) => s.hints?.includes(hint))?.id);
-                if (slot) keyed.add(slot);
+                if (slot) {
+                    placeholders.add(slot);
+                    if (kind !== "empty") keyed.add(slot);
+                }
                 if (keyed.size > 1) return true;
 
                 const record = recordCell(item, false, readable);
                 if (!record) continue;
+                hasRecord = true;
                 if (shared) return true;
                 const ids = damagedKeys(record);
                 // A dictionary key and an independent project ID can
@@ -564,7 +574,9 @@ const reviewFiles = (() => {
                 if (matches.length === 1) identified.add(matches[0]);
                 if (identified.size > 1) return true;
             }
-            return false;
+            // Blank entries can identify a broken table, but a zero
+            // count or flag cannot authorize loading a wrapped record.
+            return placeholders.size > 1 && (!hasRecord || (!referring.length && suppliedSeparately(field)));
         }
         function entryTable(field, value, literal) {
             if (!value || typeof value !== "object" || marked(value)) return false;
@@ -585,26 +597,27 @@ const reviewFiles = (() => {
             if (Object.hasOwn(item, "tests") || Object.hasOwn(item, "events")) return tally(item);
             return typeof item.owner === "string" && typeof item.project === "string";
         }
-        function cell(item) {
-            if (item == null) return "empty";
-            if (typeof item === "string") {
-                if (!item.trim()) return "empty";
-                if (/^\s*\{/.test(item)) {
-                    try {
-                        if (summary(JSON.parse(item))) return "metadata";
-                    } catch {
-                        return "damaged";
-                    }
+        function cell(item, checkNested = false) {
+            if (typeof item === "string" && /^\s*[\[{]/.test(item)) {
+                try {
+                    item = JSON.parse(item);
+                } catch {
+                    return truncated(item) ? "damaged" : "metadata";
                 }
-                return /^\s*(?:\{|\[)/.test(item) ? "damaged" : "metadata";
             }
+            if (item == null) return "empty";
+            if (typeof item === "string") return item.trim() ? "metadata" : "empty";
             if (typeof item !== "object") return typeof item === "number" && item !== 0 ? "metadata" : "empty";
             if (!Object.keys(item).length) return "empty";
+            // Before reading the table, a summary can still hide a
+            // nested record that must reserve its key.
+            if (checkNested && content(item, undefined, readable, true)) return "damaged";
             if (summary(item)) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
                 return "damaged";
             return "metadata";
         }
+        const blanks = new Map();
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
@@ -619,9 +632,13 @@ const reviewFiles = (() => {
                     // Never load it as a table on its key alone, but
                     // protect both possible listings from a name match.
                     if (literal && v && typeof v === "object" && !Array.isArray(v))
-                        for (const [key, item] of Object.entries(v))
-                            if ([key, ...stems(key)].some((k) => suiteIds.has(k) || cellReference(k)) && entryCell(item))
-                                remember(key, undefined, field + "[" + key + "]", true);
+                        for (const [key, item] of Object.entries(v)) {
+                            const labels = [key, ...stems(key)].filter((k) => suiteIds.has(k) || cellReference(k));
+                            if (!labels.length) continue;
+                            const kind = cell(item, true), location = field + "[" + key + "]";
+                            if (kind === "damaged") remember(key, undefined, location, true);
+                            if (kind === "empty") for (const label of labels) blanks.set(label, location);
+                        }
                     return [];
                 }
                 // Top-level keys are literal references, never guessed filenames.
@@ -697,9 +714,16 @@ const reviewFiles = (() => {
         // A broken value can have lost even its format marker. A row
         // pointing at that key must not take another review by name.
         const damaged = (key) => damagedLabels.get(key) ?? damagedIds.get(key);
+        // A blank can be wrapper metadata. Allow independent drafts,
+        // but never use a name alone to transfer a backup's decisions.
+        const backupNames = blanks.size && new Set(loose.filter((x) => x.field === "project")
+            .flatMap((x) => suiteNames(x.data.name)).map(plain));
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
             // Use the same precedence as place, even if both records are broken.
+            const blank = blanks.get(s.id) ?? s.hints?.map((hint) => blanks.get(hint)).find(Boolean);
+            if (blank && typeof s.name === "string" && backupNames.has(plain(s.name)) && !damaged(s.id))
+                remember(s.id, undefined, blank, true);
             const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(s.name);
             if (!item) {
                 // Unassigned damage is weaker than a specific broken
