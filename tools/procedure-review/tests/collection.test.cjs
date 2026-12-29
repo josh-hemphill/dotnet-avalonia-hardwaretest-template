@@ -7088,6 +7088,30 @@ test("manual copies use their listed names without introducing false gaps", () =
         assert.deepEqual(tests.filter((row) => row.includes("Mel")).map((row) => row[0]), [original.name, copy.name]);
     }
 });
+test("two manual histories listed under their own suite IDs survive a copy rename", () => {
+    for (const reverse of [true, false]) for (const continued of [true, false]) for (const inline of [true, false]) {
+        const w = world(), original = signedManual("Meter"), copy = { ...structuredClone(original), name: "PSU 2" };
+        if (continued) M.apply(copy, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Check again" });
+        const suites = [{ id: "s1", name: original.name }, { id: "s2", name: copy.name }];
+        const entries = [["s2", M.record(copy)]];
+        if (inline) suites[0].project = M.record(original);
+        else entries.push(["s1", M.record(original)]);
+        const data = { ...w.file(), suites, entries: Object.fromEntries(reverse ? entries.reverse() : entries) };
+        const r = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(r.without, []);
+        const again = w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+        assert.deepEqual(again.problems, []);
+        assert.deepEqual(again.without, []);
+        const reopened = world();
+        assert.deepEqual(reopened.load([file(w.file(), "saved.json", "collection")]).problems, []);
+        for (const target of [w, reopened]) {
+            assert.deepEqual(approvedSuites(target), [original.name, copy.name]);
+            assert.deepEqual(target.project(original.name).events, original.events);
+            assert.deepEqual(target.project(copy.name).events, copy.events);
+        }
+    }
+});
 test("manual branches conflict before a signed namesake can take their destination", () => {
     const p = M.project("Supply"), q = signedManual("supply");
     M.apply(p, { type: "import", data: draft("core") });
@@ -7596,6 +7620,72 @@ test("a returning exact namesake leaves the gap for a corrected draft or backup"
         assert.deepEqual(w.col.suites.map((s) => s.key), ["supply", "core"]);
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
     }
+});
+test("a returning manual review keeps its owner and the corrected listing keeps its ID", () => {
+    for (const key of ["supply", "Supply"]) for (const rename of ["", "Core supply", "SUPPLY"])
+    for (const backup of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), name = "Supply", held = signedManual(name), fixed = M.project(key);
+        M.apply(fixed, { type: "import", data: draft(key) });
+        const peer = { ...w.file(), suites: [{ id: "slot", name }] };
+        const input = (value) => {
+            const entries = [["entries", [value]], ["backups", [M.record(held)]]];
+            const data = { ...peer, ...Object.fromEntries(reverse ? entries.reverse() : entries) };
+            return { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
+        };
+        assert.deepEqual(w.load([input({ tests: draft(key).tests, project: name })]).without, [name]);
+        const ids = w.col.suites.map((s) => s.id);
+        assert.equal(ids.length, 2);
+        if (rename) w.col.suites[1].name = rename;
+        const corrected = input(backup ? M.record(fixed) : draft(key));
+        const filled = C.fill(corrected.data, w.col, w.projects);
+        const copy = world({ ...C.read(filled.data), id: "copy" });
+        assert.deepEqual(copy.load([file(filled.data, "copy.json", "collection")]).problems, []);
+        assert.deepEqual(copy.col.suites.map((s) => s.key), [key, null]);
+        assert.deepEqual(copy.col.suites.map((s) => !!copy.projects.get(s.project)?.tests[0]?.review), [false, true]);
+        const retry = w.load([corrected]);
+        assert.deepEqual(retry.problems, []);
+        assert.deepEqual(retry.without, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [key, null]);
+        const rows = w.col.suites.map((s) => ({ ...s, project: w.projects.get(s.project) }));
+        const tests = C.sheets(w.col, rows).find((s) => s.name === "Tests").rows;
+        assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]), [rename || name + " [" + ids[1] + "]"]);
+    }
+});
+test("the 200 suite limit counts resolved listings after matching a returning backup", () => {
+    const w = world(), name = "Supply", held = M.project(name);
+    M.apply(held, { type: "import", data: draft("core") });
+    review(held);
+    const suites = [{ id: "slot", name }, ...Array.from({ length: 198 }, (_, i) => ({ id: "s" + i, name: "Other " + i }))];
+    const peer = { ...w.file(), suites };
+    const load = (value) => {
+        const data = { ...peer, entries: [value, M.record(held)] };
+        const opened = files.open(Buffer.from(JSON.stringify(data)), M.readable);
+        C.read(opened.data);
+        return w.load([{ file: "rack.json", ...opened }]);
+    };
+    assert.equal(load({ tests: draft(name).tests, project: name }).without.length, 199);
+    const ids = w.col.suites.map((s) => s.id);
+    assert.equal(ids.length, 200);
+    const retry = load(draft(name));
+    assert.deepEqual(retry.problems, []);
+    assert.equal(retry.without.length, 198);
+    assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+    assert.equal(w.col.suites[0].key, name);
+    assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+});
+test("temporary rows allow a refused entry but never a 201st suite", () => {
+    const w = world(), suites = Array.from({ length: 200 }, (_, i) => ({ id: "s" + i, name: "Suite " + i }));
+    const peer = { ...w.file(), suites };
+    const load = (extra) => {
+        const data = { ...peer, drafts: [draft("s0"), extra] };
+        return w.load([{ file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+    };
+    assert.throws(() => load(draft("extra")), /Split collections larger than 200 suites/);
+    assert.equal(w.col.suites.length, 0);
+    assert.equal(load({ ...draft("extra"), tests: [] }).problems.length, 1);
+    assert.equal(w.col.suites.length, 200);
+    assert.equal(w.col.suites[0].key, "s0");
 });
 test("a healthy table sharing a suite ID leaves its name match available", () => {
     const w = world();

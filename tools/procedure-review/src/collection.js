@@ -686,6 +686,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     const originalListingId = Symbol("originalListingId");
     const sourceId = (s) => s.loose ? "" : s[originalListingId] ?? s.id;
+    // A dictionary keyed by the listed suite IDs is as explicit as
+    // putting each manual history directly in its suite row.
+    const listedHistory = (s) => s.id && !s.loose && !s[resolvedLoose] &&
+        (s.looseFile === undefined || s.looseFile === sourceId(s) || s.entryKey === sourceId(s));
     const provisional = (s) => !s.loose && s.looseFile !== undefined &&
         s.looseFile !== s.id && packedKey(s) !== s.id;
     // An explicit dictionary key still identifies the source listing
@@ -728,7 +732,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // Two packed rows can be intentional, independent listings.
             const competes = (a, b) => {
                 if (a === b || copyPair(a.project.name, b.project.name)) return false;
-                if (!looseEntry(a) && !looseEntry(b)) return false;
+                if (listedHistory(a) && listedHistory(b)) return false;
                 const x = replayed(a.project).events, y = replayed(b.project).events;
                 if (!looseEntry(a) || !looseEntry(b)) {
                     const [row, extra] = looseEntry(a) ? [b, a] : [a, b];
@@ -965,9 +969,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const mappedIds = new Set(mapped.map((x) => x.id));
             const returning = new Set();
             for (const x of data.suites) {
-                if (!x.loose || !packedKey(x) || !(x.project ? replayed(x.project) : loads({ kind: "draft", data: x.draft }))) continue;
-                const owners = col.suites.filter((y) => projects.has(y.project) && imports(projects.get(y.project)).includes(packedKey(x)));
-                if (owners.length === 1) returning.add(x.name);
+                if (!x.loose || !(x.project ? replayed(x.project) : loads({ kind: "draft", data: x.draft }))) continue;
+                if (returningOwners(x, col, projects, replayed).length === 1) returning.add(x.name);
             }
             const suites = data.suites.flatMap((s) => {
                 const i = slots.get(s);
@@ -1076,11 +1079,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // for a similarly named row. Its own ID is already held,
                 // and a row claimed by a different ID is not a candidate.
                 const claimed = (x) => {
+                    if (s.loose && returning.has(x.name) && localGap(x, col.suites)) return true;
                     if (!ownsKey) return false;
                     // Without a target for this owner, each mapped row
                     // already belongs to a different local suite.
                     if (mappedIds.has(x.id)) return true;
-                    if (s.loose && returning.has(x.name) && localGap(x, col.suites)) return true;
                     return s.loose && x.exactPlacement && !packedKeys(x).includes(packedKey(s));
                 };
                 if (!target && similar(data.suites.filter((x) => availableRow(x) && !claimed(x)), [stored.name]).length) {
@@ -1161,7 +1164,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!p?.events.length || p.events[0].cmd.type === "import") continue;
                 const first = M.canonical(p.events[0]);
                 if (!groups.has(first)) groups.set(first, []);
-                const explicit = entry !== input && !entry.loose && entry.looseFile === undefined && !entry[resolvedLoose];
+                const explicit = entry !== input && listedHistory(entry);
                 groups.get(first).push({ input, entry, p, key: keyOf(p), explicit });
             }
         }
@@ -1212,6 +1215,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!filed.length) continue;
                 const stored = x.entry.looseFile ? destination({ ...x, entry: {} }) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
+                    !(x.explicit && x.input === y.input) &&
                     !copies(x, y) && (startsWith(y.p.events, x.p.events) || startsWith(x.p.events, y.p.events)));
                 const meant = stored ? [stored] : related.length ? related.map((y) => y.entry) : contentMatches(expected, [x.p.name]);
                 // A filename checked against a mapped listing can still
@@ -1402,6 +1406,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         return named.length ? named : related;
     }
+    // A saved project can return before it has ever imported a draft.
+    // As with named copies, only a consistent history identifies it.
+    function returningOwners(row, col, projects, replayed) {
+        const key = packedKey(row);
+        if (key) return col.suites.filter((s) => projects.has(s.project) && imports(projects.get(s.project)).includes(key));
+        const q = replayed(row.project);
+        if (!manualHistory(q)) return [];
+        return manualOwners(col.suites, projects, row, q).filter((s) => continuesManual(s, projects.get(s.project), row, q));
+    }
     // A manifest may list the local suite empty and pack its manual
     // history on a different row. Resolve both rows before either can
     // reserve the suite or carry a second copy of its approval.
@@ -1591,8 +1604,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // chance to fill the gap before redirecting the returning backup.
         function returningBackup(s) {
             if (!s.project || s.referenced || !provisional(s) || !localGap(s, col.suites)) return false;
-            const key = packedKey(s);
-            return key && col.suites.some((row) => projects.has(row.project) && imports(projects.get(row.project)).includes(key));
+            return returningOwners(s, col, projects, replayed).length === 1;
         }
         chosen = chosen.map((x) => x.kind === "collection" && loads(x)
             ? { ...x, data: retryLoose(x.data, loads, () =>
@@ -2156,7 +2168,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (data?.format !== format) throw Error("Invalid collection file.");
         M.readable(data);
         if (!Array.isArray(data.suites)) throw Error("Invalid collection file.");
-        if (data.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
+        // A loose entry gets a provisional row until validation and
+        // saved ownership resolve it. Allow one additional collection's
+        // worth of candidates. Unpack and plan enforce the final limit.
+        if (data.suites.length > maxSuites && (data.suites.length > 2 * maxSuites ||
+            data.suites.filter((s) => !s?.loose).length > maxSuites))
+            throw Error("Split collections larger than 200 suites.");
         if (typeof data.edited !== "string" || Number.isNaN(Date.parse(data.edited)))
             throw Error("Invalid edit time in the collection file.");
         const ids = new Set();
