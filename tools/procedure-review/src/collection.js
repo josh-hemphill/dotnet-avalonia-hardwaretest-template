@@ -1518,7 +1518,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const historySource = Symbol("historySource");
     // A manual suite can be renamed or receive its first draft between
     // downloads. Compare histories before either snapshot reserves a suite.
-    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected, superseded }) {
+    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected, superseded, conflictingLabels }) {
         const groups = new Map();
         for (const input of chosen) {
             if (input.kind !== "backup" && input.kind !== "collection") continue;
@@ -1557,16 +1557,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // carry the same template name.
         const supersede = (x, y) => {
             if (x.p === y.p) return true;
-            const namedTogether = x.input === y.input && x.p.name === y.p.name &&
-                packed(x.input).some((s) => !s.loose && s.name === x.p.name);
-            if (x.filed && !namedTogether && (x.p.name !== y.p.name || x.p.name !== label(y))) {
-                const names = knownNames(x.stored);
-                if (!names.includes(x.p.name) && ![label(y), ...names].some((name) =>
-                    name === x.filed || plain(name) === plain(x.filed))) {
-                    refuse(x, "“" + x.filed + "” shares history with “" + label(y) +
-                        "”. Compare the reviews and load the backup from the intended suite.");
-                    return false;
-                }
+            const sameName = x.p.name === y.p.name;
+            const owner = y.named[0] ?? x.stored;
+            // A separate listed name or the vacated slot of a renamed
+            // project can account for an inferred alias in this manifest.
+            const namedTogether = x.input === y.input && sameName && (
+                packed(x.input).some((s) => s !== y.entry && !s.loose && s.name === x.p.name) ||
+                (!y.named.length && owner && owner === y.stored && x.entry.name === owner.name && label(y) === x.p.name));
+            const names = [label(y), ...knownNames(owner)];
+            const file = x.entry === x.input ? x.input.file : x.entry.looseFile;
+            const generated = /\.project\.json$/i.test(file);
+            const differentFile = x.filed && !namedTogether && (sameName || generated || !names.includes(x.p.name)) &&
+                !names.some((name) => plain(name) === plain(x.filed));
+            const differentProject = !x.explicit && y.explicit && y.named.length && sameName &&
+                !namedTogether && !names.includes(x.p.name) && projects.get(owner.project)?.name !== x.p.name;
+            if (differentFile || differentProject) {
+                const other = differentFile ? x.filed : x.p.name;
+                conflictingLabels.set(x.p, other);
+                refuse(x, "“" + other + "” shares history with “" + label(y) +
+                    "”. Compare the reviews and load the backup from the intended suite.");
+                return false;
             }
             superseded.set(x.p, y.p);
             return true;
@@ -2396,7 +2406,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             ? listedManual(input, col, projects, attempt, problems, true) : input);
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
-    function omittedHistories(submitted, histories, col, loads, replayed, superseded) {
+    function omittedHistories(submitted, histories, col, loads, replayed, superseded, conflictingLabels) {
         const { suites } = col;
         if (!suites.length) return [];
         // Refusing a file (for example, a conflicting filename) must not
@@ -2417,7 +2427,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 latest = superseded.get(latest);
             }
             const inside = name ?? suiteLabel(p.name);
-            omitted.push({ id, name: names.includes(inside) ? inside : filed ?? inside, filed, project: p, latest });
+            // Keep the project label for diagnostics. If that is also
+            // the destination, use the conflicting filename as evidence.
+            omitted.push({ id, name: names.includes(inside) ? inside : filed ?? inside,
+                filed: filed ?? conflictingLabels.get(p), project: p, latest });
         };
         const names = suites.map((s) => s.name);
         const ids = new Set(suites.map((s) => s.id));
@@ -2460,8 +2473,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (input.kind === "collection" && loads(input) && Array.isArray(input.data.unreadEntries))
                 for (const file of input.data.unreadEntries)
                     problems.push({ file, message: "Cannot read this entry as a draft or backup. Check its format and import the corrected file." });
-        const superseded = new Map();
-        chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected, superseded });
+        const superseded = new Map(), conflictingLabels = new Map();
+        chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected, superseded, conflictingLabels });
         // Discarding a superseded download can leave the stored owner's
         // listing empty. Resolve the remaining histories against it now.
         if (col.suites.length) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
@@ -2525,7 +2538,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
-        const omitted = omittedHistories(submitted, histories, col, loads, replayed, superseded);
+        const omitted = omittedHistories(submitted, histories, col, loads, replayed, superseded, conflictingLabels);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
@@ -2815,8 +2828,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 // An inline project can be packed under the wrong original
                 // ID. Compare histories before breaking ties by name and ID.
-                // A batch can assign a temporary ID to a peer's row. Use
-                // its original listing for every placement confirmation.
+                // A batch can assign a temporary ID to a peer's row.
                 const listing = input.origin ?? input.listingId;
                 const originalListing = !input.foreignCollection && !input.inferred && listing === s?.id;
                 if (target === null && continuesHistory && manualHistory(before)) {
@@ -2852,7 +2864,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         (!source.project || source.project === restored.name);
                     const moved = listing && listing !== s.id &&
                         name && plain(name) !== plain(s.name) && !accepted;
-                    const renamedCopy = input.foreignCollection && listing === s.id && name &&
+                    // A renamed copy can retain the ID at its source or
+                    // regain it locally when a peer renumbers its rows.
+                    const renamedCopy = input.foreignCollection && (listing === s.id || input.listingId === s.id) && name &&
                         name.trim() !== s.name && !accepted && (change.reopened ||
                             restored.events.slice(n).some(({ cmd }) => cmd.type !== "import"));
                     if ((shared.size && !direct) || moved || renamedCopy) {

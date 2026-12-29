@@ -6338,15 +6338,31 @@ test("a filename can distinguish a missing board even with identical template na
     if (action === "withdraw") M.apply(latest, { type: "reopen", id: 1 });
     if (action === "sign") review(latest);
     const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const state of ["listed", "renamed", "original", "same", "copied", "empty", "blank"])
     for (const loose of [true, false]) for (const reverse of [true, false]) {
-        const w = world(), b = { name: "Board B", id: "b" };
-        w.load([manualCollection("saved", { ...b, project: M.record(base) })]);
-        const original = { ...w.file(), suites: [{ ...b, project: M.record(latest) }] };
-        const files = loose ? [input({ ...original, files: { "Board A.json": M.record(first) } }, "reviews.json")] :
-            [input(M.record(first), "Board_A.project.json"), input(original, "reviews.json")];
+        const w = world(), b = { name: ["renamed", "original"].includes(state) ? "Template" : "Board B", id: "b" };
+        const empty = state === "empty" || state === "blank";
+        const name = empty || state === "copied" ? "Board A" : state === "same" ? "Board B" : "Template";
+        const local = empty ? M.project("Template") : { ...base, name: state === "same" ? name : base.name };
+        w.load([manualCollection("saved", state === "empty" ? b : { ...b, project: M.record(local) })]);
+        if (state === "renamed") {
+            b.name = "Board B";
+            C.renameSuite(w.col.suites[0], b.name, w.project("Template"));
+        }
+        const original = { ...w.file(), suites: [{ ...b, project: M.record({ ...latest, name }) }] };
+        const download = M.record({ ...first, name });
+        const files = loose ? [input({ ...original, files: { "Board A.json": download } }, "reviews.json")] :
+            [input(download, "Board_A.project.json"), input(original, "reviews.json")];
         const r = w.load(reverse ? files.reverse() : files);
-        assert.ok(!r.problems.some((x) => /predates|already included|Kept the listed suite/.test(x.message)));
-        assert.ok(r.problems.some((x) => /more review history/.test(x.message)));
+        const context = JSON.stringify({ state, loose, reverse, problems: r.problems, changes: actions(r) });
+        assert.ok(!r.problems.some((x) => /predates|already included|Kept the listed suite/.test(x.message)), context);
+        if (empty) {
+            const change = r.changes.find((x) => x.name === b.name);
+            assert.equal(change?.confirmMatch, b.name, context);
+            assert.deepEqual(change.related, ["Board A"], context);
+            continue;
+        }
+        assert.ok(r.problems.some((x) => /more review history/.test(x.message)), context);
         assert.deepEqual(w.project(b.name).events, base.events);
         assert.equal(approvedSuites(w).includes(b.name), action === "withdraw");
     }
