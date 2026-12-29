@@ -1297,6 +1297,7 @@ async function run(browser, part) {
                         else data.projects = [original, copy];
                     }
                 }
+                const savedBeforeMatch = empty && await p.evaluate(() => store.read());
                 if (copying) {
                     await click("Projects");
                     await inDialog("Open a file");
@@ -1370,6 +1371,19 @@ async function run(browser, part) {
                     await inDialog("Load decisions");
                     await inDialog("Use these matches");
                     await p.waitForFunction(() => !busy);
+                }
+                if (empty) {
+                    assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                    assert.match(await p.innerText("dialog"),
+                        /Project · Meter[\s\S]*Includes sign-offs[\s\S]*Also shares its setup with “First”[\s\S]*Expected suite · Second/);
+                    await inDialog("Cancel");
+                    assert.deepEqual(await p.evaluate(() => store.read()), savedBeforeMatch);
+                    await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                    await p.setInputFiles("[name=file]", pack(data));
+                    await inDialog("Import");
+                    await inDialog("Load decisions");
+                    await inDialog("Use these matches");
+                    await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
                 }
                 if (part === "partialordinal") {
                     assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
