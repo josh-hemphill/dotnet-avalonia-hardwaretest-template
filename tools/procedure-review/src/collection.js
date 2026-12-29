@@ -1730,16 +1730,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // These comparisons also run before replay, while malformed entries
     // still occupy their listings. Do not assume the incoming events are valid.
     const manualName = (raw) => typeof raw?.name === "string" ? raw.name.trim() : undefined;
-    function manualRelation(p, incoming) {
+    function manualRelation(p, incoming, byLabel = false) {
         const events = incoming?.events;
-        if (!manualHistory(p) || p.name !== manualName(incoming) || !Array.isArray(events) || !events.length) return {};
+        if (!manualHistory(p) || (!byLabel && p.name !== manualName(incoming)) ||
+            !Array.isArray(events) || !events.length) return {};
         const common = Math.min(p.events.length, events.length);
         let signed = false;
         for (let i = 0; i < common; i++) {
-            if (!events[i]?.cmd || !sameEvent(p.events[i], events[i])) return { signed };
+            if (!events[i]?.cmd || !sameEvent(p.events[i], events[i])) return { signed, common: i };
             if (p.events[i].cmd.type === "review") signed = true;
         }
-        return { signed, shared: true };
+        return { signed, shared: true, common };
     }
     // Independently numbered collections can reuse a local manual ID
     // for another suite. A co-listed namesake takes precedence over
@@ -1748,6 +1749,29 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (data.id === col.id || !col.suites.some((s) => manualHistory(projects.get(s.project)))) return data;
         const local = new Map(col.suites.map((s) => [s.id, s]));
         const rows = data.suites.filter((s) => !s.loose);
+        const listed = new Map(rows.map((s) => [s.id, s]));
+        const direct = new Map();
+        const byId = (id) => {
+            if (!direct.has(id))
+                direct.set(id, manualRelation(projects.get(local.get(id)?.project), listed.get(id)?.project));
+            return direct.get(id);
+        };
+        // A renamed copy can share a template or even an approval with
+        // another suite. Compare the common history at both ends of a
+        // proposed label match before displacing either original ID.
+        const competing = (owner, row) => {
+            const p = projects.get(owner.project);
+            const match = manualRelation(p, row.project, true);
+            if (!match.shared && !match.signed) return false;
+            const a = byId(owner.id), b = byId(row.id);
+            if ((a.shared && a.common > match.common) || (b.shared && b.common > match.common)) return false;
+            // A suite-labelled backup may differ from the original
+            // project name. Two corroborated IDs still take precedence.
+            if (a.shared && b.shared && (p.name !== manualName(row.project) ||
+                !similar(rows, [local.get(row.id).name]).length ||
+                !similar(col.suites, [listed.get(owner.id).name]).length)) return false;
+            return true;
+        };
         return { ...data, suites: data.suites.map((s) => {
             const here = local.get(s.id);
             if (!here || s.loose || here.name === s.name.trim() || here.key) return s;
@@ -1767,31 +1791,27 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Exports omit local confirmations. Once a renamed project
                 // shares a signed history, keep subsequent work together.
                 // Let the normal history comparison report divergent edits.
-                const { signed, shared } = manualRelation(held, s.project);
+                const { signed, shared, common } = byId(s.id);
+                const returning = common && held.name !== here.name && held.name === s.name.trim();
                 const own = similar(col.suites, [s.name.trim()]);
                 // Two listed suites may share even a signed prefix. An
                 // independent destination for that history outranks a
                 // coincident ordinal ID in either direction.
-                if (signed || shared) {
-                    const competing = (p, incoming) => {
-                        const match = manualRelation(p, incoming);
-                        return match.signed || match.shared;
-                    };
+                if (signed || shared || returning) {
                     if (similar(rows, [here.name]).some((row) => row !== s &&
-                        (!row.project || competing(held, row.project))) ||
-                        own.some((other) => other !== here && competing(projects.get(other.project), s.project)))
+                        ((!row.project && !row.draft && !returning) || competing(here, row))) ||
+                        own.some((other) => other !== here && competing(other, s)))
                         return foreignListing(s, data.id, aliases);
                 }
-                if (held && held.name !== here.name && (signed || (shared && held.name === s.name.trim()))) return s;
+                // A fork before the first approval still needs the
+                // normal conflict check on the original project.
+                if (returning || (signed && held.name !== here.name)) return s;
                 const draftOnly = shared && events.length > held.events.length &&
                     events.slice(held.events.length).every((e) => e?.cmd?.type === "import");
                 // A separate copy can move several labels at once.
                 // Preserve an unambiguous history on its original ID
                 // when the competing label belongs to unrelated work.
-                if (shared && (own.length || held.name === here.name) && own.every((other) => {
-                    const p = projects.get(other.project);
-                    return p && !continuesManual(other, p, s, held);
-                })) return s;
+                if (shared && own.every((other) => other.project)) return s;
                 if (!draftOnly && own.length && !own.includes(here)) return foreignListing(s, data.id, aliases);
             }
             // A foreign project returning to a different local review
@@ -2241,6 +2261,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     change.confirmMatch = s.name;
                     change.priorProject = before.name;
                     if (name && name !== s.name) change.sourceSuite = name;
+                }
+                // Two boards can be built from the same template. If
+                // their saved histories tie, a renamed copy and a peer
+                // reusing their IDs can look identical. Show the proposed
+                // placement before applying any new decisions.
+                if (input.foreignCollection && continuesHistory && manualHistory(before) && col.suites.some((other) => {
+                    const p = projects.get(other.project);
+                    return other.id !== s.id && p?.events.length === before.events.length &&
+                        startsWith(p.events, before.events);
+                })) {
+                    change.confirmMatch = s.name;
+                    change.sourceSuite = name;
                 }
                 // A signed continuation can be packed under its draft ID
                 // beside an empty listing. Show both labels before using

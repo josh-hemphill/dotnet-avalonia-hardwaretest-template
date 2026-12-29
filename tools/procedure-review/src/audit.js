@@ -365,7 +365,9 @@ async function load(base, chosen, target) {
     const replacements = details.filter((change) => change.saved);
     const placements = result.changes
         .filter((c) => c.confirmMatch)
-        .map((c) => ({ expected: c.confirmMatch, project: c.project, file: c.sourceFile,
+        // A new pairing can require confirmation even when its project
+        // is unchanged and therefore absent from the pending writes.
+        .map((c) => ({ expected: c.confirmMatch, project: c.project ?? base.projects.get(c.id), file: c.sourceFile,
             sourceSuite: c.sourceSuite, priorProject: c.priorProject }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();

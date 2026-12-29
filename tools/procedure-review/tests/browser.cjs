@@ -1017,7 +1017,7 @@ async function run(browser, part) {
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
         "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal",
-        "partialnewer", "partialwithdraw", "partialupper",
+        "partialnewer", "partialwithdraw", "partialupper", "partialsnapshot", "partiallabel",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1125,8 +1125,9 @@ async function run(browser, part) {
                 return ctx.close();
             }
             const partial = part.startsWith("partial");
-            const withdrawal = part === "partialwithdraw";
-            const upper = part === "partialupper";
+            const withdrawal = part === "partialwithdraw" || part === "partiallabel";
+            const snapshot = part === "partialsnapshot";
+            const upper = part === "partialupper" || snapshot;
             const signedBase = part === "partialclone" || part === "partialalias";
             const empty = ["partialempty", "partialforeign", "partialonly"].includes(part);
             const peer = ["partialpeer", "partialgap", "partialcase", "partialsource", "partialbatch"].includes(part);
@@ -1148,12 +1149,12 @@ async function run(browser, part) {
                         return M.record(own);
                     });
                     if (partial) {
-                        if (signedBase) original.name = "First";
-                        const before = signedBase || withdrawal ? original : { ...original, events: original.events.slice(0, -1) };
+                        if (signedBase || snapshot) original.name = "First";
+                        const before = signedBase || withdrawal || snapshot ? original : { ...original, events: original.events.slice(0, -1) };
                         data.suites = [{ id: peer ? "u1" : "s1", name: "First", project: before }];
                         if (part === "partialnewer") data.suites[0].name = "Old First";
                         if (upper) data.suites[0].id = "u1";
-                        if (part === "partiallocal" || part === "partialnewer" || upper) data.suites[0].project = await p.evaluate((before) => {
+                        if (part === "partiallocal" || part === "partialnewer" || part === "partialupper") data.suites[0].project = await p.evaluate((before) => {
                             const p = M.replay(before);
                             M.apply(p, { type: "evidence", id: 1, kind: "Finding", actor: "Lee", text: "Local only" });
                             return M.record(p);
@@ -1197,6 +1198,7 @@ async function run(browser, part) {
                             data.id = "peer";
                             data.suites[0].id = "s2";
                             data.suites[1].id = "s1";
+                            if (part === "partiallabel") data.suites[0].project = { ...original, name: "First" };
                             if (withdrawal) data.suites[1].project = await p.evaluate((original) => {
                                 const peer = M.replay(original);
                                 M.apply(peer, { type: "reopen", id: 1 });
@@ -1293,6 +1295,35 @@ async function run(browser, part) {
                     assert.match(await p.innerText("dialog"), upper ? /First[\s\S]*FIRST/ : /Old First[\s\S]*First/);
                     await inDialog("Replace and import");
                     await p.waitForFunction(() => !busy);
+                }
+                if (snapshot) {
+                    const project = () => p.evaluate(() => store.read(audit.data.suites[0].project));
+                    const saved = await project();
+                    assert.match(await p.innerText("dialog"), /Project · First[\s\S]*Includes sign-offs[\s\S]*Saved suite · Second[\s\S]*Expected suite · First/);
+                    await inDialog("Cancel");
+                    await p.reload();
+                    await p.waitForSelector(".suites");
+                    assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.name)), ["First"]);
+                    assert.deepEqual(await project(), saved);
+                    await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                    await p.setInputFiles("[name=file]", pack(data));
+                    await inDialog("Import");
+                    await inDialog("Load decisions");
+                    await inDialog("Replace and import");
+                    await inDialog("Use these matches");
+                    await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                    await close();
+                    await p.reload();
+                    await p.waitForSelector(".suites");
+                    assert.deepEqual(await project(), saved);
+                    assert.deepEqual(await p.evaluate(() => {
+                        const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                        const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                        return [listed.map((s) => s.name), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
+                    }), [["FIRST"], ["FIRST"]]);
+                    assert.deepEqual(errors, []);
+                    console.log("PASS · confirm unchanged snapshot without rewriting the signed project");
+                    return ctx.close();
                 }
                 if (part === "partialalias") {
                     assert.match(await p.innerText("dialog"), /Draft ID · Second[\s\S]*Saved suite · Second[\s\S]*Expected suite · First/);
@@ -1845,10 +1876,66 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["swappedids", "restoredids", "restorededit", "shiftedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
+    if (part === "sharedshift" || part === "sharedtie") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const edited = part === "restorededit";
+        const tied = part === "sharedtie";
+        const incoming = await p.evaluate(async (tied) => {
+            const local = C.expect(C.create("Local"), ["Board A", "Board B"]);
+            const t = M.project("Template");
+            M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
+            const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
+            M.apply(t, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
+                depends: [], legacy, target: { ...legacy, file: "Test.cs" } });
+            const projects = new Map();
+            for (const [i, s] of local.suites.entries()) {
+                const project = structuredClone(t);
+                if (!tied && !i) M.apply(project, { type: "review", id: 1, actor: "Mel" });
+                s.project = "local-" + i;
+                projects.set(s.project, project);
+                await store.put(s.project, 0, M.record(project));
+            }
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            if (tied) M.apply(projects.get("local-0"), { type: "review", id: 1, actor: "Mel" });
+            const copy = C.record(local, projects);
+            copy.id = "copy";
+            copy.suites[0].name = "Board B";
+            copy.suites[1].name = "Board C";
+            return copy;
+        }, tied);
+        const before = await p.evaluate(() => store.read());
+        for (const accept of tied ? [false, true] : [true]) {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(incoming));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            if (tied) {
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                assert.match(await p.innerText("dialog"), /Saved suite · Board B[\s\S]+Expected suite · Board A/);
+                await inDialog(accept ? "Use these matches" : "Cancel");
+                if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
+            }
+        }
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        assert.match(await p.innerText("dialog"), tied ? /0 new · 1 updated · 1 unchanged/ : /0 new · 0 updated · 2 unchanged/);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
+        }), [["Board A", true], ["Board B", false]]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a shared template cannot transfer an approval to a renamed board · " + part);
+        return ctx.close();
+    }
+    if (["swappedids", "restoredids", "restorededit", "restoreddraft", "shiftedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const edited = part === "restorededit" || part === "restoreddraft";
         const roundtrip = edited || part === "restoredids" || part === "shiftedids";
         const incoming = await p.evaluate(async (mode) => {
             const local = C.expect(C.create("Local"), ["Power rails", "Thermal limits"]);
@@ -1993,6 +2080,8 @@ async function run(browser, part) {
                 M.apply(project, { type: "reopen", id: 1 });
                 return M.record(project);
             }, incoming.suites[0].project);
+            if (part === "restoreddraft")
+                returned.suites.push({ id: "other", name: "Power rails", draft: { ...example, project: "psu" } });
             if (part === "shiftedids") {
                 for (const [from, to] of [["Thermal limits", "Cooling"], ["Power rails", "Thermal limits"]]) {
                     await click("Actions for " + from);
@@ -2010,11 +2099,19 @@ async function run(browser, part) {
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-            assert.match(await p.innerText("dialog"), edited ? /0 new · 1 updated · 0 unchanged/ : /0 new · 0 updated · 2 unchanged/);
+            assert.match(await p.innerText("dialog"), part === "restoreddraft" ? /1 new · 1 updated · 0 unchanged/ :
+                edited ? /0 new · 1 updated · 0 unchanged/ : /0 new · 0 updated · 2 unchanged/);
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
-            assert.deepEqual(await p.evaluate(() => {
+            if (part === "restoreddraft") {
+                assert.deepEqual(await p.evaluate(() => {
+                    const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                    const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                    return [suites.map((s) => s.name), suites[0].project.events.at(-1).cmd.type,
+                        !!suites[1].project, suites[2].key, rows.some((r) => r.includes("Mel"))];
+                }), [["Power rails", "Thermal limits", "Power rails"], "reopen", false, "psu", false]);
+            } else assert.deepEqual(await p.evaluate(() => {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.slice(1).map((r) => [r[0], r.includes("Mel"), r.includes("Lee")]);
@@ -4955,6 +5052,9 @@ async function run(browser, part) {
         await run(browser, "restoredids");
         await run(browser, "restorededit");
         await run(browser, "shiftedids");
+        await run(browser, "sharedshift");
+        await run(browser, "sharedtie");
+        await run(browser, "restoreddraft");
         await run(browser, "bareid");
         await run(browser, "baremanual");
         await run(browser, "manualsibling");
@@ -5040,6 +5140,7 @@ async function run(browser, part) {
         await run(browser, "partialdraft");
         await run(browser, "partialcross");
         await run(browser, "partialwithdraw");
+        await run(browser, "partiallabel");
         await run(browser, "partialthird");
         await run(browser, "partialspare");
         await run(browser, "partialclone");
@@ -5047,6 +5148,7 @@ async function run(browser, part) {
         await run(browser, "partiallocal");
         await run(browser, "partialnewer");
         await run(browser, "partialupper");
+        await run(browser, "partialsnapshot");
         await run(browser, "partialonly");
         await run(browser, "partialordinal");
         await run(browser, "draftspare");
