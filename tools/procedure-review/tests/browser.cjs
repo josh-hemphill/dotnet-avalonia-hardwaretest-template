@@ -1882,10 +1882,10 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (part === "attachedboards") {
+    if (["attachedboards", "renamedboards", "boardcollision"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async () => {
+        const incoming = await p.evaluate(async (mode) => {
             const local = C.expect(C.create("Local"), ["Board A", "Board D"]);
             const t = M.project("Template (copy)");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -1898,13 +1898,34 @@ async function run(browser, part) {
                 projects.set(s.project, structuredClone(t));
                 await store.put(s.project, 0, M.record(t));
             }
-            await saveCollection(local, [], { version: 0 });
-            await openCollection(local.id);
             M.apply(projects.get("local-1"), { type: "review", id: 1, actor: "Mel" });
             const peer = C.record(local, projects);
             Object.assign(peer.suites[1], { id: "new-c", name: "Board C" });
+            if (mode === "renamedboards") {
+                local.suites.pop();
+                peer.suites[1].project.name = "Board C";
+            }
+            if (mode === "boardcollision") {
+                local.suites.push({ id: "new-c", name: "Supply", key: null, project: null });
+                peer.id = "peer";
+            }
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
             return peer;
-        });
+        }, part);
+        if (part === "renamedboards") {
+            await click("Projects");
+            await inDialog("Rename Template (copy)");
+            await fill("name", "Board D");
+            await inDialog("Rename");
+            await p.locator("dialog .saved").filter({ hasText: "Board D" }).waitFor();
+            await close();
+            await click("Add suites");
+            await p.locator("dialog summary").click();
+            await p.check('[name=project][value="local-1"]');
+            await inDialog("Add suites");
+            await p.locator("dialog").waitFor({ state: "hidden" });
+        }
         for (let n = 0; n < 2; n++) {
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(incoming));
@@ -1913,6 +1934,7 @@ async function run(browser, part) {
             await p.waitForFunction(() => !busy);
             assert.equal(await p.innerText("#dialogTitle"), "Import results");
             assert.match(await p.innerText("dialog"), n ? /0 new · 0 updated · 2 unchanged/ : /1 new · 0 updated · 1 unchanged/);
+            if (part === "boardcollision") assert.match(await p.innerText("dialog"), /Still without a draft\s+Supply/);
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
@@ -1923,19 +1945,20 @@ async function run(browser, part) {
             }), [["Board A", false], ["Board D", false], ["Board C", true]]);
         }
         assert.deepEqual(errors, []);
-        console.log("PASS · independently attached template boards keep their own reviews");
+        console.log("PASS · independently attached template boards keep their own reviews · " + part);
         return ctx.close();
     }
     if (["sharedshift", "sharedtie", "sharedlocal", "sharedfork", "sharedpeer", "sharedboth",
-        "backuptie", "backupfork", "relistedtie", "relistedfork"].includes(part)) {
+        "backuptie", "backupfork", "relistedtie", "relistedfork", "solocopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const tied = ["sharedtie", "sharedlocal", "backuptie", "relistedtie"].includes(part);
+        const tied = ["sharedtie", "sharedlocal", "backuptie", "relistedtie", "solocopy"].includes(part);
         const fork = ["sharedfork", "backupfork", "relistedfork"].includes(part);
         const download = part.startsWith("backup") || part.startsWith("relisted");
         const peer = part === "sharedpeer" || part === "sharedboth";
         const incoming = await p.evaluate(async ({ tied, fork, peer, part }) => {
             const local = C.expect(C.create("Local"), ["Board A", "Board B"]);
+            if (part === "solocopy") local.suites.pop();
             const t = M.project("Template");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
             const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
@@ -1972,6 +1995,7 @@ async function run(browser, part) {
             }
             copy.id = "copy";
             copy.suites[0].name = "Board B";
+            if (part === "solocopy") return copy;
             if (fork) copy.suites.pop();
             else copy.suites[1].name = peer ? "Board A" : "Board C";
             return copy;
@@ -1993,7 +2017,7 @@ async function run(browser, part) {
             }
         }
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-        if (download) assert.match(await p.innerText("dialog"), fork ?
+        if (download || part === "solocopy") assert.match(await p.innerText("dialog"), fork ?
             /Not loaded[\s\S]*more review history with “Board A”[\s\S]*intended suite/ : /0 new · 1 updated · 0 unchanged/);
         else if (peer) assert.match(await p.innerText("dialog"), /Not loaded\s+Board A[\s\S]*Both copies contain different review work/);
         else if (fork) assert.match(await p.innerText("dialog"), /Both copies of “Board A” contain review work/);
@@ -2006,7 +2030,31 @@ async function run(browser, part) {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
-        }), [["Board A", !fork && !peer && !download], ["Board B", download && tied]]);
+        }), part === "solocopy" ? [["Board A", true]] :
+            [["Board A", !fork && !peer && !download], ["Board B", download && tied]]);
+        if (part === "solocopy") {
+            for (const withdraw of [false, true]) {
+                if (withdraw) incoming.suites[0].project = await p.evaluate((data) => {
+                    const q = M.replay(data);
+                    M.apply(q, { type: "reopen", id: 1 });
+                    return M.record(q);
+                }, incoming.suites[0].project);
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(incoming));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.equal(await p.innerText("#dialogTitle"), "Import results");
+                assert.match(await p.innerText("dialog"), withdraw ? /1 updated/ : /1 unchanged/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await p.evaluate(() => {
+                    const s = audit.data.suites[0];
+                    return [s.name, !!audit.projects.get(s.project).tests[0].review];
+                }), ["Board A", !withdraw]);
+            }
+        }
         if (fork || peer || part === "sharedlocal") assert.equal(await p.evaluate((i) =>
             audit.projects.get(audit.data.suites[i].project).events.at(-1).cmd.text, fork || peer ? 0 : 1), "Local only");
         if (part === "sharedboth") assert.equal(await p.evaluate(() =>
@@ -2181,6 +2229,11 @@ async function run(browser, part) {
             await p.setInputFiles("[name=file]", pack(returned));
             await inDialog("Import");
             await inDialog("Load decisions");
+            if (edited) {
+                await p.locator("#dialogTitle", { hasText: "Confirm suite matches" }).waitFor();
+                assert.match(await p.innerText("dialog"), /Saved suite · Thermal limits[\s\S]+Expected suite · Power rails/);
+                await inDialog("Use these matches");
+            }
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
             assert.match(await p.innerText("dialog"), part === "restoreddraft" ? /1 new · 1 updated · 0 unchanged/ :
                 edited ? /0 new · 1 updated · 0 unchanged/ : /0 new · 0 updated · 2 unchanged/);
@@ -5146,6 +5199,9 @@ async function run(browser, part) {
         await run(browser, "relistedtie");
         await run(browser, "relistedfork");
         await run(browser, "attachedboards");
+        await run(browser, "renamedboards");
+        await run(browser, "boardcollision");
+        await run(browser, "solocopy");
         await run(browser, "restoreddraft");
         await run(browser, "bareid");
         await run(browser, "baremanual");

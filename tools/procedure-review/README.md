@@ -76,7 +76,11 @@ A blank project with no history cannot establish ownership. After confirmation, 
 
 If two suites start from the same hand-built template, the app compares their review histories when a copy comes back. If another suite shares the entire history of the proposed destination, check the match before accepting new work. This applies even if that other suite has more recent findings or decisions. For example, if someone renamed Board A to Board B in their copy, check which board they actually reviewed. If the proposed match is wrong, cancel and open the file as a separate copy to compare the suites. Rename them to match the originals before exporting again.
 
-Removing and adding a suite gives it a new ID, even if the name stays the same. The same history checks apply when that listing comes back. If two people independently add copies of a hand-built template and give their boards distinct names, the collection keeps the boards separate. If one board still has the template name, check the proposed match before accepting new decisions.
+Removing and adding a suite gives it a new ID, even if the name stays the same. The same history checks apply when that listing comes back. If two people independently attach copies of a hand-built template with distinct suite IDs and board names, the collection keeps the boards separate. You can name the project before adding it or rename the suite afterwards. If one board still has the template name, check the proposed match before accepting new decisions.
+
+Opening a collection as a separate copy keeps its suite IDs. If the same ID has different names in the two collections, check the saved and expected names before accepting new manual review work. If these are different boards, cancel and add the other board as a new suite. Load its project backup from that suite’s menu. The browser remembers a confirmed match locally. After exporting and restoring a collection, you may need to confirm the match again.
+
+When two files contain the same manual history, importing them together can flag one as identical or older. If they are separate boards, check their names and import the files one at a time. Check the suite list and review counts before exporting.
 
 A downloaded project backup can carry a renamed suite's label. If a different suite shares more of its review history, the import report names that suite and leaves the backup unloaded. Compare the histories, then load the backup from the intended suite's menu.
 

@@ -813,10 +813,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const retry = data.id === col.id && owner.pendingName &&
                     (owner.pendingName.name === entry.name || (pair && (pair.loose || pair.id === entry.id) &&
                         listed.get(pair.listing)?.name === owner.pendingName.name));
-                if (!peer && !retry && !saved.has(sourceId(entry)) && !owner.key && !packedKey(entry)) {
+                // Use the resolved listing ID. A foreign file can reuse
+                // an unrelated suite's ID, and either board may have
+                // acquired its first draft after the template was copied.
+                if (!peer && !retry && !saved.has(entry.id) && sourceId(entry) !== owner.id) {
                     const p = projects.get(owner.project), q = replayed(entry.project);
-                    if (manualHistory(p) && manualHistory(q) && p.name === q.name &&
-                        owner.name !== p.name && entry.name !== q.name && !similar([owner], [entry.name]).length)
+                    // A project can be renamed before attachment, or a
+                    // suite afterwards. Only a name shared across the two
+                    // listings can make one a candidate for the other.
+                    if (manualHistory(p) && manualHistory(q) && !(owner.key && imports(q).includes(owner.key)) &&
+                        !similar([owner], [entry.name, q.name]).length &&
+                        plain(p.name) !== plain(entry.name))
                         return false;
                 }
                 return true;
@@ -1454,6 +1461,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 a.input.file.localeCompare(b.input.file) || a.input.data.id.localeCompare(b.input.data.id) ||
                 a.entry.name.localeCompare(b.entry.name));
             const owners = [];
+            const separateAdvice = (x, y) => x.explicit && y.explicit && x.input !== y.input ?
+                " If these are separate boards, import the files one at a time." : "";
             for (const x of preferred) {
                 if (together.get(x.input).length === 1 && repeated.some((entries) =>
                     entries.some((y) => !copies(x, y)) && !member(entries, x))) {
@@ -1466,7 +1475,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!duplicate) owners.push(x);
                 else {
                     consumed.add(x.entry);
-                    refuse(x, "An identical review is already listed in " + duplicate.input.file + ".");
+                    refuse(x, "An identical review is already listed in " + duplicate.input.file + "." +
+                        separateAdvice(x, duplicate));
                 }
             }
             for (const x of group) {
@@ -1505,7 +1515,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     startsWith(later.p.events, p.events) && matches.every((y) => startsWith(later.p.events, y.p.events))) {
                     if (x.explicit) continued.set(entry, later);
                     refuse(x, "The backup of “" + p.name + "” predates the newer backup of “" +
-                        later.p.name + "” in " + later.input.file + ". Check that file’s import result.");
+                        later.p.name + "” in " + later.input.file + ". Check that file’s import result." +
+                        separateAdvice(x, later));
                 } else {
                     const message = "Several histories of “" + p.name + "” share a starting point. Compare them and import one at a time.";
                     // With incompatible independent exports there is no
@@ -2302,11 +2313,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         throw Error("This backup shares more review history with " +
                             closer.map((other) => "“" + other.name + "”").join(", ") +
                             ". Compare the reviews and load the backup from the intended suite.");
-                    // The template can still bear one board's name.
-                    // A new listing with another label needs a choice
-                    // even if only one copy of that template is here.
+                    // A separate collection can retain the suite ID while
+                    // its owner renames the board. Check the first new
+                    // review work even if there is no second board here.
                     const moved = input.listingId && input.listingId !== s.id && name && plain(name) !== plain(s.name);
-                    if (shared.length || moved) {
+                    const source = s.manualSource;
+                    const accepted = source && source.collection === input.foreignCollection &&
+                        source.name === name?.trim() && source.destination === s.name;
+                    const renamedCopy = input.foreignCollection && input.listingId === s.id && name &&
+                        name.trim() !== s.name && !accepted && (change.reopened ||
+                            restored.events.slice(n).some(({ cmd }) => cmd.type !== "import"));
+                    if (shared.length || moved || renamedCopy) {
                         change.confirmMatch = s.name;
                         change.sourceSuite = name;
                         if (shared.length) change.sharedSuites = shared.map((other) => other.name);
@@ -2387,7 +2404,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
                 if (change.confirmMatch && input.foreignCollection && input.listingId === s.id &&
                     input.name !== s.name && manualHistory(restored) && !s.key)
-                    s.manualSource = { collection: input.foreignCollection, name: input.name.trim() };
+                    s.manualSource = { collection: input.foreignCollection, name: input.name.trim(), destination: s.name };
                 change.name = renames.get(s) ?? s.name;
                 if (input.foreignCollection && name && name !== change.name) change.sourceSuite ??= name;
                 change.sourceName = restored ? restored.name : key;

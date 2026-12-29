@@ -1611,11 +1611,14 @@ test("a local decision on another board cannot suppress a shared history check �
 });
 for (const action of ["sign", "withdraw", "fork", "older", "same"])
 test("independent boards attached from the same manual template keep separate reviews · " + action, () => {
+    for (const renamed of ["neither", "local", "peer", "both"])
     for (const foreign of [false, true]) for (const extra of [false, true]) for (const newer of [false, true])
     for (const reverse of [false, true]) for (const keyed of [false, true]) {
         const w = world(), signed = signedManual("Template (copy)");
         const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
         const d = structuredClone(base), c = structuredClone(["same", "older"].includes(action) ? base : signed);
+        if (renamed === "local" || renamed === "both") d.name = "Board D";
+        if (renamed === "peer" || renamed === "both") c.name = "Board C";
         if (action === "withdraw") M.apply(c, { type: "reopen", id: 1 });
         if (action === "fork" || action === "older")
             M.apply(d, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board D only" });
@@ -1646,6 +1649,58 @@ test("independent boards attached from the same manual template keep separate re
         check(restored, restored.load([input(w.file())]));
     }
 });
+for (const mode of ["drafted sibling", "empty sibling", "local draft", "peer draft", "both drafts"])
+test("a foreign ID collision or first draft cannot absorb a separate manual board · " + mode, () => {
+    const collision = mode.endsWith("sibling");
+    for (const foreign of collision ? [true] : [true, false]) for (const keyed of [false, true])
+    for (const state of ["same", "sign", "fork", "older"]) {
+        const w = world(), c = signedManual("Template (copy)");
+        const d = M.replay({ ...M.record(c), events: c.events.slice(0, -1) });
+        const incoming = state === "same" || state === "older" ? structuredClone(d) : c;
+        if (state === "fork" || state === "older")
+            M.apply(d, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board D only" });
+        if (mode === "local draft" || mode === "both drafts") M.apply(d, { type: "import", data: draft("board-d") });
+        if (mode === "peer draft" || mode === "both drafts") M.apply(incoming, { type: "import", data: draft("board-c") });
+        const sibling = { id: "c", name: "Supply" };
+        if (mode === "drafted sibling") sibling.draft = draft("psu");
+        const local = { id: "d", name: "Board D", project: M.record(d) };
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "peer.json" });
+        assert.deepEqual(w.load([input({ ...w.file(), suites: collision ? [sibling, local] : [local] })]).problems, []);
+        const saved = w.file(), row = { id: "c", name: "Board C" };
+        const data = { ...saved, id: foreign ? "peer" : saved.id, suites: [row] };
+        if (keyed) data.entries = { c: M.record(incoming) };
+        else row.project = M.record(incoming);
+        const check = (target, result) => {
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(target.file().suites.slice(0, -1), saved.suites);
+            assert.equal(target.col.suites.at(-1).name, "Board C");
+            assert.deepEqual(target.project("Board C").events, incoming.events);
+            assert.deepEqual(approvedSuites(target), incoming.tests[0].review ? ["Board C"] : []);
+        };
+        check(w, w.load([input(data)]));
+        const id = w.col.suites.at(-1).id;
+        check(w, w.load([input(data)]));
+        assert.equal(w.col.suites.at(-1).id, id);
+        const restored = world();
+        check(restored, restored.load([input(w.file())]));
+    }
+});
+test("a batch of separate board exports explains how to load both histories", () => {
+    for (const renamed of [false, true]) for (const reverse of [false, true]) for (const signed of [false, true]) {
+        const w = world(), c = signedManual("Template");
+        const e = M.replay({ ...M.record(c), events: c.events.slice(0, -1) });
+        const input = (id, name, p) => manualCollection(id, { id, name, project: M.record({ ...p, name: renamed ? name : p.name }) });
+        const batch = [input("c", "Board C", signed ? c : e), input("e", "Board E", e)];
+        if (reverse) batch.reverse();
+        const result = w.load(structuredClone(batch));
+        assert.equal(result.problems.length, 1);
+        assert.match(result.problems[0].message, /separate boards.*one at a time/);
+        for (const entry of batch) assert.deepEqual(w.load([entry]).problems, []);
+        assert.deepEqual(w.project("Board E").events, e.events);
+        assert.deepEqual(w.project("Board C").events, (signed ? c : e).events);
+        assert.deepEqual(approvedSuites(w), signed ? ["Board C"] : []);
+    }
+});
 test("a new listing must confirm a different label even if one board kept the template name", () => {
     for (const name of ["Board C", "Board D"]) for (const foreign of [true, false]) for (const withdraw of [true, false]) {
         const w = world(), q = signedManual(name);
@@ -1664,6 +1719,41 @@ test("a new listing must confirm a different label even if one board kept the te
         w.load([incoming]);
         assert.deepEqual(w.project("Board D").events, q.events);
         assert.equal(w.load([incoming]).changes[0].confirmMatch, undefined);
+    }
+});
+for (const action of ["sign", "withdraw", "finding"])
+test("a separate collection with one renamed board confirms new manual work on the same ID · " + action, () => {
+    for (const keyed of [true, false]) for (const name of ["Board C", "Template", "Board D"]) {
+        const w = world(), q = signedManual(name);
+        const p = action === "sign" ? M.replay({ ...M.record(q), events: q.events.slice(0, -1) }) : structuredClone(q);
+        if (action === "withdraw") M.apply(q, { type: "reopen", id: 1 });
+        const finding = (text) => M.apply(q, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text });
+        if (action === "finding") finding("First");
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "copy.json" });
+        w.load([input({ ...w.file(), suites: [{ id: "d", name: "Board D", project: M.record(p) }] })]);
+        const saved = w.file();
+        const incoming = (id = "copy", label = "Board C") => {
+            const row = { id: "d", name: label };
+            const data = { ...saved, id, suites: [row] };
+            if (keyed) data.entries = { d: M.record(q) };
+            else row.project = M.record(q);
+            return input(data);
+        };
+        const plan = (...args) => C.plan(w.col, w.projects, [incoming(...args)]).changes[0];
+        assert.equal(plan().confirmMatch, "Board D");
+        assert.equal(plan().sourceSuite, "Board C");
+        assert.deepEqual(w.file(), saved);
+        assert.equal(w.col.suites[0].manualSource, undefined);
+        assert.deepEqual(w.load([incoming()]).problems, []);
+        assert.deepEqual(w.project("Board D").events, q.events);
+        w.col = structuredClone(w.col);
+        assert.equal(plan().confirmMatch, undefined);
+        finding("Next");
+        assert.equal(plan().confirmMatch, undefined);
+        assert.equal(plan("another").confirmMatch, "Board D");
+        assert.equal(plan("copy", "Board E").confirmMatch, "Board D");
+        w.col.suites[0].name = "Board F";
+        assert.equal(plan().confirmMatch, "Board F");
     }
 });
 test("a longer matching board history outranks two IDs at the common template", () => {
