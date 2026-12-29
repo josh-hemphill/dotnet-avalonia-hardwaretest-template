@@ -3444,6 +3444,8 @@ test("legacy source paths and descriptive fields do not compete with healthy wor
         { info: { project: "Rack 4", owner: "Lee", sources: [{ path: "a.bas" }] } });
     extras.push({ notes: "[Lee, tests: 12 of 14 done]" }, { notes: "{project: Rack 4} check wiring" });
     extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
+        { status: { project: "power-supply", tests: ["[HV] Check range"] } },
+        { comments: { name: "Power Supply", events: ["[Lee] Bench booked"] } },
         { status: { project: "power-supply", tests: "12/14" } }, { status: { name: "Power Supply", events: { passed: 12, failed: 2 } } },
         { status: { name: "Power Supply", events: "none" } }, { comments: { project: "Rack 4", tests: "Checked" } },
         { status: { project: "power-supply", tests: { passed: 12, state: "done" } } },
@@ -3467,6 +3469,16 @@ test("legacy source paths and descriptive fields do not compete with healthy wor
             assert.deepEqual(approvedSuites(w), changed ? [] : [p.name]);
         }
         assert.equal(w.project(p.name).tests[0].config, "New");
+    }
+});
+test("broken record lists in descriptive fields still compete with an inline draft", () => {
+    for (const list of [[], [""], [{}], ['{"id":1}'], ['{"id":']])
+    for (const extra of [{ status: { project: "power-supply", tests: list } }, { comments: { name: "Power Supply", events: list } }]) {
+        const w = world(), row = { id: "s0", name: "Power Supply", draft: draft("power-supply"), ...extra };
+        const data = { ...w.file(), suites: [row] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.match(r.problems[0].message, /more than one draft or backup/);
+        assert.deepEqual(r.without, [row.name]);
     }
 });
 test("descriptive strings cannot redirect a signed project by ID or entry key", () => {
@@ -3513,6 +3525,7 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["owners", { name: "Lee", project: "Rack 4" }], ["status", { tests: 12, reviewed: 3 }],
         ["status", { events: 3 }], ["notes", "[x] wired"],
         ["status", { project: "power-supply", tests: 12, reviewed: 3 }], ["status", { name, events: 3 }],
+        ["status", { project: "power-supply", tests: ["[HV] Check range"] }], ["comments", { name, events: ["[Lee] Bench booked"] }],
         ["owners", { name, events: "3" }], ["counts", { project: "power-supply", tests: 0 }],
         ["assignments", { owner: "Lee", project: "Rack 4" }], ["owners", { name: "Lee", events: 3 }],
         ["assignments", { name: "Lee", project: "Rack 4" }], ["assignments", { project: "psu", revision: "B" }],
@@ -7048,6 +7061,31 @@ test("a filled namesake or conflicting manual reviews cannot donate sign-offs to
             assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
             if (!broken) assert.deepEqual(r.problems, []);
         }
+    }
+});
+test("manual copies use their listed names without introducing false gaps", () => {
+    const original = signedManual("Meter");
+    const copy = { ...structuredClone(original), name: "Meter (copy)" };
+    for (const layout of ["inline", "array", "table"]) for (const reverse of [true, false]) for (const count of [2, 200]) {
+        const w = world(), suites = [{ id: "s1", name: original.name }, { id: "s2", name: copy.name }];
+        for (let i = 2; i < count; i++) suites.push({ id: "other-" + i, name: "Other " + i });
+        const projects = [M.record(copy)];
+        if (layout === "inline") suites[0].project = M.record(original);
+        else projects.push(M.record(original));
+        if (reverse) projects.reverse();
+        const data = { ...w.file(), suites, projects: layout === "table"
+            ? Object.fromEntries(projects.map((p) => [files.saved(p.name) + ".project.json", p])) : projects };
+        const r = w.load([{ file: "copy.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) }]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(r.without, suites.slice(2).map((s) => s.name));
+        assert.equal(w.col.suites.length, count);
+        assert.deepEqual(approvedSuites(w), [original.name, copy.name]);
+        const saved = w.file(), reopened = world(C.read(saved));
+        assert.ok(saved.suites.every((s) => !s.needsDraft));
+        assert.deepEqual(reopened.load([file(saved, "saved.json", "collection")]).problems, []);
+        const listed = reopened.col.suites.map((s) => ({ ...s, project: reopened.projects.get(s.project) }));
+        const tests = C.sheets(reopened.col, listed).find((s) => s.name === "Tests").rows;
+        assert.deepEqual(tests.filter((row) => row.includes("Mel")).map((row) => row[0]), [original.name, copy.name]);
     }
 });
 test("manual branches conflict before a signed namesake can take their destination", () => {

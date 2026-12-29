@@ -700,15 +700,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const needsFill = (data) => data.unplaced?.length ||
         data.suites.some((s) => looseEntry(s) || (!s.project && !s.draft && (!s.unread || s.unreadReference)));
     const copyProblems = Symbol("copyProblems");
-    // Inside one manifest a loose draft and its listed review are
-    // competing entries, not successive revisions. Check only readable
-    // items so a damaged record cannot displace its healthy sibling.
-    function competingEntries(input, loads, replayed, problems, col, projects, copying) {
-        const entries = packed(input);
-        if (input.kind !== "collection" || !loads(input)) return input;
-        const { unplaced = [], clashes = [] } = input.data;
-        if (!unplaced.length && !entries.some(looseEntry)) return input;
-        const groups = new Map(), manual = new Map();
+    // Use the same conflict decision for provisional placement and
+    // final refusal. A shared first event alone cannot distinguish
+    // an intentional copy or a continuation from a competing branch.
+    function manualConflicts(entries, unplaced, replayed, col, projects) {
+        const manual = new Map(), refused = new Set();
+        const listings = entries.filter((s) => !s.loose);
         for (const s of [...entries, ...unplaced]) {
             if (s[carriedProject]) continue;
             const p = replayed(s.project);
@@ -719,32 +716,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!manual.has(start)) manual.set(start, []);
                 manual.get(start).push(s);
             }
-            const keys = p ? imports(p) : s.draft && loads({ kind: "draft", data: s.draft }) ? [s.draft.project] : [];
-            for (const key of new Set(keys)) {
-                if (!groups.has(key)) groups.set(key, []);
-                groups.get(key).push(s);
-            }
         }
-        const refused = new Set();
-        const listings = entries.filter((s) => !s.loose);
-        for (const [key, group] of groups) {
-            if (group.length < 2 || !group.some(looseEntry)) continue;
-            for (const s of group) refused.add(s);
-            const names = new Set(group.flatMap((s) => [s.project?.name, s.draft?.project,
-                ...(s.looseFile ? stems(s.looseFile) : [])]));
-            const affected = new Set();
-            for (const name of names) {
-                if (!name) continue;
-                const matches = similar(listings, [name]);
-                if (matches.length === 1) affected.add(matches[0]);
-            }
-            const labels = listings.filter((s) => group.includes(s) || s.id === key || s.hints?.includes(key) ||
-                (!s.draft && !s.project && affected.has(s)))
-                .map((s) => "“" + s.name + "”");
-            problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
-                key + (labels.length ? " in " + labels.join(", ") : "") +
-                ". None was loaded. Keep one entry for that project in the collection and import it again." });
-        }
+        if (!manual.size) return refused;
         const expected = [...col.suites, ...listings];
         const names = expected.flatMap((s) => [s.id, s.name]);
         const suiteIds = new Set(expected.map((s) => s.id));
@@ -788,15 +761,58 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             for (const entry of group) {
                 // Removing both branches must not resurrect a shared
                 // predecessor. Keep independent listings and restored copies.
-                if (refused.has(entry)) continue;
                 if (!conflicts.includes(entry)) {
                     if (conflicts.every((other) => copyPair(entry.project.name, other.project.name))) continue;
                     if (!conflicts.some((other) => startsWith(replayed(other.project).events, replayed(entry.project).events))) continue;
                 }
                 refused.add(entry);
-                problems.push({ file: entry.looseFile || input.file,
-                    message: "Several entries fit “" + entry.project.name + "”. Compare them and import one at a time." });
             }
+        }
+        return refused;
+    }
+    // Inside one manifest a loose draft and its listed review are
+    // competing entries, not successive revisions. Check only readable
+    // items so a damaged record cannot displace its healthy sibling.
+    function competingEntries(input, loads, replayed, problems, col, projects, copying) {
+        const entries = packed(input);
+        if (input.kind !== "collection" || !loads(input)) return input;
+        const { unplaced = [], clashes = [] } = input.data;
+        if (!unplaced.length && !entries.some(looseEntry)) return input;
+        const groups = new Map();
+        for (const s of [...entries, ...unplaced]) {
+            if (s[carriedProject]) continue;
+            const p = replayed(s.project);
+            const keys = p ? imports(p) : s.draft && loads({ kind: "draft", data: s.draft }) ? [s.draft.project] : [];
+            for (const key of new Set(keys)) {
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(s);
+            }
+        }
+        const refused = new Set();
+        const listings = entries.filter((s) => !s.loose);
+        for (const [key, group] of groups) {
+            if (group.length < 2 || !group.some(looseEntry)) continue;
+            for (const s of group) refused.add(s);
+            const names = new Set(group.flatMap((s) => [s.project?.name, s.draft?.project,
+                ...(s.looseFile ? stems(s.looseFile) : [])]));
+            const affected = new Set();
+            for (const name of names) {
+                if (!name) continue;
+                const matches = similar(listings, [name]);
+                if (matches.length === 1) affected.add(matches[0]);
+            }
+            const labels = listings.filter((s) => group.includes(s) || s.id === key || s.hints?.includes(key) ||
+                (!s.draft && !s.project && affected.has(s)))
+                .map((s) => "“" + s.name + "”");
+            problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
+                key + (labels.length ? " in " + labels.join(", ") : "") +
+                ". None was loaded. Keep one entry for that project in the collection and import it again." });
+        }
+        for (const entry of manualConflicts(entries, unplaced, replayed, col, projects)) {
+            if (refused.has(entry)) continue;
+            refused.add(entry);
+            problems.push({ file: entry.looseFile || input.file,
+                message: "Several entries fit “" + entry.project.name + "”. Compare them and import one at a time." });
         }
         if (!refused.size) return input;
         // A refused packed continuation can be the only reference to a
@@ -1571,7 +1587,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
         chosen = chosen.map((x) => x.kind === "collection" && loads(x)
-            ? { ...x, data: retryLoose(x.data, loads, (record) => manualStart(replayed(record))) } : x);
+            ? { ...x, data: retryLoose(x.data, loads, () =>
+                manualConflicts(x.data.suites, x.data.unplaced ?? [], replayed, col, projects)) } : x);
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
         if (!copying) {

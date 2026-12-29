@@ -79,10 +79,10 @@ const reviewFiles = (() => {
         if (!value || typeof value !== "object") return false;
         if (marked(value)) return true;
         if (!descriptive && sourceFragment(value)) return true;
-        // A status or comment can use the same keys as a record. In
-        // descriptive fields only actual lists suggest an unmarked review.
+        // Status and comment lists can contain checklist labels too.
+        // Keep empty, structured or encoded lists as potential records.
         if (!declared && !descriptive && tally(value)) return false;
-        const list = (key) => descriptive ? Array.isArray(value[key]) :
+        const list = (key) => descriptive ? Array.isArray(value[key]) && !progress(value[key]) :
             Object.hasOwn(value, key) && !entries.some((entry) => entry.label === key);
         return (typeof value.project === "string" && list("tests")) || (typeof value.name === "string" && list("events"));
     }
@@ -800,10 +800,11 @@ const reviewFiles = (() => {
     // File parsing cannot replay a backup. If an invalid entry left a
     // tie, repeat the same matching rules for the readable candidates.
     // Keep the rejected payloads for diagnostics and rename protection.
-    function retryLoose(data, loads, manualStart) {
+    function retryLoose(data, loads, manualConflicts) {
         // Even a placed entry can have lost its exact ID to a tie and
         // fallen back to a name. Start from the original labels and hints.
         if (!data.unplaced?.length && !data.suites.some((s) => s.looseFile !== undefined || s.looseBackup)) return data;
+        const contested = manualConflicts();
         const valid = [], invalid = [], suites = [];
         const rows = [...data.suites, ...(data.unplaced ?? [])];
         for (const [i, s] of rows.entries()) {
@@ -817,29 +818,11 @@ const reviewFiles = (() => {
             const readable = loads({ kind: s.project ? "backup" : "draft", data: s[field] });
             const entry = { field, data: s[field], label: s.looseFile ?? s.backupFile ?? "", entryKey: s.entryKey,
                 sourceTable: s.sourceTable };
+            if (contested.has(s)) entry.contested = true;
             if (readable) valid.push(entry);
             else invalid.push({ s, slot, entry, index: i - data.suites.length });
         }
-        // Only replay can identify branches of the same manual review.
-        // Include packed histories and entries already placed by ID.
-        // An unrelated backup must not win their names by default.
-        const manual = new Map();
-        for (const s of suites) {
-            const start = s.project && manualStart?.(s.project);
-            if (start) manual.set(start, []);
-        }
-        const contested = new Set();
-        for (const entry of valid) {
-            if (entry.field !== "project") continue;
-            const start = manualStart?.(entry.data);
-            if (!start) continue;
-            if (manual.has(start)) contested.add(start);
-            else manual.set(start, []);
-            manual.get(start).push(entry);
-        }
         if ((!invalid.length && !contested.size) || (!valid.length && invalid.length === 1)) return data;
-        for (const start of contested)
-            for (const entry of manual.get(start)) entry.contested = true;
         const { clashes = [], unplaced = [] } = place(suites, valid, invalid.map((x) => x.entry));
         for (const { s, slot, index } of invalid) {
             if (index >= 0) {

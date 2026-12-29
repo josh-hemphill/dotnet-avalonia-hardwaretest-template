@@ -1008,7 +1008,7 @@ async function run(browser, part) {
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
-        "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap"];
+        "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1094,6 +1094,39 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
+            if (part === "listedcopy" || part === "statuslabels") {
+                const manual = part === "listedcopy";
+                const data = { ...signed, suites: [{ id: "s1", name: "Supply", draft: { ...example, project: "expected" },
+                    status: { project: "expected", tests: ["[HV] Check range"] } }] };
+                if (manual) {
+                    const original = await p.evaluate(() => {
+                        const own = M.project("Meter");
+                        M.apply(own, { type: "add", names: ["Meter"], group: "Bench" });
+                        const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+                        M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Bench", intent: "Read", config: "",
+                            depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+                        M.apply(own, { type: "review", id: 1, actor: "Mel" });
+                        return M.record(own);
+                    });
+                    data.suites = [{ id: "s1", name: original.name }, { id: "s2", name: "Meter (copy)" }];
+                    data.projects = [original, { ...original, name: data.suites[1].name }];
+                }
+                await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                await p.setInputFiles("[name=file]", pack(data));
+                await inDialog("Import");
+                if (manual) await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                const rows = await p.evaluate(() => audit.data.suites.map((s) =>
+                    [s.name, !!s.needsDraft, !!audit.projects.get(s.project)?.tests[0]?.review]));
+                assert.deepEqual(rows, data.suites.map((s) => [s.name, false, manual]));
+                assert.deepEqual(errors, []);
+                console.log("PASS · listed reviews survive import and reload with " + (manual ? "a restored copy" : "status labels"));
+                return ctx.close();
+            }
             if (part === "lateconflict") {
                 const rack = (project) => pack({ ...signed, suites: [
                     { id: "a", name: "Other", draft: { ...example, project: "other" } },
@@ -4616,6 +4649,8 @@ async function run(browser, part) {
         await run(browser, "tableduplicate");
         await run(browser, "coverage");
         await run(browser, "tablegap");
+        await run(browser, "listedcopy");
+        await run(browser, "statuslabels");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");
