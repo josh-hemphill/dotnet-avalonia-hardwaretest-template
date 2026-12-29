@@ -6226,7 +6226,7 @@ test("a peer ID or a shared template name cannot conceal another board's finding
     const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
     const finding = (p, text) => M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
     const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
-    for (const layout of ["peer", "peer + download", "Board A.project.json", "Board_A.project.json", "loose"]) {
+    for (const layout of ["peer", "peer distinct", "peer pair", "peer + download", "Board A.project.json", "Board_A.project.json", "loose"]) {
         const peer = layout.startsWith("peer");
         const first = { ...structuredClone(base), name: peer ? "Board A" : "Template" };
         finding(first, "Board A only");
@@ -6252,6 +6252,11 @@ test("a peer ID or a shared template name cannot conceal another board's finding
             assert.deepEqual(w.load([input({ ...w.file(), suites }, "saved.json")]).problems, []);
             const original = { ...w.file(), suites: [{ ...b, project: M.record(next) }] };
             const other = { ...w.file(), id: "peer", suites: [{ id: b.id, name: "Board A", project: M.record(first) }] };
+            if (layout === "peer distinct" || layout === "peer pair") other.suites[0].id = "p1";
+            if (layout === "peer pair") {
+                original.id = "second-peer";
+                original.suites[0].id = "p2";
+            }
             const inputs = layout === "loose" ?
                 [input({ ...original, files: { "Board A.json": M.record(first) } }, "original.json")] :
                 [peer ? input(other, "peer.json") : input(M.record(first), layout),
@@ -6272,6 +6277,29 @@ test("a peer ID or a shared template name cannot conceal another board's finding
                 assert.equal(approvedSuites(w).includes(b.name), !empty && action === "withdraw");
             }
         }
+    }
+});
+for (const action of ["sign", "withdraw", "duplicate"])
+test("a filename can distinguish a missing board even with identical template names · " + action, () => {
+    const signed = signedManual("Template");
+    const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    const first = structuredClone(base);
+    M.apply(first, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Board A only" });
+    const latest = structuredClone(first);
+    if (action === "withdraw") M.apply(latest, { type: "reopen", id: 1 });
+    if (action === "sign") review(latest);
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const loose of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), b = { name: "Board B", id: "b" };
+        w.load([manualCollection("saved", { ...b, project: M.record(base) })]);
+        const original = { ...w.file(), suites: [{ ...b, project: M.record(latest) }] };
+        const files = loose ? [input({ ...original, files: { "Board A.json": M.record(first) } }, "reviews.json")] :
+            [input(M.record(first), "Board_A.project.json"), input(original, "reviews.json")];
+        const r = w.load(reverse ? files.reverse() : files);
+        assert.ok(!r.problems.some((x) => /predates|already included|Kept the listed suite/.test(x.message)));
+        assert.ok(r.problems.some((x) => /more review history/.test(x.message)));
+        assert.deepEqual(w.project(b.name).events, base.events);
+        assert.equal(approvedSuites(w).includes(b.name), action === "withdraw");
     }
 });
 test("an earlier download of the same board still yields to its newer collection backup", () => {
@@ -7646,6 +7674,26 @@ test("a renamed continuation survives an earlier download · " + (restored ? "nu
         assert.deepEqual(actions(r), [label + " updated"]);
         assert.equal(r.changes[0].confirmMatch, restored ? undefined : label);
         assert.deepEqual(w.project(label).events, latest.events);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("the generated filename of a spaced suite tracks its current and previous name", () => {
+    const base = signedManual("Template"), first = structuredClone(base);
+    M.apply(first, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Power Supply only" });
+    for (const rename of [true, false]) for (const packed of [true, false]) for (const reverse of [false, true]) {
+        const w = world(), original = "Power Supply";
+        w.load([manualCollection("local", { id: "s1", name: original, project: M.record(base) })]);
+        const row = w.col.suites[0];
+        if (rename) C.renameSuite(row, "DC supply", w.project(original));
+        const last = { ...structuredClone(first), name: row.name };
+        M.apply(last, { type: "reopen", id: 1 });
+        const early = { ...manualBackup(first), file: "Monday/" + files.saved(original) + ".project.json" };
+        const later = packed ? manualCollection(w.col.id, { id: row.id, name: row.name, project: M.record(last) }) :
+            manualBackup(last);
+        const r = w.load(reverse ? [later, early] : [early, later]);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /predates/);
+        assert.deepEqual(w.project(row.name).events, last.events);
         assert.deepEqual(approvedSuites(w), []);
     }
 });

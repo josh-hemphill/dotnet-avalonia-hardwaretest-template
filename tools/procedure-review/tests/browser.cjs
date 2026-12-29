@@ -2339,7 +2339,8 @@ async function run(browser, part) {
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "mixedsign", "mixedwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
-        "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw"].includes(part)) {
+        "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
+        "mixedpeerdistinctsign", "mixedpeerdistinctwithdraw"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
@@ -2415,7 +2416,8 @@ async function run(browser, part) {
             const sibling = incoming.suites.pop();
             const project = { ...sibling.project, name: template ? "Template" : sibling.name };
             const download = peer ? { ...pack({ ...incoming, id: "peer",
-                suites: [{ ...sibling, id: incoming.suites[0].id, project }] }), name: "peer.json" } : { ...pack(project),
+                suites: [{ ...sibling, id: part.includes("distinct") ? "peer-a" : incoming.suites[0].id, project }] }),
+                name: "peer.json" } : { ...pack(project),
                 name: emptyA || fork ? "Board_A.project.json" : "Board A.project.json" };
             files = withdraw ? [pack(incoming), download] : [download, pack(incoming)];
         }
@@ -2458,7 +2460,7 @@ async function run(browser, part) {
             assert.deepEqual(await approvals(), withdraw ? ["Board A", board] : []);
             assert.deepEqual(await p.evaluate(async () => (await store.read("b")).data.events.length), withdraw ? 3 : 2);
             assert.deepEqual(errors, []);
-            console.log("PASS · a reused peer ID cannot transfer a decision · " + part);
+            console.log("PASS · a peer listing cannot transfer a decision · " + part);
             return ctx.close();
         }
         if (emptyBoard) {
@@ -5769,6 +5771,8 @@ async function run(browser, part) {
         await run(browser, "mixedemptyownwithdraw");
         await run(browser, "mixedforkownsign");
         await run(browser, "mixedforkownwithdraw");
+        await run(browser, "mixedpeerdistinctsign");
+        await run(browser, "mixedpeerdistinctwithdraw");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");

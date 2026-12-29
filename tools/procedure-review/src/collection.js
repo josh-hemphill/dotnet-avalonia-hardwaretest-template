@@ -1551,14 +1551,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A downloaded backup uses the current label. Collection files
         // retain both that label and the underlying project name.
         const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
-        // Remember only actual continuations and duplicates. A different
-        // filename on a differently named project can indicate a separate
-        // board even when its listing is missing here.
+        const knownNames = (s) => s ? [s.name, ...(s.previousNames ?? [])] : [];
+        // Remember only actual continuations and duplicates. A filename
+        // can identify a different board even when two projects still
+        // carry the same template name.
         const supersede = (x, y) => {
             if (x.p === y.p) return true;
-            if (x.filed && x.p.name !== y.p.name && x.filed !== label(y)) {
-                const names = [x.stored?.name, ...(x.stored?.previousNames ?? [])];
-                if (!names.includes(x.filed) && !names.includes(x.p.name)) return false;
+            const namedTogether = x.input === y.input && x.p.name === y.p.name &&
+                packed(x.input).some((s) => !s.loose && s.name === x.p.name);
+            if (x.filed && !namedTogether && (x.p.name !== y.p.name || x.p.name !== label(y))) {
+                const names = knownNames(x.stored);
+                if (!names.includes(x.p.name) && ![label(y), ...names].some((name) =>
+                    name === x.filed || plain(name) === plain(x.filed))) {
+                    refuse(x, "“" + x.filed + "” shares history with “" + label(y) +
+                        "”. Compare the reviews and load the backup from the intended suite.");
+                    return false;
+                }
             }
             superseded.set(x.p, y.p);
             return true;
@@ -1604,7 +1612,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     continue;
                 }
                 if (!filed.length) continue;
-                if (x.entry === x.input) {
+                if (!x.explicit) {
                     // Browsers number repeat downloads. Ignore that suffix
                     // only for a known project's generated filename.
                     const leaf = file.split("/").at(-1);
@@ -1664,6 +1672,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // That inferred owner cannot erase A's separate listing.
                 const distinct = label(x) !== label(y) && x.named.length && y.named.length;
                 if (distinct && (x.input !== y.input || x.p.name !== y.p.name)) return false;
+                // A one-row manifest from a peer is not proof of a rename.
+                // Check for a link to the locally identified board first.
+                if (x.explicit && y.explicit && x.input.data.id !== y.input.data.id &&
+                    label(x) !== label(y) && (x.named.length || y.named.length)) {
+                    const [known, other] = x.named.length ? [x, y] : [y, x];
+                    if (!known.named.some((s) => knownNames(s).includes(label(other)) ||
+                        continuesBoard(other.entry, s, col, projects, replayed))) return false;
+                }
                 if (label(x) !== label(y) && (reusesId(x, y) || reusesId(y, x))) return false;
                 if (x.stored && y.stored) return x.stored === y.stored;
                 // A differently named download may carry the only copy of
@@ -1708,7 +1724,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events) && sameListing(x, y));
                 if (!duplicate) owners.push(x);
                 else {
-                    supersede(x, duplicate);
+                    if (!supersede(x, duplicate)) continue;
                     consumed.add(x.entry);
                     refuse(x, "An identical review is already listed in " + duplicate.input.file + "." +
                         separateAdvice(x, duplicate));
@@ -1728,7 +1744,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const duplicate = owners.find((y) => !copies(x, y) && sameListing(x, y) &&
                     y.p.events.length === x.p.events.length && startsWith(y.p.events, x.p.events));
                 if (duplicate) {
-                    supersede(x, duplicate);
+                    if (!supersede(x, duplicate)) continue;
                     refuse(x, duplicate.p.name === x.p.name
                         ? "This backup is already included in " + duplicate.input.file + "."
                         : "The review is identical to one in " + duplicate.input.file + " under a different name. Kept the listed suite.");
@@ -1750,11 +1766,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const later = matches.sort((a, b) => b.p.events.length - a.p.events.length)[0];
                 if (matches.filter((y) => y.key).length <= 1 && later.p.events.length > p.events.length &&
                     startsWith(later.p.events, p.events) && matches.every((y) => startsWith(later.p.events, y.p.events))) {
-                    if (!supersede(x, later)) {
-                        refuse(x, "“" + x.filed + "” shares history with “" + label(later) +
-                            "”. Compare the reviews and load the backup from the intended suite.");
-                        continue;
-                    }
+                    if (!supersede(x, later)) continue;
                     if (x.explicit) continued.set(entry, later);
                     refuse(x, "The backup of “" + p.name + "” predates the newer backup of “" +
                         later.p.name + "” in " + later.input.file + ". Check that file’s import result." +
