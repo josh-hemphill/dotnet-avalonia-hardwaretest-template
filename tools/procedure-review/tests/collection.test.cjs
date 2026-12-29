@@ -3439,6 +3439,7 @@ test("legacy source paths and descriptive fields do not compete with healthy wor
     const extras = [{ source: ["a.bas", "b.c"] }, { source: "[Rev C] station.py" }, { notes: "{TBD}" }];
     extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
         { status: { project: "power-supply", tests: "12/14" } }, { status: { name: "Power Supply", events: { passed: 12, failed: 2 } } },
+        { status: { name: "Power Supply", events: "none" } }, { comments: { project: "Rack 4", tests: "Checked" } },
         { meta: { last: { project: "Rack 4", tests: 12 } } }, { status: { name: "Rack 4", events: "0" } });
     if (route !== "loose") extras.push({ project: {} }, { project: { number: "4711" } }, { backup: [] });
     for (const extra of extras) {
@@ -3508,6 +3509,7 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["counts", JSON.stringify({ project: "power-supply", tests: 12 })],
         ["assignments", JSON.stringify({ project: "Rack 4", owner: "Lee" })],
         ["status", { project: "power-supply", tests: "12/14" }], ["status", { project: "power-supply", tests: { passed: 12, failed: 2 } }],
+        ["status", { name, events: "none" }], ["comments", { name, events: "Checked" }],
         ["status", { last: { project: "power-supply", tests: 12 } }],
     ]) {
         const w = world(), peer = w.file();
@@ -3523,6 +3525,22 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         }
         assert.equal(w.project(name).tests[0].config, "Changed");
     }
+});
+test("descriptive tables can use literal field names without claiming reviews", () => {
+    const w = world(), name = "Power Supply";
+    const peer = { ...w.file(), suites: [{ id: "project", name }, { id: "tests", name: "Other" }],
+        paths: { project: "suites/psu.json", tests: "suites/other.json" },
+        status: { name, events: "none" }, comments: { name, events: "Checked" } };
+    for (const changed of [false, true]) {
+        const psu = draft("power-supply", (d) => { if (changed) d.tests[0].configuration = "Changed"; });
+        const data = { ...peer, drafts: [psu, draft("other")] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", "other"]);
+        assert.deepEqual(approvedSuites(w), []);
+        if (!changed) review(w.project(name));
+    }
+    assert.equal(w.project(name).tests[0].config, "Changed");
 });
 test("metadata tables keyed by reference leave a healthy draft available", () => {
     for (const hint of ["power-supply", "drafts/power-supply.json"]) {
@@ -6498,8 +6516,10 @@ test("literal " + first + " and " + second + " keys stay separate entries beside
 });
 for (const [first, second] of [["project", "tests"], ["name", "events"]])
 test("unreadable literal " + first + " and " + second + " keys reserve both listings through retry", () => {
+    const cut = JSON.stringify(draft("a")).slice(0, -1);
     for (const table of ["entries", "batch"]) for (const reverse of [false, true])
-    for (const [a, b] of [["", null], [JSON.stringify([draft("a")]), { data: draft("psu") }]]) {
+    for (const [a, b] of [["", null], ["", ""], [cut, ""], [cut, [draft("psu")]],
+        ["", { project: "psu", tests: 2 }], [JSON.stringify([draft("a")]), { data: draft("psu") }]]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
@@ -6512,6 +6532,8 @@ test("unreadable literal " + first + " and " + second + " keys reserve both list
         };
         const r = w.load([open(a, b)]);
         assert.deepEqual(r.without, ["A", p.name]);
+        for (const [name, key] of [["A", first], [p.name, second]])
+            assert.ok(r.problems.find((x) => x.file === name)?.message.includes(table + "[" + key + "]"));
         assert.deepEqual(w.col.suites.map((s) => s.key), [null, null, "core"]);
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
         const saved = world();
@@ -6521,15 +6543,31 @@ test("unreadable literal " + first + " and " + second + " keys reserve both list
         assert.deepEqual(approvedSuites(saved), ["Supply [core]"]);
     }
 });
+test("a lone record missing its marker retains its draft ID when no table key identifies a listing", () => {
+    for (const backup of [false, true]) {
+        const w = world(), p = M.project("Supply"), intended = M.project("Intended");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        M.apply(intended, { type: "import", data: draft("psu") });
+        const entries = backup ? M.record(intended) : draft("psu");
+        delete entries.format;
+        const data = { ...w.file(), suites: [{ id: "slot", name: p.name, source: "psu" }], entries, backups: [M.record(p)] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.without, [p.name]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+    }
+});
 test("explicit review entries with a broken list still protect the draft ID", () => {
-    const w = world(), p = M.project("Supply");
-    M.apply(p, { type: "import", data: draft("core") });
-    review(p);
-    const data = { ...w.file(), suites: [{ id: "slot", name: p.name, source: "psu" }],
-        entries: { other: { project: "psu", tests: 2 } }, backups: [M.record(p)] };
-    const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
-    assert.deepEqual(r.without, [p.name]);
-    assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+    for (const entries of [{ other: { project: "psu", tests: 2 } }, { project: "", tests: { project: "psu", tests: 2 } }]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const data = { ...w.file(), suites: [{ id: "slot", name: p.name, source: "psu" }],
+            entries, backups: [M.record(p)] };
+        const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+        assert.deepEqual(r.without, [p.name]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+    }
 });
 test("summary counts never hide nested review versions or compete as a second draft", () => {
     const w = world(), d = draft("psu"), bad = draft("other");

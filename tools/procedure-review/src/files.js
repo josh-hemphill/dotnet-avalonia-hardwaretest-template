@@ -34,10 +34,11 @@ const reviewFiles = (() => {
                 if (e?.cmd?.type === "import") checkMarker(e.cmd.data?.format);
     }
     const marked = (value) => typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format);
-    // Status tables often give the project or name alongside a count.
-    // Zero is a count too. Missing or broken lists still need protection.
-    const count = (n) => (Number.isInteger(n) && n >= 0) || (typeof n === "string" && /^\s*\d+(?:\s*\/\s*\d+)?\s*$/.test(n));
+    // A summary can contain counts, progress text, paths or comments.
+    // A blank or serialized list can still be an unreadable record.
+    const count = (n) => (Number.isInteger(n) && n >= 0) || (typeof n === "string" && /^\s*\d+\s*$/.test(n));
     function progress(value) {
+        if (typeof value === "string") return !!value.trim() && !/^\s*[\[{]/.test(value);
         if (!value || typeof value !== "object" || Array.isArray(value)) return count(value);
         const totals = Object.values(value);
         return totals.length > 0 && totals.every(count);
@@ -49,7 +50,7 @@ const reviewFiles = (() => {
             (typeof value.name === "string" && Object.hasOwn(value, "events")))));
     // A dictionary can have literal suite IDs "project" and "tests" or
     // "name" and "events". A serialized cell is not the dictionary's ID.
-    function recordCell(item) {
+    function recordCell(item, declared) {
         if (typeof item === "string" && /^\s*\{/.test(item)) {
             try {
                 item = JSON.parse(item);
@@ -58,7 +59,7 @@ const reviewFiles = (() => {
             }
         }
         checkFormat(item);
-        return recordShape(item);
+        return recordShape(item, declared);
     }
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
@@ -126,10 +127,8 @@ const reviewFiles = (() => {
         // Separate damaged payloads from ordinary metadata. A missing
         // format marker never authorizes replay, but the entry can still
         // identify a listing by its dictionary key, draft ID or name.
-        if (recordShape(value, payload || inTable)) {
-            if (!entry && !serialized && !marked(value) && Object.values(value).some(recordCell)) return null;
+        if (recordShape(value, payload || inTable))
             return { damaged: true, data: wrappedRecords(value, payload || inTable) };
-        }
         if ((entry || payload || source || serialized) && value && typeof value === "object") {
             const wrapped = wrappedRecords(value);
             if (wrapped) return { damaged: true, data: wrapped };
@@ -470,12 +469,24 @@ const reviewFiles = (() => {
                 if (record.name.length > 160) damagedNames.set(suiteLabel(record.name), item);
             }
             for (const key of item.keys) damagedIds.set(key, item);
-            return item;
         };
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
         const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
         const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
+        // Decide whether an unmarked object is a table before reading
+        // individual cells. Even when all cells are broken, a declared
+        // table or keys matching real listings still identify each slot.
+        function entryTable(field, value, literal) {
+            if (!value || typeof value !== "object" || Array.isArray(value) || marked(value)) return false;
+            if (literal && !tables.has(field)) return false;
+            if (!recordShape(value)) return tables.has(field);
+            if (Object.values(value).some((item) => recordCell(item, tables.has(field) && field !== "files"))) return true;
+            if (descriptions.has(field)) return false;
+            // A lone unmarked backup can also occur under "entries".
+            // Preserve its own name and imported IDs if no key is used.
+            return Object.keys(value).some((key) => literalKeys.has(key) || stems(key).some((s) => literalKeys.has(s)));
+        }
         // Classify values that did not identify themselves as complete records.
         // A bare suite ID is also a common key for counts, owners and paths.
         // Reserve blank cells only when the table gives no descriptive context.
@@ -508,16 +519,11 @@ const reviewFiles = (() => {
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
                 const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
-                const single = content(v, literal ? undefined : "", literal && !tables.has(field));
+                const table = entryTable(field, v, literal);
+                if (table) checkFormat(v);
+                const single = table ? null : content(v, literal ? undefined : "", literal && !tables.has(field));
                 if (single?.damaged) {
-                    const item = remember(field, single.data);
-                    // If every cell is unreadable there is no surviving
-                    // record to distinguish a table from one broken draft.
-                    // Protect both its own identity and its literal keys.
-                    if ((!literal || tables.has(field)) && recordShape(v) && !marked(v)) {
-                        for (const key of Object.keys(v)) for (const label of [key, ...stems(key)])
-                            if (label && literalKeys.has(label)) damagedLabels.set(label, item);
-                    }
+                    remember(field, single.data);
                     return [];
                 }
                 // Top-level keys are literal references, never guessed filenames.
@@ -541,7 +547,8 @@ const reviewFiles = (() => {
                     // a test count. Only actual records in those tables can
                     // identify a review, including damaged and wrapped ones.
                     const descriptive = descriptions.has(field);
-                    const entry = content(item, descriptive ? field : undefined, true, tables.has(field) && field !== "files");
+                    const entry = content(item, descriptive ? field : undefined, true,
+                        !descriptive && (table || tables.has(field)) && field !== "files");
                     if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
                     else if (entry) return [{ label, ...entry }];
                     else if (!descriptive) unknown.push({ label, item, kind: cell(item), location: field + "[" + key + "]" });
@@ -549,7 +556,7 @@ const reviewFiles = (() => {
                 });
                 // Older manifests can use a table of paths instead of
                 // payloads. A status table can also be keyed by suite ID.
-                const container = entries.length || tables.has(field);
+                const container = entries.length || table || tables.has(field);
                 if (literal && references.has(field) && !container) remember(field, v);
                 const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
                 for (const { label, item, kind, location } of unknown) {
