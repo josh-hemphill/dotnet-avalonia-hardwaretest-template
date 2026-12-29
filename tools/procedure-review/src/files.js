@@ -507,58 +507,45 @@ const reviewFiles = (() => {
         // A reference already naming a top-level entry tells us nothing
         // about a property with the same spelling inside another entry.
         const cellReference = (key) => references.has(key) && (known.includes(key) || !Object.hasOwn(data, key));
-        // Decide whether an unmarked object is a table before reading
-        // individual cells. Even when all cells are broken, a declared
-        // table or keys matching real listings still identify each slot.
+        // A custom field that names a suite can also be the name of a
+        // table. Resolve the evidence for the whole container before
+        // place() chooses any destination. One arbitrary wrapper key or
+        // one draft resembling a different suite is insufficient.
+        function customTable(field, value) {
+            const array = Array.isArray(value);
+            const cells = Object.entries(value);
+            const referring = suites.filter((s) => s.hints?.includes(field));
+            const listed = suites.filter((s) => suiteIds.has(s.id) && typeof s.name === "string");
+            const names = new Map(listed.map((s) => [s, plain(s.name)]));
+            const keyed = new Set(), identified = new Set();
+            const shared = referring.length > 1 && cells.filter(([, v]) => cell(v) !== "metadata").length > 1;
+            for (const [key, item] of cells) {
+                // Two distinct entry keys identify a table even when
+                // both records are truncated or look like field names.
+                const labels = array ? [] : [key, ...stems(key)];
+                const slot = labels.find((label) => suiteIds.has(label)) ??
+                    (cellReference(key) && !array ? listed.find((s) => s.hints?.includes(key))?.id : undefined);
+                if (slot) keyed.add(slot);
+                if (keyed.size > 1) return true;
+
+                const record = recordCell(item, false, readable);
+                if (!record) continue;
+                if (shared) return true;
+                const ids = damagedKeys(record);
+                const inside = [...ids, ...suiteNames(record.name)].map(plain);
+                const matches = listed.filter((s) => ids.includes(s.id) || inside.includes(names.get(s)));
+                // A single record needs corroboration from the suite
+                // pointing at this source, including for a one-item list.
+                const consistent = array || labels.some((label) => inside.includes(plain(label)));
+                if (referring.some((s) => labels.includes(s.id) || (consistent && matches.includes(s)))) return true;
+                if (matches.length === 1) identified.add(matches[0]);
+                if (identified.size > 1) return true;
+            }
+            return false;
+        }
         function entryTable(field, value, literal) {
             if (!value || typeof value !== "object" || marked(value)) return false;
-            if (literal && !tables.has(field)) {
-                // The outer key could identify one unreadable entry or
-                // a whole table. Classify the source here, then let
-                // place() resolve each cell against all listed suites.
-                const referring = suites.filter((s) => s.hints?.includes(field));
-                const array = Array.isArray(value);
-                const cells = Object.entries(value);
-                // Resolve explicit keys before inspecting payloads. A
-                // dictionary can have two cut records, even under the
-                // literal keys "project" and "tests". The outer record's
-                // identity is retained below when both readings fit.
-                if (!array) {
-                    const slots = new Set();
-                    for (const [key] of cells) {
-                        if (cellReference(key)) return true;
-                        const id = [key, ...stems(key)].find((k) => suiteIds.has(k));
-                        if (id) slots.add(id);
-                        if (slots.size > 1) return true;
-                    }
-                }
-                const shared = referring.length > 1 && cells.filter(([, item]) => cell(item) !== "metadata").length > 1;
-                const listed = new Map(suites.filter((s) => s.id !== field && suiteIds.has(s.id) && typeof s.name === "string")
-                    .map((s) => [s.id, plain(s.name)]));
-                const names = new Set(listed.values());
-                const ids = new Set();
-                for (const [key, item] of cells) {
-                    const record = recordCell(item, false, readable);
-                    if (!record) continue;
-                    if (shared) return true;
-                    const projects = damagedKeys(record);
-                    const matches = new Set(projects.filter((id) => listed.has(id)));
-                    const labels = array ? [] : [key, ...stems(key)];
-                    if (referring.some((s) => labels.includes(s.id))) return true;
-                    // A filename or entry key must agree with the record.
-                    // A wrapper such as "data" can itself be a suite ID.
-                    const inside = [...projects, ...suiteNames(record.name)];
-                    for (const name of inside) {
-                        const normalized = plain(name);
-                        if (!matches.has(name) && !cellReference(name) && !names.has(normalized)) continue;
-                        if (array || labels.some((label) => plain(label) === normalized || listed.get(label) === normalized))
-                            return true;
-                    }
-                    if (matches.size === 1) ids.add([...matches][0]);
-                    if (ids.size > 1) return true;
-                }
-                return false;
-            }
+            if (literal && !tables.has(field)) return customTable(field, value);
             if (Array.isArray(value)) return false;
             if (!recordShape(value)) return tables.has(field);
             if (Object.values(value).some((item) => recordCell(item, tables.has(field) && field !== "files", readable))) return true;

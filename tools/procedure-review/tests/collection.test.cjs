@@ -6826,12 +6826,13 @@ test("one ambiguous key in a rejected wrapper cannot inherit a separate sign-off
 });
 test("a wrapper property matching an unrelated suite ID cannot turn it into a custom table", () => {
     for (const byId of [false, true]) for (const loaded of [false, true])
-    for (const key of ["data", "draft"]) for (const shape of ["plain", "filename", "unmarked"]) {
+    for (const hint of [null, "source", "draft"])
+    for (const key of ["data", "draft"]) for (const shape of ["plain", "filename", "unmarked", "truncated"]) {
         const w = world(), p = M.project("Supply"), intended = draft("psu");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
         const slot = byId ? { id: "custom", name: p.name } : { id: "s1", name: p.name, source: "custom" };
-        const suites = [slot, { id: key, name: "Data" }];
+        const suites = [slot, { name: "Data", ...(hint ? { id: "s2", [hint]: key } : { id: key }) }];
         const peer = { ...w.file(), suites, signed: [M.record(p)], drafts: loaded ? [draft(key)] : [] };
         const load = (custom) => {
             const opened = files.open(Buffer.from(JSON.stringify({ ...peer, custom })));
@@ -6839,13 +6840,42 @@ test("a wrapper property matching an unrelated suite ID cannot turn it into a cu
         };
         const cell = { ...intended };
         if (shape === "unmarked") delete cell.format;
-        const r = load({ ...(shape === "filename" && { file: "psu.json" }), [key]: cell });
+        const r = load({ ...(shape === "filename" && { file: "psu.json" }), [key]: shape === "truncated" ? "{" : cell });
         assert.deepEqual(r.without, loaded ? [p.name] : [p.name, "Data"]);
         assert.ok(r.problems.some((x) => x.file === p.name));
         assert.deepEqual(w.col.suites.map((s) => s.key), [null, loaded ? key : null, "core"]);
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
-        assert.deepEqual(load(intended).problems, []);
+        const corrected = load(intended);
+        assert.deepEqual(corrected.problems.map((x) => x.file), hint && !loaded ? ["Data"] : []);
         assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", loaded ? key : null, "core"]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+    }
+});
+test("a single wrapped draft cannot move to an unrelated listing on an ID or name match", () => {
+    for (const byId of [false, true]) for (const otherById of [false, true])
+    for (const loaded of [false, true]) for (const marked of [false, true]) {
+        const w = world(), p = M.project("Supply"), intended = draft("psu");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const slot = byId ? { id: "custom", name: p.name } : { id: "s1", name: p.name, source: "custom" };
+        const other = otherById ? { id: "psu", name: "Other" } : { id: "s2", name: "PSU" };
+        const peer = { ...w.file(), suites: [slot, other], signed: [M.record(p)], drafts: loaded ? [draft("psu")] : [] };
+        const load = (custom) => {
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, custom })));
+            return w.load([{ file: "wrapper.json", ...opened }]);
+        };
+        const cell = { ...intended };
+        if (!marked) delete cell.format;
+        const r = load([cell]);
+        assert.deepEqual(r.without, loaded ? [p.name] : [p.name, other.name]);
+        assert.ok(r.problems.some((x) => x.file === p.name));
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, loaded ? "psu" : null, "core"]);
+        assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        // An existing owner or a literal PSU suite ID still takes
+        // priority on retry. Give Supply its own ID in those cases.
+        const corrected = otherById || loaded ? draft("supply") : intended;
+        assert.deepEqual(load(corrected).problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.key), [corrected.project, loaded ? "psu" : null, "core"]);
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
     }
 });
