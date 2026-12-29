@@ -78,6 +78,8 @@ If two suites start from the same hand-built template, the app compares their re
 
 In the original collection, an embedded project that names its own suite and retains its ID can update directly unless another board shares more of its history. In that case the app stops the update. If the histories tie and the project names a different board or still has the template name, check the match before saving. For example, if a Board A backup appears under Board B, cancel the match. Choose **Load a newer draft or backup** from Board A’s menu and select the individual project backup.
 
+The comparison includes the other boards in the same import, even when their records come later in the file. If two updates share new work that cannot be assigned reliably, check both boards under **Not loaded**. Load their individual backups through the correct suite menus. If another tab changes a suite before the import is saved, reopen the collection from **Projects** and import again so the app can compare the current histories.
+
 Removing and adding a suite gives it a new ID, even if the name stays the same. If you generate collection files, keep each board’s ID stable when you reorder the rows. When IDs change between imports, the app compares how much review history the boards share, then checks the previous and current names. Check the suite list and review counts before exporting, especially after a rename.
 
 If two people independently attach copies of a hand-built template with distinct suite IDs and board names, the collection keeps the boards separate. You can name the project before adding it or rename the suite afterwards. If one board still has the template name, check the proposed match before accepting new decisions.

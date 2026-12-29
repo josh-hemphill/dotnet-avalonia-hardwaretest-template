@@ -6071,6 +6071,36 @@ const looseManual = (...projects) => {
     const data = { ...world().file(), projects: projects.map((p) => M.record(p)) };
     return { ...files.open(Buffer.from(JSON.stringify(data))), file: "rack.json" };
 };
+for (const action of ["sign", "withdraw", "finding"])
+test("compare listed histories from the same import before updating a shorter board · " + action, () => {
+    for (const state of ["absent", "empty", "behind"]) for (const reverse of [true, false])
+    for (const label of ["Board A", "Template", "Board B"]) for (const peer of [false, true]) {
+        const w = world(), signed = signedManual("Template");
+        const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const a = { id: "a", name: "Board A" }, b = { id: "b", name: "Board B", project: M.record(base) };
+        const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "boards.json" });
+        const suites = [b];
+        if (state !== "absent") suites.push(state === "empty" ? a : { ...a, project: M.record(base) });
+        assert.deepEqual(w.load([input({ ...w.file(), suites })]).problems, []);
+        const saved = w.file(), first = structuredClone(base);
+        const finding = (p, text) => M.apply(p, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text });
+        finding(first, "Board A only");
+        const next = structuredClone(first);
+        if (action === "sign") review(next);
+        if (action === "withdraw") M.apply(next, { type: "reopen", id: 1 });
+        if (action === "finding") finding(next, "Check again");
+        const rows = [{ ...a, project: M.record(first) }, { ...b, project: M.record({ ...next, name: label }) }];
+        if (reverse) rows.reverse();
+        const incoming = input({ ...saved, id: peer ? "peer" : saved.id, suites: rows });
+        const plan = C.plan(w.col, w.projects, [incoming]);
+        assert.deepEqual(w.file(), saved);
+        assert.ok(plan.problems.some((x) => /more review history with “Board A”/.test(x.message)));
+        assert.ok(!plan.changes.some((c) => c.name === "Board B"));
+        w.load([incoming]);
+        assert.deepEqual(w.project("Board B").events, base.events);
+        assert.equal(approvedSuites(w).includes("Board B"), action === "withdraw");
+    }
+});
 test("a setup-only namesake cannot hide a shared finding", () => {
     for (const reverse of [false, true]) {
         const w = world(), q = signedManual("Template");

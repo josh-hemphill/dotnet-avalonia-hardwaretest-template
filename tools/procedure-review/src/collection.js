@@ -2388,6 +2388,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
         }
         const current = (s) => (s?.project ? projects.get(s.project) : undefined);
+        // Compare the complete batch before applying any row. A listed
+        // board may bring a newer history than the one saved here.
+        const histories = inputs.filter((x) => x.kind === "backup" && x.origin && loads(x));
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
@@ -2654,18 +2657,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (target === null && continuesHistory && manualHistory(before)) {
                     const shared = new Set(), closer = new Set(), labels = sharedLabels();
                     const n = before.events.length;
-                    for (const other of col.suites) {
-                        const saved = current(other);
-                        if (other.id === s.id || !saved || saved.events.length < n) continue;
+                    const compare = (other, saved) => {
+                        if (other.id === s.id || !saved || saved.events.length < n) return;
                         // The incoming history already contains all n events
                         // on this board. Compare the sibling once, including
                         // any later decisions it shares with the backup.
                         const { common, reviewWork } = manualRelation(saved, restored, true);
-                        if (!common || common < n) continue;
+                        if (!common || common < n) return;
                         shared.add(other.name);
                         if (common > n) closer.add(other.name);
                         labels.add(other.name, reviewWork);
-                    }
+                    };
+                    for (const other of col.suites) compare(other, current(other));
+                    for (const other of histories)
+                        if (other !== input) compare(other, replayed(other.data));
                     if (closer.size)
                         throw Error("This backup shares more review history with " +
                             [...closer].map((label) => "“" + label + "”").join(", ") +

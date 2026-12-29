@@ -179,13 +179,19 @@ function checkLinked(data, edits, members) {
 }
 // A linked project can grow or gain draft IDs without changing this
 // collection's version. Recheck newer members during the save.
-function room(data, projects, base, records, outcome) {
+function room(data, projects, base, records, outcome, { checkMatches = false } = {}) {
     C.fits(data, projects, outcome, C.maxBytes, base.projects);
     const saving = new Set(records.map((x) => x.id));
+    const ids = data.suites.map((s) => s.project).filter((id) => projects.has(id) && !saving.has(id));
     return {
-        ids: data.suites.map((s) => s.project).filter((id) => projects.has(id) && !saving.has(id)),
+        ids,
         check(stored) {
             const newer = stored.filter((x) => x.version !== base.versions.get(x.id));
+            // An import compares histories across boards. A sibling's
+            // decisions can invalidate the match without editing the
+            // collection or any of the records this import will write.
+            if (checkMatches && (newer.length || stored.length !== ids.length))
+                throw Error("Another tab changed a suite. Reopen the collection from Projects and try again. " + outcome);
             if (newer.length) {
                 const latest = newer.map((x) => [x.id, x.data]);
                 C.fits(data, new Map([...projects, ...latest]), outcome, C.maxBytes, new Map([...base.projects, ...latest]));
@@ -419,7 +425,7 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
             result.next,
             records,
             base,
-            room(result.next, projects, base, records, "Nothing was loaded."),
+            room(result.next, projects, base, records, "Nothing was loaded.", { checkMatches: true }),
         );
     }
     const bare = inputs.some((x) => C.bare(x));

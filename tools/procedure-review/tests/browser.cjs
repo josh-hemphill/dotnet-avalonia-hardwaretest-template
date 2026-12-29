@@ -2317,11 +2317,13 @@ async function run(browser, part) {
         console.log("PASS · independently attached template boards keep their own reviews · " + part);
         return ctx.close();
     }
-    if (["originalsign", "originalwithdraw", "originaltie"].includes(part)) {
+    if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
+        "batchsign", "batchwithdraw"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const withdraw = part === "originalwithdraw";
-        const incoming = await p.evaluate(async ({ withdraw, tie }) => {
+        const stale = part.startsWith("stale");
+        const withdraw = part.endsWith("withdraw");
+        const incoming = await p.evaluate(async ({ withdraw, tie, batch }) => {
             const local = C.expect(C.create("Original"), ["Board A", "Board B"]);
             const t = M.project("Template");
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -2333,17 +2335,35 @@ async function run(browser, part) {
             const [a, b] = local.suites;
             b.project = "b";
             await store.put(b.project, 0, M.record(t));
-            if (!tie) M.apply(t, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+            const finding = () => M.apply(t, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+            if (!tie && !batch) finding();
             a.project = "a";
             await store.put(a.project, 0, M.record(t));
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
+            if (batch) finding();
+            const sibling = { id: a.id, name: a.name, project: structuredClone(M.record(t)) };
             if (withdraw) M.apply(t, { type: "reopen", id: 1 });
             else sign();
-            const project = M.record({ ...t, name: withdraw ? "Board A" : "Template" });
+            const project = M.record({ ...t, name: batch ? "Board B" : withdraw ? "Board A" : "Template" });
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
-                suites: [{ id: b.id, name: b.name, project }] };
-        }, { withdraw, tie: part === "originaltie" });
+                suites: [{ id: b.id, name: b.name, project }, ...(batch ? [sibling] : [])] };
+        }, { withdraw, tie: part === "originaltie" || stale, batch: part.startsWith("batch") });
+        if (stale) {
+            // The decision changes A's version without updating the collection.
+            // Use its actual events under B's ID and name in the stale tab.
+            const other = await ctx.newPage();
+            await other.goto(url);
+            await other.waitForSelector(".suites");
+            incoming.suites[0].project = await other.evaluate(async (withdraw) => {
+                await loadProject("a");
+                await commit({ type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+                await commit(withdraw ? { type: "reopen", id: 1 } : { type: "review", id: 1, actor: "Mel" });
+                await openCollection(audit.data.id);
+                return { ...(await store.read("a")).data, name: "Board B" };
+            }, withdraw);
+            await other.close();
+        }
         const saved = await p.evaluate(() => store.read());
         const approvals = async () => {
             await p.reload();
@@ -2359,6 +2379,23 @@ async function run(browser, part) {
         await inDialog("Import");
         await inDialog("Load decisions");
         await p.waitForFunction(() => !busy);
+        if (stale) {
+            assert.match(await p.innerText("dialog"), /Another tab.*Reopen.*Nothing was loaded/);
+            await close();
+            assert.deepEqual(await p.evaluate(() => store.read()), saved);
+            assert.deepEqual(await approvals(), [withdraw ? "Board B" : "Board A"]);
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(incoming));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            assert.match(await p.innerText("dialog"), /more review history with “Board A”/);
+            await close();
+            assert.deepEqual(await p.evaluate(() => store.read()), saved);
+            assert.deepEqual(errors, []);
+            console.log("PASS · a decision in another tab stops a stale match · " + part);
+            return ctx.close();
+        }
         if (part === "originaltie") {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             assert.match(await p.innerText("dialog"), /Also shares its setup with “Board A”[\s\S]*Expected suite · Board B/);
@@ -5633,6 +5670,10 @@ async function run(browser, part) {
         await run(browser, "originalsign");
         await run(browser, "originalwithdraw");
         await run(browser, "originaltie");
+        await run(browser, "stalesign");
+        await run(browser, "stalewithdraw");
+        await run(browser, "batchsign");
+        await run(browser, "batchwithdraw");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");
