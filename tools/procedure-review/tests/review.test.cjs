@@ -559,6 +559,7 @@ test("a backup from a newer app is refused, and older ones still open", () => {
     assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 3/);
     assert.deepEqual(M.replay({ ...backup, level: 2 }), M.replay(backup));
     assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
+    assert.throws(() => M.replay({ ...backup, level: null }), /Invalid version/);
     const { level, ...older } = backup;
     assert.deepEqual(M.replay(older), M.replay(backup));
     const data = packet();

@@ -1004,7 +1004,7 @@ async function run(browser, part) {
         return ctx.close();
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
-        "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper"];
+        "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1077,9 +1077,9 @@ async function run(browser, part) {
             const byId = ["unreadid", "encodedwrapper", "customwrapper"].includes(part);
             const byName = part === "unreadname" || part === "localname";
             const custom = part === "wrappedkey" || part === "flagkey";
-            const split = part === "splitfiles" || part === "topfield" || part === "filewrapper" || custom;
+            const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
-            const suites = [{ id: "slot", name: "Supply", ...hint }];
+            const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
             for (const broken of [true, false]) {
                 const expected = { ...example, project: "expected" };
                 if (broken) delete expected.format;
@@ -1095,6 +1095,8 @@ async function run(browser, part) {
                     },
                     backups: [second],
                 } : custom ? { records: { intended }, backups: [second] } :
+                    part === "cutwrapper" ? { batch: { intended: broken ? { data: encoded.slice(0, -1) } : expected }, backups: [second] } :
+                    part === "draftwrapper" ? { intended: broken ? { draft: example } : expected, backups: [second] } :
                     part === "filewrapper" ? { intended: broken ? { data: example, filename: "psu.json" } : expected, backups: [second] } :
                     part === "topfield" ? { intended: expected, backups: [second] } :
                     split ? { files: { intended: expected }, backups: [second] } : { entries };
@@ -4058,6 +4060,8 @@ async function run(browser, part) {
         await run(browser, "filewrapper");
         await run(browser, "encodedwrapper");
         await run(browser, "customwrapper");
+        await run(browser, "cutwrapper");
+        await run(browser, "draftwrapper");
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");

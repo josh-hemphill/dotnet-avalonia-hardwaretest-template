@@ -9,7 +9,7 @@ function createModel(validateReview, schema) {
     // text appear unchanged even though both fields have changed.
     const level = 3;
     function readable(file) {
-        const needs = file?.level ?? 1;
+        const needs = file?.level === undefined ? 1 : file.level;
         requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");
         requireValue(
             needs <= level,

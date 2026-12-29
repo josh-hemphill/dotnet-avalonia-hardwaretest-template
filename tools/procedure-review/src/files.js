@@ -32,21 +32,33 @@ const reviewFiles = (() => {
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
     function wrappedRecords(value) {
-        const nested = Array.isArray(value) ? value : [value?.data];
+        // The outer key identifies the entry. Scan its contents without
+        // interpreting wrapper names or array positions as new entries.
+        const pending = [value];
         const records = [];
-        for (let part of nested) {
-            // Older collections can serialize the entry, its wrapper or both.
-            if (typeof part === "string" && /^\s*\{/.test(part)) {
-                try {
-                    part = JSON.parse(part);
-                } catch {
-                    continue;
+        let incomplete = false;
+        while (pending.length) {
+            const container = pending.pop();
+            for (const key in container) {
+                if (!Object.hasOwn(container, key)) continue;
+                let part = container[key];
+                if (typeof part === "string" && /^\s*(?:\{|\[)/.test(part)) {
+                    try {
+                        part = JSON.parse(part);
+                    } catch {
+                        // Bracketed comments and revision labels are prose.
+                        // A truncated object or list still reserves this key.
+                        if (/^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*$)/.test(part)) incomplete = true;
+                        continue;
+                    }
                 }
+                if (!part || typeof part !== "object") continue;
+                checkFormat(part);
+                if (recordShape(part)) records.push(part);
+                else pending.push(part);
             }
-            checkFormat(part);
-            if (recordShape(part)) records.push(part);
         }
-        return records.length ? records : undefined;
+        return records.length || incomplete ? records : undefined;
     }
     function damagedKeys(value) {
         const keys = typeof value?.project === "string" ? [value.project] : [];
@@ -366,7 +378,7 @@ const reviewFiles = (() => {
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
             const skipped = [];
             const found = fields.flatMap((k) => {
-                const value = content(s[k], k);
+                const value = content(s[k], k, true);
                 if (value?.reserve) {
                     kept.unreadReference = true;
                     if (value.unsupported) skipped.push(k);

@@ -3673,7 +3673,8 @@ test("a newer nested format cannot silently relabel an approval · " + format, (
     const incoming = format.startsWith("procedure-") ? draft("psu") : M.record(revised);
     const future = { ...incoming, format };
     for (const nested of [future, JSON.stringify(future)])
-    for (const record of [{ data: nested }, [draft("psu"), nested]]) for (const wrapped of [record, JSON.stringify(record)]) {
+    for (const record of [{ data: nested }, { draft: nested }, { backup: nested }, { project: nested },
+        { data: [{ backup: nested }] }, [draft("psu"), nested]]) for (const wrapped of [record, JSON.stringify(record)]) {
         for (const extra of [{ records: { [slot.id]: wrapped } }, { [slot.id]: wrapped }, { batch: { [slot.id]: wrapped } },
             { entries: { [slot.id]: wrapped } }]) {
             const data = { ...saved, edited, suites: [slot], ...extra };
@@ -6392,6 +6393,30 @@ test("a damaged item keeps its key even when the healthy backup is in another di
         assert.deepEqual(retry.without, []);
         assert.deepEqual(restored.col.suites.map((s) => s.key), ["psu", "core"]);
         assert.deepEqual(approvedSuites(restored), ["Supply [core]"]);
+    }
+});
+test("unreadable containers keep their outer suite key on retry", () => {
+    const fragment = '{"format":"procedure-review/1","project":"psu"';
+    const intended = M.project("Other");
+    M.apply(intended, { type: "import", data: draft("psu") });
+    for (const entry of [{ data: fragment }, [fragment], { draft: draft("psu") }, { backup: M.record(intended) },
+        { project: M.record(intended) }, { data: [{ draft: fragment }] }, { payload: draft("psu") }])
+    for (const table of [null, "batch"]) for (const byId of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const row = byId ? { id: "intended", name: p.name } : { id: "slot", name: p.name, source: "intended" };
+        const peer = { ...w.file(), suites: [row] };
+        for (const bad of [true, false]) {
+            const raw = { intended: bad ? entry : draft("psu") };
+            const fields = table ? { [table]: raw } : raw, backups = [M.record(p)];
+            const extra = reverse ? { backups, ...fields } : { ...fields, backups };
+            const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, ...extra }))) }]);
+            assert.deepEqual(r.without, bad ? [p.name] : []);
+            assert.equal(r.problems.length, Number(bad));
+            assert.deepEqual(w.col.suites.map((s) => s.key), [bad ? null : "psu", "core"]);
+            assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        }
     }
 });
 test("a top-level record keeps its explicit key beside a signed namesake", () => {
