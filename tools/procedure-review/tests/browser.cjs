@@ -1338,6 +1338,12 @@ async function run(browser, part) {
                     await inDialog("Use these matches");
                     await p.waitForFunction(() => !busy);
                 }
+                if (part === "partialordinal") {
+                    assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                    assert.match(await p.innerText("dialog"), /Includes sign-offs[\s\S]*Saved suite · Second[\s\S]*Expected suite · Second/);
+                    await inDialog("Use these matches");
+                    await p.waitForFunction(() => !busy);
+                }
                 if (part === "partialkeys") {
                     assert.match(await p.innerText("dialog"), /Includes sign-offs[\s\S]*s2\s+Expected suite · Second/);
                     await inDialog("Use these matches");
