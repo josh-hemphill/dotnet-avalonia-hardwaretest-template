@@ -694,6 +694,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (s[resolvedLoose]) return !!s[keyedHistory];
         return s.looseFile === undefined || s.referenced || s.looseFile === sourceId(s) || s.entryKey === sourceId(s);
     }
+    function listedManualIds(suites, replayed) {
+        return new Set(suites.filter((s) => listedHistory(s) && manualHistory(replayed(s.project))).map((s) => s.id));
+    }
     // A reimport can have several owners of the same early history.
     // Honor the exact saved listing only when the history still agrees.
     function listedOwner(data, s, q, col, projects) {
@@ -985,8 +988,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const redirected = new Map();
             const mapped = linkedListings(data, col, projects, replayed);
             const mappedIds = new Set(mapped.map((x) => x.id));
-            const siblings = new Set(data.suites.filter((s) => listedHistory(s) && manualHistory(replayed(s.project)))
-                .map((s) => s.id));
+            const siblings = listedManualIds(data.suites, replayed);
             const returning = new Set(), gaps = new Set();
             const listings = data.suites.filter((s) => !s.loose);
             for (const x of data.suites) {
@@ -1184,20 +1186,24 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (input.kind !== "backup" && input.kind !== "collection") continue;
             if (!loads(input)) continue;
             const entries = input.kind === "backup" ? [input] : packed(input);
+            const siblings = listedManualIds(entries, replayed);
             for (const entry of entries) {
                 const p = replayed(entry === input ? input.data : entry.project);
                 if (!p?.events.length || p.events[0].cmd.type === "import") continue;
                 const first = M.canonical(p.events[0]);
                 if (!groups.has(first)) groups.set(first, []);
                 const explicit = entry !== input && listedHistory(entry);
-                groups.get(first).push({ input, entry, p, key: keyOf(p), explicit });
+                groups.get(first).push({ input, entry, p, key: keyOf(p), explicit, siblings });
             }
         }
-        const destination = ({ entry, p, key }) => {
+        const destination = ({ entry, p, key, explicit, siblings }) => {
             const known = col.suites.find((s) => s.id === entry.id) ?? col.suites.find((s) => key && s.key === key);
             if (known) return known;
             try {
-                return backupHolder(col.suites, projects, p, key, entry.name);
+                // An explicit sibling accounts for its own saved history,
+                // even when this new listing has the same project name.
+                const available = explicit ? col.suites.filter((s) => !siblings.has(s.id)) : col.suites;
+                return backupHolder(available, projects, p, key, entry.name);
             } catch {
                 return undefined; // The import will report the conflict.
             }
@@ -1279,6 +1285,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             };
             const sameListing = (x, y) => {
                 if (!x.explicit || !y.explicit || x.entry.id === y.entry.id) return true;
+                // A third, unlisted owner can still identify successive
+                // downloads of a review under two foreign IDs.
                 if (x.stored && y.stored) return x.stored === y.stored;
                 if (x.input === y.input) return false;
                 const xs = together.get(x.input), ys = together.get(y.input);

@@ -1009,7 +1009,7 @@ async function run(browser, part) {
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
-        "keyedmanual", "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
+        "keyedmanual", "partialmanual", "partialkeys", "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1115,7 +1115,8 @@ async function run(browser, part) {
                 console.log("PASS · matching the table name alone cannot choose between a draft and a signed review");
                 return ctx.close();
             }
-            if (["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
+            const partial = part === "partialmanual" || part === "partialkeys";
+            if (partial || ["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
                 const manual = part !== "statuslabels";
                 const retry = part.startsWith("manualretry");
                 const copying = retry && part !== "manualretry";
@@ -1132,7 +1133,24 @@ async function run(browser, part) {
                         M.apply(own, { type: "review", id: 1, actor: "Mel" });
                         return M.record(own);
                     });
-                    if (retry) {
+                    if (partial) {
+                        const before = { ...original, events: original.events.slice(0, -1) };
+                        data.suites = [{ id: "s1", name: "First", project: before }];
+                        await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                        await p.setInputFiles("[name=file]", pack(data));
+                        await inDialog("Import");
+                        await inDialog("Load decisions");
+                        await p.waitForFunction(() => !busy);
+                        assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
+                        await close();
+                        data.id = await p.evaluate(() => audit.data.id);
+                        data.edited = await p.evaluate(() => audit.data.edited);
+                        data.suites.push({ id: "s2", name: "Second", project: original });
+                        if (part === "partialkeys") {
+                            data.entries = { s1: before, s2: original };
+                            for (const s of data.suites) delete s.project;
+                        }
+                    } else if (retry) {
                         data.suites = [{ id: "s1", name: original.name }];
                         if (lower) original.name = "meter";
                         data.backups = [original];
@@ -1171,13 +1189,26 @@ async function run(browser, part) {
                 }
                 if (manual) await inDialog("Load decisions");
                 await p.waitForFunction(() => !busy);
+                if (part === "partialkeys") {
+                    assert.match(await p.innerText("dialog"), /Includes sign-offs[\s\S]*s2\s+Expected suite · Second/);
+                    await inDialog("Use these matches");
+                    await p.waitForFunction(() => !busy);
+                }
                 assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft|Not loaded/);
                 await close();
                 await p.reload();
                 await p.waitForSelector(".suites");
                 const rows = await p.evaluate(() => audit.data.suites.map((s) =>
                     [s.name, !!s.needsDraft, !!audit.projects.get(s.project)?.tests[0]?.review]));
-                if (retry) {
+                if (partial) {
+                    assert.deepEqual(rows, [["First", false, false], ["Second", false, true]]);
+                    assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.id)), ["s1", "s2"]);
+                    assert.deepEqual(await p.evaluate(() => {
+                        const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                        const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                        return tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
+                    }), ["Second"]);
+                } else if (retry) {
                     assert.deepEqual(rows, [["Meter", false, false], [lower ? "meter" : "Meter", false, true]]);
                     assert.equal(await p.evaluate(() => audit.data.suites[0].id), "s1");
                     if (copying) assert.notEqual(await p.evaluate(() => audit.data.id), data.id);
@@ -4347,7 +4378,11 @@ async function run(browser, part) {
     await confirm();
     await p.reload();
     await p.waitForSelector(".row");
+    const total = await p.locator("#list .row").count();
     await p.fill("#search", "USB");
+    const shown = await p.locator("#list .row").count();
+    assert.ok(shown < total);
+    assert.equal(await p.innerText('#showing[role="status"]'), "Showing " + shown + " of " + total);
     await shot("filtered");
     const handoff = await download("Download full checklist handoff · Text");
     assert(
@@ -4736,6 +4771,8 @@ async function run(browser, part) {
         await run(browser, "tablegap");
         await run(browser, "listedcopy");
         await run(browser, "keyedmanual");
+        await run(browser, "partialmanual");
+        await run(browser, "partialkeys");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
         await run(browser, "manualretrylocal");

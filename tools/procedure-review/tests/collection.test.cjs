@@ -7149,6 +7149,43 @@ test("explicit manual histories with matching names stay distinct on update and 
         check(world({ ...C.read(filled.data), id: "copy" }), filled.data);
     }
 });
+test("co-listed manual suites keep their own approvals when only one is saved", () => {
+    for (const route of ["inline", "keys", "mixed", "references"]) for (const saved of ["s1", "s2"])
+    for (const reverse of [false, true]) for (const same of [false, true]) for (const signed of [false, true]) {
+        const w = world(), approved = signedManual("Meter");
+        const original = M.replay({ ...M.record(approved), events: approved.events.slice(0, -1) });
+        const suites = [{ id: "s1", name: "First", project: M.record(original) },
+            { id: "s2", name: same ? "First" : "Second", project: M.record(signed ? approved : original) }];
+        const partial = { ...w.file(), suites: suites.filter((s) => s.id === saved) };
+        assert.deepEqual(w.load([file(partial, "partial.json", "collection")]).problems, []);
+        const data = { ...w.file(), suites: structuredClone(suites) };
+        if (reverse) data.suites.reverse();
+        for (const s of data.suites) {
+            if (route === "inline" || (route === "mixed" && s.id === saved)) continue;
+            if (route === "references") s.source = "file-" + s.id;
+            (data.entries ??= {})[s.source ?? s.id] = s.project;
+            delete s.project;
+        }
+        const open = () => files.open(Buffer.from(JSON.stringify(data)), M.readable).data;
+        const check = (target, input) => {
+            const r = target.load([file(input, "meter.json", "collection")]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(r.without, []);
+            const rows = target.col.suites.map((s) => ({ ...s, project: target.projects.get(s.project) }));
+            assert.deepEqual(rows.map((s) => s.id).sort(), ["s1", "s2"]);
+            for (const row of suites)
+                assert.deepEqual(rows.find((s) => s.id === row.id).project.events, row.project.events);
+            const tests = C.sheets(target.col, rows).find((s) => s.name === "Tests").rows;
+            assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]),
+                signed ? [same ? "First [s2]" : "Second"] : []);
+        };
+        const filled = C.fill(open(), w.col, w.projects);
+        check(world({ ...C.read(filled.data), id: "copy" }), filled.data);
+        check(w, open());
+        check(w, open());
+        check(world(), w.file());
+    }
+});
 test("manual branches conflict before a signed namesake can take their destination", () => {
     const p = M.project("Supply"), q = signedManual("supply");
     M.apply(p, { type: "import", data: draft("core") });

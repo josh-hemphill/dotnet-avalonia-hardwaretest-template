@@ -188,7 +188,7 @@ function checklist() {
      states,
  )
      .map((s) => option(s, s, view.filter))
-     .join("")}</select></div><small id="showing"></small></div><div id="list"></div>`
+     .join("")}</select></div><small id="showing" role="status"></small></div><div id="list"></div>`
          : `<div class="empty"><h2>Start with the test names</h2><p>Paste a suite from your procedure. Add the code and references as you go.</p>${button("add", "Paste test names", "primary")}</div>`
  }
  <small>Review tracks human decisions for listed tests. Verify station behavior separately.</small></div>`;
