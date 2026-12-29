@@ -1016,7 +1016,7 @@ async function run(browser, part) {
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
         "keyedmanual", "partialmanual", "partialkeys", "partialdamage", "partialempty", "partialpeer",
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
-        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal", "partialnewer",
+        "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal", "partialnewer", "partialwithdraw",
         "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
@@ -1124,6 +1124,7 @@ async function run(browser, part) {
                 return ctx.close();
             }
             const partial = part.startsWith("partial");
+            const withdrawal = part === "partialwithdraw";
             const signedBase = part === "partialclone" || part === "partialalias";
             const empty = ["partialempty", "partialforeign", "partialonly"].includes(part);
             const peer = ["partialpeer", "partialgap", "partialcase", "partialsource", "partialbatch"].includes(part);
@@ -1146,7 +1147,7 @@ async function run(browser, part) {
                     });
                     if (partial) {
                         if (signedBase) original.name = "First";
-                        const before = signedBase ? original : { ...original, events: original.events.slice(0, -1) };
+                        const before = signedBase || withdrawal ? original : { ...original, events: original.events.slice(0, -1) };
                         data.suites = [{ id: peer ? "u1" : "s1", name: "First", project: before }];
                         if (part === "partialnewer") data.suites[0].name = "Old First";
                         if (part === "partiallocal" || part === "partialnewer") data.suites[0].project = await p.evaluate((before) => {
@@ -1189,10 +1190,15 @@ async function run(browser, part) {
                             data.suites[0].id = "s3";
                             data.suites.reverse();
                         }
-                        if (part === "partialcross") {
+                        if (part === "partialcross" || withdrawal) {
                             data.id = "peer";
                             data.suites[0].id = "s2";
                             data.suites[1].id = "s1";
+                            if (withdrawal) data.suites[1].project = await p.evaluate((original) => {
+                                const peer = M.replay(original);
+                                M.apply(peer, { type: "reopen", id: 1 });
+                                return M.record(peer);
+                            }, original);
                         }
                         if (part === "partiallocal") delete data.suites[0].project;
                         if (part === "partialnewer") {
@@ -1330,16 +1336,16 @@ async function run(browser, part) {
                         assert.deepEqual(rows.splice(1, 1), [[part === "partialthird" ? "Third" : "Power Supply", false, false]]);
                         ids.splice(1, 1);
                     }
-                    assert.deepEqual(rows, [["First", false, false], ["Second", false, !finding && part !== "partialdraft"]]);
+                    assert.deepEqual(rows, [["First", false, withdrawal], ["Second", false, !withdrawal && !finding && part !== "partialdraft"]]);
                     assert.equal(ids[0], peer ? "u1" : "s1");
-                    if (part === "partialcross") assert.notEqual(ids[1], ids[0]);
+                    if (part === "partialcross" || withdrawal) assert.notEqual(ids[1], ids[0]);
                     else assert.equal(ids[1], "s2");
                     assert.deepEqual(await p.evaluate((finding) => {
                         const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                         const name = finding ? "Findings and evidence" : "Tests";
                         const rows = C.sheets(audit.data, listed).find((s) => s.name === name).rows;
                         return rows.filter((r) => r.includes(finding ? "Second only" : "Mel")).map((r) => r[0]);
-                    }, finding), ["Second"]);
+                    }, finding), [withdrawal ? "First" : "Second"]);
                 } else if (retry) {
                     assert.deepEqual(rows, [["Meter", false, false], [lower ? "meter" : "Meter", false, true]]);
                     assert.equal(await p.evaluate(() => audit.data.suites[0].id), "s1");
@@ -1834,10 +1840,11 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["swappedids", "restoredids", "shiftedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
+    if (["swappedids", "restoredids", "restorededit", "shiftedids", "bareid", "baremanual", "manualsibling", "unlistedid", "loosepower"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const roundtrip = part === "restoredids" || part === "shiftedids";
+        const edited = part === "restorededit";
+        const roundtrip = edited || part === "restoredids" || part === "shiftedids";
         const incoming = await p.evaluate(async (mode) => {
             const local = C.expect(C.create("Local"), ["Power rails", "Thermal limits"]);
             const peer = C.create("Peer");
@@ -1929,6 +1936,7 @@ async function run(browser, part) {
             console.log("PASS · preserve missing suites across foreign ID collisions and repeated imports · " + part);
             return ctx.close();
         }
+        if (edited) incoming.suites.pop();
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
         for (const accept of [false, true]) {
@@ -1939,10 +1947,10 @@ async function run(browser, part) {
             await p.waitForFunction(() => !busy);
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
             const cards = await p.locator("dialog .card").allInnerTexts();
-            assert.equal(cards.length, 2);
+            assert.equal(cards.length, incoming.suites.length);
             for (const [i, { name }] of incoming.suites.entries())
                 assert.ok(cards.some((text) => text.includes("Saved suite · " + name) &&
-                    text.includes("Expected suite · " + incoming.suites[1 - i].name) && text.includes("Includes sign-offs")));
+                    text.includes("Expected suite · " + (i ? "Thermal limits" : "Power rails")) && text.includes("Includes sign-offs")));
             assert.deepEqual(await stored(), before);
             await inDialog(accept ? "Use these matches" : "Cancel");
             if (!accept) assert.deepEqual(await stored(), before);
@@ -1955,7 +1963,7 @@ async function run(browser, part) {
             const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return rows.slice(1).map((r) => [r[0], r.includes("Mel"), r.includes("Lee")]);
-        }), [["Power rails", true, false], ["Thermal limits", false, true]]);
+        }), edited ? [["Power rails", true, false]] : [["Power rails", true, false], ["Thermal limits", false, true]]);
         if (roundtrip) {
             const download = async () => {
                 await click("Export");
@@ -1974,6 +1982,12 @@ async function run(browser, part) {
             await close();
             assert.notEqual(await p.evaluate(() => audit.data.id), original.id);
             let returned = incoming;
+            if (edited) returned.suites[0].project = await p.evaluate((data) => {
+                const project = M.replay(data);
+                M.apply(project, { type: "evidence", id: 1, kind: "Finding", actor: "Pat", text: "Recheck" });
+                M.apply(project, { type: "reopen", id: 1 });
+                return M.record(project);
+            }, incoming.suites[0].project);
             if (part === "shiftedids") {
                 for (const [from, to] of [["Thermal limits", "Cooling"], ["Power rails", "Thermal limits"]]) {
                     await click("Actions for " + from);
@@ -1991,7 +2005,7 @@ async function run(browser, part) {
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-            assert.match(await p.innerText("dialog"), /0 new · 0 updated · 2 unchanged/);
+            assert.match(await p.innerText("dialog"), edited ? /0 new · 1 updated · 0 unchanged/ : /0 new · 0 updated · 2 unchanged/);
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
@@ -1999,7 +2013,7 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.slice(1).map((r) => [r[0], r.includes("Mel"), r.includes("Lee")]);
-            }), [["Power rails", true, false], ["Thermal limits", false, true]]);
+            }), edited ? [["Power rails", false, false]] : [["Power rails", true, false], ["Thermal limits", false, true]]);
         }
         assert.deepEqual(errors, []);
         console.log("PASS · confirm both signed matches when another collection reuses suite IDs · " + part);
@@ -4934,6 +4948,7 @@ async function run(browser, part) {
         await run(browser, "foreignid");
         await run(browser, "swappedids");
         await run(browser, "restoredids");
+        await run(browser, "restorededit");
         await run(browser, "shiftedids");
         await run(browser, "bareid");
         await run(browser, "baremanual");
@@ -5019,6 +5034,7 @@ async function run(browser, part) {
         await run(browser, "partialfinding");
         await run(browser, "partialdraft");
         await run(browser, "partialcross");
+        await run(browser, "partialwithdraw");
         await run(browser, "partialthird");
         await run(browser, "partialspare");
         await run(browser, "partialclone");

@@ -1362,13 +1362,15 @@ test("foreign suite IDs require confirmation before filling a different label ·
         assert.ok(again.changes.every((change) => !change.confirmMatch));
     }
 });
-test("a confirmed foreign manual placement survives retries with overlapping timestamps", () => {
-    for (const pair of [false, true]) for (const overlap of [0, 1, 3]) for (const renamed of [false, true]) {
+for (const evidence of [false, true])
+test("a confirmed foreign manual placement survives retries with overlapping timestamps · evidence " + evidence, () => {
+    for (const pair of [false, true]) for (const overlap of [0, 1, 3]) for (const renamed of [false, true, "spaces"]) {
         const labels = ["Power rails", "Thermal limits"];
         const w = world(C.expect(C.create("Rack"), labels));
         const suites = w.col.suites.map((slot, i) => {
             slot.id = "s-" + i;
-            const name = labels[1 - i], project = M.record(signedManual(renamed ? "Meter " + i : name));
+            const name = labels[1 - i], project = M.record(signedManual(renamed === true ? "Meter " + i : name));
+            if (renamed === "spaces") project.name = " " + name + " ";
             project.events.forEach((e, j) => {
                 e.at = new Date(Date.UTC(2025, 1, 1, 1, 1, j + (j < overlap ? 0 : i * 5))).toISOString();
             });
@@ -1396,6 +1398,16 @@ test("a confirmed foreign manual placement survives retries with overlapping tim
         assert.deepEqual(restored.col.suites.map((s) => s.name), labels);
         const older = input();
         const revised = M.replay(suites[0].project);
+        if (evidence) {
+            M.apply(revised, { type: "evidence", id: 1, actor: "Jay", kind: "Finding", text: "Check this" });
+            suites[0].project = M.record(revised);
+            const separate = world();
+            assert.deepEqual(separate.load([savedInput]).problems, []);
+            assert.deepEqual(separate.load([input()]).problems, []);
+            assert.deepEqual(separate.project(labels[0]).events, revised.events);
+            assert.deepEqual(approvedSuites(separate), labels.slice(0, suites.length));
+            assert.deepEqual(separate.col.suites.map((s) => s.name), labels);
+        }
         M.apply(revised, { type: "reopen", id: 1 });
         suites[0].project = M.record(revised);
         for (const target of [w, restored]) {
@@ -1407,6 +1419,21 @@ test("a confirmed foreign manual placement survives retries with overlapping tim
             assert.deepEqual(approvedSuites(target), pair ? [labels[1]] : []);
         }
     }
+});
+test("a first sign-off after restore follows the accepted foreign manual history", () => {
+    const labels = ["Power rails", "Thermal limits"], w = world(C.expect(C.create("Rack"), labels));
+    const signed = signedManual("Thermal limits");
+    const row = { id: w.col.suites[0].id, name: signed.name,
+        project: { ...M.record(signed), events: signed.events.slice(0, -1) } };
+    const incoming = { ...world().file(), suites: [row] };
+    const input = (data) => ({ ...files.open(Buffer.from(JSON.stringify(data))), file: "peer.json" });
+    assert.equal(w.load([input(incoming)]).changes[0].confirmMatch, labels[0]);
+    const restored = world();
+    assert.deepEqual(restored.load([input(w.file())]).problems, []);
+    row.project = M.record(signed);
+    assert.deepEqual(restored.load([input(incoming)]).problems, []);
+    assert.deepEqual(approvedSuites(restored), [labels[0]]);
+    assert.equal(restored.project(labels[1]), undefined);
 });
 for (const rename of ["shifted", "swapped", "removed"])
 test("a returning separate copy keeps its manual histories when labels are " + rename, () => {
@@ -7591,12 +7618,16 @@ test("a returning manual review cannot consume an unrelated empty foreign ID", (
         check(restored, restored.load([input(w.file())]));
     }
 });
-test("a reused peer ID cannot overrule the suite listed under the saved name", () => {
+for (const tail of ["sign", "same", "withdraw", "finding"])
+test("a reused peer ID cannot overrule the suite listed under the saved name · " + tail, () => {
     for (const keyed of [false, true]) for (const reverse of [false, true])
     for (const empty of [false, true]) for (const name of ["First", "FIRST"])
     for (const other of ["new", "empty", "loaded"]) {
         const w = world(), signed = signedManual("Meter");
-        const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const base = tail === "sign" ? M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) }) :
+            structuredClone(signed);
+        if (tail === "withdraw") M.apply(signed, { type: "reopen", id: 1 });
+        if (tail === "finding") M.apply(signed, { type: "evidence", id: 1, actor: "Pat", kind: "Finding", text: "Second only" });
         const local = { id: "s2", name: "First", project: M.record(base) };
         const suites = [local];
         if (other !== "new") suites.push({ id: "s1", name: "Second", ...(other === "loaded" && { project: M.record(base) }) });
@@ -7613,7 +7644,8 @@ test("a reused peer ID cannot overrule the suite listed under the saved name", (
             assert.equal(target.col.suites.length, 2);
             assert.deepEqual(target.project(target === copy ? name : "First").events, base.events);
             assert.deepEqual(target.project("Second").events, signed.events);
-            assert.deepEqual(approvedSuites(target), ["Second"]);
+            const expected = [tail !== "sign" && (target === copy ? name : "First"), tail !== "withdraw" && "Second"];
+            assert.deepEqual(approvedSuites(target).sort(), expected.filter(Boolean).sort());
         };
         const incoming = input(data), copy = world({ ...C.read(incoming.data), id: "copy" });
         const filled = C.fill(incoming.data, w.col, w.projects);

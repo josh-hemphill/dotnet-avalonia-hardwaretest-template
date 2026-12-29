@@ -1717,6 +1717,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         if (!ids.has(s.id)) ids.set(s.id, crypto.randomUUID());
         return { ...s, [originalListingId]: sourceId(s), id: ids.get(s.id) };
     }
+    // These comparisons also run before replay, while malformed entries
+    // still occupy their listings. Do not assume the incoming events are valid.
+    const manualName = (raw) => typeof raw?.name === "string" ? raw.name.trim() : undefined;
+    function manualRelation(p, incoming) {
+        const events = incoming?.events;
+        if (!manualHistory(p) || p.name !== manualName(incoming) || !Array.isArray(events) || !events.length) return {};
+        const common = Math.min(p.events.length, events.length);
+        let signed = false;
+        for (let i = 0; i < common; i++) {
+            if (!events[i]?.cmd || !sameEvent(p.events[i], events[i])) return { signed };
+            if (p.events[i].cmd.type === "review") signed = true;
+        }
+        return { signed, shared: true };
+    }
     // Independently numbered collections can reuse a local manual ID
     // for another suite. A co-listed namesake takes precedence over
     // that coincidence, including when both histories start alike.
@@ -1739,18 +1753,28 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // only. Normal validation and conflict checks still apply.
                 const confirmed = here.manualSource;
                 if (held && confirmed?.collection === data.id && confirmed.name.trim() === s.name.trim() &&
-                    held.name === s.project.name && sameEvent(held.events[0], events[0])) return s;
-                const shared = held && s.project.name === held.name &&
-                    held.events.slice(0, events.length).every((e, i) => events[i]?.cmd && sameEvent(e, events[i]));
-                // Exports omit local confirmations. Replaying a renamed
-                // project must not create a second approval or undo a
-                // later withdrawal, even when both suite labels changed.
-                if (shared && held.name !== here.name &&
-                    held.events.some((e, i) => i < events.length && e.cmd.type === "review") &&
-                    events.slice(held.events.length).every((e) => e?.cmd?.type === "reopen")) return s;
+                    held.name === manualName(s.project) && sameEvent(held.events[0], events[0])) return s;
+                // Exports omit local confirmations. Once a renamed project
+                // shares a signed history, keep subsequent work together.
+                // Let the normal history comparison report divergent edits.
+                const { signed, shared } = manualRelation(held, s.project);
+                const own = similar(col.suites, [s.name.trim()]);
+                // Two listed suites may share even a signed prefix. An
+                // independent destination for that history outranks a
+                // coincident ordinal ID in either direction.
+                if (signed || shared) {
+                    const competing = (p, incoming) => {
+                        const match = manualRelation(p, incoming);
+                        return match.signed || match.shared;
+                    };
+                    if (similar(rows, [here.name]).some((row) => row !== s &&
+                        (!row.project || competing(held, row.project))) ||
+                        own.some((other) => other !== here && competing(projects.get(other.project), s.project)))
+                        return foreignListing(s, data.id, aliases);
+                }
+                if (held && held.name !== here.name && (signed || (shared && held.name === s.name.trim()))) return s;
                 const draftOnly = shared && events.length > held.events.length &&
                     events.slice(held.events.length).every((e) => e?.cmd?.type === "import");
-                const own = similar(col.suites, [s.name.trim()]);
                 // A separate copy can move several labels at once.
                 // Preserve an unambiguous history on its original ID
                 // when the competing label belongs to unrelated work.
