@@ -2409,6 +2409,7 @@ public sealed class RunTestViewModelTests
         Assert.Null(session.LastInteractionResponse);
         Assert.Equal(vm.Interaction.ReadoutNote, vm.Interaction.InteractionValidationError);
 
+        Assert.True(((System.Windows.Input.ICommand)vm.PauseWaitCommand).CanExecute(null));
         await vm.PauseWaitCommand.ExecuteAsync();
         Assert.False(control.IsPaused);
         Assert.Equal((false, null), (vm.Interaction.CanPauseWait, vm.Interaction.ReadoutNote));

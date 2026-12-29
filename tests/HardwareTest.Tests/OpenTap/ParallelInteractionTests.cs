@@ -299,6 +299,67 @@ public sealed class ParallelInteractionTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task One_moment_decides_every_countdown_that_a_stop_ends(bool throughToken)
+    {
+        var time = new ManualTime();
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState(time);
+        control.BeginRun(stop.Token);
+        OperatorInteractionRequest[] waits = [Wait("Oven", 60), Wait("Soak", 60)];
+        foreach (var wait in waits) control.BeginPendingInteraction(wait);
+        using var counting = new CountdownEvent(2);
+        var answers = waits.Select(wait =>
+        {
+            var first = true;
+            return Task.Run(() => control.WaitForElapsed(wait.Id, TimeSpan.FromSeconds(60), remaining =>
+            {
+                if (!first) return;
+                first = false;
+                _ = counting.Signal();
+            }));
+        }).ToArray();
+        Assert.True(counting.Wait(Limit));
+        time.Advance(59.9);
+        // The stop takes 0.2 s for each look at the clock. Only its first look counts.
+        var stopping = Environment.CurrentManagedThreadId;
+        time.AfterRead = () => { if (Environment.CurrentManagedThreadId == stopping) time.Advance(0.2); };
+        if (throughToken) stop.Cancel();
+        else control.Abort();
+        Assert.All(await Task.WhenAll(answers).WaitAsync(Limit), answer => Assert.Equal((true, 59.9), (answer.Cancelled, answer.WaitedSeconds)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resume_that_arrives_with_a_stop_does_not_let_the_program_go_on(bool throughToken)
+    {
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(stop.Token);
+        control.Pause();
+        var held = Task.Run(control.WaitIfPaused);
+        control.StopArrived = () =>
+        {
+            Assert.False(control.TryResume(null, transportOnly: true));
+            Assert.False(control.WaitPauseGate(300) || held.IsCompleted);
+        };
+        if (throughToken) stop.Cancel();
+        else control.Abort();
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => held.WaitAsync(Limit));
+
+        // The next run starts with an open gate, also when the last one ended before its stop got through.
+        control.EndRun();
+        Assert.False(control.IsPaused);
+        Assert.True(control.WaitPauseGate(0));
+        control.BeginRun(CancellationToken.None);
+        control.StopArrived = control.EndRun;
+        control.Abort();
+        Assert.True(control.WaitPauseGate(0));
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, false)]

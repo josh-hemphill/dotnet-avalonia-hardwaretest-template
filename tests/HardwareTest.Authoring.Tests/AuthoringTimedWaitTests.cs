@@ -129,10 +129,11 @@ public sealed class AuthoringTimedWaitTests : IDisposable
     public void Waits_in_both_phases_survive_source_and_plan_round_trips()
     {
         var setup = new TimedWaitSetup(new("Warm up", "Oven warming", 900, WaitSkipPolicy.BeforeStart));
-        var measure = new WaitNode(new("Settle", "Supply settling", 2.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.FreezeCountdown));
+        var measure = new WaitNode(new("Settle", "Supply settling", BasicExecutionLimits.MinimumWaitSeconds, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.FreezeCountdown));
         var draft = Program();
         draft = draft with { Setup = [draft.Setup[0], setup, .. draft.Setup.Skip(1)], Measure = [draft.Measure[0], measure, .. draft.Measure.Skip(1)] };
 
+        Assert.DoesNotContain(AuthoringIssueService.GetIssues(draft), issue => issue.Code == AuthoringCompileCodes.WaitDuration);
         var json = JsonSerializer.Serialize(AuthoringDocumentDto.FromDraft(draft), AuthoringDocumentJsonContext.Default.AuthoringDocumentDto);
         Assert.Contains("\"pause\": \"FreezeCountdown\"", json, StringComparison.Ordinal);
         var source = JsonSerializer.Deserialize(json, AuthoringDocumentJsonContext.Default.AuthoringDocumentDto)!.ToDraft();

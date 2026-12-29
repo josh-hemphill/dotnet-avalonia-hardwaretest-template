@@ -98,7 +98,8 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
 
         ContinueOperatorCommand = ReactiveCommand.CreateFromTask(() => ContinueOperatorAsync(), ObserveAwaitingOperator(Interaction));
         SkipWaitCommand = ReactiveCommand.CreateFromTask(() => ContinueOperatorAsync(skipWait: true), ObserveAwaitingOperator(Interaction));
-        PauseWaitCommand = ReactiveCommand.Create(TogglePauseWait, ObserveAwaitingOperator(Interaction));
+        // Always enabled: it must also resume a paused reading, and TogglePauseWait checks the rest.
+        PauseWaitCommand = ReactiveCommand.Create(TogglePauseWait);
         AddDiagnosticCommand = ReactiveCommand.Create(AddDiagnostic);
         RemoveDiagnosticCommand = ReactiveCommand.Create(RemoveDiagnostic);
         ClearDiagnosticsCommand = ReactiveCommand.Create(() => { if (CanEditDiagnostics) SetDiagnosticList(null); });

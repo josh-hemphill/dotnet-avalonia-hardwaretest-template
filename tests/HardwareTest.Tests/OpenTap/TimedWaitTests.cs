@@ -270,6 +270,37 @@ public sealed class TimedWaitTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Wait_that_ends_as_a_stop_arrives_does_not_let_the_next_step_start(bool throughToken)
+    {
+        var time = new ManualTime();
+        using var stop = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState(time);
+        var finished = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = new QuietStep { Name = "Next", Act = () => started.TrySetResult() };
+        var running = RunPlanAsync(Plan(new TimedWaitStep { Name = "Soak", DurationSeconds = 60 }, next), (_, _) => { }, control: control,
+            update: (_, name, status, _) => { if (name == "Soak" && status is not "Running") _ = finished.TrySetResult(status); }, stop: stop.Token);
+        await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+
+        // The time is up when the stop reads the clock, so the wait is over. The stop then takes a while to reach the program.
+        var stopping = Environment.CurrentManagedThreadId;
+        time.BeforeRead = () => { if (Environment.CurrentManagedThreadId == stopping) time.Advance(60); };
+        var held = false;
+        control.StopArrived = () => held = finished.Task.Wait(TimeSpan.FromSeconds(20)) && !started.Task.Wait(500) && !control.WaitPauseGate(0);
+        if (throughToken) stop.Cancel();
+        else control.Abort();
+        Assert.True(held);
+        var run = await running;
+        Assert.False(started.Task.IsCompleted);
+        Assert.Equal(RunResult.Cancelled, run.Result);
+        var step = Assert.Single(run.Steps);
+        Assert.Equal("Pass", step.OutcomeLabel);
+        Assert.Equal((TimedWaitResult.Completed, 60d), (step.TimedWait!.Outcome, step.TimedWait.WaitedSeconds));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Pause_after_the_last_wait_holds_the_run_open(bool stop)
@@ -604,6 +635,7 @@ public sealed class TimedWaitTests
     [Fact]
     public void Preflight_accepts_physical_waits_and_counts_repeated_time()
     {
+        PlanExecutionBudget.Validate(Plan(new TimedWaitStep { DurationSeconds = 0.001 }), physical: true);
         PlanExecutionBudget.Validate(Plan(new TimedWaitStep { DurationSeconds = 1800 }), physical: true);
         PlanExecutionBudget.Validate(Plan(new TimedWaitStep { DurationSeconds = 16.1 }, new TimedWaitStep { DurationSeconds = 1783.9 }), physical: true);
         _ = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(

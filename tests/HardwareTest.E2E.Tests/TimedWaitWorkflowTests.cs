@@ -27,8 +27,8 @@ public sealed class TimedWaitWorkflowTests
         var sidecar = Path.ChangeExtension(path, ".program.json");
         var plan = new global::OpenTap.TestPlan();
         plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Warm up", Message = "Let the oven reach temperature.", DurationSeconds = 95, Skip = WaitSkipPolicy.BeforeStartOrWhileWaiting });
-        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Settle supply", Message = "The supply output is settling.", DurationSeconds = 3 });
-        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Cool down", Message = string.Join(" ", Enumerable.Repeat("Let the unit cool before the next measurement.", 8)), DurationSeconds = 5, Pause = WaitPausePolicy.AfterWait });
+        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Settle supply", Message = "The supply output is settling.", DurationSeconds = 5 });
+        plan.ChildTestSteps.Add(new TimedWaitStep { Name = "Cool down", Message = string.Join(" ", Enumerable.Repeat("Let the unit cool before the next measurement.", 8)), DurationSeconds = 10, Pause = WaitPausePolicy.AfterWait });
         plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
         plan.Save(path);
         File.WriteAllText(sidecar, """{"displayName":"Timed wait (simulated)","requireSerial":true,"requireOperator":false}""");
@@ -101,7 +101,7 @@ public sealed class TimedWaitWorkflowTests
 
             var saved = await E2EHarness.RequireApp().Services.GetRequiredService<Core.Runs.IRunStore>().LoadAsync(run.LastRunId!);
             var waits = saved!.Steps.OrderBy(step => step.StartedAt).Select(step => step.TimedWait).OfType<Core.Runs.TimedWaitResult>().ToArray();
-            Assert.Equal([("Skipped", 95d), ("Completed", 3d), ("Completed", 5d)], waits.Select(wait => (wait.Outcome, wait.PlannedSeconds)));
+            Assert.Equal([("Skipped", 95d), ("Completed", 5d), ("Completed", 10d)], waits.Select(wait => (wait.Outcome, wait.PlannedSeconds)));
             Assert.InRange(waits[0].WaitedSeconds, 0.9, 94);
             Assert.All(waits[1..], wait => Assert.InRange(wait.WaitedSeconds, wait.PlannedSeconds, running.Elapsed.TotalSeconds));
 
@@ -403,8 +403,10 @@ public sealed class TimedWaitWorkflowTests
         card.IsAwaitingOperator = false;
     }
 
-    [AvaloniaFact]
-    public async Task Unconfirmed_skip_gives_the_keyboard_back_to_the_card()
+    [AvaloniaTheory]
+    [InlineData(WaitPausePolicy.Never)]
+    [InlineData(WaitPausePolicy.FreezeCountdown)]
+    public async Task Unconfirmed_skip_gives_the_keyboard_back_to_the_card(WaitPausePolicy pause)
     {
         using var shown = E2EHarness.ShowMainWindow();
         var window = shown.Window;
@@ -412,7 +414,7 @@ public sealed class TimedWaitWorkflowTests
         var card = shown.Main.RunTest.Interaction;
         card.SettleDelay = _ => Task.CompletedTask;
         card.IsAwaitingOperator = true;
-        card.Apply(OperatorInteractionRequest.ForWait("Soaking.", "Soak", 90, canSkip: true, running: true), null);
+        card.Apply(OperatorInteractionRequest.ForWait("Soaking.", "Soak", 90, canSkip: true, running: true, pause), null);
         await E2EHarness.PumpUiAsync();
         var skip = Find(window, "Skip wait");
         Assert.True(skip.Focus());

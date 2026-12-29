@@ -112,8 +112,7 @@ public partial class InteractionHostView : UserControl
     private void RestoreLostFocus() => Dispatcher.UIThread.Post(() =>
     {
         if (TopLevel.GetTopLevel(this) is not { } top || (top.FocusManager?.GetFocusedElement() is { } focused && focused != top)) return;
-        var target = PauseWaitButton is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } ? PauseWaitButton
-            : _subscribed?.Interaction.IsAwaitingOperator == true ? PromptTitle
+        var target = _subscribed?.Interaction.IsAwaitingOperator == true ? PromptTitle
             : this.FindAncestorOfType<RunTestView>()?.GetVisualDescendants().OfType<RunHeaderView>().FirstOrDefault()?.FindControl<Control>("HeroStepNameText");
         if (target is { IsEffectivelyVisible: true }) _ = target.Focus(NavigationMethod.Tab);
     }, DispatcherPriority.Loaded);

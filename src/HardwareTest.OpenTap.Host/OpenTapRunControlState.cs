@@ -36,8 +36,8 @@ public sealed class OpenTapRunControlState : IDisposable
 
     internal OpenTapRunControlState(TimeProvider time) => _time = time;
 
-    /// Counts a running wait. It counts nothing before Start. Pause and Resume stop and start it at the moment they arrive.
-    /// Every member is used under the control lock.
+    /// Counts a running wait. It counts nothing before Start. Pause and Resume stop and start it at the moment they arrive,
+    /// and one moment applies to all countdowns. Every member is used under the control lock.
     private sealed class WaitClock(TimeProvider time, TimeSpan duration, bool freezes)
     {
         private long? _started;
@@ -45,7 +45,8 @@ public sealed class OpenTapRunControlState : IDisposable
         private TaskCompletionSource? _frozen;
         private bool _ended;
 
-        public TimeSpan Counted() => _beforePause + (_started is { } at ? time.GetElapsedTime(at) : TimeSpan.Zero);
+        public TimeSpan Counted(long? now = null)
+            => _beforePause + (_started is { } at ? time.GetElapsedTime(at, now ?? time.GetTimestamp()) : TimeSpan.Zero);
 
         /// Completes when a frozen countdown resumes. Null while the clock runs.
         public Task? Frozen => _frozen?.Task;
@@ -56,27 +57,27 @@ public sealed class OpenTapRunControlState : IDisposable
             else _started = time.GetTimestamp();
         }
 
-        public void Pause()
+        public void Pause(long now)
         {
             if (!freezes || _started is null) return;
-            _beforePause = Counted();
+            _beforePause = Counted(now);
             _started = null;
             _frozen = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        public void Resume()
+        public void Resume(long now)
         {
             if (_ended || _started is not null) return;
-            _started = time.GetTimestamp();
+            _started = now;
             _frozen?.SetResult();
             _frozen = null;
         }
 
         /// Fixes the counted time when an answer arrives, before the plan thread wakes. The same reading
         /// decides whether the answer came in time. Returns false when the time was already up. Ending it again changes nothing.
-        public bool End()
+        public bool End(long? now = null)
         {
-            _beforePause = Counted();
+            _beforePause = Counted(now);
             _started = null;
             _ended = true;
             return _beforePause < duration;
@@ -163,7 +164,16 @@ public sealed class OpenTapRunControlState : IDisposable
             _cancelLeases[source] = 0;
             _ = source.Token.Register(() => OnRunCancelled(source));
             // Callbacks run in the opposite order, so this one precedes everything that the run's own token starts.
-            _stopRegistration = externalToken.Register(() => { lock (_sync) if (ReferenceEquals(_cts, source)) EndWaitClocks_NoLock(); });
+            _stopRegistration = externalToken.Register(() =>
+            {
+                lock (_sync)
+                {
+                    if (!ReferenceEquals(_cts, source)) return;
+                    BeginStop_NoLock();
+                }
+
+                StopArrived?.Invoke();
+            });
         }
 
         RaiseOperatorState();
@@ -190,7 +200,7 @@ public sealed class OpenTapRunControlState : IDisposable
         {
             _manualPause = true;
             _readoutPeriod++;
-            foreach (var clock in _waitClocks.Values) clock.Pause();
+            PauseWaitClocks_NoLock();
             IsPaused = true;
             _pauseGate.Reset();
         }
@@ -204,8 +214,8 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             var pending = PendingInteraction;
-            // The stop has decided every open request, also while it is still closing them.
-            if (_stopping && pending is not null) return false;
+            // The stop has decided every open request, also while it is still closing them. It also ends every pause.
+            if (_stopping) return false;
             if (transportOnly && pending is not null)
             {
                 if (!_manualPause) return false;
@@ -213,7 +223,7 @@ public sealed class OpenTapRunControlState : IDisposable
                 // prompt that needs one could otherwise never be answered. It must be read again after the pause.
                 _manualPause = false;
                 _readoutTimestamp = null;
-                foreach (var clock in _waitClocks.Values) clock.Resume();
+                ResumeWaitClocks_NoLock();
                 return true;
             }
 
@@ -257,7 +267,7 @@ public sealed class OpenTapRunControlState : IDisposable
             ShowOpen_NoLock();
             // A wait that a parallel prompt covered must not stay frozen without a pause.
             if (!keepPause)
-                foreach (var clock in _waitClocks.Values) clock.Resume();
+                ResumeWaitClocks_NoLock();
         }
 
         RaiseOperatorState();
@@ -266,19 +276,22 @@ public sealed class OpenTapRunControlState : IDisposable
 
     internal Worker.WorkerStopWatchdog? StopWatchdog { get; set; }
 
+    /// Test seam: runs after a stop has ended the countdowns and before the run's token is signalled.
+    internal Action? StopArrived { get; set; }
+
     public void Abort()
     {
         StopWatchdog?.Start();
         CancellationTokenSource? cancellation;
         lock (_sync)
         {
+            BeginStop_NoLock();
             if (PendingInteraction is { } shown)
                 LastInteractionResponse = CompleteInteraction_NoLock(OperatorInteractionResponse.Cancel(shown.Id));
             _open.Clear();
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             cancellation = _cts;
-            EndWaitClocks_NoLock();
             // During a run, OnRunCancelled opens the pause gate after the token is signalled.
             if (cancellation is null)
             {
@@ -291,6 +304,7 @@ public sealed class OpenTapRunControlState : IDisposable
             }
         }
 
+        StopArrived?.Invoke();
         try
         {
             cancellation?.Cancel();
@@ -325,7 +339,7 @@ public sealed class OpenTapRunControlState : IDisposable
             {
                 stop.ThrowIfCancellationRequested();
                 _cts?.Token.ThrowIfCancellationRequested();
-                paused = IsPaused;
+                paused = IsPaused || IsStopOnItsWay;
             }
 
             // Never call a product clock under the control lock. A pause must
@@ -352,7 +366,7 @@ public sealed class OpenTapRunControlState : IDisposable
                 {
                     stop.ThrowIfCancellationRequested();
                     _cts?.Token.ThrowIfCancellationRequested();
-                    if (!IsPaused) return;
+                    if (!IsPaused && !IsStopOnItsWay) return;
                 }
             }
             _ = _pauseGate.Wait(waitMs, stop);
@@ -584,7 +598,15 @@ public sealed class OpenTapRunControlState : IDisposable
         IsAwaitingOperator = shown is not null;
         OperatorPromptMessage = shown?.Message;
         IsPaused = _manualPause || shown is not null;
-        if (IsPaused) _pauseGate.Reset();
+        SetPauseGate_NoLock();
+    }
+
+    /// A stop has ended the countdowns, and the token that ends the program is not signalled yet. No step may start in between.
+    private bool IsStopOnItsWay => _stopping && _cts is { IsCancellationRequested: false };
+
+    private void SetPauseGate_NoLock()
+    {
+        if (IsPaused || IsStopOnItsWay) _pauseGate.Reset();
         else _pauseGate.Set();
     }
 
@@ -635,6 +657,7 @@ public sealed class OpenTapRunControlState : IDisposable
         var source = _cts;
         _cts = null;
         _stopping = false;
+        SetPauseGate_NoLock();
         _ = _stopRegistration.Unregister();
         if (source is null) return null;
         if (_cancelLeases[source] != 0) { _ = _retired.Add(source); return null; }
@@ -655,10 +678,27 @@ public sealed class OpenTapRunControlState : IDisposable
 
     /// The moment a stop arrives decides how long each wait ran and whether it was over, also behind another request.
     /// The waits return when the token is signalled.
-    private void EndWaitClocks_NoLock()
+    private void BeginStop_NoLock()
     {
         _stopping = _cts is not null;
-        foreach (var clock in _waitClocks.Values) _ = clock.End();
+        SetPauseGate_NoLock();
+        if (_waitClocks.Count == 0) return;
+        var now = _time.GetTimestamp();
+        foreach (var clock in _waitClocks.Values) _ = clock.End(now);
+    }
+
+    private void PauseWaitClocks_NoLock()
+    {
+        if (_waitClocks.Count == 0) return;
+        var now = _time.GetTimestamp();
+        foreach (var clock in _waitClocks.Values) clock.Pause(now);
+    }
+
+    private void ResumeWaitClocks_NoLock()
+    {
+        if (_waitClocks.Count == 0) return;
+        var now = _time.GetTimestamp();
+        foreach (var clock in _waitClocks.Values) clock.Resume(now);
     }
 
     private void CancelInteractions_NoLock()
