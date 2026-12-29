@@ -1571,7 +1571,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A lone download goes through normal planning, which also
             // honors a reviewer's explicit choice of destination.
             if (candidates.length === 1 && !candidates[0].entry.looseFile) continue;
-            for (const x of candidates) x.stored = destination(x);
+            for (const x of candidates) {
+                x.stored = destination(x);
+                // An empty board has no history for backupHolder to find.
+                // Its name can keep two files separate, never authorize a save.
+                x.named = col.suites.filter((s) => s.name === label(x));
+            }
             // Check loose files before choosing a duplicate or continuation.
             // A collection arriving in the same batch can identify a renamed
             // suite by its history even when neither name exists locally.
@@ -1591,7 +1596,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
                     !(x.explicit && x.input === y.input) &&
                     !copies(x, y) && (startsWith(y.p.events, x.p.events) || startsWith(x.p.events, y.p.events)));
-                const meant = stored ? [stored] : related.length ? related.map((y) => y.entry) : contentMatches(expected, [x.p.name]);
+                const meant = stored ? [stored] : x.entry === x.input && x.named.length ? x.named :
+                    related.length ? related.map((y) => y.entry) : contentMatches(expected, [x.p.name]);
                 // A filename checked against a mapped listing can still
                 // use its external ID here. Verify the same stored owner.
                 if (stored && x.entry[resolvedLoose] === stored.id) meant.push(x.entry);
@@ -1628,7 +1634,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             };
             const sameListing = (x, y) => {
                 if (x.stored && y.stored) return x.stored === y.stored;
-                if (!x.explicit || !y.explicit || x.entry.id === y.entry.id) return true;
+                // A differently named download may carry the only copy of
+                // a sibling's findings. Keep it for the placement check.
+                if (!x.explicit || !y.explicit) {
+                    if (x.named.length && y.named.length && label(x) !== label(y)) return false;
+                    if (!x.named.length && !y.named.length && !x.stored && !y.stored) return true;
+                    return x.p.name === y.p.name || label(x) === label(y) ||
+                        label(x) === y.p.name || label(y) === x.p.name;
+                }
+                if (x.entry.id === y.entry.id) return true;
                 if (x.input === y.input) return false;
                 const xs = together.get(x.input), ys = together.get(y.input);
                 return (xs.length === 1 || member(xs, y) === x) && (ys.length === 1 || member(ys, x) === y);
@@ -2305,6 +2319,32 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             ? listedManual(input, col, projects, attempt, problems, true) : input);
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
+    function omittedHistories(submitted, histories, suites, loads, replayed) {
+        if (!suites.length) return [];
+        // Refusing a file (for example, a conflicting filename) must not
+        // erase evidence that another board contains its review work.
+        // Keep readable histories for comparison only, never for placement.
+        const queued = new Set(histories.map((row) => row.data));
+        const omitted = [];
+        const remember = (data, name, id) => {
+            if (!data || queued.has(data)) return;
+            const p = replayed(data);
+            if (!manualHistory(p)) return;
+            omitted.push({ id, name: name ?? suiteLabel(p.name), project: p });
+        };
+        const names = suites.map((s) => s.name);
+        for (const file of submitted) {
+            if (file.kind === "backup" && !queued.has(file.data) && loads(file)) {
+                const { label } = labels(file, names);
+                const named = names.includes(suiteLabel(file.data.name));
+                remember(file.data, named ? undefined : label.find((n) => names.includes(n)));
+            }
+            if (file.kind === "collection" && loads(file))
+                for (const row of [...packed(file), ...(file.data.unplaced ?? [])])
+                    remember(row.project, row.name, listedHistory(row) ? row.id : undefined);
+        }
+        return omitted;
+    }
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
         // Old collections can have several owners of a draft. The first
@@ -2323,6 +2363,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const input of chosen)
             for (const problem of input.data?.[copyProblems] ?? [])
                 problems.push({ ...problem, file: problem.file || input.file });
+        const submitted = chosen;
         const { checked, expected, loads, replayed, pending, attempt } = prepareEntries(col, projects, chosen, problems);
         for (const input of chosen)
             if (input.kind === "collection" && loads(input) && Array.isArray(input.data.unreadEntries))
@@ -2392,6 +2433,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
+        const omitted = omittedHistories(submitted, histories, col.suites, loads, replayed);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
@@ -2404,6 +2446,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A fresh restore has no local assignments to confirm. Existing
             // listings, even empty ones, can conflict with incoming siblings.
             if (!listed.includes(destination)) return;
+            for (const row of omitted) {
+                if (row.id === destination.id || row.name === destination.name) continue;
+                // An identical export of this incoming listing may use a
+                // different ID and a label that has not been saved here yet.
+                const events = row.project.events;
+                if (row.name === input.name && events.length === input.data.events.length &&
+                    startsWith(events, input.data.events)) continue;
+                yield [row.name, row.project];
+            }
             for (const row of histories) {
                 if (row === input || row.id === destination.id) continue;
                 const other = replayed(row.data);
