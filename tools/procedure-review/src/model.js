@@ -5,7 +5,9 @@ function createModel(validateReview, schema) {
     // Saved in every backup and collection. Raise it whenever a file can hold
     // something this app could not read before, such as a new field or operation.
     // Files without it come from before version 2 and still open.
-    const level = 2;
+    // Version 2 cannot replay a correction when the combined author and
+    // text appear unchanged even though both fields have changed.
+    const level = 3;
     function readable(file) {
         const needs = file?.level ?? 1;
         requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");

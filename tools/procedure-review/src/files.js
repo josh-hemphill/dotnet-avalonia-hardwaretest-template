@@ -49,7 +49,8 @@ const reviewFiles = (() => {
         if (payload && value != null && value !== "" &&
             (typeof value === "number" || typeof value === "boolean" || (typeof value === "string" && !value.trim())))
             return { reserve: true, unsupported: true };
-        if (typeof value === "string" && (value.trim().startsWith("{") || ((payload || source) && value.trim().startsWith("["))))
+        const serialized = typeof value === "string" && /^\s*(?:\{|\[)/.test(value);
+        if (serialized)
             try {
                 value = JSON.parse(value);
             } catch {
@@ -63,7 +64,7 @@ const reviewFiles = (() => {
         // format marker never authorizes replay, but the entry can still
         // identify a listing by its dictionary key, draft ID or name.
         if (recordShape(value)) return { damaged: true, data: value };
-        if ((payload || source) && value && typeof value === "object") {
+        if ((payload || source || serialized) && value && typeof value === "object") {
             const wrapped = wrappedRecord(value);
             if (wrapped) return { damaged: true, data: wrapped };
             // An unknown object can hold a place without competing with
@@ -401,7 +402,21 @@ const reviewFiles = (() => {
         const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
         const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
-        const plainText = (item) => typeof item === "string" && item.trim() && !/^\s*(?:\{|\[)/.test(item);
+        // Classify values that did not identify themselves as complete records.
+        // A bare suite ID is also a common key for counts, owners and paths.
+        // Reserve blank cells only when the table gives no descriptive context.
+        function cell(item) {
+            if (item == null) return "empty";
+            if (typeof item === "string") {
+                if (!item.trim()) return "empty";
+                return /^\s*(?:\{|\[)/.test(item) ? "damaged" : "metadata";
+            }
+            if (typeof item !== "object") return typeof item === "number" && item !== 0 ? "metadata" : "empty";
+            if (!Object.keys(item).length) return "empty";
+            if (wrappedRecord(item) || ["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
+                return "damaged";
+            return "metadata";
+        }
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
@@ -413,18 +428,12 @@ const reviewFiles = (() => {
                 // Top-level keys are literal references, never guessed filenames.
                 if (single) return [{ label: "", entryKey: field, ...single }];
                 const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
-                if (literal && (!v || typeof v !== "object" || !Object.keys(v).length)) {
-                    // A suite ID alone does not turn a rack label into a payload.
-                    if (references.has(field) || !plainText(v)) remember(field);
-                    return [];
-                }
-                if (literal && !tables.has(field)) {
-                    // Do not reinterpret a broken single entry as a table
-                    // and assign its contents to another suite by name.
-                    const wrapped = wrappedRecord(v);
-                    if ((wrapped && Object.keys(v).length === 1) ||
-                        Object.hasOwn(v, "events") || Object.hasOwn(v, "tests")) {
-                        remember(field, wrapped ?? v);
+                if (literal && (!tables.has(field) || !v || typeof v !== "object" || !Object.keys(v).length)) {
+                    // A filename beside a wrapped draft does not turn that
+                    // draft into a separate loose record keyed by "data".
+                    const kind = cell(v);
+                    if (kind !== "metadata" || (references.has(field) && typeof v !== "object")) {
+                        remember(field, wrappedRecord(v) ?? v);
                         return [];
                     }
                 }
@@ -437,31 +446,27 @@ const reviewFiles = (() => {
                     const entry = content(item);
                     if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
                     else if (entry) return [{ label, ...entry }];
-                    else unknown.push({ label, item, location: field + "[" + key + "]" });
+                    else unknown.push({ label, item, kind: cell(item), location: field + "[" + key + "]" });
                     return [];
                 });
                 // Older manifests can use a table of paths instead of
                 // payloads. A status table can also be keyed by suite ID.
                 const container = entries.length || tables.has(field);
-                const textTable = unknown.some(({ item }) => plainText(item)) &&
-                    unknown.every(({ item }) => item == null || typeof item === "string" ||
-                        (typeof item === "object" && !Object.keys(item).length));
-                if (literal && !container) remember(field, v);
-                for (const { label, item, location } of unknown) {
+                if (literal && references.has(field) && !container) remember(field, v);
+                const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
+                for (const { label, item, kind, location } of unknown) {
                     const keys = label ? [label, ...stems(label)] : [];
                     const referenced = keys.some((k) => references.has(k));
-                    const wrapped = wrappedRecord(item);
                     if (!container) {
                         if (!keys.some((k) => literalKeys.has(k))) continue;
-                        if (!wrapped && (descriptions.has(field) || (!referenced && textTable))) continue;
+                        if (kind !== "damaged" && (descriptions.has(field) || (!referenced && (metadata || kind === "metadata")))) continue;
                     }
                     if (!referenced && typeof item === "string" && /^[^{}\r\n]+\.json$/i.test(item.trim())) continue;
                     // A files table may describe the source tree. A file
                     // digest or path alone is not a failed review import.
-                    if (!referenced && field === "files" && label && item && typeof item === "object" &&
-                        !wrapped && !["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)) &&
+                    if (!referenced && field === "files" && label && kind === "metadata" && typeof item === "object" &&
                         ["sha256", "path", "size", "revision"].some((k) => Object.hasOwn(item, k))) continue;
-                    remember(label, wrapped, location);
+                    remember(label, wrappedRecord(item), location);
                 }
                 return entries;
             });

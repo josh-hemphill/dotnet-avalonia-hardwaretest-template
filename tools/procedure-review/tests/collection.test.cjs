@@ -3473,10 +3473,14 @@ test("descriptive strings cannot redirect a signed project by ID or entry key", 
     }
 });
 test("empty metadata cells and a rack label leave loose drafts available on import and refresh", () => {
-    for (const field of ["comments", "owners", "paths", "annotations", "rack"]) for (const empty of ["", null, {}]) {
+    for (const field of ["comments", "owners", "paths", "annotations", "rack", "assignments", "counts", "location"])
+    for (const empty of ["", null, {}]) {
         const w = world(), peer = w.file(), name = "Power Supply";
-        const suites = [{ id: field === "rack" ? "rack" : "s0", name }, { id: "s1", name: "Signals" }];
-        const metadata = field === "rack" ? "Rack 4" : { s0: empty, s1: field === "paths" ? "src/a.bas" : "Check range" };
+        const direct = field === "rack" || field === "location";
+        const suites = [{ id: direct ? field : "s0", name }, { id: "s1", name: "Signals" }];
+        const metadata = { rack: "Rack 4", location: { location: "Lab 4" }, counts: { s0: 12, s1: 0 },
+            assignments: { s0: { owner: "Lee" }, s1: { owner: "Pat" } } }[field] ??
+            { s0: empty, s1: field === "paths" ? "src/a.bas" : "Check range" };
         for (const changed of [false, true]) {
             const psu = draft("power-supply", (d) => { if (changed) d.tests[0].configuration = "Changed"; });
             const data = { ...peer, suites, [field]: metadata, drafts: [psu, draft("signals")] };
@@ -3647,8 +3651,9 @@ test("a newer nested format cannot silently relabel an approval · " + format, (
     };
     const incoming = format.startsWith("procedure-") ? draft("psu") : M.record(revised);
     const future = { ...incoming, format };
-    for (const wrapped of [{ data: future }, [draft("psu"), future]]) {
-        for (const extra of [{ records: { [slot.id]: wrapped } }, { [slot.id]: wrapped }, { batch: { [slot.id]: wrapped } }]) {
+    for (const record of [{ data: future }, [draft("psu"), future]]) for (const wrapped of [record, JSON.stringify(record)]) {
+        for (const extra of [{ records: { [slot.id]: wrapped } }, { [slot.id]: wrapped }, { batch: { [slot.id]: wrapped } },
+            { entries: { [slot.id]: wrapped } }]) {
             const data = { ...saved, edited, suites: [slot], ...extra };
             assert.throws(() => files.open(Buffer.from(JSON.stringify(data)), M.readable), /newer version/);
         }
@@ -6369,22 +6374,29 @@ test("a damaged item keeps its key even when the healthy backup is in another di
 });
 test("a top-level record keeps its explicit key beside a signed namesake", () => {
     for (const start of ["healthy", "missing format", "", null, "{}", "{", false, { events: [] }, { tests: [] },
-        { data: draft("psu") }, [draft("psu")], { data: { project: "psu", tests: [] } }, [{ project: "psu", tests: [] }]])
+        { data: draft("psu") }, { data: draft("psu"), filename: "psu.json" }, [draft("psu")],
+        { data: { project: "psu", tests: [] } }, [{ project: "psu", tests: [] }]])
     for (const reverse of [true, false]) for (const id of [true, false]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
         const row = id ? { id: "intended", name: p.name } : { id: "slot", name: p.name, source: "intended" };
         const peer = { ...w.file(), suites: [row] };
+        let target = w;
         for (const bad of start === "healthy" ? [false] : [true, false]) {
             const intended = bad && start !== "missing format" ? start : draft("psu"), backups = [M.record(p)];
             if (bad && start === "missing format") delete intended.format;
             const fields = reverse ? { intended, backups } : { backups, intended };
-            const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, ...fields }))) }]);
+            const r = target.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, ...fields }))) }]);
             assert.deepEqual(r.without, bad ? [p.name] : []);
             assert.equal(r.problems.length, Number(bad));
-            assert.deepEqual(w.col.suites.map((s) => s.key), [bad ? null : "psu", "core"]);
-            assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+            assert.deepEqual(target.col.suites.map((s) => s.key), [bad ? null : "psu", "core"]);
+            assert.deepEqual(approvedSuites(target), ["Supply [core]"]);
+            if (bad) {
+                target = world();
+                target.load([file(w.file(), "saved.json", "collection")]);
+                assert.deepEqual(approvedSuites(target), ["Supply [core]"]);
+            }
         }
     }
 });

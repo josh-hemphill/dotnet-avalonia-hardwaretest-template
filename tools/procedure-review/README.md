@@ -82,7 +82,7 @@ Use `draft`, `project`, `backup` or `source` for a text reference. The page also
 
 If a draft fails validation, check **Not loaded** for unreadable entries and **Still without a draft** for missing suites. A referenced entry that is empty or unreadable can leave its suite missing even when a backup has the same name. Check the backup’s draft ID before reviewing it. Correct the entry and import the file again.
 
-When preparing a collection by hand, put draft and backup records directly under their entry keys in `entries`. Keep comments, owners and paths in separate `comments`, `owners` and `paths` fields. In a custom table, an empty value keyed by suite ID can look like a missing record. A message such as `batch[s0]` identifies the table and key to check. If a damaged inline record has lost its project ID and both copies have been renamed, open the corrected file separately to verify the match before updating the suite.
+When preparing a collection by hand, put draft and backup records directly under their entry keys in `entries`. Keep comments, owners, flags and paths in separate `comments`, `owners`, `status` and `paths` fields. In a custom table with only blanks, zeros or flags, a value keyed by suite ID can look like a missing record. A message such as `batch[s0]` identifies the table and key to check. If a damaged inline record has lost its project ID and both copies have been renamed, open the corrected file separately to verify the match before updating the suite.
 
 For older files, keep one draft or backup per suite. A reference can identify a record by its exact key at the top level or inside an entry table. Use a separate field for source paths and descriptive notes. Two records on one row are refused together, including a recognizable backup that lost its format marker. If a row also has an unsupported flag or number in a draft or backup field, the report identifies that field and keeps the readable record. An entry such as `drafts[0]` in the report identifies the first item in the list.
 
@@ -113,6 +113,8 @@ A connecting hyphen (`psu-main`), a suspended hyphen in a paired title (`Over- a
 If a name like `Module 3E 2` does not match `module-3e-2`, open the intended suite and load its draft there.
 
 ## Save and share
+
+Use version 3 of Procedure Review on every workstation before sharing new backups or collections. It opens version 2 files and older unmarked files. Version 2 cannot replay some corrections that move text between the author and the finding, so it asks for an upgrade when it sees a version 3 file. Export your existing reviews before replacing the page. Keep those exports if you need to return to an older build.
 
 Submitted changes are stored in IndexedDB in the current browser. Navigation preferences use local storage. A conflicting tab must reopen the project before editing. If a save fails, the dialog stays open and the last committed project stays intact. If the browser clears its storage while a page is open, that page can still export what it shows. File mode means browser storage was unavailable. In that mode, export before closing the tab or changing projects.
 

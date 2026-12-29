@@ -529,7 +529,7 @@ test("the version covers everything a saved file can hold", () => {
     const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
     // When this fails, a file may now hold something older apps cannot read. If so,
     // raise `level` in src/model.js. Then record the new pair here.
-    assert.deepEqual([M.level, digest], [2, "64341e1f1e7b"]);
+    assert.deepEqual([M.level, digest], [3, "64341e1f1e7b"]);
 });
 test("two dropped questions that differ only in a comment can be told apart", () => {
     const data = packet();
@@ -556,7 +556,8 @@ test("two dropped questions that differ only in a comment can be told apart", ()
 test("a backup from a newer app is refused, and older ones still open", () => {
     const backup = M.record(sample());
     assert.equal(backup.level, M.level);
-    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 2/);
+    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 3/);
+    assert.deepEqual(M.replay({ ...backup, level: 2 }), M.replay(backup));
     assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
     const { level, ...older } = backup;
     assert.deepEqual(M.replay(older), M.replay(backup));

@@ -1003,7 +1003,7 @@ async function run(browser, part) {
         console.log("PASS · a correction with identical display text persists both fields");
         return ctx.close();
     }
-    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield", "wrappedkey", "flagkey"];
+    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield", "wrappedkey", "flagkey", "filewrapper"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1076,7 +1076,7 @@ async function run(browser, part) {
             const byId = part === "unreadid";
             const byName = part === "unreadname" || part === "localname";
             const custom = part === "wrappedkey" || part === "flagkey";
-            const split = part === "splitfiles" || part === "topfield" || custom;
+            const split = part === "splitfiles" || part === "topfield" || part === "filewrapper" || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [{ id: "slot", name: "Supply", ...hint }];
             for (const broken of [true, false]) {
@@ -1088,6 +1088,7 @@ async function run(browser, part) {
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                 const intended = !broken ? expected : part === "flagkey" ? false : { data: example };
                 const fields = custom ? { records: { intended }, backups: [second] } :
+                    part === "filewrapper" ? { intended: broken ? { data: example, filename: "psu.json" } : expected, backups: [second] } :
                     part === "topfield" ? { intended: expected, backups: [second] } :
                     split ? { files: { intended: expected }, backups: [second] } : { entries };
                 await p.setInputFiles("[name=file]", [pack({ ...signed, suites, ...fields })]);
@@ -3275,8 +3276,8 @@ async function run(browser, part) {
                 };
                 const records = [
                     ["missing.json", { format: "procedure-review/1" }],
-                    ["future.json", { format: "hardwaretest-review/1", level: 3 }],
-                    ["future-collection.json", { ...damaged, level: 3 }],
+                    ["future.json", { format: "hardwaretest-review/1", level: 4 }],
+                    ["future-collection.json", { ...damaged, level: 4 }],
                     ["damaged.json", damaged],
                     ["broken.json", "{"],
                     ["valid.json", { ...example, project: "power-supply" }],
@@ -3290,8 +3291,8 @@ async function run(browser, part) {
             }, { reverse, example });
             const text = await p.innerText("dialog");
             assert.match(text, /2 new · 0 updated · 0 unchanged · 5 not loaded/);
-            assert.match(text, /future.json\s+This needs version 3/);
-            assert.match(text, /future-collection.json\s+This needs version 3/);
+            assert.match(text, /future.json\s+This needs version 4/);
+            assert.match(text, /future-collection.json\s+This needs version 4/);
             assert.match(text, /damaged.json\s+Invalid suite ID in the collection file/);
             assert.match(text, /broken.json\s+This file contains incomplete or invalid JSON/);
             assert.ok(text.includes("missing.json"));
@@ -4047,6 +4048,7 @@ async function run(browser, part) {
         await run(browser, "notekey");
         await run(browser, "topfield");
         await run(browser, "wrappedkey");
+        await run(browser, "filewrapper");
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");
