@@ -6842,7 +6842,9 @@ test("custom table with an unrelated outer ID preserves " + (keyed ? "suite keys
 });
 test("a fragment beside a keyed draft keeps its place without sharing a sign-off", () => {
     const d = draft("dmm-cal");
-    for (const fragment of [{ tests: d.tests }, { events: [] }, { project: d.project, sources: d.sources, generator: d.generator }])
+    for (const fragment of [{ tests: d.tests }, { events: [] }, { project: d.project, sources: d.sources, generator: d.generator },
+        { tests: [] }, { project: null, tests: [] }, JSON.stringify({ tests: d.tests }), { tests: null },
+        { events: M.record(signedManual("Meter")).events }, { name: null, events: [] }, { events: null }])
     for (const supplied of [true, false]) for (const reverse of [false, true]) {
         const w = world(), p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });
@@ -7188,8 +7190,23 @@ test("a healthy table referenced by name fills and refreshes its listed suite", 
         assert.equal(w.project(name).tests[0].review, null);
     }
 });
-test("a shared table with a blank named cell keeps the other draft available", () => {
-    for (const blank of [null, "", 0, false]) for (const reverse of [false, true]) for (const suffix of ["", ".json"]) {
+test("attaching an empty saved project clears the gap before its manual review arrives", () => {
+    const w = world(), name = "Meter";
+    const peer = { ...w.file(), suites: [{ id: "s1", name, draft: { ...draft("dmm-cal"), tests: [] } }] };
+    w.load([{ file: "legacy.json", ...files.open(Buffer.from(JSON.stringify(peer)), M.readable) }]);
+    assert.equal(w.col.suites[0].needsDraft, true);
+    const empty = M.project(name);
+    w.col = C.attach(w.col, w.projects, [["saved", empty]]);
+    w.projects.set("saved", empty);
+    assert.equal(w.col.suites[0].needsDraft, undefined);
+    assert.deepEqual(w.load([manualBackup(signedManual(name))]).problems, []);
+    assert.equal(w.col.suites.length, 1);
+    assert.equal(w.col.suites[0].project, "saved");
+    assert.deepEqual(approvedSuites(w), [name]);
+});
+test("a shared table with a blank or damaged named cell keeps the other draft available", () => {
+    for (const blank of [null, "", 0, false, { tests: [{ id: "t1", name: "Check" }] }, { events: [] }, '{"tests":null}'])
+    for (const reverse of [false, true]) for (const suffix of ["", ".json"]) {
         const w = world(), p = M.project("PSU");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);

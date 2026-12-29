@@ -1006,7 +1006,8 @@ async function run(browser, part) {
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
-        "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap"];
+        "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
+        "fragmentcell"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1151,9 +1152,9 @@ async function run(browser, part) {
             if (part === "badtext") suites.splice(0, 1, { id: "slot", name: "Supply" });
             const refused = part === "namedcell" || part === "encodedcell";
             if (refused) suites.splice(0, 1, { id: "slot", name: "Supply" }, { id: "batch", name: "Batch" });
-            const cellrefs = ["cellrefs", "cellids", "wrappedcell"].includes(part);
+            const cellrefs = ["cellrefs", "cellids", "wrappedcell", "fragmentcell"].includes(part);
             if (cellrefs) suites.push({ id: "spare", name: "Other", source: "other.json" }, { id: "batch", name: "Batch" });
-            if (part === "cellids" || part === "wrappedcell") {
+            if (part === "cellids" || part === "wrappedcell" || part === "fragmentcell") {
                 delete suites[0].draft;
                 delete suites[1].source;
             }
@@ -1202,8 +1203,9 @@ async function run(browser, part) {
                     ...(broken ? { batch: part === "namedcell" ? { "Supply.json": { data: encoded } } :
                         JSON.stringify({ slot: { data: encoded } }) } : { entries: { slot: expected } }),
                     drafts: [{ ...example, project: "batch" }], backups: [second],
-                } : part === "wrappedcell" ? {
-                    batch: { slot: broken ? { data: encoded } : expected, spare: { ...example, project: "other" } },
+                } : part === "wrappedcell" || part === "fragmentcell" ? {
+                    batch: { slot: !broken ? expected : part === "fragmentcell" ? '{"tests":null}' : { data: encoded },
+                        spare: { ...example, project: "other" } },
                     drafts: [{ ...example, project: "batch" }], backups: [second],
                 } : part === "cellids" ? {
                     batch: broken ? { slot: "{", spare: "{" } : { slot: expected, spare: { ...example, project: "auxiliary" } },
@@ -1242,7 +1244,7 @@ async function run(browser, part) {
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
                     assert.match(report, invalid ? /Not loaded/ : /cannot read/);
-                    if (separate) assert.match(report, /batch\[slot\]/);
+                    if (separate || part === "fragmentcell") assert.match(report, /batch\[slot\]/);
                 } else if (separate) {
                     assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
                     assert.match(report, /Still without a draft\s+Batch/);
@@ -4527,6 +4529,7 @@ async function run(browser, part) {
         await run(browser, "cellrefs");
         await run(browser, "cellids");
         await run(browser, "wrappedcell");
+        await run(browser, "fragmentcell");
         await run(browser, "namedcell");
         await run(browser, "encodedcell");
         await run(browser, "topref");

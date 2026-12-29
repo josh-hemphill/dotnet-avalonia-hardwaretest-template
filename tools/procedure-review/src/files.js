@@ -622,7 +622,11 @@ const reviewFiles = (() => {
             // have a format or project field. Once the table is known,
             // even isolated record fields can indicate a damaged cell.
             if (checkNested && content(item, undefined, readable, true)) return "damaged";
-            if (["tests", "events", "sources"].some((key) => Array.isArray(item[key]))) return "damaged";
+            // A missing identity does not turn a broken list into a
+            // progress summary. Use the same count check as recordShape.
+            if (["tests", "events"].some((key) => Object.hasOwn(item, key) && !progress(item[key]))) return "damaged";
+            if (Array.isArray(item.sources) && (Object.hasOwn(item, "project") || Object.hasOwn(item, "generator")))
+                return "damaged";
             if (checkNested) return "metadata";
             if (summary(item)) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
