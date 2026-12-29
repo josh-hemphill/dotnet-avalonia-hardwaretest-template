@@ -1009,12 +1009,12 @@ async function run(browser, part) {
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
         "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
         "directfragment", "duplicatestem", "tableduplicate", "coverage", "tablegap", "listedcopy", "statuslabels", "tablepriority",
-        "keyedmanual", "manualretry", "manualretrycopy"];
+        "keyedmanual", "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async ({ example, localName }) => {
-            const local = localName ? C.expect(C.create("Rack"), ["Supply"]) : C.create("Rack");
+            const local = localName ? C.expect(C.create("Rack"), [localName]) : C.create("Rack");
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             const own = M.project("Bench");
@@ -1030,7 +1030,7 @@ async function run(browser, part) {
             revised.tests[0].configuration = "Revised";
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
-        }, { example, localName: part === "localname" });
+        }, { example, localName: part === "localname" ? "Supply" : part === "manualretrylocal" ? "Meter" : "" });
         if (part === "historyversion" || part === "backuplevel") {
             const before = await p.evaluate(() => store.read());
             signed.suites.push({ id: "meter", name: "Meter", draft: { ...example, project: "meter" } });
@@ -1115,9 +1115,11 @@ async function run(browser, part) {
                 console.log("PASS · matching the table name alone cannot choose between a draft and a signed review");
                 return ctx.close();
             }
-            if (["listedcopy", "statuslabels", "keyedmanual", "manualretry", "manualretrycopy"].includes(part)) {
+            if (["listedcopy", "statuslabels", "keyedmanual"].includes(part) || part.startsWith("manualretry")) {
                 const manual = part !== "statuslabels";
                 const retry = part.startsWith("manualretry");
+                const copying = retry && part !== "manualretry";
+                const lower = part === "manualretrycase";
                 const data = { ...signed, suites: [{ id: "s1", name: "Supply", draft: { ...example, project: "expected" },
                     status: { project: "expected", tests: ["[HV] Check range"] } }] };
                 if (manual) {
@@ -1132,6 +1134,7 @@ async function run(browser, part) {
                     });
                     if (retry) {
                         data.suites = [{ id: "s1", name: original.name }];
+                        if (lower) original.name = "meter";
                         data.backups = [original];
                         data.entries = [{ project: "Meter", tests: example.tests }];
                         await p.getByRole("button", { name: "Import files", exact: true }).first().click();
@@ -1144,7 +1147,8 @@ async function run(browser, part) {
                         await p.reload();
                         await p.waitForSelector(".suites");
                         data.id = await p.evaluate(() => audit.data.id);
-                        data.entries = [{ ...example, project: "meter" }];
+                        if (part === "manualretrylocal") assert.notEqual(await p.evaluate(() => audit.data.suites[0].id), "s1");
+                        data.entries = [{ ...example, project: lower ? "Meter" : "meter" }];
                     } else {
                         const keyed = part === "keyedmanual";
                         data.suites = [{ id: "s1", name: original.name }, { id: "s2", name: keyed ? "PSU 2" : "Meter (copy)" }];
@@ -1153,7 +1157,7 @@ async function run(browser, part) {
                         else data.projects = [original, copy];
                     }
                 }
-                if (part === "manualretrycopy") {
+                if (copying) {
                     await click("Projects");
                     await inDialog("Open a file");
                     await p.setInputFiles("[name=file]", pack(data));
@@ -1174,14 +1178,14 @@ async function run(browser, part) {
                 const rows = await p.evaluate(() => audit.data.suites.map((s) =>
                     [s.name, !!s.needsDraft, !!audit.projects.get(s.project)?.tests[0]?.review]));
                 if (retry) {
-                    assert.deepEqual(rows, [["Meter", false, false], ["Meter", false, true]]);
+                    assert.deepEqual(rows, [["Meter", false, false], [lower ? "meter" : "Meter", false, true]]);
                     assert.equal(await p.evaluate(() => audit.data.suites[0].id), "s1");
-                    if (part === "manualretrycopy") assert.notEqual(await p.evaluate(() => audit.data.id), data.id);
+                    if (copying) assert.notEqual(await p.evaluate(() => audit.data.id), data.id);
                     assert.deepEqual(await p.evaluate(() => {
                         const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                         const tests = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
                         return tests.filter((r) => r.includes("Mel")).map((r) => r[0]);
-                    }), ["Meter [" + await p.evaluate(() => audit.data.suites[1].id) + "]"]);
+                    }), [lower ? "meter" : "Meter [" + await p.evaluate(() => audit.data.suites[1].id) + "]"]);
                 } else assert.deepEqual(rows, data.suites.map((s) => [s.name, false, manual]));
                 if (part === "keyedmanual") {
                     data.id = await p.evaluate(() => audit.data.id);
@@ -4734,6 +4738,8 @@ async function run(browser, part) {
         await run(browser, "keyedmanual");
         await run(browser, "manualretry");
         await run(browser, "manualretrycopy");
+        await run(browser, "manualretrylocal");
+        await run(browser, "manualretrycase");
         await run(browser, "statuslabels");
         await run(browser, "tablepriority");
         await run(browser, "historyversion");

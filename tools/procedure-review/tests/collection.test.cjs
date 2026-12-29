@@ -7692,6 +7692,47 @@ test("a returning manual review keeps its owner and the corrected listing keeps 
         assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]), [rename || name + " [" + (heldKey ?? ids[1]) + "]"]);
     }
 });
+test("a saved gap keeps its correction beside a similar returning review on update and copy", () => {
+    for (const local of [true, false]) for (const manual of [true, false]) for (const name of ["Supply", "supply", "SUPPLY"])
+    for (const key of ["supply", "Supply"]) for (const reverse of [true, false]) {
+        const w = world(), held = manual ? signedManual(name) : M.project(name);
+        if (local) w.col = C.expect(w.col, ["Supply"]);
+        if (!manual) {
+            M.apply(held, { type: "import", data: draft("core") });
+            review(held);
+        }
+        const peer = { ...w.file(), suites: [{ id: "slot", name: "Supply" }] };
+        const input = (value) => {
+            const pairs = [["entries", value ? [value] : []], ["backups", [M.record(held)]]];
+            const data = { ...peer, ...Object.fromEntries(reverse ? pairs.reverse() : pairs) };
+            return { file: "rack.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
+        };
+        assert.deepEqual(w.load([input({ tests: draft(key).tests, project: "Supply" })]).without, ["Supply"]);
+        const ids = w.col.suites.map((s) => s.id);
+        assert.equal(ids.length, 2);
+        assert.equal(ids[0] !== "slot", local);
+        const pending = w.load([input()]);
+        assert.deepEqual(pending.problems, []);
+        assert.deepEqual(pending.without, ["Supply"]);
+        M.apply(held, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Update" });
+        const corrected = input(draft(key));
+        const filled = C.fill(corrected.data, w.col, w.projects);
+        const copy = world({ ...C.read(filled.data), id: "copy" });
+        for (const target of [copy, w]) {
+            const result = target.load([target === w ? corrected : file(filled.data, "copy.json", "collection")]);
+            assert.deepEqual(result.problems, []);
+            assert.deepEqual(result.without, []);
+            assert.deepEqual(target.col.suites.map((s) => s.key), [key, manual ? null : "core"]);
+            const rows = target.col.suites.map((s) => ({ ...s, project: target.projects.get(s.project) }));
+            assert.equal(rows[0].id, target === w ? ids[0] : "slot");
+            assert.deepEqual(rows[1].project.events, held.events);
+            const tests = C.sheets(target.col, rows).find((s) => s.name === "Tests").rows;
+            assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]),
+                [name === "Supply" ? name + " [" + (rows[1].key ?? rows[1].id) + "]" : name]);
+        }
+        assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+    }
+});
 test("a divergent manual review cannot use its first draft to replace saved decisions", () => {
     const w = world(), held = signedManual("Supply"), fork = forkManual(held);
     M.apply(fork, { type: "import", data: draft("core") });
@@ -7706,6 +7747,23 @@ test("a divergent manual review cannot use its first draft to replace saved deci
     assert.ok(retry.problems.some((p) => /different review work/.test(p.message)));
     assert.deepEqual(w.projects.get(id).events, held.events);
     assert.ok(!w.col.suites.some((s) => s.key === "core"));
+});
+test("a similarly named draft returns to its reviewed suite before the repair", () => {
+    for (const local of [true, false]) for (const name of ["supply", "SUPPLY", "Sup-ply"]) {
+        const w = world();
+        if (local) w.col = C.expect(w.col, ["Supply"]);
+        const peer = { ...w.file(), suites: [{ id: "slot", name: "Supply" }], drafts: [draft(name)] };
+        const load = (entries) => w.load([{ file: "rack.json", ...files.open(
+            Buffer.from(JSON.stringify({ ...peer, entries })), M.readable) }]);
+        assert.deepEqual(load([{ tests: draft(name).tests, project: "Supply" }]).without, ["Supply"]);
+        const ids = w.col.suites.map((s) => s.id);
+        review(w.projects.get(w.col.suites[1].project));
+        const pending = load([]);
+        assert.deepEqual(pending.problems, []);
+        assert.deepEqual(pending.without, ["Supply"]);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+        assert.deepEqual(approvedSuites(w), [name]);
+    }
 });
 test("a returning draft leaves the corrected namesake in its original listing", () => {
     for (const reverse of [true, false]) for (const backup of [true, false]) {
