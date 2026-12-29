@@ -513,12 +513,14 @@ const reviewFiles = (() => {
         // one draft resembling a different suite is insufficient.
         function customTable(field, value) {
             const array = Array.isArray(value);
-            const cells = Object.entries(value);
+            // A path, count or note alongside a wrapped draft is not
+            // evidence of another entry, even if its key is a suite ID.
+            const cells = Object.entries(value).filter(([, item]) => cell(item) !== "metadata");
             const referring = suites.filter((s) => s.hints?.includes(field));
             const listed = suites.filter((s) => suiteIds.has(s.id) && typeof s.name === "string");
             const names = new Map(listed.map((s) => [s, plain(s.name)]));
             const keyed = new Set(), identified = new Set();
-            const shared = referring.length > 1 && cells.filter(([, v]) => cell(v) !== "metadata").length > 1;
+            const shared = referring.length > 1 && cells.length > 1;
             for (const [key, item] of cells) {
                 // Two distinct entry keys identify a table even when
                 // both records are truncated or look like field names.
@@ -532,6 +534,9 @@ const reviewFiles = (() => {
                 if (!record) continue;
                 if (shared) return true;
                 const ids = damagedKeys(record);
+                // A dictionary key and an independent project ID can
+                // identify the same suite even in a one-record table.
+                if (slot && marked(record) && ids.includes(slot)) return true;
                 const inside = [...ids, ...suiteNames(record.name)].map(plain);
                 const matches = listed.filter((s) => ids.includes(s.id) || inside.includes(names.get(s)));
                 // A single record needs corroboration from the suite
@@ -596,8 +601,8 @@ const reviewFiles = (() => {
                     // Never load it as a table on its key alone, but
                     // protect both possible listings from a name match.
                     if (literal && v && typeof v === "object" && !Array.isArray(v))
-                        for (const key of Object.keys(v))
-                            if ([key, ...stems(key)].some((k) => suiteIds.has(k) || cellReference(k)))
+                        for (const [key, item] of Object.entries(v))
+                            if (cell(item) !== "metadata" && [key, ...stems(key)].some((k) => suiteIds.has(k) || cellReference(k)))
                                 remember(key, undefined, field + "[" + key + "]", true);
                     return [];
                 }

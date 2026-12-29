@@ -1005,7 +1005,7 @@ async function run(browser, part) {
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
-        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref"];
+        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1107,6 +1107,8 @@ async function run(browser, part) {
             }
             if (part === "topref") suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
                 { id: "spare", name: "Other", source: "data" });
+            if (part === "filemeta") suites.splice(0, 1, { id: "slot", name: "Supply", source: "custom" },
+                { id: "data", name: "Data" }, { id: "file", name: "File" });
             if (shared) suites.splice(0, 1, { id: "slot", name: "Supply", source: "entries" },
                 { id: "spare", name: "Other", source: "entries" });
             const keys = ["fieldkeys", "fieldgaps", "fieldalias"].includes(part);
@@ -1130,6 +1132,9 @@ async function run(browser, part) {
                 } : part === "countwrapper" ? {
                     entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
                     backups: [second],
+                } : part === "filemeta" ? {
+                    custom: broken ? { file: "expected.json", data: { ...example, project: "expected" } } : expected,
+                    drafts: [{ ...example, project: "file" }], backups: [second],
                 } : part === "topref" ? {
                     custom: broken ? { data: { ...example, project: "expected" } } : expected,
                     data: { ...example, project: "other" }, backups: [second],
@@ -1166,6 +1171,9 @@ async function run(browser, part) {
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
                     assert.match(report, /cannot read/);
+                } else if (part === "filemeta") {
+                    assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
+                    assert.match(report, /Still without a draft\s+Data/);
                 } else assert.doesNotMatch(report, /Not loaded|Still without a draft/);
                 await close();
                 await p.reload();
@@ -1177,6 +1185,7 @@ async function run(browser, part) {
                 }), [[broken ? null : shared ? "supply" : "expected",
                     ...(keys || shared ? [keys && part !== "fieldkeys" && broken ? null : "other"] : []),
                     ...(part === "topref" ? ["other"] : []),
+                    ...(part === "filemeta" ? [null, "file"] : []),
                     ...(cellrefs ? [part === "cellids" ? broken ? null : "auxiliary" : "other", "batch"] : []),
                     "core"], ["Supply [core]"]]);
             }
@@ -4441,6 +4450,7 @@ async function run(browser, part) {
         await run(browser, "cellrefs");
         await run(browser, "cellids");
         await run(browser, "topref");
+        await run(browser, "filemeta");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

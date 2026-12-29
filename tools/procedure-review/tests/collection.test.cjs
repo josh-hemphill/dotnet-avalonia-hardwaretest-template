@@ -6851,6 +6851,66 @@ test("a wrapper property matching an unrelated suite ID cannot turn it into a cu
         assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
     }
 });
+test("metadata under a suite ID leaves independent drafts available for review and refresh", () => {
+    for (const reverse of [false, true]) for (const values of [["Rev A", "Rev B"], [3, 4], [{ owner: "A" }, { owner: "B" }]]) {
+        const w = world(), suites = [{ id: "s1", name: "Meter" }, { id: "s2", name: "PSU" }, { id: "batch", name: "Batch" }];
+        const pairs = values.map((v, i) => [suites[i].id, v]);
+        const peer = { ...w.file(), level: 2, suites, batch: Object.fromEntries(reverse ? pairs.reverse() : pairs) };
+        const load = (change) => {
+            const drafts = [draft("meter", change), draft("psu"), draft("batch")];
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, drafts })), M.readable);
+            const r = w.load([{ file: "older.json", ...opened }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["meter", "psu", "batch"]);
+        };
+        load();
+        review(w.project("Meter"));
+        review(w.project("PSU"));
+        load((d) => (d.tests[0].configuration = "revised"));
+        assert.equal(w.project("Meter").tests[0].config, "revised");
+        assert.deepEqual(approvedSuites(w), ["PSU"]);
+    }
+});
+test("a single dictionary entry with matching key, suite ID and project ID remains readable", () => {
+    for (const key of ["psu", "psu.json"]) {
+        const w = world(), suites = [{ id: "psu", name: "Supply" }, { id: "batch", name: "Batch" }];
+        const peer = { ...w.file(), level: 2, suites, drafts: [draft("batch")] };
+        const load = (change) => {
+            const batch = { [key]: draft("psu", change) };
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, batch })), M.readable);
+            const r = w.load([{ file: "older.json", ...opened }]);
+            assert.deepEqual(r.problems, []);
+            assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", "batch"]);
+        };
+        load();
+        review(w.project("Supply"));
+        load((d) => (d.tests[0].configuration = "revised"));
+        assert.equal(w.project("Supply").tests[0].config, "revised");
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("wrapper metadata named after another suite does not count as a second entry", () => {
+    for (const [key, value] of [["file", "psu.json"], ["path", "src/psu"], ["size", 2500],
+        ["revision", "B"], ["note", "Draft"], ["owner", { name: "Author" }]])
+    for (const reverse of [false, true]) for (const byId of [false, true]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const slot = byId ? { id: "custom", name: p.name } : { id: "s1", name: p.name, source: "custom" };
+        const suites = [slot, { id: "data", name: "Data" }, { id: key, name: "File" }];
+        const peer = { ...w.file(), suites, signed: [M.record(p)], drafts: [draft(key)] };
+        for (const broken of [true, false]) {
+            const intended = draft("psu");
+            const custom = !broken ? intended : reverse ? { data: intended, [key]: value } : { [key]: value, data: intended };
+            const opened = files.open(Buffer.from(JSON.stringify({ ...peer, custom })));
+            const r = w.load([{ file: "wrapper.json", ...opened }]);
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", null, key, "core"]);
+            assert.deepEqual(r.without, broken ? [p.name, "Data"] : ["Data"]);
+            assert.equal(r.problems.some((x) => x.file === p.name), broken);
+            assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        }
+    }
+});
 test("a single wrapped draft cannot move to an unrelated listing on an ID or name match", () => {
     for (const byId of [false, true]) for (const otherById of [false, true])
     for (const loaded of [false, true]) for (const marked of [false, true]) {
