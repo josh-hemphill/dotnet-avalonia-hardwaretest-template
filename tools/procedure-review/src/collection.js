@@ -729,7 +729,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const [key, group] of groups) {
             if (group.length < 2 || !group.some(looseEntry)) continue;
             for (const s of group) refused.add(s);
-            const labels = entries.filter((s) => !s.loose && (group.includes(s) || s.id === key || s.hints?.includes(key)))
+            const names = new Set(group.flatMap((s) => [s.project?.name, s.draft?.project,
+                ...(s.looseFile ? stems(s.looseFile) : [])]));
+            const labels = entries.filter((s) => !s.loose && (group.includes(s) || s.id === key || s.hints?.includes(key) ||
+                (!s.draft && !s.project && names.has(s.name))))
                 .map((s) => "“" + s.name + "”");
             problems.push({ file: input.file, message: "The file has more than one draft or backup for project ID " +
                 key + (labels.length ? " in " + labels.join(", ") : "") +

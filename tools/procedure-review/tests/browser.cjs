@@ -1007,7 +1007,8 @@ async function run(browser, part) {
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
-        "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict"];
+        "fragmentcell", "duplicatefile", "fragmentid", "foreigngap", "nestedfragment", "pathmeta", "lateconflict",
+        "directfragment", "duplicatestem"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1177,7 +1178,8 @@ async function run(browser, part) {
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
-            if (part === "tableref") suites[0].draft = "entries";
+            if (part === "tableref" || part === "directfragment") suites[0].draft = "entries";
+            if (part === "duplicatestem") delete suites[0].draft;
             const shared = part === "sharedtable";
             const separate = part === "blankfile";
             if (separate) suites.splice(0, 1, { id: "slot", name: "Supply" }, { id: "spare", name: "Other" },
@@ -1255,6 +1257,11 @@ async function run(browser, part) {
                 } : shared ? {
                     entries: [{ ...example, project: "other" }, broken ? { format: example.format, tests: [] } :
                         { ...example, project: "supply" }], backups: [second],
+                } : part === "directfragment" ? {
+                    entries: broken ? { tests: expected.tests } : expected, backups: [second],
+                } : part === "duplicatestem" ? {
+                    entries: broken ? { "Supply.json": { ...expected, format: example.format },
+                        "Supply.draft.json": { ...expected, format: example.format } } : { slot: expected },
                 } : part === "tableref" ? {
                     entries: broken ? { data: expected } : expected, backups: [second],
                 } : alias ? {
@@ -1277,7 +1284,8 @@ async function run(browser, part) {
                         draft: broken && invalid ? { ...example, project: "expected", tests: [] } : { ...example, project: "expected" } }],
                     ...(duplicate && broken && { entries: [{ ...example, project: "expected" }] }),
                 } : { ...signed, suites, ...fields })];
-                if (separate || invalid || duplicate) inputs.push({ ...pack(second), name: "Supply.project.json" });
+                if (separate || invalid || duplicate || part === "duplicatestem")
+                    inputs.push({ ...pack(second), name: "Supply.project.json" });
                 await p.setInputFiles("[name=file]", inputs);
                 await inDialog("Import");
                 await inDialog("Load decisions");
@@ -1286,7 +1294,8 @@ async function run(browser, part) {
                 const report = await p.innerText("dialog");
                 if (broken) {
                     assert.match(report, /Still without a draft\s+Supply/);
-                    assert.match(report, duplicate ? /more than one draft or backup/ : invalid ? /Not loaded/ : /cannot read/);
+                    assert.match(report, duplicate || part === "duplicatestem" ? /more than one draft or backup/ :
+                        invalid ? /Not loaded/ : /cannot read/);
                     if (separate || fragment) assert.match(report, /batch\[slot\]/);
                 } else if (separate) {
                     assert.doesNotMatch(report, /Not loaded|Still without a draft\s+Supply/);
@@ -4593,6 +4602,8 @@ async function run(browser, part) {
         await run(browser, "nestedfragment");
         await run(browser, "pathmeta");
         await run(browser, "lateconflict");
+        await run(browser, "directfragment");
+        await run(browser, "duplicatestem");
         await run(browser, "historyversion");
         await run(browser, "backuplevel");
         await run(browser, "flagkey");

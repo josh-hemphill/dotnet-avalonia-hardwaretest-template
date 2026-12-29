@@ -713,9 +713,12 @@ const reviewFiles = (() => {
                 // A listing called "tests" can make a damaged draft look
                 // like a table. A real record in that cell settles the
                 // ambiguity in favor of the table.
-                const outerRecord = table &&
-                    recordShape(v, tables.has(field) && (literal || field !== "files"), descriptions.has(field), entries) &&
-                    (literal || damagedKeys(v).some(isListed) || suiteNames(v.name).some(isListed));
+                // A standard table name can itself be the destination
+                // of a draft. Do not split an anonymous fragment into
+                // metadata fields when no readable cell explains it.
+                const outerRecord = table && ((literal && !entries.length && fragment(v)) ||
+                    (recordShape(v, tables.has(field) && (literal || field !== "files"), descriptions.has(field), entries) &&
+                        (literal || damagedKeys(v).some(isListed) || suiteNames(v.name).some(isListed))));
                 if (outerRecord) remember(field, v, field, true);
                 const metadata = unknown.some((x) => x.kind === "metadata") && !unknown.some((x) => x.kind === "damaged");
                 for (const { label, item, kind, location } of unknown) {
@@ -872,6 +875,26 @@ const reviewFiles = (() => {
             // left by damage found during either parsing or replay.
             if (matches === exact) {
                 const damaged = new Set([...pending].map((x) => x.sourceTable).filter(Boolean));
+                // Duplicate entries will be refused together. Protect
+                // their names before a separate backup can take one
+                // just by spelling it more precisely.
+                const groups = new Map();
+                for (const x of loose) {
+                    if (x.placed) continue;
+                    for (const key of x.keys ?? [x.key]) {
+                        if (typeof key !== "string" || !key) continue;
+                        if (!groups.has(key)) groups.set(key, []);
+                        groups.get(key).push(x);
+                    }
+                }
+                for (const group of groups.values()) {
+                    if (group.length < 2) continue;
+                    for (const name of new Set(group.flatMap((x) => x.names))) {
+                        const candidates = similar(suites, [name]);
+                        if (candidates.length === 1 && !candidates[0].draft && !candidates[0].project)
+                            candidates[0].needsDraft = true;
+                    }
+                }
                 for (const s of suites) {
                     if (s.draft || s.project || s.several) continue;
                     const field = s.unreadTable ?? s.hints?.find((hint) => damaged.has(hint));
@@ -902,10 +925,10 @@ const reviewFiles = (() => {
                     .map((s) => ({ s, x })));
             // Even a tie on the last name pass can leave a listing bare
             // after duplicate refusal. Protect it on subsequent imports.
-            const claimed = new Set();
-            for (const { s } of pairs) {
-                if (claimed.has(s)) s.needsDraft = true;
-                claimed.add(s);
+            const counts = new Map();
+            for (const { s, x } of pairs) {
+                counts.set(s, (counts.get(s) ?? 0) + 1);
+                counts.set(x, (counts.get(x) ?? 0) + 1);
             }
             if (matches === referenced)
                 for (const s of free) if (s.unreadReference) reserved.add(s);
@@ -917,7 +940,8 @@ const reviewFiles = (() => {
                     for (const s of claims) reserved.add(s);
                 }
             for (const { s, x } of pairs)
-                if (pairs.filter((p) => p.s === s || p.x === x).length === 1) {
+                if (counts.get(s) > 1 || counts.get(x) > 1) s.needsDraft = true;
+                else {
                     s[x.field] = x.data;
                     if (x.entryKey) s.entryKey = x.entryKey;
                     if (x.sourceTable) s.sourceTable = x.sourceTable;
