@@ -1882,7 +1882,7 @@ async function run(browser, part) {
         console.log("PASS · a returning draft reopens its signed test without taking a foreign ID · " + part);
         return ctx.close();
     }
-    if (["attachedboards", "renamedboards", "boardcollision"].includes(part)) {
+    if (["attachedboards", "renamedboards", "boardcollision", "renamedreturn"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const incoming = await p.evaluate(async (mode) => {
@@ -1905,7 +1905,7 @@ async function run(browser, part) {
                 local.suites.pop();
                 peer.suites[1].project.name = "Board C";
             }
-            if (mode === "boardcollision") {
+            if (mode === "boardcollision" || mode === "renamedreturn") {
                 local.suites.push({ id: "new-c", name: "Supply", key: null, project: null });
                 peer.id = "peer";
             }
@@ -1926,14 +1926,35 @@ async function run(browser, part) {
             await inDialog("Add suites");
             await p.locator("dialog").waitFor({ state: "hidden" });
         }
-        for (let n = 0; n < 2; n++) {
+        for (let n = 0; n < (part === "renamedreturn" ? 3 : 2); n++) {
+            if (n === 1 && part === "renamedreturn") {
+                await click("Actions for Board C");
+                await inDialog("Rename");
+                await fill("name", "Bench C");
+                await inDialog("Rename");
+                await p.waitForFunction(() => !busy);
+                await p.reload();
+                await p.waitForSelector(".suites");
+            }
+            if (n === 2) incoming.suites[1].project = await p.evaluate((raw) => {
+                const q = M.replay(raw);
+                M.apply(q, { type: "reopen", id: 1 });
+                return M.record(q);
+            }, incoming.suites[1].project);
             await click("Import files");
             await p.setInputFiles("[name=file]", pack(incoming));
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.waitForFunction(() => !busy);
+            if (n === 2) {
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                assert.match(await p.innerText("dialog"), /Saved suite · Board C[\s\S]*Expected suite · Bench C/);
+                await inDialog("Use these matches");
+                await p.waitForFunction(() => !busy);
+            }
             assert.equal(await p.innerText("#dialogTitle"), "Import results");
-            assert.match(await p.innerText("dialog"), n ? /0 new · 0 updated · 2 unchanged/ : /1 new · 0 updated · 1 unchanged/);
+            assert.match(await p.innerText("dialog"), n === 2 ? /0 new · 1 updated · 1 unchanged/ :
+                n ? /0 new · 0 updated · 2 unchanged/ : /1 new · 0 updated · 1 unchanged/);
             if (part === "boardcollision") assert.match(await p.innerText("dialog"), /Still without a draft\s+Supply/);
             await close();
             await p.reload();
@@ -1942,7 +1963,7 @@ async function run(browser, part) {
                 const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                 return rows.slice(1).map((r) => [r[0], r.includes("Mel")]);
-            }), [["Board A", false], ["Board D", false], ["Board C", true]]);
+            }), [["Board A", false], ["Board D", false], [n && part === "renamedreturn" ? "Bench C" : "Board C", n !== 2]]);
         }
         assert.deepEqual(errors, []);
         console.log("PASS · independently attached template boards keep their own reviews · " + part);
@@ -5201,6 +5222,7 @@ async function run(browser, part) {
         await run(browser, "attachedboards");
         await run(browser, "renamedboards");
         await run(browser, "boardcollision");
+        await run(browser, "renamedreturn");
         await run(browser, "solocopy");
         await run(browser, "restoreddraft");
         await run(browser, "bareid");

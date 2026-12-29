@@ -688,6 +688,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     const originalListingId = Symbol("originalListingId");
     const sourceId = (s) => s.loose ? "" : s[originalListingId] ?? s.id;
+    const manualOrigin = (s, collection, listing) =>
+        s.manualOrigins?.find((x) => x.collection === collection && x.listing === listing);
     // A unique entry key assigned by suite ID or explicit reference
     // has the same intent as a manual history inside the suite row.
     function listedHistory(s) {
@@ -1461,8 +1463,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 a.input.file.localeCompare(b.input.file) || a.input.data.id.localeCompare(b.input.data.id) ||
                 a.entry.name.localeCompare(b.entry.name));
             const owners = [];
-            const separateAdvice = (x, y) => x.explicit && y.explicit && x.input !== y.input ?
-                " If these are separate boards, import the files one at a time." : "";
+            const separateAdvice = (x, y) => {
+                if (!x.explicit || !y.explicit || x.input === y.input) return "";
+                return sourceId(x.entry) === sourceId(y.entry) ?
+                    " If these are separate boards, add a new suite and load its project backup from the suite menu." :
+                    " If these are separate boards, import the files one at a time.";
+            };
             for (const x of preferred) {
                 if (together.get(x.input).length === 1 && repeated.some((entries) =>
                     entries.some((y) => !copies(x, y)) && !member(entries, x))) {
@@ -1820,7 +1826,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // suites. Preserve that choice for this peer's listing
                 // only. Normal validation and conflict checks still apply.
                 const confirmed = here.manualSource;
-                if (held && confirmed?.collection === data.id && confirmed.name.trim() === s.name.trim() &&
+                if (held && confirmed?.collection === data.id && confirmed.destination === here.name &&
+                    confirmed.name.trim() === s.name.trim() &&
                     held.name === manualName(s.project) && sameEvent(held.events[0], events[0])) return s;
                 // Exports omit local confirmations. Once a renamed project
                 // shares a signed history, keep subsequent work together.
@@ -1865,7 +1872,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // An empty unread list marks a refused entry held for retry. Actual
     // unread fields must still be reported under their missing suite.
     function separateListings(data, col, projects, loads, replayed, { aliases = new Map(), histories = data.suites } = {}) {
-        if (data.id === col.id || !col.suites.length) return data;
+        if (!col.suites.length) return data;
+        if (data.id === col.id)
+            return { ...data, suites: recoverManualListings(data.id, data.suites, col, projects, replayed) };
         data = separateManualIds(data, col, projects, aliases);
         const local = new Map(col.suites.map((s) => [s.id, s]));
         const conflict = (s) => {
@@ -1901,7 +1910,30 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         };
         // A populated snapshot can still fill its earlier listing.
         // Two bare names alone cannot establish a rename.
-        return { ...data, suites: data.suites.map((s) => conflict(s) ? foreignListing(s, data.id, aliases) : s) };
+        const suites = data.suites.map((s) => conflict(s) ? foreignListing(s, data.id, aliases) : s);
+        return { ...data, suites: recoverManualListings(data.id, suites, col, projects, replayed) };
+    }
+    // A previous import can keep an expected suite's local ID or
+    // displace an unrelated ID. Recover that pairing before checking
+    // dictionary keys so inline and keyed histories follow the same rule.
+    function recoverManualListings(collection, suites, col, projects, replayed) {
+        const owners = col.suites.filter((s) => s.manualOrigins);
+        if (!owners.length) return suites;
+        const reserved = new Set(suites.map((s) => s.id));
+        return suites.map((s) => {
+            if (!s.project || !listedHistory(s) || col.suites.some((x) => x.id === s.id)) return s;
+            const listing = sourceId(s), q = replayed(s.project);
+            if (!manualHistory(q)) return s;
+            const matches = owners.filter((x) => {
+                if (reserved.has(x.id) || !manualOrigin(x, collection, listing)) return false;
+                const p = projects.get(x.project);
+                return manualHistory(p) && p.name === q.name && sameEvent(p.events[0], q.events[0]);
+            });
+            if (matches.length !== 1) return s;
+            const [owner] = matches;
+            reserved.add(owner.id);
+            return { ...s, [originalListingId]: listing, id: owner.id };
+        });
     }
     function prepareEntries(col, projects, chosen, problems, copying = false) {
         const tried = new Map();
@@ -2299,7 +2331,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Only an explicit target or the original collection's
                 // own suite ID establishes the destination. A re-added
                 // listing can have the same name but a different ID.
-                const originalListing = !input.foreignCollection && !input.inferred && input.listingId === s?.id;
+                const originalListing = !input.foreignCollection && !input.inferred &&
+                    (input.origin ?? input.listingId) === s?.id;
                 if (target === null && continuesHistory && manualHistory(before) &&
                     !originalListing) {
                     const shared = col.suites.filter((other) => other.id !== s.id &&
@@ -2316,10 +2349,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // A separate collection can retain the suite ID while
                     // its owner renames the board. Check the first new
                     // review work even if there is no second board here.
-                    const moved = input.listingId && input.listingId !== s.id && name && plain(name) !== plain(s.name);
-                    const source = s.manualSource;
-                    const accepted = source && source.collection === input.foreignCollection &&
+                    const origin = manualOrigin(s, input.foreignCollection ?? next.id, input.origin);
+                    const source = origin ?? (input.foreignCollection && s.manualSource);
+                    const accepted = source && source.collection === (input.foreignCollection ?? next.id) &&
                         source.name === name?.trim() && source.destination === s.name;
+                    const moved = input.listingId && (input.origin ?? input.listingId) !== s.id &&
+                        name && plain(name) !== plain(s.name) && !accepted;
                     const renamedCopy = input.foreignCollection && input.listingId === s.id && name &&
                         name.trim() !== s.name && !accepted && (change.reopened ||
                             restored.events.slice(n).some(({ cmd }) => cmd.type !== "import"));
@@ -2379,6 +2414,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 if (restored && !before) {
                     const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
+                    // Portable exports do not carry local matches. A
+                    // separate listing can still share a signed review
+                    // after both its project and suite were renamed.
+                    if (manualHistory(restored) && restored.events.some(({ cmd }) => cmd.type === "review"))
+                        for (const other of listed)
+                            if (manualRelation(current(other), restored, true).signed) related.push(other.name);
                     if (related.length) change.related = [...new Set(related)];
                 }
                 change.absent = absent(result, drafts);
@@ -2403,8 +2444,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Only an accepted update can establish a local pairing.
                 if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
                 if (change.confirmMatch && input.foreignCollection && input.listingId === s.id &&
-                    input.name !== s.name && manualHistory(restored) && !s.key)
+                    (!input.origin || input.origin === s.id) &&
+                    input.name !== s.name && manualHistory(restored))
                     s.manualSource = { collection: input.foreignCollection, name: input.name.trim(), destination: s.name };
+                // Remember the peer's original listing locally, never the
+                // temporary ID allocated to resolve a collision.
+                if (input.origin && input.origin !== s.id && manualHistory(restored) && change.action !== "unchanged") {
+                    const collection = input.foreignCollection ?? next.id;
+                    const previous = manualOrigin(s, collection, input.origin);
+                    const link = { collection, listing: input.origin, name: name.trim(), destination: s.name };
+                    if (previous) Object.assign(previous, link);
+                    else (s.manualOrigins ??= []).push(link);
+                }
                 change.name = renames.get(s) ?? s.name;
                 if (input.foreignCollection && name && name !== change.name) change.sourceSuite ??= name;
                 change.sourceName = restored ? restored.name : key;
@@ -2908,6 +2959,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     deferred: deferred ? known : undefined,
                     shared: sharedListings.get(s),
                     listingId: s.id,
+                    origin: s.project && listedHistory(s) ? sourceId(s) : undefined,
                     foreignCollection: source.id !== next.id ? source.id : undefined,
                     packedLabel: s[packedLabel],
                     matchedName,
