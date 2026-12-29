@@ -6805,9 +6805,10 @@ test("a top-level reference is not also a reference to a wrapper property", () =
 });
 for (const keyed of [true, false])
 test("custom table with an unrelated outer ID preserves " + (keyed ? "suite keys" : "referenced field names"), () => {
-    const cut = JSON.stringify(draft("dmm-cal")).slice(0, -1);
+    const wrapped = draft("dmm-cal"), cut = JSON.stringify(wrapped).slice(0, -1);
     for (const keys of [["project", "tests"], ["name", "events"], ["s1", "s2"], ["meter", "psu"]])
-    for (const reverse of [false, true]) for (const bad of [cut, "{", "", null, false]) {
+    for (const reverse of [false, true]) for (const bad of [cut, "{", "", null, false,
+        { data: wrapped }, [wrapped], { project: "rack", tests: 2, data: [wrapped] }]) {
         const w = world(), p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
@@ -6836,7 +6837,10 @@ test("custom table with an unrelated outer ID preserves " + (keyed ? "suite keys
     }
 });
 test("one ambiguous key in a rejected wrapper cannot inherit a separate sign-off", () => {
-    for (const key of ["meter", "meter.json"]) for (const item of [draft("dmm-cal"), "{"]) {
+    const d = draft("dmm-cal");
+    for (const key of ["meter", "meter.json"]) for (const item of [d, "{", { data: d }, { data: "{" }, [d],
+        { nested: { data: JSON.stringify(d) } }, { project: "rack", tests: 2, data: [d] },
+        JSON.stringify({ project: "rack", tests: 2, data: [d] })]) {
         const w = world(), p = M.project("Meter");
         M.apply(p, { type: "import", data: draft("core") });
         review(p);
@@ -6926,7 +6930,8 @@ test("a single dictionary entry with matching key, suite ID and project ID remai
 });
 test("wrapper metadata named after another suite does not count as a second entry", () => {
     for (const [key, value] of [["file", "psu.json"], ["path", "src/psu"], ["size", 2500],
-        ["revision", "B"], ["note", "Draft"], ["owner", { name: "Author" }]])
+        ["revision", "B"], ["note", "Draft"], ["owner", { name: "Author" }],
+        ["note", "[Lee] Check range"], ["revision", "[Rev C] station.py"], ["note", "{TBD} range"]])
     for (const reverse of [false, true]) for (const byId of [false, true]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
@@ -6943,6 +6948,10 @@ test("wrapper metadata named after another suite does not count as a second entr
             assert.deepEqual(r.without, broken ? [p.name, "Data"] : ["Data"]);
             assert.equal(r.problems.some((x) => x.file === p.name), broken);
             assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+            const copy = world();
+            assert.deepEqual(copy.load([file(w.file(), "saved.json", "collection")]).problems, []);
+            assert.deepEqual(copy.col.suites.map((s) => s.key), [broken ? null : "psu", null, key, "core"]);
+            assert.deepEqual(approvedSuites(copy), ["Supply [core]"]);
         }
     }
 });

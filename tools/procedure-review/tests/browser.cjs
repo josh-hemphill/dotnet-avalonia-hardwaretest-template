@@ -1005,7 +1005,8 @@ async function run(browser, part) {
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
-        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta"];
+        "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
+        "wrappedcell"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1099,9 +1100,9 @@ async function run(browser, part) {
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
             if (part === "tableref") suites[0].draft = "entries";
             const shared = part === "sharedtable";
-            const cellrefs = part === "cellrefs" || part === "cellids";
+            const cellrefs = ["cellrefs", "cellids", "wrappedcell"].includes(part);
             if (cellrefs) suites.push({ id: "spare", name: "Other", source: "other.json" }, { id: "batch", name: "Batch" });
-            if (part === "cellids") {
+            if (part === "cellids" || part === "wrappedcell") {
                 delete suites[0].draft;
                 delete suites[1].source;
             }
@@ -1138,6 +1139,9 @@ async function run(browser, part) {
                 } : part === "topref" ? {
                     custom: broken ? { data: { ...example, project: "expected" } } : expected,
                     data: { ...example, project: "other" }, backups: [second],
+                } : part === "wrappedcell" ? {
+                    batch: { slot: broken ? { data: encoded } : expected, spare: { ...example, project: "other" } },
+                    drafts: [{ ...example, project: "batch" }], backups: [second],
                 } : part === "cellids" ? {
                     batch: broken ? { slot: "{", spare: "{" } : { slot: expected, spare: { ...example, project: "auxiliary" } },
                     drafts: [{ ...example, project: "batch" }], backups: [second],
@@ -4449,6 +4453,7 @@ async function run(browser, part) {
         await run(browser, "sharedtable");
         await run(browser, "cellrefs");
         await run(browser, "cellids");
+        await run(browser, "wrappedcell");
         await run(browser, "topref");
         await run(browser, "filemeta");
         await run(browser, "historyversion");

@@ -73,6 +73,9 @@ const reviewFiles = (() => {
         checkFormat(item, readable);
         return recordShape(item, declared) && item;
     }
+    // Bracketed comments and revision labels are prose. Only a plausible
+    // start of an encoded review is evidence of a truncated record.
+    const truncated = (text) => /^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*(?:$|"\s*[\[{]))/.test(text);
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
     function wrappedRecords(value, readable, declared, descriptive) {
@@ -101,9 +104,7 @@ const reviewFiles = (() => {
                     try {
                         part = JSON.parse(part);
                     } catch {
-                        // Bracketed comments and revision labels are prose.
-                        // A truncated object or list still reserves this key.
-                        if (/^\s*(?:\[\s*)*(?:\{\s*(?:"|$)|\[\s*(?:$|"\s*[\[{]))/.test(part)) incomplete = true;
+                        if (truncated(part)) incomplete = true;
                         continue;
                     }
                 }
@@ -507,6 +508,18 @@ const reviewFiles = (() => {
         // A reference already naming a top-level entry tells us nothing
         // about a property with the same spelling inside another entry.
         const cellReference = (key) => references.has(key) && (known.includes(key) || !Object.hasOwn(data, key));
+        // A summary or other object can wrap a real or truncated review.
+        // Apply the same check as the entry reader before ignoring its key.
+        function entryCell(item) {
+            if (typeof item === "string" && /^\s*[\[{]/.test(item)) {
+                try {
+                    item = JSON.parse(item);
+                } catch {
+                    return truncated(item);
+                }
+            }
+            return cell(item) !== "metadata" || !!content(item, undefined, readable, true);
+        }
         // A custom field that names a suite can also be the name of a
         // table. Resolve the evidence for the whole container before
         // place() chooses any destination. One arbitrary wrapper key or
@@ -515,7 +528,7 @@ const reviewFiles = (() => {
             const array = Array.isArray(value);
             // A path, count or note alongside a wrapped draft is not
             // evidence of another entry, even if its key is a suite ID.
-            const cells = Object.entries(value).filter(([, item]) => cell(item) !== "metadata");
+            const cells = Object.entries(value).filter(([, item]) => entryCell(item));
             const referring = suites.filter((s) => s.hints?.includes(field));
             const listed = suites.filter((s) => suiteIds.has(s.id) && typeof s.name === "string");
             const names = new Map(listed.map((s) => [s, plain(s.name)]));
@@ -607,7 +620,7 @@ const reviewFiles = (() => {
                     // protect both possible listings from a name match.
                     if (literal && v && typeof v === "object" && !Array.isArray(v))
                         for (const [key, item] of Object.entries(v))
-                            if (cell(item) !== "metadata" && [key, ...stems(key)].some((k) => suiteIds.has(k) || cellReference(k)))
+                            if ([key, ...stems(key)].some((k) => suiteIds.has(k) || cellReference(k)) && entryCell(item))
                                 remember(key, undefined, field + "[" + key + "]", true);
                     return [];
                 }
