@@ -1006,7 +1006,7 @@ async function run(browser, part) {
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias"];
-    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", ...damaged].includes(part)) {
+    if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const [signed, update] = await p.evaluate(async ({ example, localName }) => {
@@ -1027,18 +1027,20 @@ async function run(browser, part) {
             const b = C.pack("B", [{ kind: "draft", file: "psu.json", data: revised }]);
             return [a, b];
         }, { example, localName: part === "localname" });
-        if (part === "historyversion") {
+        if (part === "historyversion" || part === "backuplevel") {
             const before = await p.evaluate(() => store.read());
             signed.suites.push({ id: "meter", name: "Meter", draft: { ...example, project: "meter" } });
-            signed.suites[0].project.events.find((e) => e.cmd.type === "import").cmd.data.format = "procedure-review/2";
+            if (part === "backuplevel") signed.suites[0].project.level = signed.level + 1;
+            else signed.suites[0].project.events.find((e) => e.cmd.type === "import").cmd.data.format = "procedure-review/2";
             await p.getByRole("button", { name: "Import files", exact: true }).first().click();
             await p.setInputFiles("[name=file]", [pack(signed)]);
             await inDialog("Import");
             await p.waitForFunction(() => !busy);
-            assert.match(await p.innerText("dialog"), /needs a newer version of Procedure Review/);
+            assert.match(await p.innerText("dialog"), part === "backuplevel" ?
+                new RegExp("needs version " + (signed.level + 1) + " of Procedure Review") : /needs a newer version of Procedure Review/);
             assert.deepEqual(await p.evaluate(() => store.read()), before);
             assert.deepEqual(errors, []);
-            console.log("PASS · a newer draft in backup history blocks the entire file");
+            console.log("PASS · an unsupported version blocks the entire file · " + part);
             return ctx.close();
         }
         if (part === "notekey") {
@@ -4120,6 +4122,7 @@ async function run(browser, part) {
         await run(browser, "fieldgaps");
         await run(browser, "fieldalias");
         await run(browser, "historyversion");
+        await run(browser, "backuplevel");
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");

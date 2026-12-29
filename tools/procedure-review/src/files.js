@@ -24,8 +24,12 @@ const reviewFiles = (() => {
                 "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",
             );
     }
-    function checkFormat(value) {
+    function checkFormat(value, readable) {
         checkMarker(value?.format);
+        // A positive level names the reader a backup requires. Leave
+        // malformed levels to per-suite validation so siblings can load.
+        if ((value?.format === "hardwaretest-review/1" || value?.format === "hardwaretest-review-collection/1") &&
+            Number.isInteger(value.level) && value.level > 0) readable?.(value);
         // An import stores its draft in the project history. Reject a
         // newer draft before any sibling or collection detail can load.
         // Notes and other free text are never interpreted as records.
@@ -45,12 +49,19 @@ const reviewFiles = (() => {
     }
     const tally = (value) => (Object.hasOwn(value, "tests") || Object.hasOwn(value, "events")) &&
         (!Object.hasOwn(value, "tests") || progress(value.tests)) && (!Object.hasOwn(value, "events") || progress(value.events));
-    const recordShape = (value, declared = false) => value && typeof value === "object" && (marked(value) ||
-        ((declared || !tally(value)) && ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
-            (typeof value.name === "string" && Object.hasOwn(value, "events")))));
+    const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
+    function recordShape(value, declared = false, descriptive = false) {
+        if (!value || typeof value !== "object") return false;
+        if (marked(value)) return true;
+        // A status or comment can use the same keys as a record. In
+        // descriptive fields only actual lists suggest an unmarked review.
+        if (!declared && !descriptive && tally(value)) return false;
+        const list = (key) => descriptive ? Array.isArray(value[key]) : Object.hasOwn(value, key);
+        return (typeof value.project === "string" && list("tests")) || (typeof value.name === "string" && list("events"));
+    }
     // A dictionary can have literal suite IDs "project" and "tests" or
     // "name" and "events". A serialized cell is not the dictionary's ID.
-    function recordCell(item, declared) {
+    function recordCell(item, declared, readable) {
         if (typeof item === "string" && /^\s*\{/.test(item)) {
             try {
                 item = JSON.parse(item);
@@ -58,12 +69,12 @@ const reviewFiles = (() => {
                 return false;
             }
         }
-        checkFormat(item);
+        checkFormat(item, readable);
         return recordShape(item, declared);
     }
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
-    function wrappedRecords(value, declared = false) {
+    function wrappedRecords(value, readable, declared, descriptive) {
         // The outer key identifies the entry. Scan its contents without
         // interpreting wrapper names or array positions as new entries.
         const pending = [value];
@@ -72,8 +83,8 @@ const reviewFiles = (() => {
         let incomplete = false;
         while (pending.length) {
             const container = pending.pop();
-            checkFormat(container);
-            if (recordShape(container, declared && container === value)) {
+            checkFormat(container, readable);
+            if (recordShape(container, declared && container === value, descriptive)) {
                 if (!imports.has(container)) records.push(container);
                 if (marked(container)) continue;
                 // An unmarked record may itself be a wrapper. Inspect
@@ -107,9 +118,10 @@ const reviewFiles = (() => {
         return keys;
     }
     // A draft or backup says what it is, so it can be found under any field name.
-    function content(value, field, entry = false, inTable = false) {
+    function content(value, field, readable, entry = false, inTable = false) {
         const payload = ["draft", "project", "backup"].includes(field);
         const source = field === "source";
+        const descriptive = descriptions.has(field);
         if (payload && value != null && value !== "" &&
             (typeof value === "number" || typeof value === "boolean" || (typeof value === "string" && !value.trim())))
             return { reserve: true, unsupported: true };
@@ -121,16 +133,15 @@ const reviewFiles = (() => {
                 if (field === undefined || /"(format|project|events|tests)"\s*:/.test(value)) return { damaged: true };
                 return payload || (source && value.trim() === "{") ? { reserve: true, unsupported: true } : null;
             }
-        checkFormat(value);
+        checkFormat(value, readable);
         if (value?.format === "procedure-review/1") return { field: "draft", data: value };
         if (value?.format === "hardwaretest-review/1") return { field: "project", data: value };
         // Separate damaged payloads from ordinary metadata. A missing
         // format marker never authorizes replay, but the entry can still
         // identify a listing by its dictionary key, draft ID or name.
-        if (recordShape(value, payload || inTable))
-            return { damaged: true, data: wrappedRecords(value, payload || inTable) };
-        if ((entry || payload || source || serialized) && value && typeof value === "object") {
-            const wrapped = wrappedRecords(value);
+        if (value && typeof value === "object" &&
+            (entry || payload || source || serialized || recordShape(value, inTable, descriptive))) {
+            const wrapped = wrappedRecords(value, readable, payload || inTable, descriptive);
             if (wrapped) return { damaged: true, data: wrapped };
             // An unknown object can hold a place without competing with
             // a readable inline record. Lists of source paths are metadata.
@@ -402,7 +413,7 @@ const reviewFiles = (() => {
             : undefined;
     // Collection files written by hand or by an agent may keep the drafts somewhere
     // else. Move each one to its suite, and mark any suite whose data is unreadable.
-    function arrange(data) {
+    function arrange(data, readable) {
         // A malformed manifest belongs to collection validation. Do not
         // assign loose entries to invalid rows before that check.
         if (!Array.isArray(data.suites) || data.suites.some((s) => !s || typeof s !== "object" || Array.isArray(s)))
@@ -419,7 +430,7 @@ const reviewFiles = (() => {
             const fields = Object.keys(s).filter((k) => !Object.hasOwn(kept, k));
             const skipped = [];
             const found = fields.flatMap((k) => {
-                const value = content(s[k], k, true);
+                const value = content(s[k], k, readable, true);
                 if (value?.reserve) {
                     kept.unreadReference = true;
                     if (value.unsupported) skipped.push(k);
@@ -474,7 +485,6 @@ const reviewFiles = (() => {
         const literalKeys = new Set([...references, ...suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id)]);
         const listed = new Set([...literalKeys, ...suites.map((s) => s.name)].filter(Boolean));
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
-        const descriptions = new Set(["notes", "description", "status", "paths", "checksums", "lengths", "owners", "comments"]);
         // Decide whether an unmarked object is a table before reading
         // individual cells. Even when all cells are broken, a declared
         // table or keys matching real listings still identify each slot.
@@ -482,7 +492,7 @@ const reviewFiles = (() => {
             if (!value || typeof value !== "object" || Array.isArray(value) || marked(value)) return false;
             if (literal && !tables.has(field)) return false;
             if (!recordShape(value)) return tables.has(field);
-            if (Object.values(value).some((item) => recordCell(item, tables.has(field) && field !== "files"))) return true;
+            if (Object.values(value).some((item) => recordCell(item, tables.has(field) && field !== "files", readable))) return true;
             if (descriptions.has(field)) return false;
             // A lone unmarked backup can also occur under "entries".
             // Preserve its own name and imported IDs if no key is used.
@@ -521,16 +531,17 @@ const reviewFiles = (() => {
             .flatMap(([field, v]) => {
                 const literal = literalKeys.has(field) && (!descriptions.has(field) || references.has(field));
                 const table = entryTable(field, v, literal);
-                if (table) checkFormat(v);
+                if (table) checkFormat(v, readable);
                 // A listing called "tests" makes a damaged draft look
                 // like a table. Its own identity still protects any
                 // listing that refers to it, independently of the cells.
-                const outerRecord = table && recordShape(v, tables.has(field) && field !== "files") &&
+                const outerRecord = table && recordShape(v, tables.has(field) && field !== "files", descriptions.has(field)) &&
                     (damagedKeys(v).some((id) => listed.has(id)) || listed.has(v.name));
                 // The table cells have their own diagnostics. Retain the
                 // outer identity only as a hint for unmatched listings.
                 if (outerRecord) remember(field, v, field, true);
-                const single = table ? null : content(v, literal ? undefined : "", literal && !tables.has(field));
+                const context = literal ? undefined : descriptions.has(field) ? field : "";
+                const single = table ? null : content(v, context, readable, literal && !tables.has(field));
                 if (single?.damaged) {
                     remember(field, single.data);
                     return [];
@@ -556,7 +567,7 @@ const reviewFiles = (() => {
                     // a test count. Only actual records in those tables can
                     // identify a review, including damaged and wrapped ones.
                     const descriptive = descriptions.has(field);
-                    const entry = content(item, descriptive ? field : undefined, true,
+                    const entry = content(item, descriptive ? field : undefined, readable, true,
                         !descriptive && (table || tables.has(field)) && field !== "files");
                     if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
                     else if (entry) return [{ label, ...entry }];
@@ -792,7 +803,7 @@ const reviewFiles = (() => {
         if (data?.format === "hardwaretest-review/1" || data?.format === "hardwaretest-review-collection/1") {
             readable?.(data);
             checkFormat(data);
-            return data.format === "hardwaretest-review/1" ? { kind: "backup", data } : { kind: "collection", data: arrange(data) };
+            return data.format === "hardwaretest-review/1" ? { kind: "backup", data } : { kind: "collection", data: arrange(data, readable) };
         }
         checkFormat(data);
         if (data?.format !== "procedure-review/1")

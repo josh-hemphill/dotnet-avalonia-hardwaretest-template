@@ -3440,6 +3440,8 @@ test("legacy source paths and descriptive fields do not compete with healthy wor
     extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
         { status: { project: "power-supply", tests: "12/14" } }, { status: { name: "Power Supply", events: { passed: 12, failed: 2 } } },
         { status: { name: "Power Supply", events: "none" } }, { comments: { project: "Rack 4", tests: "Checked" } },
+        { status: { project: "power-supply", tests: { passed: 12, state: "done" } } },
+        { notes: [{ name: "Power Supply", events: "[Lee] check range" }] },
         { meta: { last: { project: "Rack 4", tests: 12 } } }, { status: { name: "Rack 4", events: "0" } });
     if (route !== "loose") extras.push({ project: {} }, { project: { number: "4711" } }, { backup: [] });
     for (const extra of extras) {
@@ -3510,6 +3512,7 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["assignments", JSON.stringify({ project: "Rack 4", owner: "Lee" })],
         ["status", { project: "power-supply", tests: "12/14" }], ["status", { project: "power-supply", tests: { passed: 12, failed: 2 } }],
         ["status", { name, events: "none" }], ["comments", { name, events: "Checked" }],
+        ["status", { name, events: "" }], ["owners", { name, events: null }], ["paths", { project: name, tests: "[Rev C] other.json" }],
         ["status", { last: { project: "power-supply", tests: 12 } }],
     ]) {
         const w = world(), peer = w.file();
@@ -3529,8 +3532,8 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
 test("descriptive tables can use literal field names without claiming reviews", () => {
     const w = world(), name = "Power Supply";
     const peer = { ...w.file(), suites: [{ id: "project", name }, { id: "tests", name: "Other" }],
-        paths: { project: "suites/psu.json", tests: "suites/other.json" },
-        status: { name, events: "none" }, comments: { name, events: "Checked" } };
+        paths: { project: "suites/psu.json", tests: "[Rev C] other.json" },
+        status: { name, events: null }, comments: { name, events: "[Lee] Check range" } };
     for (const changed of [false, true]) {
         const psu = draft("power-supply", (d) => { if (changed) d.tests[0].configuration = "Changed"; });
         const data = { ...peer, drafts: [psu, draft("other")] };
@@ -3681,6 +3684,34 @@ test("a collection from a newer app is refused before anything is read", () => {
     );
     assert.throws(() => open({ format: "hardwaretest-review-collection/2" }), /newer version/);
     assert.equal(C.pack("X", [file(draft("a"))]).level, M.level);
+});
+test("a newer backup level refuses the whole input before loading siblings or details", () => {
+    const w = world();
+    w.load([file(draft("psu"))]);
+    review(w.project("psu"));
+    const saved = w.file(), [row] = saved.suites;
+    const sibling = { id: "meter", name: "Meter", draft: draft("meter") };
+    const slot = { id: row.id, name: row.name };
+    const open = (level, suite, extra = {}) => {
+        const data = { ...saved, level, summary: "Later", suites: [suite, sibling], ...extra };
+        return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data)), M.readable) };
+    };
+    for (const level of [undefined, 2, M.level]) for (const record of [row.project, saved]) {
+        const newer = { ...record, level: M.level + 1 };
+        for (const item of [newer, JSON.stringify(newer), { data: newer }, [draft("a"), newer], JSON.stringify({ data: newer })]) {
+            for (const [suite, extra] of [[{ ...slot, project: item }], [slot, { backups: [item] }],
+                [slot, { entries: { psu: item } }], [slot, { status: { psu: item } }]]) {
+                assert.throws(() => w.load([open(level, suite, extra)]), new RegExp("needs version " + (M.level + 1)));
+                assert.deepEqual(w.file(), saved);
+                assert.deepEqual(approvedSuites(w), ["psu"]);
+            }
+        }
+    }
+    const damaged = { ...row, project: { ...row.project, level: null } };
+    const r = w.load([open(M.level, damaged)]);
+    assert.match(r.problems[0].message, /Invalid version/);
+    assert.deepEqual(w.col.suites.map((s) => s.key), ["psu", "meter"]);
+    assert.deepEqual(approvedSuites(w), ["psu"]);
 });
 for (const format of ["procedure-review/2", "hardwaretest-review/2", "hardwaretest-review-collection/12"])
 test("a newer nested format cannot silently relabel an approval · " + format, () => {
