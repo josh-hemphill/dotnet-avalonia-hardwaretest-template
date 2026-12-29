@@ -1004,7 +1004,8 @@ async function run(browser, part) {
         return ctx.close();
     }
     const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
-        "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper"];
+        "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
+        "countwrapper", "fieldkeys"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1074,12 +1075,13 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
-            const byId = ["unreadid", "encodedwrapper", "customwrapper"].includes(part);
+            const byId = ["unreadid", "encodedwrapper", "customwrapper", "countwrapper"].includes(part);
             const byName = part === "unreadname" || part === "localname";
             const custom = part === "wrappedkey" || part === "flagkey";
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
             const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
+            if (part === "fieldkeys") suites.splice(0, 1, { id: "project", name: "Supply" }, { id: "tests", name: "Other" });
             for (const broken of [true, false]) {
                 const expected = { ...example, project: "expected" };
                 if (broken) delete expected.format;
@@ -1093,6 +1095,12 @@ async function run(browser, part) {
                     [part === "encodedwrapper" ? "entries" : "batch"]: {
                         "arbitrary.json": !broken ? expected : part === "encodedwrapper" ? [example, encoded] : { data: encoded },
                     },
+                    backups: [second],
+                } : part === "countwrapper" ? {
+                    entries: { arbitrary: broken ? { project: "rack", tests: 2, data: [example, encoded] } : expected },
+                    backups: [second],
+                } : part === "fieldkeys" ? {
+                    entries: { project: JSON.stringify(expected), tests: { ...example, project: "other" } },
                     backups: [second],
                 } : custom ? { records: { intended }, backups: [second] } :
                     part === "cutwrapper" ? { batch: { intended: broken ? { data: encoded.slice(0, -1) } : expected }, backups: [second] } :
@@ -1117,7 +1125,7 @@ async function run(browser, part) {
                     const rows = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                     const tests = C.sheets(audit.data, rows).find((s) => s.name === "Tests").rows;
                     return [rows.map((s) => s.key), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
-                }), [[broken ? null : "expected", "core"], ["Supply [core]"]]);
+                }), [[broken ? null : "expected", ...(part === "fieldkeys" ? ["other"] : []), "core"], ["Supply [core]"]]);
             }
             assert.deepEqual(errors, []);
             console.log("PASS · an unreadable reference cannot take an independent signed review · " + part);
@@ -4062,6 +4070,8 @@ async function run(browser, part) {
         await run(browser, "customwrapper");
         await run(browser, "cutwrapper");
         await run(browser, "draftwrapper");
+        await run(browser, "countwrapper");
+        await run(browser, "fieldkeys");
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");

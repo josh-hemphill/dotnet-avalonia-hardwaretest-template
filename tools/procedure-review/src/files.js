@@ -25,20 +25,49 @@ const reviewFiles = (() => {
                 "This file needs a newer version of Procedure Review. Get the current index.html and open it there.",
             );
     }
-    const recordShape = (value) => value && typeof value === "object" &&
-        ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
-            (typeof value.name === "string" && Object.hasOwn(value, "events")) ||
-            (typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format)));
+    const marked = (value) => typeof value.format === "string" && /^(procedure-review|hardwaretest-review)\//.test(value.format);
+    // Status tables often give the project or name alongside a count.
+    // Zero is a count too. Missing or broken lists still need protection.
+    const count = (n) => (Number.isInteger(n) && n >= 0) || (typeof n === "string" && /^\s*\d+\s*$/.test(n));
+    const tally = (value) => (Object.hasOwn(value, "tests") || Object.hasOwn(value, "events")) &&
+        (!Object.hasOwn(value, "tests") || count(value.tests)) && (!Object.hasOwn(value, "events") || count(value.events));
+    const recordShape = (value, declared = false) => value && typeof value === "object" && (marked(value) ||
+        ((declared || !tally(value)) && ((typeof value.project === "string" && Object.hasOwn(value, "tests")) ||
+            (typeof value.name === "string" && Object.hasOwn(value, "events")))));
+    // A dictionary can have literal suite IDs "project" and "tests" or
+    // "name" and "events". A serialized cell is not the dictionary's ID.
+    function recordCell(item) {
+        if (typeof item === "string" && /^\s*\{/.test(item)) {
+            try {
+                item = JSON.parse(item);
+            } catch {
+                return false;
+            }
+        }
+        checkFormat(item);
+        return recordShape(item);
+    }
     // A wrapper cannot be replayed. Every recognizable record can still
     // identify a missing suite, regardless of its position in the array.
-    function wrappedRecords(value) {
+    function wrappedRecords(value, declared = false) {
         // The outer key identifies the entry. Scan its contents without
         // interpreting wrapper names or array positions as new entries.
         const pending = [value];
         const records = [];
+        const imports = new Set();
         let incomplete = false;
         while (pending.length) {
             const container = pending.pop();
+            checkFormat(container);
+            if (recordShape(container, declared && container === value)) {
+                if (!imports.has(container)) records.push(container);
+                if (marked(container)) continue;
+                // An unmarked record may itself be a wrapper. Inspect
+                // siblings too, but keep a backup and its own imports
+                // together. damagedKeys already reads their project IDs.
+                if (Array.isArray(container.events)) for (const e of container.events)
+                    if (e?.cmd?.type === "import") imports.add(e.cmd.data);
+            }
             for (const key in container) {
                 if (!Object.hasOwn(container, key)) continue;
                 let part = container[key];
@@ -52,10 +81,7 @@ const reviewFiles = (() => {
                         continue;
                     }
                 }
-                if (!part || typeof part !== "object") continue;
-                checkFormat(part);
-                if (recordShape(part)) records.push(part);
-                else pending.push(part);
+                if (part && typeof part === "object") pending.push(part);
             }
         }
         return records.length || incomplete ? records : undefined;
@@ -67,7 +93,7 @@ const reviewFiles = (() => {
         return keys;
     }
     // A draft or backup says what it is, so it can be found under any field name.
-    function content(value, field, entry = false) {
+    function content(value, field, entry = false, inTable = false) {
         const payload = ["draft", "project", "backup"].includes(field);
         const source = field === "source";
         if (payload && value != null && value !== "" &&
@@ -87,7 +113,10 @@ const reviewFiles = (() => {
         // Separate damaged payloads from ordinary metadata. A missing
         // format marker never authorizes replay, but the entry can still
         // identify a listing by its dictionary key, draft ID or name.
-        if (recordShape(value)) return { damaged: true, data: value };
+        if (recordShape(value, payload || inTable)) {
+            if (!entry && !serialized && !marked(value) && Object.values(value).some(recordCell)) return null;
+            return { damaged: true, data: wrappedRecords(value, payload || inTable) };
+        }
         if ((entry || payload || source || serialized) && value && typeof value === "object") {
             const wrapped = wrappedRecords(value);
             if (wrapped) return { damaged: true, data: wrapped };
@@ -444,6 +473,7 @@ const reviewFiles = (() => {
             }
             if (typeof item !== "object") return typeof item === "number" && item !== 0 ? "metadata" : "empty";
             if (!Object.keys(item).length) return "empty";
+            if (tally(item) && !Object.hasOwn(item, "format")) return "metadata";
             if (["project", "tests", "events", "format"].some((k) => Object.hasOwn(item, k)))
                 return "damaged";
             return "metadata";
@@ -478,7 +508,7 @@ const reviewFiles = (() => {
                     // a test count. Only actual records in those tables can
                     // identify a review, including damaged and wrapped ones.
                     const descriptive = descriptions.has(field);
-                    const entry = content(item, descriptive ? field : undefined, true);
+                    const entry = content(item, descriptive ? field : undefined, true, tables.has(field) && field !== "files");
                     if (entry?.damaged) remember(label, entry.data, field + "[" + key + "]");
                     else if (entry) return [{ label, ...entry }];
                     else if (!descriptive) unknown.push({ label, item, kind: cell(item), location: field + "[" + key + "]" });

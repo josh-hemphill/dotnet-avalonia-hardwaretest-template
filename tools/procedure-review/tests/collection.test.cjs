@@ -3437,6 +3437,8 @@ test("healthy legacy drafts still match by name through refresh · " + shape, ()
 for (const route of ["inline", "backup", "loose"])
 test("legacy source paths and descriptive fields do not compete with healthy work · " + route, () => {
     const extras = [{ source: ["a.bas", "b.c"] }, { source: "[Rev C] station.py" }, { notes: "{TBD}" }];
+    extras.push({ status: { project: "power-supply", tests: 12 } }, { notes: [{ name: "Power Supply", events: 3 }] },
+        { meta: { last: { project: "Rack 4", tests: 12 } } }, { status: { name: "Rack 4", events: "0" } });
     if (route !== "loose") extras.push({ project: {} }, { project: { number: "4711" } }, { backup: [] });
     for (const extra of extras) {
         const w = world(), p = M.project("Power Supply"), peer = w.file();
@@ -3499,6 +3501,9 @@ test("descriptive fields do not reserve healthy suites by ID or name on import a
         ["comments", "[Lee] Check range"], ["comments", "{TBD} range"], ["paths", "[Rev C] station.py"],
         ["owners", { name: "Lee", project: "Rack 4" }], ["status", { tests: 12, reviewed: 3 }],
         ["status", { events: 3 }], ["notes", "[x] wired"],
+        ["status", { project: "power-supply", tests: 12, reviewed: 3 }], ["status", { name, events: 3 }],
+        ["owners", { name, events: "3" }], ["counts", { project: "power-supply", tests: 0 }],
+        ["status", { last: { project: "power-supply", tests: 12 } }],
     ]) {
         const w = world(), peer = w.file();
         const suites = [{ id: "s0", name }, { id: "s1", name: "Signals" }];
@@ -6448,10 +6453,57 @@ test("a top-level record keeps its explicit key beside a signed namesake", () =>
         }
     }
 });
+for (const [first, second] of [["project", "tests"], ["name", "events"]])
+test("literal " + first + " and " + second + " keys stay separate entries beside a signed namesake", () => {
+    for (const table of ["entries", "batch"]) for (const reverse of [false, true]) for (const sibling of [false, true]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: first, name: "A" }, { id: second, name: sibling ? "B" : p.name }];
+        const pairs = [[first, JSON.stringify(draft("a"))], [second, draft(sibling ? "b" : "psu")]];
+        if (sibling) {
+            suites.push({ id: "slot", name: p.name });
+            pairs.push(["slot", draft("psu")]);
+        }
+        const peer = { ...w.file(), suites, backups: [M.record(p)] };
+        const entries = Object.fromEntries(reverse ? pairs.reverse() : pairs);
+        const open = (values) => ({ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, [table]: values }))) });
+        for (const [id] of pairs) assert.throws(() => open({ ...entries, [id]: { format: "procedure-review/2" } }), /newer/);
+        assert.deepEqual(w.load([open(entries)]).problems, []);
+        const saved = world();
+        saved.load([file(w.file(), "saved.json", "collection")]);
+        for (const target of [w, saved]) {
+            assert.deepEqual(target.col.suites.map((s) => s.key), sibling ? ["a", "b", "psu", "core"] : ["a", "psu", "core"]);
+            assert.deepEqual(approvedSuites(target), ["Supply [core]"]);
+        }
+    }
+});
+test("explicit review entries with a broken list still protect the draft ID", () => {
+    const w = world(), p = M.project("Supply");
+    M.apply(p, { type: "import", data: draft("core") });
+    review(p);
+    const data = { ...w.file(), suites: [{ id: "slot", name: p.name, source: "psu" }],
+        entries: { other: { project: "psu", tests: 2 } }, backups: [M.record(p)] };
+    const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify(data))) }]);
+    assert.deepEqual(r.without, [p.name]);
+    assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+});
+test("summary counts never hide nested review versions or compete as a second draft", () => {
+    const w = world(), d = draft("psu"), bad = draft("other");
+    delete bad.format;
+    const open = (status) => files.open(Buffer.from(JSON.stringify({ ...w.file(), suites: [{ id: "s", name: "Supply", draft: d, status }] })));
+    assert.deepEqual(open(bad).data.suites[0].unread, ["draft", "status"]);
+    for (const summary of [{ project: "rack", tests: 2 }, { name: "Rack", events: 3 }, { name: "Rack", events: null }]) {
+        assert.throws(() => open({ ...summary, data: [{ format: "procedure-review/2" }] }), /newer/);
+        assert.deepEqual(open({ ...summary, data: [bad] }).data.suites[0].unread, ["draft", "status"]);
+    }
+});
 test("a serialized record inside a wrapper reserves its own draft ID before a signed name match", () => {
     for (const table of ["entries", "batch"])
     for (const item of [draft("psu"), JSON.stringify(draft("psu"))])
-    for (const wrapper of [{ data: item }, [item], [draft("other"), item], [item, draft("other")]])
+    for (const wrapper of [{ data: item }, [item], [draft("other"), item], [item, draft("other")],
+        { project: "rack", tests: 2, data: [draft("other"), item] }, { name: "Rack", events: 3, data: item },
+        { project: "rack", tests: null, data: [item] }, { nested: { name: "Rack", events: null, data: item } }])
     for (const value of [wrapper, JSON.stringify(wrapper)]) {
         const w = world(), p = M.project("Supply");
         M.apply(p, { type: "import", data: draft("core") });
