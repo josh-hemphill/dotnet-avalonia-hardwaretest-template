@@ -3651,7 +3651,8 @@ test("a newer nested format cannot silently relabel an approval · " + format, (
     };
     const incoming = format.startsWith("procedure-") ? draft("psu") : M.record(revised);
     const future = { ...incoming, format };
-    for (const record of [{ data: future }, [draft("psu"), future]]) for (const wrapped of [record, JSON.stringify(record)]) {
+    for (const nested of [future, JSON.stringify(future)])
+    for (const record of [{ data: nested }, [draft("psu"), nested]]) for (const wrapped of [record, JSON.stringify(record)]) {
         for (const extra of [{ records: { [slot.id]: wrapped } }, { [slot.id]: wrapped }, { batch: { [slot.id]: wrapped } },
             { entries: { [slot.id]: wrapped } }]) {
             const data = { ...saved, edited, suites: [slot], ...extra };
@@ -6375,6 +6376,7 @@ test("a damaged item keeps its key even when the healthy backup is in another di
 test("a top-level record keeps its explicit key beside a signed namesake", () => {
     for (const start of ["healthy", "missing format", "", null, "{}", "{", false, { events: [] }, { tests: [] },
         { data: draft("psu") }, { data: draft("psu"), filename: "psu.json" }, [draft("psu")],
+        { data: draft("psu"), note: "v1" }, [draft("psu"), draft("psu2")],
         { data: { project: "psu", tests: [] } }, [{ project: "psu", tests: [] }]])
     for (const reverse of [true, false]) for (const id of [true, false]) {
         const w = world(), p = M.project("Supply");
@@ -6398,6 +6400,46 @@ test("a top-level record keeps its explicit key beside a signed namesake", () =>
                 assert.deepEqual(approvedSuites(target), ["Supply [core]"]);
             }
         }
+    }
+});
+test("a serialized record inside a wrapper reserves its own draft ID before a signed name match", () => {
+    for (const item of [draft("psu"), JSON.stringify(draft("psu"))])
+    for (const wrapper of [{ data: item }, [item]]) for (const value of [wrapper, JSON.stringify(wrapper)]) {
+        const w = world(), p = M.project("Supply");
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const peer = { ...w.file(), suites: [{ id: "slot", name: p.name, source: "psu" }], backups: [M.record(p)] };
+        for (const broken of [true, false]) {
+            const entries = { "arbitrary.json": broken ? value : draft("psu") };
+            const r = w.load([{ file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries }))) }]);
+            assert.deepEqual(r.without, broken ? [p.name] : []);
+            assert.equal(r.problems.length, Number(broken));
+            assert.deepEqual(w.col.suites.map((s) => s.key), [broken ? null : "psu", "core"]);
+            assert.deepEqual(approvedSuites(w), ["Supply [core]"]);
+        }
+    }
+});
+test("a damaged keyed manual backup can recover only its previously paired local review", () => {
+    const w = world(), own = signedManual("Supply", "2026-01-01T00:00:00.000Z");
+    w.load([manualBackup(own)]);
+    const peer = w.file();
+    const open = (name, entry) => files.open(Buffer.from(JSON.stringify({
+        ...peer, suites: [{ id: "r1", name }], entries: { r1: entry },
+    }))).data;
+    const input = (data) => file(data, "peer.json", "collection");
+    assert.deepEqual(w.load([input(open("Supply", M.record(own)))]).problems, []);
+    assert.equal(w.col.suites[0].pairedRow.reference, "r1");
+    w.col.suites[0].name = "Local PSU";
+    for (const other of [signedManual("Supply", "2026-01-02T00:00:00.000Z"), forkManual(own), own]) {
+        const broken = M.record(other);
+        delete broken.format;
+        const filled = C.fill(open("Peer Bench", broken), w.col, w.projects);
+        assert.deepEqual(filled.carried, other === own ? ["Local PSU"] : []);
+        const copy = world({ ...C.read(filled.data), id: "copy" });
+        const r = copy.load([input(filled.data)]);
+        assert.equal(r.problems.length, 1);
+        assert.deepEqual(approvedSuites(copy), filled.carried);
+        assert.deepEqual(approvedSuites(w), ["Local PSU"]);
     }
 });
 test("a backup missing its format still protects its exact name against a similar draft", () => {

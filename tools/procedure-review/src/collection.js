@@ -575,10 +575,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const slot = rows.get(pair.listing);
             // A broken reference can still name the already paired
             // draft. Preserve the local review without loading the file.
-            if (slot?.unreadReference && slot.unread?.length && !slot.loose && !slot.several &&
-                pair.key && imports(p).includes(pair.key) && sameReference(slot, pair)) {
+            if (slot?.unreadReference && slot.unread?.length && !slot.loose && !slot.several) {
+                const hint = slot.unreadManual;
+                if (pair.key) {
+                    if (!imports(p).includes(pair.key) || !sameReference(slot, pair)) continue;
+                } else {
+                    // A literal key alone cannot establish manual ownership.
+                    // Require the accepted key and a shared history prefix.
+                    if (!hint || !pair.reference || pair.reference !== slot.unreadLabel ||
+                        !continuesManual(owner, p, slot, hint)) continue;
+                }
                 if (!matches.has(slot)) matches.set(slot, new Map());
-                matches.get(slot).set(owner, { row: slot, message: unreadMessage(slot.unread), reference: pair.key });
+                matches.get(slot).set(owner, { row: slot, message: unreadMessage(slot.unread), reference: pair.key,
+                    ...(!pair.key && { refused: [{ project: hint }] }) });
                 continue;
             }
             if (!slot || slot.loose || slot.unread) continue;
@@ -608,8 +617,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const omitted = new Set(), replacements = new Map();
         for (const [slot, candidates] of matches) {
             if (candidates.size !== 1) continue;
-            const [[owner, { row, message, reference }]] = candidates;
-            if (blockedOwners(col.suites, slot.rejected ?? row.rejected ?? [row], projects, reference).size !== 1) continue;
+            const [[owner, { row, message, reference, refused }]] = candidates;
+            if (blockedOwners(col.suites, refused ?? slot.rejected ?? row.rejected ?? [row], projects, reference).size !== 1) continue;
             replacements.set(slot, { name: slot.name, id: copying ? slot.id : owner.id, [fallbackId]: owner.id, unread: [] });
             // A different loose file may already have been assigned
             // this ID. Free the synthetic ID before restoring the listing.

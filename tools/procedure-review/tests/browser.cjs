@@ -1003,7 +1003,8 @@ async function run(browser, part) {
         console.log("PASS · a correction with identical display text persists both fields");
         return ctx.close();
     }
-    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield", "wrappedkey", "flagkey", "filewrapper"];
+    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
+        "wrappedkey", "flagkey", "filewrapper", "encodedwrapper"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1073,7 +1074,7 @@ async function run(browser, part) {
         }
         if (damaged.includes(part)) {
             const second = { ...signed.suites[0].project, name: "Supply" };
-            const byId = part === "unreadid";
+            const byId = part === "unreadid" || part === "encodedwrapper";
             const byName = part === "unreadname" || part === "localname";
             const custom = part === "wrappedkey" || part === "flagkey";
             const split = part === "splitfiles" || part === "topfield" || part === "filewrapper" || custom;
@@ -1087,7 +1088,10 @@ async function run(browser, part) {
                 const entries = byId ? [second, expected] : { [key]: broken ? unreadable : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
                 const intended = !broken ? expected : part === "flagkey" ? false : { data: example };
-                const fields = custom ? { records: { intended }, backups: [second] } :
+                const fields = part === "encodedwrapper" ? {
+                    entries: { "arbitrary.json": broken ? { data: JSON.stringify({ ...example, project: "expected" }) } : expected },
+                    backups: [second],
+                } : custom ? { records: { intended }, backups: [second] } :
                     part === "filewrapper" ? { intended: broken ? { data: example, filename: "psu.json" } : expected, backups: [second] } :
                     part === "topfield" ? { intended: expected, backups: [second] } :
                     split ? { files: { intended: expected }, backups: [second] } : { entries };
@@ -4049,6 +4053,7 @@ async function run(browser, part) {
         await run(browser, "topfield");
         await run(browser, "wrappedkey");
         await run(browser, "filewrapper");
+        await run(browser, "encodedwrapper");
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");

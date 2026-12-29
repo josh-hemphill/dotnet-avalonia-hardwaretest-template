@@ -33,8 +33,20 @@ const reviewFiles = (() => {
     // using the first recognizable record to identify a damaged entry.
     function wrappedRecord(value) {
         const nested = Array.isArray(value) ? value : [value?.data];
-        for (const part of nested) checkFormat(part);
-        return nested.find(recordShape);
+        let first;
+        for (let part of nested) {
+            // Older collections can serialize the entry, its wrapper or both.
+            if (typeof part === "string" && /^\s*\{/.test(part)) {
+                try {
+                    part = JSON.parse(part);
+                } catch {
+                    continue;
+                }
+            }
+            checkFormat(part);
+            if (!first && recordShape(part)) first = part;
+        }
+        return first;
     }
     function damagedKeys(value) {
         const keys = typeof value?.project === "string" ? [value.project] : [];
@@ -390,6 +402,11 @@ const reviewFiles = (() => {
         const remember = (label, value, location) => {
             const file = [label, value?.name, value?.project, location].find((s) => typeof s === "string" && s.trim());
             const item = { label, file, location, keys: damagedKeys(value) };
+            // Only a hint for a previously paired manual project. Never
+            // replay the damaged history or attach it to a new listing.
+            if (typeof value?.name === "string" && Array.isArray(value.events) && value.events.length &&
+                value.events.every((e) => e?.cmd?.type && e.cmd.type !== "import"))
+                item.manual = { name: value.name, events: value.events };
             damage.push(item);
             if (label) for (const key of [label, ...stems(label)]) if (key) damagedLabels.set(key, item);
             if (typeof value?.name === "string") {
@@ -482,6 +499,7 @@ const reviewFiles = (() => {
             s.unreadReference = true;
             if (item.label) s.unreadLabel = item.label;
             if (item.keys.length) s.unreadKeys = item.keys;
+            if (item.manual) s.unreadManual = item.manual;
             item.slot = s;
         }
         const metadata = Object.fromEntries(known.map((k) => [k, data[k]]));
@@ -614,7 +632,8 @@ const reviewFiles = (() => {
                     // A filename with only a matching stem is still a hint.
                     if (byLabel(s, x) || referenced(s, x)) s.referenced = true;
                     if (s.unread) s.beforePlacement = { unread: s.unread, hints: s.hints,
-                        unreadReference: s.unreadReference, unreadKeys: s.unreadKeys, unreadLabel: s.unreadLabel };
+                        unreadReference: s.unreadReference, unreadKeys: s.unreadKeys, unreadLabel: s.unreadLabel,
+                        unreadManual: s.unreadManual };
                     delete s.unread;
                     x.placed = true;
                 }
