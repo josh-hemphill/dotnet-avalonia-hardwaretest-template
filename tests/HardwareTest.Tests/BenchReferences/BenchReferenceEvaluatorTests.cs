@@ -74,6 +74,15 @@ public sealed class BenchReferenceEvaluatorTests
         Assert.Equal(RunExecutionScopes.ReferenceAcquisition, profile.SourceScope);
     }
 
+    /// A saved comparison is calculated again when its run is opened. One other digit, also a better one such as 2, would make that run unreadable.
+    [Fact]
+    public void The_mean_of_a_comparison_keeps_the_rounding_of_saved_runs()
+    {
+        var source = Source();
+        source.Samples = [Sample(1), Sample(0), Sample(5)];
+        Assert.Equal(1.9999999999999998, BenchReferenceEvaluator.Capture("Saved", source, [Rule()], Now).Values.Single().Value);
+    }
+
     [Fact]
     public void Same_actual_measurement_changes_verdict_with_the_frozen_reference_number()
     {

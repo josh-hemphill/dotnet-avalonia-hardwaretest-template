@@ -35,6 +35,20 @@ public sealed partial class PlanCompiler
     internal static IEnumerable<XElement> ImportedSteps(XElement? container)
         => container?.Elements("TestStep") ?? [];
 
+    /// The steps below an imported step, at any depth.
+    internal static IEnumerable<Guid> NestedSteps(RawStepNode raw)
+        => !raw.XmlFragment.Contains("ChildTestSteps", StringComparison.Ordinal) ? []
+            : XElement.Parse(raw.XmlFragment).Descendants("TestStep").Select(step => (Guid?)step.Attribute("Id")).OfType<Guid>();
+
+    private static readonly string[] CalculatingTypes = [typeof(FormulaCheckStep).FullName!, typeof(ChannelAverageStep).FullName!, typeof(ApplyTransferFunctionStep).FullName!];
+
+    /// The steps that calculate from what other steps measured: the imported step itself, or steps below it.
+    internal static IEnumerable<XElement> CalculatingSteps(RawStepNode raw)
+        => !CalculatingTypes.Any(type => raw.XmlFragment.Contains(type, StringComparison.Ordinal)) ? []
+            : XElement.Parse(raw.XmlFragment).DescendantsAndSelf("TestStep").Where(step => CalculatingTypes.Contains(SerializedStepType(step)));
+
+    internal static string SerializedStepName(XElement element) => (string?)element.Element("Name") ?? SerializedStepType(element).Split('.')[^1];
+
     internal static string SerializedStepType(XElement element)
         => ResourceTypeId((string?)element.Attribute("type") ?? string.Empty).Split(',')[0];
 

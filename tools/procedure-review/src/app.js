@@ -126,6 +126,7 @@ function install(id, v, p, cursor) {
     project = p;
     projectId = id;
     version = v;
+    syncSuite();
     view = cursor || fresh();
     if (view.id && !project.tests.some((t) => t.id === view.id)) view.id = 0;
     if (!offline) store.remember("last", id);
@@ -213,6 +214,7 @@ async function commit(cmd, after = "stay") {
     if (!offline) version = await store.put(projectId, version, data);
     project = next;
     dirty = offline;
+    syncSuite();
     if (cmd.actor) reviewer = cmd.actor;
     if (after === "list") {
         view = fresh();
@@ -224,6 +226,8 @@ async function commit(cmd, after = "stay") {
             .concat(oldOrder.slice(0, i))
             .map((t) => M.get(project, t.id));
         const row = following.find((t) => matches(t) && !t.review && !M.obstacle(project, t));
+        // Start at the top, where a finished suite offers the next one.
+        if (!row) view.scroll = 0;
         navigate(row?.id || 0);
     } else if (after === "note") {
         dialog.close();

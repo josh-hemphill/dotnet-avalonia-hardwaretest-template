@@ -224,6 +224,11 @@ public sealed class AuthoringSourceDto
     };
     internal MetricSource ToSource() => Kind switch
     {
+        // A Formula Check is a formula, also where the file names its step, so that the preview and the recorded check calculate it too.
+        "algorithm" or "measure" when AuthoringFunctionIds.BasicFormulaCheck == (Kind == "measure" ? FunctionId : AlgorithmId)
+            => AuthoringSetupDto.Need(Settings) is { Count: 1 } settings && settings.GetValueOrDefault(nameof(FormulaCheckStep.Formula)) is { } formula
+                ? new ExpressionAlgorithm(PlanCompiler.FormulaChannels(formula), formula)
+                : throw new InvalidDataException("A Formula Check is stored with its formula only. Use the source kind 'expression' for it."),
         "measure" => new MeasureSource(AuthoringSetupDto.Need(InstrumentSlot), AuthoringSetupDto.Need(FunctionId), new Dictionary<string, string>(AuthoringSetupDto.Need(Settings), SettingsIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)),
         "algorithm" => new AlgorithmSource(AuthoringSetupDto.Need(AlgorithmId), AuthoringSetupDto.Need(InputChannelKeys), new Dictionary<string, string>(AuthoringSetupDto.Need(Settings), SettingsIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)) { InstrumentSlot = InstrumentSlot },
         "expression" => new ExpressionAlgorithm(AuthoringSetupDto.Need(InputChannelKeys), AuthoringSetupDto.Need(Expression)),

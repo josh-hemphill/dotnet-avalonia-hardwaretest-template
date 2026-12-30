@@ -2,6 +2,22 @@
 // edits. Agent packets are a separate, strictly read-only evidence format.
 function createModel(validateReview, schema) {
     const format = "hardwaretest-review/1";
+    // Saved in every backup and collection. Raise it whenever a file can hold
+    // something this app could not read before, such as a new field or operation.
+    // Files without it come from before version 2 and still open.
+    const level = 2;
+    function readable(file) {
+        const needs = file?.level ?? 1;
+        requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");
+        requireValue(
+            needs <= level,
+            "This needs version " +
+                needs +
+                " of Procedure Review, and this is version " +
+                level +
+                ". Get the current index.html and open it there.",
+        );
+    }
     const maxBytes = 24 * 1024 * 1024;
     function requireValue(ok, message) {
         if (!ok) throw Error(message);
@@ -162,7 +178,7 @@ function createModel(validateReview, schema) {
         return new TextEncoder().encode(JSON.stringify(data)).length;
     }
     function record(p) {
-        return { format, name: p.name, events: p.events };
+        return { format, level, name: p.name, events: p.events };
     }
     // Corrects what someone saved without changing the decision it belongs to, so a
     // sign-off stands. The history keeps the earlier wording.
@@ -490,6 +506,7 @@ function createModel(validateReview, schema) {
         return true;
     }
     function replay(file) {
+        if (file?.format === format) readable(file);
         requireValue(
             file?.format === format &&
                 Array.isArray(file.events) &&
@@ -580,6 +597,8 @@ function createModel(validateReview, schema) {
     }
     return {
         format,
+        level,
+        readable,
         project,
         record,
         replay,

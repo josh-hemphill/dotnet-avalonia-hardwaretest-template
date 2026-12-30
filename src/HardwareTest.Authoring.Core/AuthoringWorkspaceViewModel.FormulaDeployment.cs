@@ -30,9 +30,8 @@ public sealed partial class AuthoringWorkspaceViewModel
             AuthoringDocumentState.FieldKey(id, nameof(Threshold))) == true));
     public string FormulaDeploymentInclusion => FormulaExplorationOnly
         ? "Exploration: saved unchanged; explicitly excluded from deployment and build artifacts."
-        : "Deployment: this expression must satisfy the recipe requirements before building.";
-    public IReadOnlyList<FormulaCatalog.Item> DeployableFormulaCompletions => FormulaCompletions.Where(item => item.Packs).ToArray();
-    public IReadOnlyList<FormulaCatalog.Item> ExplorationFormulaCompletions => FormulaCompletions.Where(item => !item.Packs && item.Kind == "function").ToArray();
+        : "Deployment: this expression must satisfy the requirements above before building.";
+    public IReadOnlyList<FormulaCatalog.Item> FormulaFunctionCompletions => FormulaCompletions.Where(item => item.Kind == "function").ToArray();
     public IReadOnlyList<FormulaCatalog.Item> FormulaChannelCompletions => FormulaCompletions.Where(item => item.Kind == "channel").ToArray();
     public IReadOnlyList<string> ExcludedExplorationFormulas => _previewDispatch is not null ? CachedPreview.ExcludedFormulas : Programs.SelectMany(draft =>
         AuthoringDependencyIndex.Build(draft).Nodes.Where(node => AuthoringFormulaDeployment.ExcludedNodes(draft).Contains(node.NodeId)).Select(node => $"{draft.PlanId}: {node.ProducedChannel} (exploration)")).ToArray();
@@ -41,7 +40,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     {
         foreach (var property in new[] { nameof(FormulaRecordingEvidence), nameof(FormulaNeedsThreshold), nameof(FormulaDeploymentStatus), nameof(FormulaDeploymentLabel),
             nameof(FormulaLoweringTarget), nameof(FormulaDeploymentRequirements), nameof(FormulaDeploymentMessage),
-            nameof(FormulaDeploymentInclusion), nameof(DeployableFormulaCompletions), nameof(ExplorationFormulaCompletions),
+            nameof(FormulaDeploymentInclusion), nameof(FormulaFunctionCompletions),
             nameof(FormulaChannelCompletions), nameof(ExcludedExplorationFormulas) })
         {
             OnPropertyChanged(property);

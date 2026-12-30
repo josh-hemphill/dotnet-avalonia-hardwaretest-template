@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using HardwareTest.FormulaEngine;
 
 namespace HardwareTest.Authoring;
 
@@ -316,6 +317,16 @@ public static partial class AuthoringSequenceOperations
             state.IncompleteNumericText[$"{newId:D}/{pair.Key[prefix.Length..]}"] = pair.Value;
     }
 
+    private static string RemapFormula(string source, FormulaAst ast, Func<string, string> map)
+    {
+        // Names defined inside the formula are not channels and keep their meaning.
+        var remapped = Regex.Replace(source, @"(?<![\p{L}\p{N}_.])[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*",
+            match => ast.Defines(match.Value) || Regex.IsMatch(source[(match.Index + match.Length)..], @"^\s*\(") ? match.Value : map(match.Value));
+        return FormulaParser.TryParse(remapped, out var result, out _)
+            && result!.Channels.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ast.Channels.Select(map))
+            ? remapped : throw Fail("The formula's channels cannot be renamed without changing its meaning. Rename the values defined inside the formula first.");
+    }
+
     private static MetricSource RemapSource(MetricSource source, IReadOnlyDictionary<string, string> channels)
     {
         string Map(string key)
@@ -325,6 +336,8 @@ public static partial class AuthoringSequenceOperations
 
         IReadOnlyDictionary<string, string> Settings(string function, IReadOnlyDictionary<string, string> settings)
         {
+            if (function == AuthoringFunctionIds.BasicFormulaCheck)
+                throw Fail("A compiled Formula Check cannot be duplicated here; edit it as a formula.");
             return function is AuthoringFunctionIds.BasicChannelAverage or AuthoringFunctionIds.BasicApplyTransferFunction
                         ? settings.ToDictionary(pair => pair.Key, pair => pair.Key.Equals("InputChannel", StringComparison.OrdinalIgnoreCase)
                             ? Map(pair.Value) : pair.Value, settings is Dictionary<string, string> dictionary ? dictionary.Comparer : StringComparer.Ordinal)
@@ -336,11 +349,10 @@ public static partial class AuthoringSequenceOperations
             AlgorithmSource algorithm => algorithm with
             { InputChannelKeys = algorithm.InputChannelKeys.Select(Map).ToArray(), Settings = Settings(algorithm.AlgorithmId, algorithm.Settings) },
             TransferFunctionAlgorithm transfer => transfer with { InputChannelKey = Map(transfer.InputChannelKey) },
-            ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out _, out _) => expression with
+            ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out var ast, out _) => expression with
             {
                 InputChannelKeys = expression.InputChannelKeys.Select(Map).ToArray(),
-                Source = Regex.Replace(expression.Source, @"(?<![\p{L}\p{N}_.])[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*",
-                    match => Regex.IsMatch(expression.Source[(match.Index + match.Length)..], @"^\s*\(") ? match.Value : Map(match.Value))
+                Source = RemapFormula(expression.Source, ast!, Map)
             },
             ExpressionAlgorithm => throw Fail("The formula cannot be parsed; its references cannot be duplicated safely."),
             MeasureSource measure => measure with { Settings = Settings(measure.FunctionId, measure.Settings) },
@@ -443,7 +455,7 @@ public static partial class AuthoringSequenceOperations
                 var dependency = AuthoringDependencyIndex.Build(draft with { Setup = [], Measure = [node] }).Nodes[0];
                 var inputs = dependency.InputChannels;
                 if (metric.Metric.Source is ExpressionAlgorithm expression && FormulaParser.TryParse(expression.Source, out var ast, out _))
-                    inputs = inputs.Concat(FormulaExprWalk.Identifiers(ast!.Root)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    inputs = inputs.Concat(ast!.Channels).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 foreach (var input in inputs)
                     if (!preceding.Contains(input) && !rawPreceding) issues.Add($"{node.NodeId:D}|'{metric.Metric.Name}' requires preceding channel '{input}' in the same loop scope.");
                 _ = preceding.Add(metric.Metric.ChannelKey);

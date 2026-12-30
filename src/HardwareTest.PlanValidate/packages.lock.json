@@ -151,6 +151,7 @@
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
@@ -170,6 +171,12 @@
           "System.CommandLine": "[2.0.12, )"
         }
       },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
+        }
+      },
       "hardwaretest.machinepolicy": {
         "type": "Project"
       },
@@ -177,18 +184,19 @@
         "type": "Project",
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
-          "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
+          "HardwareTest.OpenTap.Plugins.Basic": "[0.3.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "MessagePack": "[2.5.303, )",
           "OpenTAP": "[9.35.0, )",
-          "StreamJsonRpc": "[2.25.29, )",
-          "HardwareTest.MachinePolicy": "[0.1.0, )"
+          "StreamJsonRpc": "[2.25.29, )"
         }
       },
       "hardwaretest.opentap.plugins.basic": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "OpenTAP": "[9.35.0, )"
         }
       },
@@ -339,6 +347,12 @@
         "resolved": "9.35.0",
         "contentHash": "StPb1oAhEzSLKKTUXUtKwS+R8IYOYecRZvZjUpMVZEpllOgAPDlWvq62yd52w6k5chyW6UTQm3+FTP2COtPjfg=="
       },
+      "Parlot": {
+        "type": "CentralTransitive",
+        "requested": "[1.5.9, )",
+        "resolved": "1.5.9",
+        "contentHash": "Vro4ZKVZLBoPdCftyMUlzhlRpegI3N6TlT0zpyn79a42mH214VDqzkAdV70vu578W6NKS84hBA9H6j81cz0dLg=="
+      },
       "PCSC": {
         "type": "CentralTransitive",
         "requested": "[7.0.1, )",
@@ -450,9 +464,6 @@
           "Nerdbank.Streams": "2.13.16",
           "Newtonsoft.Json": "13.0.3"
         }
-      },
-      "hardwaretest.machinepolicy": {
-        "type": "Project"
       }
     },
     "net10.0/linux-x64": {

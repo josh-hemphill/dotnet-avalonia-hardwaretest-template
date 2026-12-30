@@ -208,6 +208,7 @@ internal static class PlanExecutionBudget
             PublishTimedSampleStep timed => Rows(string.IsNullOrWhiteSpace(timed.EventLabel) || timed.ElapsedMs is null ? 1 : 2),
             ReportStationHealthStep => Rows(2),
             ChannelAverageStep => Rows(2),
+            FormulaCheckStep => Rows(1),
             OperatorPromptStep or OperatorInputStep or PublishBandScalarStep or PhysicalInterventionStep => Rows(1),
             TimedWaitStep wait => Rows(1) + new Cost(0, 0, 0, 0, BasicExecutionLimits.WaitMilliseconds(wait.DurationSeconds), HasWait: true),
             IRegisteredDeviceTransportStep registered => Registered(registered),

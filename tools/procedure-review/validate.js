@@ -12,7 +12,12 @@ function validateReview(data, schema, packed) {
                 if (!x || typeof x !== "object" || Array.isArray(x)) fail("Expected an object");
                 for (const k of rule.required) if (!Object.hasOwn(x, k)) fail("Missing " + k);
                 for (const k of Object.keys(x)) {
-                    if (!Object.hasOwn(rule.properties, k)) fail("Unexpected field " + k);
+                    if (!Object.hasOwn(rule.properties, k)) fail(
+                            "Unexpected field " +
+                                k +
+                                // Drafts carry no version, since older builds would reject it.
+                                (packed ? ". If the draft is correct, it needs a newer version of this app" : ""),
+                        );
                     visit(x[k], rule.properties[k], path + "." + k);
                 }
                 break;

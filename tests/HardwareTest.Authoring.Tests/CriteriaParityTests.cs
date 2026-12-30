@@ -97,6 +97,17 @@ public sealed class CriteriaParityTests
         finally { vm.StopRecovery(); Directory.Delete(directory, true); }
     }
 
+    /// The check then refuses the limit. The finite one beside it must not hide it.
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void A_threshold_or_low_limit_that_is_no_number_is_not_hidden_by_the_other(double threshold)
+    {
+        Assert.Equal((threshold, 5), AuthoringCriteria.FormulaLimits(new LimitSpec(1, 5, threshold)));
+        Assert.Equal((threshold, 5), AuthoringCriteria.FormulaLimits(new LimitSpec(threshold, 5, 1)));
+    }
+
     [Theory]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]

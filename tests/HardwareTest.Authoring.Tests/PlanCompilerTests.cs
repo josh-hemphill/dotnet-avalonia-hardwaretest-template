@@ -256,6 +256,27 @@ public sealed class PlanCompilerTests
         Assert.DoesNotContain(File.ReadAllText(path), "DialogStep", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// A condition takes no limits, so advice to add one would break a valid check.
+    [Theory]
+    [InlineData("max(VDC) < 5", null)]
+    [InlineData("max(VDC)", 5d)]
+    public void A_complete_formula_check_is_not_told_to_add_limits(string formula, double? high)
+    {
+        var path = Path.Combine(NewTempDir(), "sample.TapPlan");
+        var draft = SampleEquivalentDraft("sample");
+        var check = new MetricNode(new MetricDraft("Check", "check", PresentationRoles.Scalar, "V", high is null ? null : new LimitSpec(null, high, null), null,
+            new ExpressionAlgorithm(["VDC"], formula)));
+        new PlanCompiler().Save(draft with { Measure = [.. draft.Measure, check] }, path);
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path).Findings, f => f.Code == PlanContractValidator.Codes.MissingLimits);
+
+        var plan = TestPlan.Load(path);
+        var step = PlanCompiler.FlattenSteps(plan).OfType<FormulaCheckStep>().Single();
+        (step.Formula, step.LimitHigh) = ("max(VDC)", null);
+        plan.Save(path);
+        var finding = Assert.Single(PlanContractValidator.ValidateFile(path).Findings, f => f.Code == PlanContractValidator.Codes.MissingLimits);
+        Assert.Contains("needs a lower or upper limit", finding.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Physical_intervention_round_trips_as_a_distinct_required_step()
     {
@@ -680,7 +701,8 @@ public sealed class PlanCompilerTests
 
     [Theory]
     [InlineData("abs(VDC)")]
-    [InlineData("mean(VDC)+1")]
+    [InlineData("1.3")]
+    [InlineData("mean(VDC)+abs(VDC)")]
     public void Unlowerable_formula_save_fails_closed(string source)
     {
         var dir = NewTempDir();

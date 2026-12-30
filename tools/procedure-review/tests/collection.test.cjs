@@ -196,6 +196,25 @@ test("drafts are found wherever a collection file keeps them", () => {
     // Drafts that match no listed suite become suites of their own.
     assert.equal(load(() => ({}), { drafts: [draft("extra")] }).next.suites.length, 3);
 });
+test("a collection from a newer app is refused before anything is read", () => {
+    const w = world();
+    w.load([file(draft("a"))]);
+    const saved = w.file();
+    assert.equal(saved.level, M.level);
+    const open = (change) => {
+        const data = { ...structuredClone(saved), ...change };
+        return files.open(Buffer.from(JSON.stringify(data))).data;
+    };
+    assert.equal(C.read(open({})).name, "Audit");
+    assert.equal(C.read(open({ level: undefined })).name, "Audit");
+    assert.throws(() => C.read(open({ level: M.level + 1 })), /needs version \d+ of Procedure Review/);
+    assert.throws(
+        () => C.plan(w.col, w.projects, [file(open({ level: 99 }), "c.json", "collection")]),
+        /needs version 99/,
+    );
+    assert.throws(() => open({ format: "hardwaretest-review-collection/2" }), /newer version/);
+    assert.equal(C.pack("X", [file(draft("a"))]).level, M.level);
+});
 test("a copy takes drafts the file omits from the stored collection", () => {
     const w = world(C.expect(C.create("Audit"), ["Power Supply", "Signals", "Calibration"]));
     w.load([file(draft("power-supply")), file(draft("signals"))]);

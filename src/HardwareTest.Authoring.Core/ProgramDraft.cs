@@ -120,7 +120,7 @@ public sealed record AlgorithmSource(
     public string? InstrumentSlot { get; init; }
 }
 
-/// MATLAB-flavored subset; not MATLAB. Lowers to a closed analyze step or fails FORMULA_NO_LOWER.
+/// MATLAB-flavored subset; not MATLAB. Lowers to an analyze step or fails FORMULA_NO_LOWER.
 public sealed record ExpressionAlgorithm(
     IReadOnlyList<string> InputChannelKeys,
     string Source) : MetricSource;
@@ -262,6 +262,7 @@ public static class AuthoringCompileCodes
     public const string SpectrumCaptureLimits = "SPECTRUM_CAPTURE_LIMITS";
     public const string CollectionLimits = "COLLECTION_LIMITS";
     public const string TfStepUnavailable = "TF_STEP_UNAVAILABLE";
+    public const string ExpressionsNotKept = "EXPRESSIONS_NOT_KEPT";
     public const string FormulaParse = "FORMULA_PARSE";
     public const string FormulaNoLower = "FORMULA_NO_LOWER";
     public const string FormulaEval = "FORMULA_EVAL";

@@ -351,9 +351,10 @@ public sealed record SuiteTimedWait(string RunId, string Program, string StepPat
 public sealed class StepResultRecord
 {
     public CommissioningUse? Commissioning { get; set; }
-    public string StepId { get; set; } = string.Empty;
-    public string StepType { get; set; } = string.Empty;
-    public string StepPath { get; set; } = string.Empty;
+    /// A file can leave these names empty with null.
+    public string StepId { get; set => field = value ?? string.Empty; } = string.Empty;
+    public string StepType { get; set => field = value ?? string.Empty; } = string.Empty;
+    public string StepPath { get; set => field = value ?? string.Empty; } = string.Empty;
     public int AttemptNumber { get; set; } = 1;
     public bool Passed { get; set; }
     public string? Message { get; set; }
@@ -413,8 +414,9 @@ public sealed class StoredSample
     public Guid? StepRunId { get; set; }
     /// Actual innermost loop invocation, unique across enclosing repeat executions; optional when execution identity was not supplied.
     public Guid? LoopRunId { get; set; }
-    public string Channel { get; set; } = string.Empty;
-    public string StepPath { get; set; } = string.Empty;
+    /// A file can leave these names empty with null.
+    public string Channel { get; set => field = value ?? string.Empty; } = string.Empty;
+    public string StepPath { get; set => field = value ?? string.Empty; } = string.Empty;
     public DateTimeOffset Timestamp { get; set; }
     [JsonNumberHandling(JsonNumberHandling.AllowNamedFloatingPointLiterals)]
     public double Value { get; set; }
@@ -435,6 +437,12 @@ public sealed class StoredSample
     public double? CaptureMaximum { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TimestampIsHostReceipt { get; set; }
+    /// The step published this sample without a channel name. `Channel` then only says how the results show it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsUnnamed { get; set; }
+    /// The step published this as a separate result, not in a Sample table. A check on the bench does not read it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsScalar { get; set; }
     public string? InstrumentStatus { get; set; }
     public string? InstrumentUnit { get; set; }
     public double? InstrumentReportedValue { get; set; }
@@ -538,11 +546,12 @@ public sealed class StoredEvent
     public Guid? LoopRunId { get; set; }
     public string? LoopPath { get; set; }
     public int? IterationIndex { get; set; }
-    public string Name { get; set; } = string.Empty;
+    /// A file can leave these names empty with null.
+    public string Name { get; set => field = value ?? string.Empty; } = string.Empty;
     public double ElapsedMs { get; set; }
     public string? Label { get; set; }
     public double? Value { get; set; }
-    public string StepPath { get; set; } = string.Empty;
+    public string StepPath { get; set => field = value ?? string.Empty; } = string.Empty;
     public DateTimeOffset Timestamp { get; set; }
 }
 

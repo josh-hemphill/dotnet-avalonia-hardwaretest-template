@@ -67,6 +67,9 @@ public sealed partial class PlanCompiler : IPlanCompiler
             return;
         }
 
+        if (File.Exists(tapPlanPath) && PlanExpressionChecks.UsesExpressions(tapPlanPath))
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.ExpressionsNotKept}: '{Path.GetFileName(tapPlanPath)}' uses OpenTAP expressions, which this editor cannot save. The file was not changed. Edit it in an OpenTAP editor, or remove the expressions there (use a Formula Check step for limits) and reopen it here.");
+
         draft = AuthoringFormulaDeployment.Project(draft);
         if (draft.AuthoringState.IncompleteNumericText.Count != 0)
             throw new AuthoringWorkspaceException("BUILD_INCOMPLETE: Deployment source contains incomplete numeric input.");
@@ -178,16 +181,16 @@ public sealed partial class PlanCompiler : IPlanCompiler
 
     private static void EnsureUniqueChannelKeys(IReadOnlyList<MeasureNode> nodes)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var key in EnumerateChannelKeys(nodes))
-        {
-            if (!seen.Add(key))
-            {
-                throw new AuthoringWorkspaceException(
-                    $"{AuthoringCompileCodes.DuplicateChannelKey}: ChannelKey '{key}' is used more than once.");
-            }
-        }
+        if (RepeatedChannelKeys(nodes).FirstOrDefault() is { } key) throw new AuthoringWorkspaceException(DuplicateChannelKey(key));
     }
+
+    /// Channels that more than one step publishes. A plan with such a channel is not saved.
+    internal static IReadOnlySet<string> RepeatedChannelKeys(IReadOnlyList<MeasureNode> nodes)
+        => EnumerateChannelKeys(nodes).GroupBy(key => key, StringComparer.OrdinalIgnoreCase).Where(group => group.Skip(1).Any())
+            .Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static string DuplicateChannelKey(string key)
+        => $"{AuthoringCompileCodes.DuplicateChannelKey}: ChannelKey '{key}' is used more than once. Give each step its own.";
 
     private static IEnumerable<string> EnumerateChannelKeys(IReadOnlyList<MeasureNode> nodes)
     {

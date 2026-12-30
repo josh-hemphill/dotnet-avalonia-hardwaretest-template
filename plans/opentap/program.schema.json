@@ -150,6 +150,10 @@
       "enum": ["warn", "block"],
       "description": "DUT gate level when requireStationHealth is true. Default warn."
     },
+    "expressionOnEnabled": {
+      "enum": ["warn", "block"],
+      "description": "Whether an OpenTAP expression may set Enabled on a step, which can skip a check. block refuses a physical run. Default warn."
+    },
     "nativeGpibSimulationScenario": { "type": "string", "minLength": 1, "maxLength": 100 },
     "spectrumEnvelopes": {
       "type": "array",

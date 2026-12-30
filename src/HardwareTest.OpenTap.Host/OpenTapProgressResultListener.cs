@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Time;
+using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Host;
@@ -330,7 +331,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         var intervalStartCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "IntervalStart") : null;
         var coordinateEndCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CoordinateEnd") : null;
         var maximumCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "Maximum") : null;
-        if (valueCol is null)
+        // An ordinary sample without a Value column is kept as a missing number, so that a check over the recording cannot pass without it.
+        if (valueCol is null && capture)
         {
             return;
         }
@@ -340,10 +342,9 @@ internal sealed partial class ProgressResultListener : ResultListener
         var workflow = WorkflowObservationTables.HasWorkflowFields(result);
         var markerSeries = workflow && step is Plugins.Instruments.IRegisteredDeviceTransportStep { RequiredOperations: ["SpectrumAnalyzerMarkerY"] };
         var captureBatch = capture && _progress is not null ? new List<MeasurementSampleEvent>(captureBatchSize) : null;
-        for (var i = 0; i < valueCol.Data.Length; i++)
+        for (var i = 0; i < (valueCol?.Data.Length ?? result.Rows); i++)
         {
-            var rawValue = valueCol.Data.GetValue(i);
-            var value = capture && (rawValue is null or DBNull) ? double.NaN : Convert.ToDouble(rawValue);
+            var value = ResultCell.Number(valueCol?.Data.GetValue(i));
             var channel = channelCol is null ? "VDC" : Convert.ToString(channelCol.Data.GetValue(i)) ?? "VDC";
             var rawIndex = indexCol is not null && i < indexCol.Data.Length ? indexCol.Data.GetValue(i) : null;
             var index = rawIndex is null or DBNull ? (int?)null : Convert.ToInt32(rawIndex);
@@ -366,6 +367,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 Channel = channel,
                 Timestamp = ts,
                 IsCapture = capture,
+                IsUnnamed = !capture && (channelCol is null || channel.Length == 0),
                 SampleIndex = indexCol is null ? capture ? i : null : index,
                 CaptureId = ReadCaptureText(captureIdCol, i),
                 CaptureCoordinateBasis = ReadCaptureText(basisCol, i),
@@ -515,17 +517,10 @@ internal sealed partial class ProgressResultListener : ResultListener
                 if (evaluated) Observe(stepRunId, Observations.Error);
                 continue;
             }
+            // An unreadable value is kept as a missing number, so the recording shows that a reading was lost.
             var cell = valueCol is not null && i < valueCol.Data.Length ? valueCol.Data.GetValue(i) : null;
-            double value;
-            try { value = cell is null or DBNull ? double.NaN : Convert.ToDouble(cell); }
-            catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException)
-            {
-                if (evaluated || skipped) Observe(stepRunId, Observations.Error);
-                if (!hasSkips) throw; // Retain existing handling of malformed legacy tables.
-                if (!skipped) continue;
-                value = double.NaN;
-            }
-            if (skipped && double.IsInfinity(value)) Observe(stepRunId, Observations.Error);
+            if ((!ResultCell.TryNumber(cell, out var value) && (evaluated || skipped)) || (skipped && double.IsInfinity(value)))
+                Observe(stepRunId, Observations.Error);
             var name = nameCol is null || i >= nameCol.Data.Length
                 ? "Scalar"
                 : Convert.ToString(nameCol.Data.GetValue(i)) ?? "Scalar";
@@ -538,6 +533,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             {
                 Timestamp = ReadTimestamp(timestampCol, i),
                 Value = value,
+                IsScalar = true,
                 StepPath = stepPath,
                 ResultSource = TryReadResultSource(result, i),
                 IsTrainingMeasurement = step is Plugins.Basic.ReportStationHealthStep,
@@ -721,21 +717,8 @@ internal sealed partial class ProgressResultListener : ResultListener
             return null;
         }
 
-        var raw = column.Data.GetValue(index);
-        if (raw is null or DBNull)
-        {
-            return null;
-        }
-
-        try
-        {
-            var value = Convert.ToDouble(raw);
-            return double.IsFinite(value) ? value : null;
-        }
-        catch
-        {
-            return null;
-        }
+        var value = ResultCell.Number(column.Data.GetValue(index));
+        return double.IsFinite(value) ? value : null;
     }
 
     private static double? ReadCaptureExtent(ResultColumn? column, int index)

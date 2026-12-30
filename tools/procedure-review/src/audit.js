@@ -42,6 +42,47 @@ function leaveCollection() {
     auditFilter = "";
     if (!offline) store.remember("collection", null);
 }
+// The overview was read when it opened. Keep its copy of the open suite current.
+function syncSuite() {
+    if (!audit?.data.suites.some((s) => s.project === projectId)) return;
+    audit.projects.set(projectId, project);
+    audit.versions.set(projectId, version);
+}
+const unreviewed = (p) => p.tests.filter((t) => !t.review);
+const reviewable = (p) => unreviewed(p).filter((t) => !M.obstacle(p, t));
+// The next suite with tests left, in collection order after the open one and then
+// from the top. The overview prefers one with a test that is ready to review.
+function followingSuite() {
+    const { suites } = audit.data;
+    const at = project ? suites.findIndex((s) => s.project === projectId) : -1;
+    const left = [...suites.slice(at + 1), ...suites.slice(0, Math.max(at, 0))].filter(
+        (s) => audit.projects.has(s.project) && unreviewed(audit.projects.get(s.project)).length,
+    );
+    return (at < 0 && left.find((s) => reviewable(audit.projects.get(s.project)).length)) || left[0];
+}
+// Shown on a suite's checklist when it is complete, or when the reviewer has started
+// and every test left is blocked. Open questions often need only their own answer.
+function suiteDone() {
+    if (!audit || !count(project.tests) || reviewable(project).length) return "";
+    const next = followingSuite(),
+        waiting = unreviewed(project).length,
+        missing = audit.data.suites.filter((s) => !audit.projects.has(s.project)).length;
+    const head = waiting
+        ? `<b>${plural(waiting, "test")} left.</b> ${waiting === 1 ? "It needs" : "They need"} an answer, setup or code first.`
+        : "<b>Suite complete.</b> Every listed test is reviewed.";
+    let text, action;
+    if (next) {
+        const { tests } = audit.projects.get(next.project);
+        text = `Next is ${esc(next.name)}, with ${count(tests)} of ${plural(tests.length, "test")} reviewed.`;
+        action = button("nextsuite", "Next suite " + icon("right"), waiting ? "" : "primary");
+    } else {
+        text =
+            (waiting ? "No other suite has tests left to review." : "So is every other suite with a draft.") +
+            (missing ? " " + plural(missing, "suite") + (missing === 1 ? " has" : " have") + " no draft yet." : "");
+        action = button("collection", "Back to overview", waiting ? "" : "primary", audit.data.id);
+    }
+    return `<div class="between finished" role="status"><span>${head} ${text}</span><div class="actions">${action}${waiting ? button("resume", "Resume review", "primary") : ""}</div></div>`;
+}
 async function saveCollection(data, records = [], base = audit) {
     await store.save([
         ...records,
@@ -493,17 +534,12 @@ async function auditAction(action, arg) {
             return navigate(Number(test) || 0);
         }
         case "nextsuite": {
-            const open = audit.data.suites.filter((s) => {
-                const p = audit.projects.get(s.project);
-                return p?.tests.some((t) => !t.review);
-            });
-            const ready = open.find((s) => {
-                const p = audit.projects.get(s.project);
-                return p.tests.some((t) => !t.review && !M.obstacle(p, t));
-            });
-            await loadProject((ready ?? open[0]).project);
+            const next = followingSuite();
+            if (!next) throw Error("No other suite has tests left to review.");
+            await loadProject(next.project);
             view = fresh();
-            return act("resume");
+            act("resume");
+            return toast("Now reviewing " + next.name);
         }
         case "suitemenu":
             return suiteMenu(Number(arg));

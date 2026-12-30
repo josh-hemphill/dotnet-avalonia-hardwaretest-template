@@ -1,8 +1,9 @@
 using HardwareTest.Core.Runs;
+using HardwareTest.FormulaEngine;
 
 namespace HardwareTest.Authoring;
 
-public enum FormulaDeploymentStatusKind { DeployableRecipe, PreviewOnly, InvalidExpression, MissingRequirements }
+public enum FormulaDeploymentStatusKind { DeployableRecipe, CannotCalculate, InvalidExpression, MissingRequirements }
 
 public sealed record FormulaDeploymentStatus(FormulaDeploymentStatusKind Kind, string Label,
     string Target, string Requirements, string Message)
@@ -20,16 +21,29 @@ public static class FormulaDeploymentClassifier
             throw new ArgumentException("An expression metric is required.", nameof(metric));
         if (!FormulaParser.TryParse(expression.Source, out var ast, out var error))
             return new(FormulaDeploymentStatusKind.InvalidExpression, "Invalid expression", "None", "Valid expression required.", error ?? "Invalid expression.");
-        var target = ast!.Root switch
+        string? shape;
+        FormulaKind kind;
+        try { (shape, kind) = (FormulaLowerer.ShapeIssue(ast!), FormulaEvaluator.Check(ast!).Result); }
+        catch (AuthoringWorkspaceException ex)
         {
-            CallExpr { Name: "mean", Args: [IdentExpr] } => "Channel Average",
-            FilterCallExpr => "Apply Transfer Function",
-            _ => "None"
+            return new(FormulaDeploymentStatusKind.InvalidExpression, "Invalid expression", "None", "Valid expression required.", ex.Message);
+        }
+
+        var recipe = FormulaLowerer.RecipeFor(ast!, metric.Limits);
+        var target = shape is not null ? "None" : recipe switch
+        {
+            FormulaRecipe.ChannelAverage => "Channel Average",
+            FormulaRecipe.TransferFunction => "Apply Transfer Function",
+            _ => "Formula Check"
         };
-        var inputs = FormulaExprWalk.Identifiers(ast.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var requirements = $"Inputs: {(inputs.Length == 0 ? "none" : string.Join(", ", inputs))}. " + (ast.Root is FilterCallExpr
-            ? "A supported preceding Sample producer in the same sequence; at least two samples on a uniform, strictly increasing elapsedMs grid at 0.005 s. Recording preview uses its own recorded clock."
-            : target == "Channel Average" ? "Finite scalar threshold and exactly one supported preceding Sample producer in the same actual execution scope required." : "No supported deployment recipe.");
+        var requirements = $"Inputs: {(ast!.Channels.Count == 0 ? "none" : string.Join(", ", ast.Channels))}. " + (shape is not null ? "No supported deployment recipe."
+            : recipe switch
+            {
+                FormulaRecipe.TransferFunction => "A supported preceding Sample producer in the same sequence; at least two samples on a uniform, strictly increasing elapsedMs grid at 0.005 s. A recording needs the same period, unless the formula is only for exploration.",
+                FormulaRecipe.ChannelAverage => "A threshold, which is a lower limit, or inclusive limits; and exactly one supported preceding Sample producer in the same actual execution scope.",
+                _ => (kind == FormulaKind.Condition ? "A condition passes when true and takes no limits." : "At least one inclusive limit required.")
+                    + " Each input needs exactly one supported preceding Sample producer in the same actual execution scope."
+            });
         try
         {
             _ = FormulaLowerer.Lower(expression, metric.Limits);
@@ -46,7 +60,7 @@ public static class FormulaDeploymentClassifier
         catch (AuthoringWorkspaceException ex)
         {
             if (ex.Message.StartsWith(AuthoringCompileCodes.FormulaNoLower, StringComparison.Ordinal))
-                return new(FormulaDeploymentStatusKind.PreviewOnly, "Preview only", target, requirements, "Exploration can be saved and excluded from deployment. No equivalent supported recipe exists for this expression.");
+                return new(FormulaDeploymentStatusKind.CannotCalculate, "Cannot be calculated", target, requirements, ex.Message);
             return new(FormulaDeploymentStatusKind.MissingRequirements, "Missing deployment requirements", target, requirements, ex.Message);
         }
     }
@@ -73,7 +87,7 @@ public static class FormulaDeploymentClassifier
         {
             var lowered = FormulaLowerer.Lower(expression, metric.Limits, series);
             return lowered is TransferFunctionAlgorithm tf
-                ? $"Selected recording: uniform grid at {tf.TsSeconds:g} s. Preview derives this period; deployment uses {FormulaLowerer.DefaultTsSeconds:g} s and validates its own source clock."
+                ? $"Selected recording: uniform grid at {tf.TsSeconds:g} s. The bench filter runs at {FormulaLowerer.DefaultTsSeconds:g} s; only an exploration formula uses another period."
                 : "Selected recording is preview evidence; it is not a saved build input.";
         }
         catch (AuthoringWorkspaceException error)

@@ -24,8 +24,8 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="OpenTAP" />
-    <PackageReference Include="Parlot" />
     <PackageReference Include="System.CommandLine" />
+    <ProjectReference Include="..\HardwareTest.FormulaEngine\HardwareTest.FormulaEngine.csproj" />
     <ProjectReference Include="..\HardwareTest.Core\HardwareTest.Core.csproj" />
     <ProjectReference Include="..\HardwareTest.Deployment\HardwareTest.Deployment.csproj" />
     <ProjectReference Include="..\HardwareTest.MachinePolicy\HardwareTest.MachinePolicy.csproj" />

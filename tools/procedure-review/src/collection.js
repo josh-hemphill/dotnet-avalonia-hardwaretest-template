@@ -206,6 +206,7 @@ function createCollections(M) {
     function record(col, projects) {
         return {
             format,
+            level: M.level,
             id: col.id,
             edited: col.edited,
             ...details(col.name, col.auditor, col.summary),
@@ -219,6 +220,7 @@ function createCollections(M) {
     function read(data) {
         if (data?.format !== format || !Array.isArray(data.suites) || data.suites.length > maxSuites)
             throw Error("Invalid collection file.");
+        M.readable(data);
         if (typeof data.edited !== "string" || Number.isNaN(Date.parse(data.edited)))
             throw Error("Invalid edit time in the collection file.");
         const ids = new Set();
@@ -308,7 +310,7 @@ function createCollections(M) {
                 ? { id: key, name: data.name.slice(0, 160), project: data }
                 : { id: key, name: key, draft: data };
         });
-        const file = { format, id, edited: at, ...details(name), suites };
+        const file = { format, level: M.level, id, edited: at, ...details(name), suites };
         const { problems } = plan(read(file), new Map(), [{ file: name, kind: "collection", data: file }]);
         if (problems.length) throw Error(problems.map((p) => p.file + ": " + p.message).join("\n"));
         return file;

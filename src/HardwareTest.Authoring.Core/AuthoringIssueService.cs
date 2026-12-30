@@ -1,3 +1,4 @@
+using HardwareTest.FormulaEngine;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 
@@ -223,12 +224,14 @@ public static class AuthoringIssueService
                 issues.Add(new("INSTRUMENT_INCOMPATIBLE", $"Instrument '{instrument.SlotName}' lacks capabilities required by its bindings. Choose a compatible instrument or function.", draft.PlanId, Guid.Empty) { RecoveryArea = AuthoringRecoveryArea.Instruments });
         }
 
+        var formulaChecks = EnumerateMetricNodes(draft.Measure).Where(node => AuthoringCriteria.FormulaCheckKind(node.Metric) is not null)
+            .Select(node => node.NodeId).ToHashSet();
         return issues.Select(issue =>
         {
             if (issue.Code == AuthoringCompileCodes.MissingLimits)
             {
                 var destination = AuthoringFindingNavigation.Resolve(draft, issue.NodeId,
-                    new(ProgramId: draft.PlanId, NodeId: issue.NodeId, Section: "Configure", Field: "Threshold"));
+                    new(ProgramId: draft.PlanId, NodeId: issue.NodeId, Section: "Configure", Field: formulaChecks.Contains(issue.NodeId) ? "LimitLow" : "Threshold"));
                 return issue with { Section = destination.Target.Section, Field = destination.Target.Field };
             }
             return issue.Code is "OPAQUE_REFERENCES" or "FORMULA_EXCLUDED"
@@ -243,10 +246,15 @@ public static class AuthoringIssueService
     private static bool UsesCompilerInputValidation(MetricSource source) => source switch
     {
         TransferFunctionAlgorithm or AlgorithmSource { AlgorithmId: AuthoringFunctionIds.BasicChannelAverage } => true,
-        ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out var ast, out _)
-            => ast!.Root is FilterCallExpr or CallExpr { Name: "mean", Args: [IdentExpr] },
+        ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out var ast, out _) => HasBenchShape(ast!),
         _ => false,
     };
+
+    private static bool HasBenchShape(FormulaAst ast)
+    {
+        try { return FormulaLowerer.ShapeIssue(ast) is null; }
+        catch (AuthoringWorkspaceException) { return false; }
+    }
 
     private static string RequirementCode(string message)
     {

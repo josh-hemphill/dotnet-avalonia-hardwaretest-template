@@ -129,6 +129,20 @@ public sealed class AlphaDeviceExecutionTests
     }
 
     [Theory]
+    [InlineData("NAN")]
+    [InlineData("+9.91000000E+37")]
+    public async Task A_reply_that_is_not_a_number_never_passes_an_upper_limit(string reply)
+    {
+        using var root = new TempDataDirectory();
+        var broker = new QualifiedDmmBroker(reply);
+        var host = new OpenTapSession(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = root.Path }, visaBroker: broker);
+        await host.LoadPlanAsync(SaveOverloadPlan(root.Path, overload: false));
+        var result = await host.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(1, broker.Queries);
+        Assert.Contains(result.Result, new[] { RunResult.Failed, RunResult.Error });
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Commissioned_DMM_overload_is_not_a_zero_sample_and_true_zero_remains_valid_in_host_worker_records_and_reports(bool overload)
@@ -344,6 +358,21 @@ public sealed class AlphaDeviceExecutionTests
         Assert.Contains("RIGOL,DS1054Z,TRACE-001,00.04", session.StepTree.Single(step => step.Name == "Explicit identity").KeyValue);
         Assert.Equal(2, broker.Closes);
         Assert.Equal(new[] { ":WAVeform:SOURce CHAN1", ":WAVeform:FORMat ASCii", ":OUTP OFF" }, broker.Writes);
+    }
+
+    [Fact]
+    public async Task Limits_on_an_operation_without_one_value_never_pass()
+    {
+        using var root = new TempDataDirectory();
+        var session = new OpenTapSession(new() { UseMockVisa = true, DataDirectory = root.Path }, visaBroker: new TranscriptBroker());
+        var scope = new RegisteredInstrument { Name = "Rigol scope", DriverId = "rigol.ds1054z", VisaAddress = "MOCK::SCOPE" };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Name = "Explicit identity", Instrument = scope, Operation = "QueryIdentity", LimitHigh = 1 });
+        var path = Path.Combine(root.Path, "identity.TapPlan"); plan.Save(path);
+        await session.LoadPlanAsync(path);
+        var result = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.True(result.Result == RunResult.Failed, result.ErrorMessage);
+        Assert.Contains("RIGOL,DS1054Z,TRACE-001,00.04", Assert.Single(session.StepTree).KeyValue);
     }
 
     private sealed class TranscriptBroker : IVisaBroker
