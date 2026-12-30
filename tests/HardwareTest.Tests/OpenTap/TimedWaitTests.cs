@@ -488,8 +488,8 @@ public sealed class TimedWaitTests
         else Assert.Equal(0, wait.TimedWait.WaitedSeconds);
     }
 
-    /// A Time Guard that lets the program go on when its second is up.
-    private static ITestStep Guard(ITestStep child)
+    /// A Time Guard that lets the program go on when its time is up.
+    private static ITestStep Guard(ITestStep child, double seconds = 1)
     {
         OpenTapPluginSearch.SearchSerialized();
         var guard = EngineStep("TimeGuardStep");
@@ -499,7 +499,7 @@ public sealed class TimedWaitTests
             guard.GetType().GetProperty(property)!.SetValue(guard, value);
         }
 
-        Set("Timeout", 1.0);
+        Set("Timeout", seconds);
         Set("StopOnTimeout", false);
         Set("TimeoutVerdict", Verdict.Inconclusive); // An error would end the plan by its default break condition.
         guard.ChildTestSteps.Add(child);
@@ -538,20 +538,31 @@ public sealed class TimedWaitTests
     public async Task Time_Guard_that_runs_out_during_a_later_pause_leaves_the_finished_wait_alone(WaitSkipPolicy skip)
     {
         var skipped = skip != WaitSkipPolicy.Never;
-        using var control = new OpenTapRunControlState();
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var next = 0;
-        var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = skipped ? 600 : 0.3, Skip = skip, Pause = WaitPausePolicy.AfterWait };
-        var running = RunPlanAsync(Plan(Guard(wait), new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
+        var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip, Pause = WaitPausePolicy.AfterWait };
+        var watch = new AbortWatch { Name = "Watch", Aborted = () => expired.TrySetResult() };
+        watch.ChildTestSteps.Add(wait);
+        var running = RunPlanAsync(Plan(Guard(watch, seconds: 2), new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
         {
             if (value.Verdict is "Pass" or "Skipped") _ = finished.TrySetResult();
             if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
             context.Pause();
             if (skipped) context.Resume(OperatorInteractionResponse.Skip(request.Id));
         }, control: control);
+        if (!skipped)
+        {
+            await time.Counting.WaitAsync(TimeSpan.FromSeconds(20));
+            time.Advance(600);
+        }
+
         await finished.Task.WaitAsync(TimeSpan.FromSeconds(20));
-        // The guard's second passes while the program is held.
-        Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(1500)));
+        Assert.False(expired.Task.IsCompleted);
+        await expired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(300)));
         Assert.Equal((0, true), (next, control.IsPaused));
         control.Resume(transportOnly: true);
         var run = await running;
@@ -577,8 +588,36 @@ public sealed class TimedWaitTests
         var run = await RunPlanAsync(Plan(measured ? [.. steps, new PublishBandScalarStep { Name = "Measure" }] : steps), SkipAll);
         Assert.Equal(measured ? RunResult.Passed : RunResult.Skipped, run.Result);
         Assert.DoesNotContain(run.Steps, step => step.StepType is "Oven" or "Rest");
+        // A Pass on the emptied groups would make the Run board show a skipped program as passed.
+        Assert.All(run.Steps.Where(step => step.StepType is "Warm up" or "Rounds"), step => Assert.Equal(measured ? "Pass" : "Skipped", step.OutcomeLabel));
         Assert.Equal("Skipped", run.Steps.Single(step => step.StepType == "Soaks").OutcomeLabel);
         RunExecutionScopes.RequireConsistentEvidence(new() { Result = run.Result, Steps = run.Steps, Samples = run.Samples });
+    }
+
+    /// The Run board adds up the steps by itself, so an empty group must not be the one that passed.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Empty_group_beside_a_skipped_wait_does_not_pass_on_the_Run_board(bool measured)
+    {
+        var inner = new TestGroupStep { Name = "Later" };
+        inner.ChildTestSteps.Add(new TestGroupStep { Name = "Empty" });
+        var outer = new TestGroupStep { Name = "Soaks" };
+        outer.ChildTestSteps.Add(inner);
+        outer.ChildTestSteps.Add(Skippable("Soak"));
+        if (measured) outer.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
+        var shown = new ConcurrentDictionary<string, string>();
+        var run = await RunPlanAsync(Plan(outer), SkipAll, update: (_, name, status, _) => shown[name!] = status);
+        var expected = measured ? "Pass" : "Skipped";
+        Assert.Equal(measured ? RunResult.Passed : RunResult.Skipped, run.Result);
+        Assert.Equal(("Skipped", expected, expected, expected), (shown["Soak"], shown["Empty"], shown["Later"], shown["Soaks"]));
+        Assert.Equal((expected, expected, expected), (Label("Empty"), Label("Later"), Label("Soaks")));
+        RunExecutionScopes.RequireConsistentEvidence(new() { Result = run.Result, Steps = run.Steps, Samples = run.Samples });
+
+        string Label(string name)
+        {
+            return run.Steps.Single(step => step.StepType == name).OutcomeLabel;
+        }
     }
 
     [Fact]
@@ -587,7 +626,7 @@ public sealed class TimedWaitTests
         var time = new ManualTime();
         using var control = new OpenTapRunControlState(time);
         var shown = new TaskCompletionSource<string>();
-        var running = RunPlanAsync(Plan(Skippable("Soak", seconds: 60)), (context, value) =>
+        var running = RunPlanAsync(Plan(Skippable("Soak", seconds: 2)), (context, value) =>
         {
             if (value.InteractionRequest is { } request) _ = shown.TrySetResult(request.Id);
         }, control: control);
@@ -1137,6 +1176,19 @@ public sealed class TimedWaitTests
         {
             Results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"], new[] { "12.4" }, new[] { "NA" }, new[] { "Option not fitted" });
             UpgradeVerdict(Verdict.Pass);
+        }
+    }
+
+    /// Tells when a Time Guard around it runs out.
+    [AllowAnyChild]
+    public sealed class AbortWatch : TestStep
+    {
+        internal Action Aborted { get; init; } = () => { };
+
+        public override void Run()
+        {
+            using var registration = TapThread.Current.AbortToken.Register(Aborted);
+            _ = RunChildSteps();
         }
     }
 

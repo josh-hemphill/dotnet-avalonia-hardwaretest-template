@@ -80,11 +80,11 @@ internal sealed partial class ProgressResultListener
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
         var worked = false;
-        foreach (var root in _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)))
-            worked |= Visit(root) == Work.Done;
-        return !worked && summary.Result is RunResult.Passed or RunResult.Unknown
-            ? summary with { Result = RunResult.Skipped, Verdict = ObservationVerdict.Skipped }
-            : summary;
+        var roots = _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)).ToArray();
+        foreach (var root in roots) worked |= Visit(root) == Work.Done;
+        if (worked || summary.Result is not (RunResult.Passed or RunResult.Unknown)) return summary;
+        foreach (var root in roots) Skip(root);
+        return summary with { Result = RunResult.Skipped, Verdict = ObservationVerdict.Skipped };
 
         Work Visit(Execution execution)
         {
@@ -98,10 +98,19 @@ internal sealed partial class ProgressResultListener
                 return Work.Done;
             // A group in which nothing ran, because the station left its steps out, says nothing about the run.
             if (inside != Work.Skipped) return inside;
+            Skip(execution);
+            return Work.Skipped;
+        }
+
+        // Includes the empty groups in it. Their Pass would make the Run board show the whole group as passed.
+        void Skip(Execution execution)
+        {
+            var id = execution.StepRun.Id;
+            foreach (var child in children[id]) Skip(child);
+            if (!_completedSteps.TryGetValue(id, out var step) || step.Message == ObservationVerdict.Skipped) return;
             step.Message = _completedVerdicts[id] = ObservationVerdict.Skipped;
             step.Passed = false;
             if (latest.Contains(step)) Republish(step);
-            return Work.Skipped;
         }
     }
 
