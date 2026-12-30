@@ -643,6 +643,70 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (["staleprojectcopy", "stalelistingcopy", "stalemissingcopy"].includes(part)) {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const incoming = await p.evaluate(async ({ example, missing }) => {
+            const data = C.expect(C.create("Rack", "", "", "rack"), ["Board A", "Board B"]);
+            const signed = (name) => {
+                const q = M.project(name);
+                M.apply(q, { type: "import", data: { ...example, project: name.replace(" ", "-"), tests: [{ ...example.tests[0], notes: [] }] } });
+                M.apply(q, { type: "review", id: 1, actor: "Mel" });
+                return M.record(q);
+            };
+            data.suites[0].project = "a";
+            if (!missing) await store.put("a", 0, signed("Board A"));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            const file = C.record(data, new Map());
+            file.suites[1].project = signed("Board B");
+            return file;
+        }, { example, missing: part === "stalemissingcopy" });
+        const copy = async () => {
+            await click("Projects");
+            await inDialog("Open a file");
+            await p.setInputFiles("[name=file]", pack(incoming));
+            await inDialog("Open");
+            await p.selectOption("[name=into]", "copy");
+            await inDialog("Continue");
+            await p.locator("#dialogTitle", { hasText: "Load recorded decisions?" }).waitFor();
+        };
+        await copy();
+        const other = await ctx.newPage();
+        await other.goto(url);
+        await other.waitForSelector(".suites");
+        await other.evaluate(async (mode) => {
+            if (mode === "staleprojectcopy") {
+                await loadProject("a");
+                await commit({ type: "reopen", id: 1 });
+            } else if (mode === "stalelistingcopy") {
+                await saveCollection({ ...audit.data, name: "Renamed" });
+            } else await store.put("a", 0, M.record(M.project("Restored")));
+        }, part);
+        await other.close();
+        const saved = await p.evaluate(() => store.read());
+        await inDialog("Load decisions");
+        await p.waitForFunction(() => !busy);
+        assert.match(await p.innerText("dialog"), /Another tab.*Reopen.*Nothing was loaded/);
+        assert.deepEqual(await p.evaluate(() => store.read()), saved);
+        await close();
+        await copy();
+        await inDialog("Load decisions");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(async () => {
+            const source = await readCollection("rack");
+            const [a, b] = audit.data.suites;
+            return [audit.data.id !== "rack", a.project !== "a",
+                M.canonical(audit.projects.get(a.project).events) === M.canonical(source.projects.get("a").events),
+                !!audit.projects.get(a.project).tests[0]?.review, !!audit.projects.get(b.project).tests[0].review];
+        }), [true, true, true, part === "stalelistingcopy", true]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · partial copy rechecks source versions before saving · " + part);
+        return ctx.close();
+    }
     if (part === "missinglink") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -6179,6 +6243,9 @@ async function run(browser, part) {
         await run(browser, "blankcollected");
         await run(browser, "blankpacked");
         await run(browser, "missinglink");
+        await run(browser, "staleprojectcopy");
+        await run(browser, "stalelistingcopy");
+        await run(browser, "stalemissingcopy");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");

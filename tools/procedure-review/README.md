@@ -84,6 +84,8 @@ If a file cannot be placed, the app can still use its readable history to flag a
 
 If you only have the returned collection file, open it as a separate copy and compare the boards. Open the intended suite in the copy and choose **Export → Download project backup**. Return to the original collection through **Projects** and load the individual backup from that suite’s menu. If another tab changes a suite before the import is saved, reopen the collection from **Projects** and import again so the app can compare the current histories.
 
+When a separate copy needs saved work to fill gaps in the file, the app checks the original collection and its suites again before saving. If another tab changed them, the app stops without creating the copy. Reopen the file and choose **Open as a separate copy** again to use the current decisions.
+
 Removing and adding a suite gives it a new ID, even if the name stays the same. If you generate collection files, keep each board’s ID stable when you reorder the rows. When IDs change between imports, the app compares how much review history the boards share, then checks the previous and current names. Check the suite list and review counts before exporting, especially after a rename.
 
 If two people independently attach copies of a hand-built template with distinct suite IDs and board names, the collection keeps the boards separate. You can name the project before adding it or rename the suite afterwards. If one board still has the template name, check the proposed match before accepting new decisions.

@@ -179,8 +179,21 @@ function checkLinked(data, edits, members) {
 }
 // A linked project can grow or gain draft IDs without changing this
 // collection's version. Recheck newer members during the save.
-function room(data, projects, base, records, outcome, { checkMatches = false } = {}) {
+function room(data, projects, base, records, outcome, { checkMatches = false, copySource } = {}) {
     C.fits(data, projects, outcome, C.maxBytes, base.projects);
+    // A separate copy writes only new IDs. Its placements and carried
+    // decisions were computed from the original collection, which can
+    // change while the reviewer is deciding whether to trust the file.
+    if (copySource) {
+        const { ids, versions } = copySource;
+        return {
+            ids,
+            check(stored) {
+                if (stored.length !== versions.size || stored.some((x) => versions.get(x.id) !== x.version))
+                    throw Error("Another tab changed the source collection. Reopen the file and try again. " + outcome);
+            },
+        };
+    }
     const saving = new Set(records.map((x) => x.id));
     const ids = data.suites.map((s) => s.project).filter((id) => projects.has(id) && !saving.has(id));
     // An older tab can still restore a missing project during confirmation.
@@ -405,7 +418,7 @@ async function load(base, chosen, target) {
         save,
     );
 }
-async function saveImport(base, { inputs, problems, carried = [], kept = [] }, result, details) {
+async function saveImport(base, { inputs, problems, carried = [], kept = [], copySource }, result, details) {
     const records = [],
         projects = new Map(base.projects),
         versions = new Map(base.versions);
@@ -429,7 +442,7 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [] }, r
             result.next,
             records,
             base,
-            room(result.next, projects, base, records, "Nothing was loaded.", { checkMatches: true }),
+            room(result.next, projects, base, records, "Nothing was loaded.", { checkMatches: true, copySource }),
         );
     }
     const bare = inputs.some((x) => C.bare(x));
@@ -566,6 +579,11 @@ async function openCollectionFile(file, data) {
                 const filled = C.fill(data, here.data, here.projects);
                 chosen.inputs = [{ ...inputs[0], data: filled.data, source: inputs[0] }];
                 chosen.carried = filled.carried;
+                // Include missing links so a concurrent recovery also
+                // invalidates the snapshot. Check each shared ID once.
+                const id = recordId(fresh.id);
+                const ids = new Set([id, ...here.data.suites.map((s) => s.project).filter(Boolean)]);
+                chosen.copySource = { ids: [...ids], versions: new Map(here.versions).set(id, here.version) };
             }
             return confirmLoad(start({ ...fresh, id: crypto.randomUUID(), name }), chosen);
         },
