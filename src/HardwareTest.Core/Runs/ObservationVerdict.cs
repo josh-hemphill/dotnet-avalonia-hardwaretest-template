@@ -16,6 +16,11 @@ public static class ObservationVerdict
             || string.Equals(text, Skipped, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// An actual measurement, whether or not its publisher judged it.
+    public static bool IsReading(StoredSample row)
+        => !row.IsSkipped && row.RowVerdict is null or "Pass" && row.InstrumentStatus is null or "Valid"
+            && (double.IsFinite(row.Value) || row.InstrumentBoolean is not null || row.InstrumentCount is not null);
+
     internal static void RequireConsistentEvidence(TestRunRecord run)
     {
         if (run.Samples is null) throw new InvalidDataException("Run samples are missing.");
@@ -25,6 +30,9 @@ public static class ObservationVerdict
         if (legacy && (run.Result == RunResult.Skipped || run.ReferenceBackendResult == RunResult.Skipped))
             throw new InvalidDataException("Skipped runs require run schema 9 or later.");
 
+        // A suite summary repeats rows from members that each passed this check under their
+        // own schema. An older member can hold an "NA" verdict from before reasons existed.
+        var checkedAlready = legacy || SuiteMembership.IsAggregate(run);
         var hasSkipped = false;
         foreach (var row in run.Samples)
         {
@@ -37,19 +45,21 @@ public static class ObservationVerdict
                 continue;
             }
             hasSkipped = true;
-            if (!legacy && run.Result == RunResult.Passed && (string.IsNullOrWhiteSpace(row.SkipReason)
+            if (!checkedAlready && run.Result == RunResult.Passed && (string.IsNullOrWhiteSpace(row.SkipReason)
                 || string.IsNullOrWhiteSpace(row.EffectiveMetricKey)))
             {
                 throw new InvalidDataException("A passing run requires an identity and reason for each skipped observation.");
             }
         }
 
-        if (legacy) return;
+        if (checkedAlready) return;
         if (!hasSkipped && run.Result == RunResult.Skipped)
             throw new InvalidDataException("A skipped run requires an explicit skipped observation.");
         if (hasSkipped && run.Result == RunResult.Passed
             && !run.Samples.Any(row => row.RowVerdict == "Pass" && double.IsFinite(row.Value))
-            && run.Steps?.Any(step => step is { Passed: true, Message: "Pass" }) != true)
+            // A step can judge readings that another step took, so the two need not share an ID.
+            // Prompts and cleanup pass without any reading and are not evidence.
+            && !(run.Samples.Any(IsReading) && run.Steps?.Any(step => step is { Passed: true, Message: "Pass" }) == true))
         {
             throw new InvalidDataException("Skipped observations alone cannot establish a passing run.");
         }

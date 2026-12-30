@@ -1,3 +1,5 @@
+using HardwareTest.Core.Runs;
+
 namespace HardwareTest.Features.RunTest;
 
 /// Computes terminal rollup and progress for hierarchy / stage nodes.
@@ -13,9 +15,11 @@ public static class HierarchyRollup
 
     public static void ApplyToStage(
         StageItemViewModel stage,
-        IReadOnlyList<HierarchyStepViewModel> fullHierarchy)
+        IReadOnlyList<HierarchyStepViewModel> fullHierarchy,
+        string? programOutcome = null)
     {
-        var (status, completed, total, failed) = Summarize(stage.Step is null ? fullHierarchy : [stage.Step]);
+        var (status, completed, total, failed) = stage.Step is null
+            ? Summarize(fullHierarchy, programOutcome) : Summarize([stage.Step], stage.Step.CompletedGroupOutcome);
         stage.StatusText = status;
         stage.Verdict = status;
         stage.ChipText = StatusChip.FromStatus(status);
@@ -23,7 +27,10 @@ public static class HierarchyRollup
         stage.TotalLeaves = total;
         stage.FailedLeaves = failed;
         stage.ProgressPercent = total == 0 ? 0 : 100.0 * completed / total;
-        stage.ProgressText = FormatProgressText(completed, total, failed);
+        // Say where a failure comes from that no step shows any more.
+        var earlier = stage.Step is null && programOutcome is not null && StatusChip.NeedsAttention(programOutcome)
+            && status == programOutcome && Summarize(fullHierarchy, null).Status != status;
+        stage.ProgressText = FormatProgressText(completed, total, failed) + (earlier ? " · last full run" : "");
 
         if (stage.Step is not null)
         {
@@ -52,6 +59,10 @@ public static class HierarchyRollup
         }
     }
 
+    /// Whether anything under these steps took a reading and passed the last time it ran.
+    internal static bool HasReading(IEnumerable<HierarchyStepViewModel> roots)
+        => StepHierarchy.Flatten(roots).Any(step => step.Measured && (step.Children.Count > 0 || step.ChipText == "Pass"));
+
     private static void RollupNode(HierarchyStepViewModel node)
     {
         if (node.Children.Count == 0)
@@ -72,7 +83,7 @@ public static class HierarchyRollup
             RollupNode(child);
         }
 
-        var (status, completed, total, failed) = Summarize([node]);
+        var (status, completed, total, failed) = Summarize([node], node.CompletedGroupOutcome);
         node.StatusText = status;
         node.Verdict = status;
         node.ChipText = StatusChip.FromStatus(status);
@@ -86,7 +97,7 @@ public static class HierarchyRollup
     }
 
     private static (string Status, int Completed, int Total, int Failed) Summarize(
-        IReadOnlyList<HierarchyStepViewModel> roots)
+        IReadOnlyList<HierarchyStepViewModel> roots, string? outcome)
     {
         var leaves = EnumerateLeaves(roots).ToList();
         var total = leaves.Count;
@@ -101,34 +112,36 @@ public static class HierarchyRollup
         var completed = chips.Count(IsTerminalChip);
         var failed = chips.Count(c => c == "Fail");
 
-        // A container can fail independently of its children. Only a completed
+        // A container can fail or pass independently of its children. Only a completed
         // engine result can supply this override, never a previous derived chip.
         // A mixed leaf can legitimately say Pass even when it contains a
         // skipped row. The leaf chip alone cannot identify those groups.
-        chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupFailure).OfType<string>());
+        chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupOutcome).OfType<string>()
+            .Where(own => own == "Pass" || StatusChip.NeedsAttention(own)));
 
-        if (chips.Contains("Error")) return ("Error", completed, total, failed);
-
-        if (chips.Contains("Fail"))
+        // A run can end worse than any step shows, also before every step had its turn. Its
+        // result says nothing about the run that is under way.
+        var ended = chips.Any(chip => chip is "Awaiting" or "Running") ? null : outcome;
+        foreach (var worst in new[] { "Error", "Fail", "Cancelled" })
         {
-            return ("Fail", completed, total, failed);
+            if (chips.Contains(worst) || ended == worst) return (worst, completed, total, failed);
         }
-
-        if (chips.Contains("Cancelled")) return ("Cancelled", completed, total, failed);
 
         if (chips.Contains("Awaiting"))
         {
             return ("Awaiting", completed, total, failed);
         }
 
-        if (chips.Contains("Running"))
+        if (chips.Contains("Running") || outcome == "Running")
         {
             return ("Running", completed, total, failed);
         }
 
         if (completed == total)
         {
-            return (chips.Contains("Pass") ? "Pass" : "Skipped", completed, total, failed);
+            // A prompt or cleanup step can pass beside a skip without qualifying anything.
+            var skipped = outcome == ObservationVerdict.Skipped || (outcome != "Pass" && !chips.Contains("Pass"));
+            return (skipped ? "Skipped" : "Pass", completed, total, failed);
         }
 
         return ("Pending", completed, total, failed);

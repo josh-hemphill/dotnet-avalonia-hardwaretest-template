@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -149,11 +150,94 @@ public sealed class ScenarioStationTests
     }
 
     [Theory]
+    [InlineData("MOCK::SERIAL", true)]
+    [InlineData("COM3", false)]
+    [InlineData("MOCK::SERIAL", false, "NativeGpibSimulation")]
+    [InlineData("MOCK::SERIAL", true, "nativeGpibSimulation")]
+    public async Task A_first_format_script_is_staged_only_with_settings_that_Operator_accepts(string address, bool accepted, string? emptyEntry = null)
+    {
+        using var temp = new TempDataDirectory();
+        var script = Path.Combine(temp.Path, "script.json");
+        File.WriteAllText(script, "{}");
+        var recipe = Path.Combine(temp.Path, "station-deployment.json");
+        File.WriteAllText(recipe, $$"""
+            {"schemaVersion":1,"releaseLock":"pin.json","programId":"bench","programDirectory":"bench",
+             "nativeGpibEndpoints":[{"address":"GPIB0::7::INSTR","driverId":"keysight.34461a"}],
+             "nativeGpibSimulation":{"source":"script.json","sha256":"{{await DeploymentFiles.HashAsync(script, default)}}"},
+             "serialEndpoints":[{"slot":"DUT","address":"{{address}}"}]{{(emptyEntry is null ? "" : ",\"stationSettings\":\"seed.json\"")}}}
+            """);
+        File.WriteAllText(Path.Combine(temp.Path, "seed.json"), $$"""{"schemaVersion":1,"useMockVisa":true,"{{emptyEntry}}":null}""");
+        var program = Assert.Single(StationDeployment.ReadPrograms(recipe).Programs);
+        Task Stage()
+        {
+            return StationDeployment.StageSettingsAsync(program, temp.Path, Path.Combine(temp.Path, "stage"), default);
+        }
+        if (!accepted)
+        {
+            _ = await Assert.ThrowsAsync<InvalidDataException>(Stage);
+            Assert.False(File.Exists(Path.Combine(temp.Path, "stage", "seed", "settings.json")));
+            return;
+        }
+        await Stage();
+        var store = new SettingsStore(Path.Combine(temp.Path, "stage", "seed"));
+        await store.LoadAsync();
+        Assert.Equal(address, Assert.Single(store.AppSettings.SerialEndpoints).Address);
+    }
+
+    [Theory]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"MOCK::SERIAL"}] """, null, true)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"COM3"}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[] """, "MOCK::SERIAL", true)]
+    [InlineData(""" "serialEndpoints":[] """, "COM3", false)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"COM3"}] """, "MOCK::SERIAL", true)]
+    [InlineData(""" "nativeGpibEndpoints":[{"address":"GPIB0::7::INSTR","enableInterfaceClearOnSafetyStop":true}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"MOCK::SERIAL"}] """, null, true, true)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"COM3"}] """, null, false, true)]
+    [InlineData(""" "useMockVisa":false """, null, false)]
+    [InlineData(""" "useMockVisa":null """, null, false)]
+    [InlineData(""" "nativeGpibSimulation":{"path":"b.json"} """, null, false)]
+    [InlineData(""" "nativeGpibSimulaton":{"path":"a.json"} """, null, false)]
+    [InlineData(""" "nativeGpibSimulations":[{"programId":"a"}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[] """, null, false, false, ""","nativeGpibSimulations":[{"programId":"a"}]""")]
+    [InlineData(""" "serialEndpoints":[] """, null, false, false, ""","old":{"nativeGpibSimulation":null}""")]
+    [InlineData(""" "NativeGpibSimulation":null """, null, false)]
+    [InlineData(""" "station":{"nativeGpibSimulation":{"path":"a.json"}} """, null, false)]
+    [InlineData(""" "station":[{"nativeGpibSimulation":null}] """, null, false)]
+    [InlineData(""" "serialEndpoints":[{"slot":"DUT","address":"MOCK::SERIAL"}],"planSlotOverrides":[{"planId":"nativeGpibSimulationDemo","slotName":"DMM","resource":"MOCK::DMM"}] """, null, true)]
+    public async Task A_script_inherited_from_station_settings_is_staged_only_when_Operator_accepts_it(string extra, string? serial, bool accepted, bool omitMode = false, string inside = "")
+    {
+        using var temp = new TempDataDirectory();
+        var mode = omitMode || extra.Contains("useMockVisa", StringComparison.Ordinal) ? "" : "\"useMockVisa\":true,";
+        File.WriteAllText(Path.Combine(temp.Path, "seed.json"), $$"""
+            {"schemaVersion":1,{{mode}}"nativeGpibSimulation":{"path":"native-gpib-simulation.json","sha256":"{{new string('a', 64)}}"{{inside}}},{{extra}}}
+            """);
+        var recipe = Path.Combine(temp.Path, "station-deployment.json");
+        var mapping = serial is null ? "" : $$""","serialEndpoints":[{"slot":"DUT","address":"{{serial}}"}]""";
+        File.WriteAllText(recipe, $$"""{"schemaVersion":1,"releaseLock":"pin.json","programId":"bench","programDirectory":"bench","stationSettings":"seed.json"{{mapping}}}""");
+        var program = Assert.Single(StationDeployment.ReadPrograms(recipe).Programs);
+        var stage = Path.Combine(temp.Path, "stage");
+        if (!accepted)
+        {
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => StationDeployment.StageSettingsAsync(program, temp.Path, stage, default));
+            Assert.True(error is InvalidDataException or System.Text.Json.JsonException, error.ToString());
+            Assert.False(File.Exists(Path.Combine(stage, "seed", "settings.json")));
+            return;
+        }
+        await StationDeployment.StageSettingsAsync(program, temp.Path, stage, default);
+        var store = new SettingsStore(Path.Combine(stage, "seed"));
+        await store.LoadAsync();
+        Assert.NotNull(store.AppSettings.NativeGpibSimulation);
+        Assert.Equal("MOCK::SERIAL", Assert.Single(store.AppSettings.SerialEndpoints).Address);
+    }
+
+    [Theory]
     [InlineData("tamper")]
     [InlineData("physical")]
     [InlineData("serial")]
     [InlineData("legacy")]
     [InlineData("map")]
+    [InlineData("empty")]
+    [InlineData("misspelled")]
     public async Task Scenario_staging_rejects_changed_bytes_and_conflicting_seeds(string change)
     {
         using var temp = new TempDataDirectory();
@@ -169,6 +253,11 @@ public sealed class ScenarioStationTests
             case "serial": settings["serialEndpoints"] = JsonNode.Parse("""[{"slot":"a","address":"COM4"}]"""); break;
             case "legacy": settings["nativeGpibSimulation"] = new JsonObject(); break;
             case "map": settings["nativeGpibSimulations"] = new JsonArray(); break;
+            case "empty": settings["NativeGpibSimulation"] = null; break;
+            case "misspelled":
+                settings["nativeGpibSimulations"] = new JsonObject { ["path"] = "a.json" };
+                settings["nativeGpibSimulation"] = null;
+                break;
         }
         File.WriteAllText(Path.Combine(temp.Path, "seed.json"), settings.ToJsonString());
         var output = Path.Combine(temp.Path, "output");

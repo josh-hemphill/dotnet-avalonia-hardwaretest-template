@@ -89,6 +89,7 @@ if (args is ["--kernel-exit-fixture", var writerRelease])
 // Test-only executable. Both providers are replaced; every unmatched request fails.
 // Standard output is exclusively the actual production Worker's JSON-RPC stream.
 Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+ScriptedStation? scripted = null;
 await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(),
     static () =>
     {
@@ -102,7 +103,8 @@ await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.
             (_, _, _) => throw new InvalidOperationException("No native opens"))
         : args is ["--lifecycle", var scenario]
         ? new LifecycleStation(settings, scenario).Composition
-        : new ScriptedStation(settings).Composition);
+        : (scripted = new ScriptedStation(settings)).Composition,
+    beforeRunDispatch: control => scripted?.HoldDispatch(control));
 
 static MachinePolicySnapshot OfflineJourneyPolicy(string path)
 {
@@ -182,6 +184,14 @@ internal sealed class ScriptedStation
             throw;
         }
     };
+    // Lets a test stop the run after the Worker accepted it and before it starts.
+    internal void HoldDispatch(OpenTapRunControlState control)
+    {
+        if (!File.Exists(Path.Combine(_directory, "hold-dispatch.fixture"))) return;
+        Mark("dispatch-held");
+        if (!SpinWait.SpinUntil(() => control.IsCancellationRequested, TimeSpan.FromSeconds(30))) throw Fail("No stop reached the held run.");
+    }
+
     private void Mark(string name) => File.WriteAllText(Path.Combine(_directory, name), Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
     private JsonElement Next(string kind, string? message = null)
     {
@@ -224,6 +234,14 @@ internal sealed class ScriptedStation
         if (address != _address || access != AccessModes.ExclusiveLock || timeout is < 1 or > 600000 || Interlocked.Increment(ref _opens) != 1)
             throw Fail("Fixture rejects unmatched or repeated native open.");
         Mark("provider-opened");
+        if (File.Exists(Path.Combine(_directory, "fail-setup-and-release.fixture")))
+        {
+            // The host refuses a session that is not GPIB, and then cannot close it.
+            var wrong = DispatchProxy.Create<Ivi.Visa.IVisaSession, MethodProxy>();
+            ((MethodProxy)(object)wrong).Handle = (method, _) => throw new IOException("Fixture failure in " + method.Name);
+            return wrong;
+        }
+        var wrongAddress = File.Exists(Path.Combine(_directory, "wrong-address-and-release.fixture"));
         var parts = address.Split("::");
         var raw = DispatchProxy.Create<IMessageBasedRawIO, MethodProxy>();
         ((MethodProxy)(object)raw).Handle = Guard((method, arguments) =>
@@ -248,6 +266,8 @@ internal sealed class ScriptedStation
                 }
             }
             if (method.Name != "Read") throw Fail("Unexpected raw method: " + method.Name);
+            var change = Path.Combine(_directory, "change-program.fixture");
+            if (File.Exists(change)) File.AppendAllText(File.ReadAllText(change), " ");
             if (_block)
             {
                 Mark("provider-entered");
@@ -291,18 +311,20 @@ internal sealed class ScriptedStation
                     case "get_ResourceClass": return "INSTR";
                     case "get_HardwareInterfaceType": return HardwareInterfaceType.Gpib;
                     case "get_HardwareInterfaceNumber": return Numeric(int.Parse(parts[0].AsSpan(4), CultureInfo.InvariantCulture));
-                    case "get_PrimaryAddress": return Numeric(int.Parse(parts[1], CultureInfo.InvariantCulture));
+                    case "get_PrimaryAddress": return Numeric(int.Parse(parts[1], CultureInfo.InvariantCulture) + (wrongAddress ? 1 : 0));
                     case "get_SecondaryAddress": return Numeric(parts.Length == 4 ? int.Parse(parts[2], CultureInfo.InvariantCulture) : -1);
                     case "set_TerminationCharacterEnabled": case "set_SendEndEnabled": return null;
                     case "set_TimeoutMilliseconds": if (Convert.ToInt32(arguments[0], CultureInfo.InvariantCulture) is < 1 or > 600000) throw Fail("Bad timeout."); return null;
                     case "get_RawIO": return raw;
                     case "ReadStatusByte": return (StatusByteFlags)Next("status").GetProperty("value").GetByte();
                     case "Clear": _ = Next("clear"); return null;
+                    case "Dispose" when wrongAddress: throw new IOException("Fixture failure in Dispose");
                     case "Dispose":
                         if (++_closes != 1) throw Fail("Duplicate actual provider close.");
                         if (_pending is not null) throw Fail("Close with undrained response.");
                         _ = Next("close");
                         if (_index != _commands.Length) throw Fail("Close before the transcript completed.");
+                        if (File.Exists(Path.Combine(_directory, "fail-release.fixture"))) throw new IOException("Fixture failure in Dispose");
                         if (File.Exists(Path.Combine(_directory, "provider-violations.log"))) throw Fail("A previous fixture protocol violation remains unresolved.");
                         File.WriteAllText(Path.Combine(_directory, "provider-terminal.json"), JsonSerializer.Serialize(new
                         {

@@ -3,6 +3,11 @@ function validateReview(data, schema, packed) {
     function check(condition, message) {
         if (!condition) throw new Error(message);
     }
+    const patterns = new Map();
+    function pattern(source) {
+        if (!patterns.has(source)) patterns.set(source, new RegExp(source));
+        return patterns.get(source);
+    }
     function visit(x, rule, path) {
         const fail = (msg) => {
             throw new Error(path + " · " + msg);
@@ -35,7 +40,7 @@ function validateReview(data, schema, packed) {
                     typeof x !== "string" ||
                     x.length < rule.minLength ||
                     x.length > rule.maxLength ||
-                    (rule.pattern && !new RegExp(rule.pattern).test(x)) ||
+                    (rule.pattern && !pattern(rule.pattern).test(x)) ||
                     (rule.enum && !rule.enum.includes(x))
                 )
                     fail("Invalid value");
@@ -69,8 +74,9 @@ function validateReview(data, schema, packed) {
                 label + " · unsafe relative path",
             );
             if (packed) {
+                const text = e.text.split("\n");
                 check(
-                    e.text.split("\n").length === e.to - e.from + 1,
+                    text.length === e.to - e.from + 1,
                     label + " · excerpt length disagrees with lines",
                 );
                 const file = e.source + "/" + e.file;
@@ -81,7 +87,7 @@ function validateReview(data, schema, packed) {
                 hashes.set(file, e.sha256);
                 if (!lines.has(file)) lines.set(file, new Map());
                 const seen = lines.get(file);
-                e.text.split("\n").forEach((line, i) => {
+                text.forEach((line, i) => {
                     const number = e.from + i;
                     check(
                         !seen.has(number) || seen.get(number) === line,

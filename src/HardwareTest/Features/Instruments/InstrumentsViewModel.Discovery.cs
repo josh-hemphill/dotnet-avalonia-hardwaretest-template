@@ -2,26 +2,31 @@ namespace HardwareTest.Features.Instruments;
 
 public partial class InstrumentsViewModel
 {
+    // The VISA mode changed while another command was busy, so its resources are out of date.
+    private bool _rediscoverVisa;
+    private int _visaModeVersion;
+
     private void OnVisaModeApplied(object? sender, EventArgs e)
     {
+        _visaModeVersion++;
+        SelectedVisa = null;
+        SelectedOpenTap = null;
         DiscoveredVisa.Clear();
         DiscoveredOpenTap.Clear();
-        _ = RefreshVisaDiscoverAsync();
+        HasDiscoveredVisa = HasDiscoveredOpenTap = false;
+        _ = RefreshVisaDiscoverAsync(modeChanged: true);
         _ = RefreshSlotsAsync();
     }
 
-    private async Task RefreshVisaDiscoverAsync()
+    private Task RefreshVisaDiscoverAsync() => RefreshVisaDiscoverAsync(modeChanged: false);
+
+    private Task RefreshVisaDiscoverAsync(bool modeChanged)
     {
         _operatorSession?.TouchActivity();
-        await RunOnUiAsync(() =>
-        {
-            IsBusy = true;
-            DiscoveredVisa.Clear();
-        }).ConfigureAwait(false);
-        try
+        return DiscoverAsync(DiscoveredVisa.Clear, async () =>
         {
             var found = await _discovery.FindAsync().ConfigureAwait(false);
-            await RunOnUiAsync(() =>
+            return () =>
             {
                 foreach (var item in found)
                 {
@@ -40,29 +45,20 @@ public partial class InstrumentsViewModel
                 Status = found.Count == 0
                     ? "No VISA resources found (enable mock VISA or install a vendor runtime)."
                     : $"Found {found.Count} VISA resource(s).";
-            }).ConfigureAwait(false);
-        }
-        catch (Exception ex)
+            };
+        }, error =>
         {
-            await RunOnUiAsync(() =>
-            {
-                HasDiscoveredVisa = false;
-                Status = $"VISA discovery failed: {ex.Message}";
-            }).ConfigureAwait(false);
-        }
-        finally
-        {
-            await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
-        }
+            HasDiscoveredVisa = false;
+            Status = $"VISA discovery failed: {error.Message}";
+        }, busy: () => _rediscoverVisa |= modeChanged);
     }
 
-    private async Task RefreshOpenTapDiscoverAsync()
+    // Listing asks the Worker, which can take seconds to start.
+    private Task RefreshOpenTapDiscoverAsync() => DiscoverAsync(DiscoveredOpenTap.Clear, async () =>
     {
-        IsBusy = true;
-        DiscoveredOpenTap.Clear();
-        try
+        var found = await Task.Run(_hostCatalog.ListDiscoveredDeviceAddresses).ConfigureAwait(false);
+        return () =>
         {
-            var found = _hostCatalog.ListDiscoveredDeviceAddresses();
             foreach (var item in found)
             {
                 DiscoveredOpenTap.Add(new OpenTapDiscoveredResourceItem
@@ -81,17 +77,38 @@ public partial class InstrumentsViewModel
             Status = found.Count == 0
                 ? "No OpenTAP device addresses found (IDeviceDiscovery / VisaAddress)."
                 : $"Found {found.Count} OpenTAP device address(es).";
-        }
-        catch (Exception ex)
-        {
-            HasDiscoveredOpenTap = false;
-            Status = $"OpenTAP discovery failed: {ex.Message}";
-        }
-        finally
-        {
-            IsBusy = false;
-        }
+        };
+    }, error =>
+    {
+        HasDiscoveredOpenTap = false;
+        Status = $"OpenTAP discovery failed: {error.Message}";
+    });
 
-        await Task.CompletedTask;
+    // A check, query or save that is already running owns IsBusy until it ends.
+    private async Task DiscoverAsync(Action clear, Func<Task<Action>> find, Action<Exception> failed, Action? busy = null)
+    {
+        var started = false;
+        var mode = 0;
+        await RunOnUiAsync(() =>
+        {
+            if (IsBusy)
+            {
+                busy?.Invoke();
+                return;
+            }
+            started = IsBusy = true;
+            mode = _visaModeVersion;
+            clear();
+        }).ConfigureAwait(false);
+        if (!started) return;
+        Action show;
+        try { show = await find().ConfigureAwait(false); }
+        catch (Exception error) { show = () => failed(error); }
+        await RunOnUiAsync(() =>
+        {
+            // A search that began under another VISA mode found that mode's resources.
+            try { if (mode == _visaModeVersion) show(); }
+            finally { IsBusy = false; }
+        }).ConfigureAwait(false);
     }
 }

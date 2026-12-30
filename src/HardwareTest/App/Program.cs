@@ -104,10 +104,21 @@ internal static class Program
             buildInfo.RuntimeIdentifier,
             buildInfo.OpenTapEngineVersion ?? "n/a");
 
-        store.LoadAsync(
-            AppSettingsEnvironmentBinder.ReadEnvironment(),
-            parsed.Overlays,
-            warn: message => Log.Warning("{ConfigWarning}", message)).GetAwaiter().GetResult();
+        try
+        {
+            store.LoadAsync(
+                AppSettingsEnvironmentBinder.ReadEnvironment(),
+                parsed.Overlays,
+                warn: message => Log.Warning("{ConfigWarning}", message)).GetAwaiter().GetResult();
+        }
+        catch (InvalidDataException error)
+        {
+            // Never fall back to other instruments when a scripted station's settings conflict.
+            Log.Error(error, "The station settings conflict.");
+            Console.Error.WriteLine("Operator did not start. " + error.Message
+                + " Check settings.json, HARDWARETEST_ environment variables and command-line options.");
+            return 1;
+        }
 
         try
         {

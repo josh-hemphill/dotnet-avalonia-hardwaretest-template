@@ -217,4 +217,4 @@ HT_ADVANCED_DEMO_REVIEW_DIRECTORY="$stage" \
 
 ### Programs with several required features
 
-A bench receipt lists the required features in a single value. The order is golden-reference acceptance, report plot defaults, then constrained fields. For example, a program with both a plot policy and constrained fields needs `report-plots-v1+session-fields-v2`. Adding reference rules changes that requirement to `bench-references-v1+report-plots-v1+session-fields-v2`. Keep the matching Operator and Authoring release together. Programs using a single feature keep their existing receipt value.
+A bench receipt lists the required features in a single value. The order is golden-reference acceptance, report plot defaults, constrained fields, then proportional spectrum frequencies (`spectrum-frequency-v2`). For example, a program with both a plot policy and constrained fields needs `report-plots-v1+session-fields-v2`. Adding reference rules changes that requirement to `bench-references-v1+report-plots-v1+session-fields-v2`. Keep the matching Operator and Authoring release together. Programs using a single feature keep their existing receipt value.

@@ -5,8 +5,12 @@ function modal(title, body, submit = "", handler = null) {
  ${submit ? '<div class="actions">' + button("close", "Cancel") + '<button type="submit" class="primary">' + esc(submit) + "</button></div>" : ""}</form>`;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
-    const first = dialog.querySelector("input:not([type=file]),textarea,button.item");
-    if (first) first.focus({ preventScroll: true });
+    // Replacing one dialog with another removes the focused control. Without a field to
+    // fill, start on Cancel, so that focus never leaves the dialog.
+    ["input:not([type=file]),textarea,button.item", "select", ".actions [data-action=close]", "[data-action=close]"]
+        .map((x) => dialog.querySelector(x))
+        .find(Boolean)
+        .focus({ preventScroll: true });
 }
 function input(name, label, value = "", attrs = 'required maxlength="180"') {
     return `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
@@ -16,7 +20,7 @@ function area(name, label, value = "", attrs = 'required maxlength="3000"', rows
     return `<label>${label}<textarea name="${name}" rows="${rows}" ${attrs}>\n${esc(value)}</textarea></label>`;
 }
 const item = (action, label, arg = "") => button(action, esc(label), "item", arg);
-const actor = () => input("actor", "Reviewer", reviewer);
+const actor = (label = "Reviewer") => input("actor", label, reviewer);
 function snapshot(key, label, e) {
     return `<h3>${label}</h3>${input(key + "File", "File and symbol", e?.file, 'maxlength="300"')}
  <div class="cols">${input(key + "Revision", "Revision", e?.revision, 'maxlength="180"')}
@@ -56,12 +60,14 @@ function editTest() {
         fields +
             area("intent", "Expected behavior and source references", t.intent, 'maxlength="6000"') +
             deps +
-            refs,
+            refs +
+            actor("Changed by"),
         "Save changes",
         (data, form) =>
             commit({
                 type: "edit",
                 id: t.id,
+                actor: data.actor,
                 intent: data.intent,
                 depends: form.getAll("setup").map(Number),
                 ...(t.key
@@ -169,15 +175,16 @@ function humanAction(action, arg) {
             amendDialog(arg);
             break;
         case "older":
-            modal("Add earlier rewrite", snapshot("extra", "Additional reference"), "Add reference", (d) =>
-                commit({ type: "older", id: t.id, ...snap(d, "extra") }),
+            modal("Add earlier rewrite", snapshot("extra", "Additional reference") + actor("Added by"), "Add reference", (d) =>
+                commit({ type: "older", id: t.id, ...snap(d, "extra"), actor: d.actor }),
             );
             break;
         case "flag":
             modal(
                 "Flag a question",
                 input("owner", "Owner") +
-                    area("text", "What needs a decision?", "", 'required maxlength="2000"'),
+                    area("text", "What needs a decision?", "", 'required maxlength="2000"') +
+                    actor("Raised by"),
                 "Save question",
                 (d) => commit({ type: "flag", id: t.id, ...d }),
             );
@@ -246,9 +253,10 @@ function humanAction(action, arg) {
         case "reopen":
             modal(
                 "Reopen review?",
-                "<p>Use this when the decision changed. You will recheck this test and all tests that depend on it. Earlier answers are filled in for you to confirm. To fix a name or wording, choose Edit review instead.</p>",
+                "<p>Use this when the decision changed. You will recheck this test and all tests that depend on it. Earlier answers are filled in for you to confirm. To fix a name or wording, choose Edit review instead.</p>" +
+                    actor("Reopened by"),
                 "Reopen",
-                () => commit({ type: "reopen", id: t.id }),
+                (d) => commit({ type: "reopen", id: t.id, ...d }),
             );
             break;
         case "finding":
@@ -267,12 +275,13 @@ function humanAction(action, arg) {
                 unattached(t)
                     .map(
                         (e, i) =>
-                            `<div class="between card"><p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b>${e.about ? "<small>About “" + esc(e.about) + "”</small>" : ""}${e.corrected ? "<small>Corrected by " + esc(e.corrected) + "</small>" : ""}<br>${esc(e.text)}</p>${button("amend", "Edit", "link", "evidence:" + t.evidence.indexOf(e), `aria-label="Edit ${e.actor ? e.kind.toLowerCase() : "evidence"} ${i + 1}"`)}</div>`,
+                            `<div class="between card"><p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b>${e.about ? "<small>About “" + esc(e.about) + "”</small>" : ""}${e.corrected ? "<small>Corrected by " + esc(e.corrected) + "</small>" : ""}<br>${esc(e.text)}</p>${button("amend", "Edit", "link", "evidence:" + t.evidence.indexOf(e), `aria-label="Edit ${["Finding", "Response"].includes(e.kind) ? e.kind.toLowerCase() : "evidence"} ${i + 1}"`)}</div>`,
                     )
                     .join("") +
                     '<p class="sub">Record a run ID, artifact path or document reference. Raise a question separately for discrepancies. Evidence alone never marks a test reviewed.</p>' +
                     '<label>Basis<select name="kind"><option>Mock</option><option>Physical</option><option>Document</option><option>Unknown</option></select></label>' +
-                    area("text", "Reference and observations"),
+                    area("text", "Reference and observations") +
+                    actor("Added by"),
                 "Add reference",
                 (d) => commit({ type: "evidence", id: t.id, ...d }),
             );
@@ -299,14 +308,16 @@ function refDialog(id) {
     const t = selected(),
         e = t.refs.find((x) => x.id === id);
     const canPin =
-        e.role === "legacy" && e !== M.primary(t) && t.refs.find((x) => x.source === e.source) === e;
+        e.role === "legacy" &&
+        !M.covered(t, M.primary).includes(e) &&
+        t.refs.find((x) => M.versionOf(x) === M.versionOf(e)) === e;
     modal(
         "Source details",
         `<p><b>${esc(M.short(e))}</b></p><p>${esc(e.symbol || "Manual excerpt")}</p>
  ${e.sha256 ? '<p>File SHA-256</p><p class="sub">' + esc(e.sha256) + '</p><p class="sub">Supplied by ' + esc(t.generator) + ". Use the extractor to verify the original file.</p>" : ""}
- ${canPin ? "<p>Changing the primary reopens affected reviews. Original citations stay attached to their sources.</p>" : ""}`,
+ ${canPin ? "<p>Changing the primary reopens affected reviews. Original citations stay attached to their sources.</p>" + actor("Changed by") : ""}`,
         canPin ? "Make primary" : "",
-        () => commit({ type: "primary", id: t.id, ref: id }),
+        (d) => commit({ type: "primary", id: t.id, ref: id, ...d }),
     );
 }
 function chosenFile() {
@@ -314,17 +325,13 @@ function chosenFile() {
 }
 async function readChosen(file) {
     // Each project is still held to its own 24 MiB limit when it is loaded.
-    if (file.size > 200 * 1024 * 1024) throw Error("File too large. Limit is 200 MiB.");
-    const review = reviewFiles.open(new Uint8Array(await file.arrayBuffer()));
-    // Say so before asking whether to trust a file that cannot be loaded anyway.
-    if (review.kind !== "draft") M.readable(review.data);
-    return review;
+    if (file.size > C.maxBytes) throw Error("File too large. Limit is 200 MiB.");
+    return reviewFiles.open(new Uint8Array(await file.arrayBuffer()), M.readable);
 }
 async function openDraft(data, name = "") {
     const p = M.project(name.trim() || data.project || "Imported draft");
     M.apply(p, { type: "import", data });
-    await newProject(p);
-    toast("Opened as a new project");
+    if (await newProject(p)) toast("Opened as a new project");
 }
 function openDialog() {
     modal(
@@ -350,8 +357,9 @@ function restoreDialog(data) {
  <p>This backup includes recorded human decisions. Only restore it if you trust who sent it. It opens as a separate copy.</p>`,
         "Restore as copy",
         async () => {
-            restored.name = restored.name.slice(0, 170) + " (copy)";
-            await newProject(restored);
+            // The longer name must not make a backup too large that fits without it.
+            const copy = { ...restored, name: reviewFiles.copyName(restored.name, 170) };
+            await newProject(C.projectSize(copy) > M.maxBytes ? restored : copy);
         },
     );
 }
@@ -361,7 +369,7 @@ function importDialog() {
     modal(
         "Import agent draft",
         `<p>Adding to this project updates tests with matching project and test IDs. Changed tests and their dependents reopen. Tests absent from the draft stay.</p>
- ${chosenFile()}<label>Open in<select name="into">${option("current", "This project · " + project.name, into)}${option("new", "A new project", into)}</select></label>`,
+ ${chosenFile()}<label>Open in<select name="into">${option("current", "This project · " + currentSuiteTitle(), into)}${option("new", "A new project", into)}</select></label>`,
         "Import draft",
         async ({ file, into }) => {
             const { kind, data } = await readChosen(file);
@@ -372,12 +380,21 @@ function importDialog() {
         },
     );
 }
+// Identify same-name downloads without replaying every saved project.
+function projectInfo({ id, data, updated }) {
+    const draft = Array.isArray(data.events) && data.events.find((e) => e?.cmd?.type === "import")?.cmd.data?.project;
+    const info = (typeof draft === "string" ? "Draft ID · " + draft + " · " : "") + "Last saved " + new Date(updated).toLocaleString();
+    return info + " [" + id + "]";
+}
+function projectChoice(x) {
+    return `<label class="tick"><input type="checkbox" name="project" value="${esc(x.id)}"><span>${esc(x.data.name)}<small>${x.id === projectId ? "Open now · " : ""}${esc(projectInfo(x))}</small></span></label>`;
+}
 async function deleteDialog(id) {
     const saved = offline ? { data: project } : await store.read(id);
     if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
     modal(
         "Delete project?",
-        `<p><b>${esc(saved.data.name)}</b></p>
+        `<p><b>${esc(saved.data.name)}</b>${offline ? "" : `<small>${esc(projectInfo(saved))}</small>`}</p>
  <p>This removes its tests, code and review decisions from this browser. It cannot be undone. To keep a copy, cancel and use Export while the project is open.</p>`,
         "Delete project",
         async () => {
@@ -385,10 +402,7 @@ async function deleteDialog(id) {
                 await store.save([{ id, expected: saved.version, data: null }]);
                 store.forget(id);
             }
-            if (id === projectId && audit) await openCollection(audit.data.id);
-            else if (id === projectId) await welcome();
-            else await projectMenu();
-            toast("Project deleted");
+            await refreshAfterDelete(id === projectId, "Project deleted");
         },
     );
 }
@@ -400,10 +414,7 @@ async function cleanDialog() {
     const group = (title, list) =>
         list.length
             ? `<fieldset><label class="tick"><input type="checkbox" data-all>${title} (${list.length})</label>${list
-                  .map(
-                      (x) =>
-                          `<label class="tick"><input type="checkbox" name="project" value="${esc(x.id)}"><span>${esc(x.data.name)}<small>${x.id === projectId ? "Open now · " : ""}Last saved ${esc(new Date(x.updated).toLocaleString())}</small></span></label>`,
-                  )
+                  .map(projectChoice)
                   .join("")}</fieldset>`
             : "";
     modal(
@@ -422,36 +433,55 @@ async function cleanDialog() {
             const kept = chosen.filter(worked);
             modal(
                 "Delete " + plural(chosen.length, "project") + "?",
-                `<p>This cannot be undone.${kept.length ? ` <b>${kept.length} of them ${kept.length === 1 ? "has" : "have"} review work or edits:</b>` : " None of them has review work."}</p>${kept.map((x) => `<div class="card">${esc(x.data.name)}</div>`).join("")}`,
+                `<p>This cannot be undone.${kept.length ? ` <b>${kept.length} of them ${kept.length === 1 ? "has" : "have"} review work or edits:</b>` : " None of them has review work."}</p>` +
+                    chosen.map((x) => `<div class="card">${esc(x.data.name)}<small>${worked(x) ? "With review work or edits · " : ""}${esc(projectInfo(x))}</small></div>`).join(""),
                 "Delete",
                 async () => {
-                    // Another tab may have put one into a collection since.
-                    const still = new Set((await loose()).map((x) => x.id));
-                    if (chosen.some((x) => !still.has(x.id)))
-                        throw Error("These projects changed in another tab. Reopen Projects and try again.");
                     await store.save(chosen.map((x) => ({ id: x.id, expected: x.version, data: null })));
                     for (const x of chosen) store.forget(x.id);
-                    if (chosen.some((x) => x.id === projectId)) await welcome();
-                    else await projectMenu();
-                    toast(plural(chosen.length, "project") + " deleted");
+                    await refreshAfterDelete(chosen.some((x) => x.id === projectId), plural(chosen.length, "project") + " deleted");
                 },
             );
         },
     );
+}
+// Once a write commits, a failed refresh must never offer the write
+// again. The retry reads the latest version, including other tabs' edits.
+function refreshAfterDelete(current, message) {
+    return refreshAfterCommit(message, message, "Refresh Projects", current ? welcome : projectMenu, () => toast(message));
+}
+function refreshAfterSave(name, title, retry, refresh, done, saved = true) {
+    return refreshAfterCommit("Saved “" + name + "”", title, retry, refresh, done, saved);
+}
+async function refreshAfterCommit(message, title, retry, refresh, done, saved = true) {
+    try {
+        await refresh();
+    } catch (err) {
+        if (!saved) throw err;
+        return modal(title, "<p>" + esc(message) + " but could not refresh the view. " +
+            esc(err.message) + "</p>", retry, async () => {
+                await refresh();
+                done?.();
+            });
+    }
+    done?.();
 }
 async function renameDialog(id) {
     const saved = await store.read(id);
     if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
     modal(
         "Rename project",
-        input("name", "Project name", saved.data.name),
+        input("name", "Project name", saved.data.name) + `<small>${esc(projectInfo(saved))}</small>`,
         "Rename",
         async ({ name }) => {
-            await store.put(id, saved.version, { ...saved.data, name: M.project(name).name });
-            // Load the stored copy, so an edit from another tab is never overwritten.
-            if (id === projectId) await loadProject(id);
-            await projectMenu();
-            toast("Project renamed");
+            const data = { ...saved.data, name: M.project(name).name };
+            const marker = Object.hasOwn(data, "level") ? 0 : M.versionBytes;
+            if (M.size(data) + marker > M.maxBytes) throw Error("Project limit reached. Choose a shorter name.");
+            await store.save([{ id, expected: saved.version, data, alone: true }]);
+            await refreshAfterSave(data.name, "Project renamed", "Refresh Projects", async () => {
+                if (id === projectId) await loadProject(id);
+                await projectMenu();
+            }, () => toast("Project renamed"));
         },
     );
 }
@@ -468,8 +498,25 @@ function exportDialog() {
 const savedRow = (open, kind, name, id) =>
     `<div class="saved">${open}${glyph("rename" + kind, "rename", "Rename " + esc(name), id)}${glyph("delete" + kind, "trash", "Delete " + esc(name), id)}</div>`;
 async function projectMenu() {
-    const saved = offline ? [] : await loose();
-    const groups = offline ? [] : (await store.read()).filter((x) => x.kind);
+    const all = offline ? [] : await store.read();
+    const saved = await loose(all);
+    const groups = all.filter((x) => x.kind);
+    const seen = new Set(), duplicate = new Set();
+    for (const x of [...groups, ...saved]) {
+        const name = C.displayedName(x.data.name);
+        if (seen.has(name)) duplicate.add(name);
+        seen.add(name);
+    }
+    const needsId = (x) => duplicate.has(C.displayedName(x.data.name));
+    const updated = new Map(all.map((x) => [x.id, x.updated]));
+    // A sign-off updates the project without changing the collection record.
+    const collectionRow = (x) => {
+        const { name, id, suites } = x.data;
+        const latest = suites.reduce((at, s) => updated.get(s.project) > at ? updated.get(s.project) : at, x.updated);
+        const title = needsId(x) ? name + " [" + id + "]" : name;
+        const activity = needsId(x) ? " · Last saved " + new Date(latest).toLocaleString() : "";
+        return savedRow(item("collection", title + " · " + plural(suites.length, "suite") + activity, id), "collection", title, id);
+    };
     modal(
         "Projects",
         item("create", "New project") +
@@ -479,14 +526,7 @@ async function projectMenu() {
             (groups.length ? '<p class="sub">Collections in this browser</p>' : "") +
             groups
                 .sort((a, b) => b.updated.localeCompare(a.updated))
-                .map((x) =>
-                    savedRow(
-                        item("collection", x.data.name + " · " + plural(x.data.suites.length, "suite"), x.data.id),
-                        "collection",
-                        x.data.name,
-                        x.data.id,
-                    ),
-                )
+                .map(collectionRow)
                 .join("") +
             (saved.length
                 ? `<div class="between"><p class="sub">Projects in this browser</p>${button("clean", "Clean up", "link")}</div>`
@@ -495,9 +535,9 @@ async function projectMenu() {
                 .sort((a, b) => b.updated.localeCompare(a.updated))
                 .map((x) =>
                     savedRow(
-                        item("switch", x.data.name + " · " + new Date(x.updated).toLocaleString(), x.id),
+                        item("switch", x.data.name + " · " + (needsId(x) ? projectInfo(x) : new Date(x.updated).toLocaleString()), x.id),
                         "",
-                        x.data.name,
+                        needsId(x) ? x.data.name + " [" + x.id + "]" : x.data.name,
                         x.id,
                     ),
                 )

@@ -64,6 +64,11 @@ public partial class RunTestViewModel
         }
 
         var request = _runSession.PendingInteraction;
+        if (_runControl.IsPaused && request?.Readout is { RequireInRange: true })
+        {
+            Status = Interaction.InteractionValidationError = "The run is paused. Select Resume, then review the new reading.";
+            return;
+        }
         if (!Interaction.TryCollectResponse(request, out var values))
         {
             Status = Interaction.InteractionValidationError!;

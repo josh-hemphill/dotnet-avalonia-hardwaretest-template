@@ -1,10 +1,10 @@
 # Adopting the published instrument helpers
 
 HardwareTest restores the public SDK, drivers and OpenTAP integration at
-`0.4.0-alpha.4` and IO, Analysis and Workflows at `0.1.0-alpha.2`. The
+`0.4.0-alpha.5` and IO, Analysis and Workflows at `0.1.0-alpha.3`. The
 bundled TAP archive is checked against its published digest, internal manifest
 and five neutral payload DLLs. The default build keeps the installed OpenTAP
-plugin separate from NuGet-only compile references. [Public cohort receipt](../tools/instruments/cohort.json) · [SDK and helpers](https://github.com/josh-hemphill/instrument-components/releases/tag/driver-sdk-v0.4.0-alpha.4)
+plugin separate from NuGet-only compile references. [Public cohort receipt](../tools/instruments/cohort.json) · [SDK and helpers](https://github.com/josh-hemphill/instrument-components/releases/tag/driver-sdk-v0.4.0-alpha.5)
 
 ## Migrate resources and steps deliberately
 
@@ -91,8 +91,8 @@ hardware compatibility or transition timing. Keep physical execution disabled
 until station commissioning and a separately recorded bench validation are ready.
 
 The upstream Native AOT checks cover the standalone SDK consumers listed in the
-alpha.4 handoff. HardwareTest exercises the managed OpenTAP path through saved
-plans and the Worker. [Alpha.4 integration handoff](https://github.com/josh-hemphill/instrument-components/blob/bab635813b40b88782fee1d9217f53ca39aa3398/docs/releases/0.4.0-alpha.4/INTEGRATION.md)
+alpha.5 handoff. HardwareTest exercises the managed OpenTAP path through saved
+plans and the Worker. [Alpha.5 integration handoff](https://github.com/josh-hemphill/instrument-components/blob/52e2ca4e2cc36b1911e38f10fda574b4ebc24b54/docs/releases/0.4.0-alpha.5/INTEGRATION.md)
 
 ### Completion, cancellation, and diagnostics
 

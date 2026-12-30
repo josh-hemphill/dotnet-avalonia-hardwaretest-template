@@ -29,6 +29,9 @@ public partial class RunTestViewModel
     private string? _pendingStatus;
     private double _pendingPercent;
     private bool _pendingForceFlush;
+    // A live reading arrives four times a second. Alone it changes only the prompt.
+    private bool _pendingReadout;
+    private bool _pendingProgress;
     private bool _pendingAwaitingOperator;
     private string? _pendingOperatorPrompt;
     private OperatorInteractionRequest? _pendingInteractionRequest;
@@ -53,6 +56,7 @@ public partial class RunTestViewModel
 
         lock (_progressSync)
         {
+            _pendingProgress = true;
             _pendingPercent = progress.OverallPercent;
             if (!string.IsNullOrWhiteSpace(progress.Message))
             {
@@ -141,6 +145,7 @@ public partial class RunTestViewModel
 
             _pendingAwaitingOperator = true;
             _pendingInteractionRequest = update;
+            _pendingReadout = true;
             _pendingForceFlush = true;
         }
         ScheduleUiFlush();
@@ -165,6 +170,8 @@ public partial class RunTestViewModel
             _pendingStepName = null;
             _pendingIterationText = null;
             _pendingForceFlush = false;
+            _pendingReadout = false;
+            _pendingProgress = false;
             _pendingAwaitingOperator = false;
             _pendingOperatorPrompt = null;
             _pendingInteractionRequest = null;
@@ -175,6 +182,7 @@ public partial class RunTestViewModel
     {
         lock (_progressSync)
         {
+            _pendingProgress = true;
             _pendingForceFlush = true;
         }
 
@@ -305,8 +313,11 @@ public partial class RunTestViewModel
 
     private void PublishFrame(PendingFrame frame)
     {
-        OverallPercent = frame.Percent;
-        if (frame.Status is not null)
+        // A live reading changes only its prompt. The status line may hold the reason why
+        // Continue was refused.
+        var readingOnly = frame.Readout && !frame.Progress && frame.Details is null && frame.Events is not { Count: > 0 };
+        if (!readingOnly) OverallPercent = frame.Percent;
+        if (!readingOnly && frame.Status is not null)
         {
             Status = _runControl.IsPaused ? $"Paused — {frame.Status}" : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status;
         }
@@ -318,6 +329,7 @@ public partial class RunTestViewModel
             Interaction.IsAwaitingOperator = true;
         }
 
+        if (readingOnly) return;
         if (frame.Details is not null)
         {
             _ = StepDetail.AppendDetailLines(frame.Details, MaxDetailLinesPerFlush);
@@ -376,8 +388,11 @@ public partial class RunTestViewModel
             return;
         }
 
-        // Measurement and event labels describe evidence. The step verdict describes execution.
-        var status = progress.Sample is null && progress.Event is null ? progress.StatusText : null;
+        // A result table can arrive before or after the step verdict. Keep its detail
+        // without replacing execution state, including the real operator wait.
+        var table = progress.Sample is not null || progress.Event is not null
+            || progress.StatusText is "Analyze" or "Identity" or "Operator prompt noted";
+        var status = table ? null : progress.StatusText;
         if (status is null && progress.Verdict is null && progress.KeyValue is null)
         {
             return;
@@ -430,9 +445,13 @@ public partial class RunTestViewModel
                 StepPath = _pendingStepPath,
                 StepName = _pendingStepName,
                 IterationText = _pendingIterationText,
+                Readout = _pendingReadout,
+                Progress = _pendingProgress,
             };
 
             _pendingForceFlush = false;
+            _pendingReadout = false;
+            _pendingProgress = false;
             _pendingAwaitingOperator = false;
             _pendingOperatorPrompt = null;
             _pendingInteractionRequest = null;
@@ -490,6 +509,9 @@ public partial class RunTestViewModel
             {
                 _pendingForceFlush = true;
             }
+
+            _pendingReadout |= frame.Readout;
+            _pendingProgress |= frame.Progress;
 
             if (frame.Awaiting)
             {
@@ -553,33 +575,5 @@ public partial class RunTestViewModel
         }
 
         _pendingDetails.Enqueue(line);
-    }
-
-    private sealed record StepUpdate(string? Id, string? Path, string? Status, string? Verdict, string? KeyValue)
-    {
-        public StepUpdate WithFallback(StepUpdate earlier) => new(
-            Id ?? earlier.Id, Path ?? earlier.Path, Status ?? earlier.Status,
-            Verdict ?? earlier.Verdict, KeyValue ?? earlier.KeyValue);
-    }
-
-    /// One coalesced progress snapshot handed from the ingest lock to the UI thread.
-    private sealed class PendingFrame
-    {
-        public string? Status { get; init; }
-        public double Percent { get; init; }
-        public MeasurementSampleEvent? Sample { get; init; }
-        public string? SampleStepPath { get; init; }
-        public MeasurementSampleEvent[] CaptureSamples { get; init; } = [];
-        public (MeasurementSampleEvent Sample, string? Path)[] Bands { get; init; } = [];
-        public List<MeasurementEventMark>? Events { get; init; }
-        public bool Force { get; init; }
-        public bool Awaiting { get; init; }
-        public string? Prompt { get; init; }
-        public OperatorInteractionRequest? InteractionRequest { get; init; }
-        public List<string>? Details { get; init; }
-        public StepUpdate[] StepUpdates { get; init; } = [];
-        public string? StepPath { get; init; }
-        public string? StepName { get; init; }
-        public string? IterationText { get; init; }
     }
 }

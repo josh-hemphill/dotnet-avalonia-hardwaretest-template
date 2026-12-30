@@ -519,6 +519,7 @@ svg {
     background: var(--soft);
     font-weight: 600;
 }
+.collection-id,
 .suites small {
     display: block;
 }
@@ -631,6 +632,9 @@ body:has(.reader) {
     background: var(--code-bar);
     border-bottom: 1px solid var(--line-soft);
     flex-wrap: nowrap;
+}
+.filehead.tall {
+    position: static;
 }
 .filehead > .flex {
     flex-wrap: nowrap;

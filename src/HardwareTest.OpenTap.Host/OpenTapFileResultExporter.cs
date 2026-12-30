@@ -167,9 +167,10 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 ? 0
                 : columns.Max(c => c.Data?.Length ?? 0);
 
+        var stepRun = Escape(stepRunId.ToString());
         if (rowCount == 0)
         {
-            writer.Write(Escape(stepRunId.ToString()));
+            writer.Write(stepRun);
             for (var c = 0; c < columns.Length; c++)
             {
                 writer.Write(',');
@@ -180,14 +181,11 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
             return;
         }
 
+        // Both start every row.
+        var prefix = publication is null ? stepRun : stepRun + "," + Escape(publication);
         for (var row = 0; row < rowCount; row++)
         {
-            writer.Write(Escape(stepRunId.ToString()));
-            if (publication is not null)
-            {
-                writer.Write(',');
-                writer.Write(Escape(publication));
-            }
+            writer.Write(prefix);
             var skipped = Skipped(row);
             foreach (var column in columns)
             {

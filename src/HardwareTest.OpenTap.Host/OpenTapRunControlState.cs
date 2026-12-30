@@ -124,6 +124,7 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             _manualPause = true;
+            _pauses++;
             IsPaused = true;
             _pauseGate.Reset();
         }
@@ -136,7 +137,14 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
-            if (transportOnly && PendingInteraction is not null) return false;
+            if (transportOnly && PendingInteraction is not null)
+            {
+                // Pause can land just after a guarded prompt opens. Resume restarts its readings
+                // and answers nothing: the prompt still holds the run and needs a new reading.
+                if (_manualPause) _readoutTimestamp = null;
+                _manualPause = false;
+                return false;
+            }
             if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return false;
             // A delayed or duplicate response must not complete a newer request.
             if (response is not null && (PendingInteraction is null || response.RequestId != PendingInteraction.Id)) return false;
@@ -265,12 +273,18 @@ public sealed class OpenTapRunControlState : IDisposable
         }
     }
 
-    internal double? ReadPending(string id, Func<CancellationToken, double?> read)
+    // Counts pauses, so a reading that began before one is never published after it.
+    private long _pauses;
+
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read) => ReadPending(id, read, out _);
+
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read, out long pauses)
     {
         var previous = _readout;
         CancellationToken token;
         lock (_sync)
         {
+            pauses = _pauses;
             if (_manualPause || PendingInteraction?.Id != id || _cts is null || _cts.IsCancellationRequested
                 || !_interactions.TryGetValue(id, out var completion) || completion.Task.IsCompleted)
             {
@@ -312,6 +326,21 @@ public sealed class OpenTapRunControlState : IDisposable
 
     public bool WaitPauseGate(int millisecondsTimeout) => _pauseGate.Wait(millisecondsTimeout);
 
+    /// A paused run cannot take the live reading that a guarded prompt needs, so it waits here
+    /// where Resume is still offered. Returns early on cancellation, which ends the prompt itself.
+    internal void WaitBeforePrompt(OperatorInteractionRequest request)
+    {
+        if (request.Readout is not { RequireInRange: true }) return;
+        while (true)
+        {
+            lock (_sync)
+            {
+                if (!_manualPause || _cts is null || _cts.IsCancellationRequested) return;
+            }
+            _ = _pauseGate.Wait(50);
+        }
+    }
+
     public void BeginPendingInteraction(OperatorInteractionRequest request)
     {
         request.Readout?.Validate();
@@ -342,15 +371,22 @@ public sealed class OpenTapRunControlState : IDisposable
         RaiseOperatorState();
     }
 
-    public bool UpdatePendingReadout(OperatorInteractionRequest update)
+    public bool UpdatePendingReadout(OperatorInteractionRequest update) => UpdatePendingReadout(update, null);
+
+    /// <param name="pauses">The count when the reading began. A pause since then discards it,
+    /// even when Resume came before the instrument answered.</param>
+    internal bool UpdatePendingReadout(OperatorInteractionRequest update, long? pauses)
     {
         lock (_sync)
         {
+            if (pauses is { } began && began != _pauses) return false;
             if (PendingInteraction is not { } pending || pending.Id != update.Id || _cts?.IsCancellationRequested == true
                 || update.ReadoutSequence <= pending.ReadoutSequence)
             {
                 return false;
             }
+            // A paused prompt takes no readings. Say once that it has none, then stay quiet.
+            if (_manualPause && pending.Readout?.Value is null) return false;
             // Readout refreshes cannot change the active prompt contract.
             var value = update.Readout?.Value;
             if (value is { } measured && !double.IsFinite(measured)) value = null;

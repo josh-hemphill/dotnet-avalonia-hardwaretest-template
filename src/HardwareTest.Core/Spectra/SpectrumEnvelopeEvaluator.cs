@@ -177,12 +177,13 @@ public static partial class SpectrumEnvelopeEvaluator
 
         if (!peak && envelope.ScoringBasis == SpectrumEnvelope.PublishedPeakBins)
             return Result(capture.Key.CaptureId, capture.Key.StepRunId, [], "Error", "Published peak bin scoring needs a PeakBins capture.");
+        var proportional = resolution.Resolved?.Mode == SpectrumFrequencyBinding.Proportional;
         var bands = envelope.Bands.Select(band =>
         {
             if (peak && envelope.ScoringBasis == SpectrumEnvelope.PublishedPeakBins)
-                return ScorePublishedPeakBins(band, evaluated, points);
-            if (band.MaximumMeanExcursionDb is not null) return ScoreInterpolated(band, envelope.Knots, points);
-            return Score(band, evaluated, points, peak);
+                return ScorePublishedPeakBins(band, evaluated, points, proportional);
+            if (band.MaximumMeanExcursionDb is not null) return ScoreInterpolated(band, envelope.Knots, points, proportional);
+            return Score(band, evaluated, points, peak, proportional);
         }).ToArray();
         var verdict = bands.Any(band => band.Verdict == "Error") ? "Error" : bands.Any(band => band.Verdict == "Fail") ? "Fail" : "Pass";
         return Result(capture.Key.CaptureId, capture.Key.StepRunId, bands, verdict,
@@ -222,10 +223,10 @@ public static partial class SpectrumEnvelopeEvaluator
 
     private static SpectrumBandScore Score(SpectrumBand band,
         List<(double Hz, double AbsoluteDeviation, double Excursion)> points,
-        StoredSample[] capture, bool peak)
+        StoredSample[] capture, bool peak, bool proportional)
     {
         var inside = points.Where(point => point.Hz >= band.StartHz && point.Hz <= band.EndHz).ToArray();
-        if (!HasBandSpacing(band, capture, inside.Length))
+        if (!HasBandSpacing(band, capture, inside.Length, proportional))
         {
             return new(band.Name, inside.Length, null, null, null, "Error",
                 $"{band.Name}: the capture does not meet band coverage and spacing requirements.");

@@ -477,9 +477,13 @@ public sealed class InstrumentsViewModelTests
             Assert.True(rebound.HasLastIdn);
             Assert.Equal("MOCK::NEW-B", idn.Find(slot.PlanId, slot.SlotName)!.Resource);
             store.AppSettings.PlanSlotOverrides.Clear();
-            var defaultAgain = CreateVm(store, idnStore: new FileStationIdnStore(dir)).SlotOverrides.Single(s => s.PlanId == slot.PlanId && s.SlotName == slot.SlotName);
+            var last = CreateVm(store, idnStore: new FileStationIdnStore(dir));
+            var defaultAgain = last.SlotOverrides.Single(s => s.PlanId == slot.PlanId && s.SlotName == slot.SlotName);
             Assert.Equal(original, defaultAgain.EffectiveResource);
             Assert.False(defaultAgain.HasLastIdn);
+            // The refresh also waits for the identity that opening the page forgets.
+            await last.RefreshSlotsCommand.ExecuteAsync();
+            Assert.Null(idn.Find(slot.PlanId, slot.SlotName));
         }
         finally { Directory.Delete(dir, recursive: true); }
     }

@@ -80,11 +80,6 @@ public sealed class ProgramSidecar
         }
     }
 
-    [JsonIgnore]
-    public string RequiredOperatorCapability => ProgramReportContract.Capability(
-        ReferenceRules is { Count: > 0 }, ReportPlotPolicy is not null, SessionFields?.Any(input => input.RequiresVersion2()) == true,
-        SpectrumEnvelopes?.Any(envelope => envelope.FrequencyBinding?.Mode is not null) == true);
-
     public Dictionary<string, string>? ReportTemplates { get; set; }
     /// When false, Run Selected excludes SafeShutdownStep (suite-scoped cleanup only). Default true.
     public bool? SelectionIncludesCleanup { get; set; }
@@ -106,12 +101,18 @@ public sealed class ProgramSidecar
     public string? NativeGpibSimulationScenario { get; set; }
     public SpectrumEnvelope[]? SpectrumEnvelopes { get; set; }
 
-    public static void RequireSupportedJson(string json)
+    /// Returns the Operator capability that the settings need.
+    public static string RequireSupportedJson(string json)
     {
         using var document = JsonDocument.Parse(json);
-        ProgramReferenceDeclarations.RequireSupportedJson(document.RootElement);
-        ProgramSpectrumDeclarations.RequireSupportedJson(document.RootElement);
-        _ = ProgramReportContract.RequiredCapability(document.RootElement);
+        return RequireSupportedJson(document.RootElement);
+    }
+
+    internal static string RequireSupportedJson(JsonElement root)
+    {
+        ProgramReferenceDeclarations.RequireSupportedJson(root);
+        ProgramSpectrumDeclarations.RequireSupportedJson(root);
+        return ProgramReportContract.RequiredCapability(root);
     }
 
     public string? SessionDeclarationError()
@@ -232,7 +233,7 @@ public static class ProgramCatalog
                 {
                     _ = BenchProgramHandoff.ValidateProgram(file);
                     var raw = File.ReadAllText(sidecarPath);
-                    ProgramSidecar.RequireSupportedJson(raw);
+                    _ = ProgramSidecar.RequireSupportedJson(raw);
                     var parsed = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
                     if (parsed?.SessionDeclarationError() is { } error)
                         warnings.Add($"Invalid sidecar {id}.program.json: {error}");
@@ -469,11 +470,11 @@ public static class ProgramCatalog
             using var stream = new MemoryStream(bytes, writable: false);
             using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
             var raw = reader.ReadToEnd();
-            ProgramSidecar.RequireSupportedJson(raw);
+            var capability = ProgramSidecar.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidDataException("The program sidecar is empty.");
             if (BenchProgramHandoff.ReadReceipt(tapPlanPath) is { } receipt
-                && receipt.RequiredOperatorCapability != BenchProgramHandoff.RequiredCapability(bytes))
+                && receipt.RequiredOperatorCapability != capability)
             {
                 throw new InvalidDataException("The bench receipt does not declare the required Operator features.");
             }

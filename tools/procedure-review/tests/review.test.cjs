@@ -34,6 +34,19 @@ function manual(id, depends = [], name = "Meter") {
         target: { ...legacy, file: "Meter.cs" },
     };
 }
+test("an incomplete manual excerpt names the missing field and source before saving", () => {
+    const p = M.project("Bench");
+    M.apply(p, { type: "add", names: ["Meter"], group: "Setup" });
+    const saved = structuredClone(p);
+    for (const role of ["legacy", "target"])
+    for (const [key, field] of [["file", "File and symbol"], ["revision", "Revision"], ["text", "Code excerpt"]]) {
+        const cmd = manual(1);
+        cmd[role][key] = "  ";
+        const section = role === "target" ? "HardwareTest implementation" : "legacy source";
+        assert.throws(() => M.apply(p, cmd), { message: "Fill in “" + field + "” for the " + section + "." });
+        assert.deepEqual(p, saved);
+    }
+});
 function tmp(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ht-review-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -48,6 +61,27 @@ test("offline build embeds executable source with a matching CSP hash", (t) => {
     assert.ok(html.includes("script-src 'sha256-" + hash + "'"));
     assert.doesNotMatch(html, /<script src=|<link /);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "example.review.json"))), packet());
+});
+test("the build code covers the template and stylesheet while the CSP hash covers only the script", (t) => {
+    const dir = tmp(t), read = fs.readFileSync;
+    let changed;
+    t.mock.method(fs, "readFileSync", (file, ...args) => {
+        const data = read(file, ...args);
+        return changed && file === path.join(__dirname, "../src", changed) ? data + "\n" : data;
+    });
+    const codes = (file) => {
+        changed = file;
+        build(dir);
+        const html = read(path.join(dir, "index.html"), "utf8");
+        return { build: html.match(/data-build="([a-f0-9]+)"/)[1], script: html.match(/script-src 'sha256-([^']+)'/)[1] };
+    };
+    const first = codes();
+    for (const file of ["style.css", "page.html"]) {
+        const other = codes(file);
+        assert.notEqual(other.build, first.build);
+        assert.equal(other.script, first.script);
+    }
+    assert.deepEqual(codes(), first);
 });
 test("re-extraction checks raw source bytes outside cited ranges and exact supplied text", (t) => {
     const dir = tmp(t),
@@ -112,6 +146,13 @@ test("reject invalid input, conflicts, unknown fields, ranges and escaping paths
         d.tests[0].excerpts[0].file = "linked/2024/analog.py";
         assert.throws(() => extract(d, root), /outside source root/);
     }
+});
+test("invalid UTF-8 identifies the source excerpt file", (t) => {
+    const dir = tmp(t), input = plan();
+    fs.cpSync(fixtures, dir, { recursive: true });
+    const { file } = input.tests[0].excerpts[1];
+    fs.writeFileSync(path.join(dir, file), Buffer.from([0xb5]));
+    assert.throws(() => extract(input, dir), (err) => err.message.includes(file) && /UTF-8/.test(err.message));
 });
 test("agent questions require human disposition and review, no-op refresh keeps approvals", () => {
     const p = sample(),
@@ -296,7 +337,7 @@ test("a sign-off lists every excerpt it covers on both sides", () => {
     assert.deepEqual(M.covered(t, M.target).map((e) => e.id), ["target", "loaded"]);
     const excerpts = ["pair", "capture", "results", "target", "loaded"];
     const sign = (list) => M.apply(p, { type: "review", id: 2, actor: "Mel", excerpts: list });
-    for (const bad of [[], ["pair"], ["capture", "target"], [...excerpts, "spec"], [...excerpts, "pair"], "pair"])
+    for (const bad of [[], ["pair"], ["pair", "target"], excerpts.slice(0, 4), ["capture", "target"], [...excerpts, "spec"], [...excerpts, "pair"], "pair"])
         assert.throws(() => sign(bad), /sign-off/);
     assert.equal(t.review, null);
     sign(excerpts);
@@ -341,13 +382,143 @@ test("anyone can respond to a note, and a requested clarification never blocks",
         M.apply(p, { type: "import", data });
         return M.responses(p.tests[1], p.tests[1].notes[wanted]).length;
     };
+    assert.doesNotMatch(M.handoff(p), /given before this request/);
     assert.equal(refresh((n) => (n.ask = "Who used it?")), 1);
+    assert.match(M.handoff(p), /^(Previous )?Response by Mel to “[^”]*” \(given before this request\) · /m);
+    // It is shown with the new request, and does not count as its answer.
+    const [now] = M.unanswered(p.tests[1]);
+    assert.equal(now?.ask, "Who used it?");
+    assert.ok(M.earlier(now, M.responses(p.tests[1], now)[0]));
+    respond(wanted);
+    assert.equal(M.unanswered(p.tests[1]).length, 0);
+    assert.equal(refresh((n) => (n.ask = "Who used it?")), 2);
     assert.equal(refresh((n) => (n.explanation = "Something else")), 0);
-    assert.equal(p.tests[1].evidence.length, 1);
+    assert.equal(p.tests[1].evidence.length, 2);
     assert.deepEqual(M.replay(M.record(p)), p);
     const data = packet();
     data.tests[1].notes.find((n) => n.kind === "conflict").ask = "Why?";
     assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /leave out ask/);
+});
+test("responses follow the cited source and lines across refresh and replay", () => {
+    const data = packet();
+    const at = data.tests[1].notes.findIndex((n) => n.ask);
+    const p = sample();
+    const respond = (text) => M.apply(p, { type: "evidence", kind: "Response", id: 2, note: at, actor: "Mel", text });
+    respond("Fixture A");
+    const check = (name, expected) => {
+        const saved = JSON.parse(JSON.stringify(M.record(p)));
+        const restored = M.replay(saved);
+        assert.deepEqual(restored, p);
+        const t = restored.tests[1];
+        assert.deepEqual(M.responses(t, t.notes[at]).map((e) => e.text), expected, name);
+        assert.equal(M.unanswered(t).includes(t.notes[at]), !expected.length, name);
+        assert.equal(t.evidence[0].text, "Fixture A");
+    };
+    for (const [name, edit, matches] of [
+        ["different file", (e) => e.file = "2025/capture.py"],
+        ["different source", (e) => e.source = data.sources[1].id],
+        ["different unquoted line", (e) => e.text = e.text.replace("trigger()", "trigger(2)")],
+        ["changed quote", (e, c) => {
+            e.text = e.text.replace("station.arm", "station.armB");
+            c.quote = c.quote.replace("station.arm", "station.armB");
+        }],
+        ["uncited line", (e) => e.text = e.text.replace("capture_pair", "capture_both"), true],
+        ["comment only", (_, c) => c.comment = "Clarification", true],
+    ]) {
+        const next = structuredClone(data);
+        const test = next.tests[1];
+        edit(test.excerpts.find((e) => e.id === "capture"), test.notes[at].citations[0]);
+        M.apply(p, { type: "import", data: next });
+        check(name, matches ? ["Fixture A"] : []);
+    }
+    const other = structuredClone(data);
+    other.tests[1].excerpts.find((e) => e.id === "capture").file = "2025/capture.py";
+    M.apply(p, { type: "import", data: other });
+    respond("Fixture B");
+    check("new file", ["Fixture B"]);
+    M.apply(p, { type: "import", data });
+    check("original file", ["Fixture A"]);
+});
+test("requests that share their wording and code each need their own response", () => {
+    const d = packet();
+    const note = d.tests[1].notes.find((n) => n.ask);
+    d.tests[1].notes.push({ ...structuredClone(note), ask: "Which fixture was this for?" });
+    const p = M.project("Two requests");
+    M.apply(p, { type: "import", data: d });
+    const t = p.tests[1],
+        [first, second] = t.notes.filter((n) => n.ask);
+    const respond = (n, text) =>
+        M.apply(p, { type: "evidence", kind: "Response", id: 2, note: t.notes.indexOf(n), actor: "Mel", text });
+    respond(first, "Nobody else used it");
+    assert.deepEqual(M.unanswered(t), [second]);
+    respond(second, "Fixture B");
+    assert.equal(M.responses(t, first)[0].text, "Nobody else used it");
+    assert.equal(M.responses(t, second)[0].text, "Fixture B");
+    assert.deepEqual(M.replay(M.record(p)), p);
+    // A refreshed draft can move, drop or reword one of them. No answer changes owner.
+    const said = (change) => {
+        const next = M.replay(M.record(p)),
+            data = structuredClone(d);
+        change(data.tests[1].notes);
+        M.apply(next, { type: "import", data });
+        const [, u] = M.replay(M.record(next)).tests;
+        assert.equal(u.evidence.length, 2);
+        return u.notes.filter((n) => n.ask).map((n) => [n.ask, ...M.responses(u, n).map((e) => e.text)]);
+    };
+    const one = [note.ask, "Nobody else used it"],
+        two = ["Which fixture was this for?", "Fixture B"];
+    assert.deepEqual(said((notes) => notes.reverse()), [two, one]);
+    const at = d.tests[1].notes.findIndex((n) => n.ask);
+    assert.deepEqual(said((notes) => notes.splice(at, 1)), [two]);
+    assert.deepEqual(said((notes) => notes.pop()), [one]);
+    assert.deepEqual(said((notes) => (notes[at].ask = "Who?")), [["Who?"], two]);
+    assert.deepEqual(said((notes) => (notes.splice(at, 1), (notes.at(-1).ask = "Who?"))), [["Who?"]]);
+    assert.deepEqual(said((notes) => (notes[at].citations[0].comment = "Here")), [one, two]);
+});
+test("a response never moves to another note that asked the same thing", () => {
+    for (const late of [false, true]) {
+        const d = packet();
+        const { notes } = d.tests[1];
+        const at = notes.findIndex((n) => n.ask);
+        const other = structuredClone(notes[at]);
+        other.citations[0].comment = "Another place";
+        const both = structuredClone(d);
+        both.tests[1].notes.push(other);
+        const p = M.project("Same request twice");
+        // The second note can also arrive after the response.
+        M.apply(p, { type: "import", data: late ? d : both });
+        M.apply(p, { type: "evidence", kind: "Response", id: 2, note: at, actor: "Mel", text: "First only" });
+        if (late) M.apply(p, { type: "import", data: both });
+        const said = () => p.tests[1].notes.filter((n) => n.ask).map((n) => M.responses(p.tests[1], n).length);
+        assert.deepEqual(said(), [1, 0]);
+        const second = structuredClone(both);
+        second.tests[1].notes.splice(at, 1);
+        M.apply(p, { type: "import", data: second });
+        assert.deepEqual(said(), [0]);
+        assert.equal(M.unanswered(p.tests[1]).length, 1);
+        assert.equal(p.tests[1].evidence[0].text, "First only");
+        assert.deepEqual(M.replay(M.record(p)), p);
+        M.apply(p, { type: "import", data: both });
+        assert.deepEqual(said(), [1, 0]);
+    }
+});
+test("notes that are the same in every field share one response, also after a refresh", () => {
+    const d = packet();
+    const note = d.tests[1].notes.find((n) => n.ask);
+    d.tests[1].notes.push(structuredClone(note));
+    const p = M.project("Repeated request");
+    M.apply(p, { type: "import", data: d });
+    const twins = () => p.tests[1].notes.filter((n) => n.ask);
+    assert.equal(twins().length, 2);
+    const index = p.tests[1].notes.indexOf(twins()[1]);
+    M.apply(p, { type: "evidence", kind: "Response", id: 2, note: index, actor: "Mel", text: "Once" });
+    const said = () => twins().map((n) => M.responses(p.tests[1], n).map((e) => e.text));
+    assert.deepEqual(said(), [["Once"], ["Once"]]);
+    assert.deepEqual(M.unanswered(p.tests[1]), []);
+    // Once they ask different things, nobody knows which one was answered.
+    d.tests[1].notes.at(-1).ask = "Which fixture?";
+    M.apply(p, { type: "import", data: d });
+    assert.deepEqual(said(), [["Once"], []]);
 });
 test("the version covers everything a saved file can hold", () => {
     const names = [];
@@ -361,23 +532,83 @@ test("the version covers everything a saved file can hold", () => {
     };
     walk(schema, "");
     const source = fs.readFileSync(path.join(__dirname, "../src/model.js"), "utf8");
-    const operations = [...source.matchAll(/case "(\w+)"|cmd\.(\w+)|"(\w+)"\]\.includes\(cmd/g)].map((m) => m.slice(1).join(""));
+    // A field counts once for each operation, so adding one to another operation shows too.
+    let operation = "";
+    const operations = [...source.matchAll(/case "(\w+)"|cmd\.(\w+)|"(\w+)"\]\.includes\(cmd/g)].map(([, name, field, other]) => {
+        if (name) operation = name;
+        return name ?? other ?? operation + "." + field;
+    });
     const holds = [...names, ...new Set(operations)].sort().join("\n");
     const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
     // When this fails, a file may now hold something older apps cannot read. If so,
     // raise `level` in src/model.js. Then record the new pair here.
-    assert.deepEqual([M.level, digest], [2, "b39af7dff976"]);
+    assert.deepEqual([M.level, digest], [3, "64341e1f1e7b"]);
+});
+test("two dropped questions that differ only in a comment can be told apart", () => {
+    const data = packet();
+    const note = data.tests[0].notes.find((n) => n.kind === "question");
+    const [citation] = note.citations;
+    const ask = (comment) => ({ ...note, citations: [{ ...citation, comment }] });
+    data.tests[0].notes = [ask("Lower limit"), ask("Upper limit")];
+    const p = M.project("x");
+    M.apply(p, { type: "import", data });
+    const next = structuredClone(data);
+    next.tests[0].notes = [{ ...note, kind: "observation" }];
+    M.apply(p, { type: "import", data: next });
+    const check = (q) => {
+        const [a, b] = q.tests[0].questions.map(M.concern);
+        assert.match(a, /Previous draft[^]*Lower limit$/);
+        assert.match(b, /Upper limit$/);
+    };
+    check(p);
+    M.apply(p, { type: "resolve", id: 1, index: 1, actor: "Sam", answer: "Upper only" });
+    const again = M.replay(M.record(p));
+    check(again);
+    assert.match(again.tests[0].history.at(-1).message, /Upper limit[^]*Upper only/);
 });
 test("a backup from a newer app is refused, and older ones still open", () => {
     const backup = M.record(sample());
     assert.equal(backup.level, M.level);
-    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 2/);
+    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 3/);
+    assert.deepEqual(M.replay({ ...backup, level: 2 }), M.replay(backup));
     assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
+    assert.throws(() => M.replay({ ...backup, level: null }), /Invalid version/);
     const { level, ...older } = backup;
     assert.deepEqual(M.replay(older), M.replay(backup));
     const data = packet();
     data.tests[0].notes[0].later = "x";
     assert.throws(() => M.apply(M.project("x"), { type: "import", data }), /Unexpected field later.*newer version/);
+});
+test("the history says who reopened, flagged, repointed and added evidence", () => {
+    const p = sample(),
+        t = p.tests[0];
+    const last = () => t.history.at(-1).message;
+    answer(p);
+    approve(p);
+    M.apply(p, { type: "reopen", id: 1, actor: "Lee" });
+    assert.equal(last(), "Review reopened by Lee");
+    M.apply(p, { type: "flag", id: 1, owner: "Pat", text: "Why?", actor: "Lee" });
+    assert.equal(last(), "Raised by Lee · Pat · Why?");
+    M.apply(p, { type: "evidence", kind: "Mock", id: 1, text: "Run 1", actor: "Lee" });
+    assert.equal(last(), "Mock evidence by Lee · Run 1");
+    assert.equal(t.evidence.at(-1).actor, "Lee");
+    M.apply(p, { type: "evidence", kind: "Mock", id: 1, text: "Run 0" });
+    assert.ok(!("actor" in t.evidence.at(-1)));
+    M.apply(p, { ...edit(1, [], "worksheet 4"), actor: "Lee" });
+    assert.equal(last(), "Test details changed by Lee · expected behavior");
+    M.apply(p, edit(1, [], "worksheet 5"));
+    assert.equal(last(), "Test details changed");
+    // Files saved before names were kept still open.
+    M.apply(p, { type: "flag", id: 1, owner: "Pat", text: "When?" });
+    assert.equal(last(), "Pat · When?");
+    assert.deepEqual(M.replay(M.record(p)).tests, p.tests);
+});
+test("the text handoff names who recorded each entry", () => {
+    const p = sample();
+    M.apply(p, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Missing load" });
+    M.apply(p, { type: "evidence", kind: "Mock", id: 1, actor: "Lee", text: "Run 1" });
+    assert.match(M.handoff(p), /^Finding by Mel · Missing load · /m);
+    assert.match(M.handoff(p), /^Mock by Lee · Run 1 · /m);
 });
 test("saved entries can be corrected without losing the sign-off or the earlier wording", () => {
     const p = sample(),
@@ -472,4 +703,70 @@ test("opening a file identifies drafts and backups and explains the usual mistak
         file,
     ]);
     assert.equal(verified.status, 0, verified.stderr.toString());
+});
+test("answers saved by an earlier app stay with the question the reviewer saw", () => {
+    // Each history was saved by commit 1f237b2c after a refresh moved its questions. The
+    // reviewer answered with the title and comment of the question on the screen.
+    const histories = require("./earlier.questions.json");
+    assert.deepEqual(histories.map((h) => h.events.filter((e) => e.cmd.type === "resolve").length), [2, 3]);
+    for (const saved of histories) {
+        const p = M.replay(saved);
+        const [t] = p.tests;
+        assert.equal(t.review.actor, "Mel");
+        for (const q of t.questions) {
+            const note = t.notes[q.index];
+            assert.equal(q.said.answer, note.title + " / " + note.citations[0].comment);
+            assert.equal(q.answer, "Mel · " + q.said.answer);
+            assert.equal(q.note, M.canonical(note));
+        }
+        assert.deepEqual(M.replay(M.record(p)), p);
+    }
+});
+test("a question that leaves the draft keeps what it asked and who answered it", () => {
+    const d = packet();
+    const { notes } = d.tests[0];
+    const base = notes.find((n) => ["question", "conflict"].includes(n.kind));
+    const ask = (comment) => ({ ...base, citations: [{ ...base.citations[0], comment }] });
+    const load = (...list) => ({ type: "import", data: { ...d, tests: [{ ...d.tests[0], notes: list }] } });
+    const p = M.project("Dropped question");
+    M.apply(p, load(ask("Lower"), ask("Upper")));
+    const [t] = p.tests;
+    for (const [index, answer] of ["0.1 V", "0.9 V"].entries()) M.apply(p, { type: "resolve", id: t.id, index, actor: "Mel", answer });
+    M.apply(p, load(ask("Upper")));
+    const seen = () => t.questions.map((q) => [q.index, JSON.parse(q.note).citations[0].comment, q.said?.answer]);
+    assert.deepEqual(seen(), [[0, "Upper", "0.9 V"], [null, "Lower", "0.1 V"]]);
+    M.apply(p, load(ask("Upper"), ask("Lower")));
+    assert.deepEqual(seen(), [[0, "Upper", "0.9 V"], [1, "Lower", "0.1 V"]]);
+});
+test("two questions that differ only in a comment keep their own earlier answers when they move", () => {
+    const d = packet();
+    const { notes } = d.tests[0];
+    const first = structuredClone(notes.find((n) => ["question", "conflict"].includes(n.kind)));
+    first.citations[0].comment = "Lower limit";
+    const second = structuredClone(first);
+    second.citations[0].comment = "Upper limit";
+    const load = (...list) => ({ type: "import", data: { ...d, tests: [{ ...d.tests[0], notes: list }, ...d.tests.slice(1)] } });
+    const p = M.project("Moved questions");
+    const [t] = (M.apply(p, load(first, second)), p.tests);
+    const said = () => t.questions.filter((q) => q.index !== null).toSorted((a, b) => a.index - b.index).map((q) => q.said?.answer);
+    for (const [index, answer] of ["0.1 V", "0.9 V"].entries())
+        M.apply(p, { type: "resolve", id: t.id, index, actor: "Mel", answer });
+    M.apply(p, load(second, first));
+    assert.deepEqual(said(), ["0.9 V", "0.1 V"]);
+    assert.ok(t.questions.every((q) => q.answer === null));
+    M.apply(p, load(second));
+    assert.deepEqual(said(), ["0.9 V"]);
+    M.apply(p, load(first, second));
+    assert.deepEqual(said(), ["0.1 V", "0.9 V"]);
+    // One comment changed. The other question still says which one that is.
+    const reworded = structuredClone(first);
+    reworded.citations[0].comment = "Lower limit, cold";
+    M.apply(p, load(second, reworded));
+    assert.deepEqual(said(), ["0.9 V", "0.1 V"]);
+    // Both changed, so nobody can tell whose answer was whose.
+    const others = ["Left", "Right"].map((comment) => ({ ...first, citations: [{ ...first.citations[0], comment }, ...first.citations.slice(1)] }));
+    M.apply(p, load(...others));
+    assert.deepEqual(said(), [undefined, undefined]);
+    assert.equal(t.questions.filter((q) => !q.answer).length, 2);
+    assert.deepEqual(M.replay(M.record(p)), p);
 });

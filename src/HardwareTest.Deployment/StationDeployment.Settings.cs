@@ -31,6 +31,15 @@ public sealed partial class StationDeployment
         return true;
     }
 
+    // Finds them by name at any depth, also inside another one, as Operator does.
+    private static IEnumerable<JsonNode?> ScriptEntries(JsonNode? value, string? known = null) => value switch
+    {
+        JsonObject entry => entry.SelectMany(item => item.Key != known && item.Key.StartsWith("nativeGpibSimul", StringComparison.OrdinalIgnoreCase)
+            ? ScriptEntries(item.Value).Prepend(item.Value) : ScriptEntries(item.Value)),
+        JsonArray list => list.SelectMany(item => ScriptEntries(item)),
+        _ => [],
+    };
+
     internal static async Task StageSettingsAsync(StationRecipe recipe, string input, string stage, CancellationToken cancellationToken)
     {
         var destination = StagedSettingsPath(stage);
@@ -44,7 +53,7 @@ public sealed partial class StationDeployment
         {
             DeploymentFiles.RequireRegular(source);
             using var stream = File.OpenRead(source);
-            settings = JsonNode.Parse(stream) as JsonObject
+            settings = JsonNode.Parse(stream, documentOptions: new() { AllowDuplicateProperties = false }) as JsonObject
                 ?? throw new InvalidDataException("Station settings must be a JSON object.");
             if (overrides && (settings["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version)
                 || version != StationSettingsSchemaVersion))
@@ -52,19 +61,34 @@ public sealed partial class StationDeployment
                 throw new InvalidDataException($"Recipe settings overrides require station settings schema {StationSettingsSchemaVersion}.");
             }
         }
-        if (settings.ContainsKey("nativeGpibSimulations") || (settings["nativeGpibSimulation"] is JsonObject profile
-            && (profile.ContainsKey("scenarios") || profile.ContainsKey("version"))))
+        // Beside a script, also the recipe's own, even an empty entry in other letters is a repeat,
+        // which Operator refuses.
+        var script = settings["nativeGpibSimulation"];
+        var scripted = script is not null || recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null;
+        if (ScriptEntries(settings, known: "nativeGpibSimulation").Any(entry => entry is not null || scripted)
+            || (script is JsonObject profile && (profile.ContainsKey("scenarios") || profile.ContainsKey("version"))))
         {
             throw new InvalidDataException("Supply native GPIB scenarios in the version 2 station recipe.");
         }
         var serial = recipe.SerialEndpoints
             ?? settings["serialEndpoints"]?.Deserialize(StationDeploymentJson.Default.StationSerialEndpointMappingArray);
-        var allowMock = recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null || (settings["nativeGpibSimulation"] is not null
-            && settings["useMockVisa"] is JsonValue mockMode && mockMode.TryGetValue<bool>(out var mock) && mock);
+        // Operator uses mock VISA when the settings do not say.
+        var mockVisa = !settings.TryGetPropertyValue("useMockVisa", out var visa) || JsonNode.DeepEquals(visa, JsonValue.Create(true));
+        var allowMock = recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null
+            || (settings["nativeGpibSimulation"] is not null && mockVisa);
         var canonical = serial is null ? null : ValidateSerialMappings(serial, allowMock);
         if (recipe.NativeGpibEndpoints is { } endpoints)
             settings["nativeGpibEndpoints"] = JsonSerializer.SerializeToNode(endpoints, StationDeploymentJson.Default.StationNativeGpibEndpointArray);
         _ = ValidateNativeGpibRoutes(stage, settings);
+        // Operator refuses this mix, so do not stage it. A recipe with its own script is checked below.
+        if (settings["nativeGpibSimulation"] is not null
+            && (!mockVisa
+                || canonical?.Any(item => !SerialEndpointAddress.IsMock(item.Address)) == true
+                || (settings["nativeGpibEndpoints"] as JsonArray)?.Any(route => route is JsonObject endpoint
+                    && JsonNode.DeepEquals(endpoint["enableInterfaceClearOnSafetyStop"], JsonValue.Create(true))) == true))
+        {
+            throw new InvalidDataException("The scripted station settings require mock VISA and mock-only endpoints without interface clear.");
+        }
         if (!overrides)
         {
             DeploymentFiles.Copy(source!, destination);
@@ -113,11 +137,12 @@ public sealed partial class StationDeployment
         else if (recipe.NativeGpibSimulation is { } simulation)
         {
             if (recipe.NativeGpibEndpoints is not { Length: > 0 } routes || routes.Any(endpoint => endpoint.EnableInterfaceClearOnSafetyStop)
+                || canonical?.Any(item => !SerialEndpointAddress.IsMock(item.Address)) == true
                 || settings["nativeGpibSimulation"] is not null
                 || (settings["useMockVisa"] is { } configuredMode
                     && (configuredMode is not JsonValue mode || !mode.TryGetValue<bool>(out var useMock) || !useMock)))
             {
-                throw new InvalidDataException("A station simulation seed requires mock VISA, declared native routes without physical interface clear, and one approved profile.");
+                throw new InvalidDataException("A station simulation seed requires mock VISA, mock serial endpoints, declared native routes without physical interface clear, and one approved profile.");
             }
 
             var sourcePath = Resolve(input, simulation.Source);

@@ -16,7 +16,7 @@ test("a historical candidate stops before any restore uses the public lock graph
         await fs.writeFile(manifest, JSON.stringify({ version: "0.4.0-alpha.3" }));
         await assert.rejects(
             selectInstrumentArguments(["dotnet", "restore"], manifest),
-            /Qualified candidate 0\.4\.0-alpha\.3 requires matching source and NuGet locks\. This revision targets 0\.4\.0-alpha\.4/,
+            /Qualified candidate 0\.4\.0-alpha\.3 requires matching source and NuGet locks\. This revision targets 0\.4\.0-alpha\.5/,
         );
     } finally {
         await fs.rm(temp, { recursive: true, force: true });

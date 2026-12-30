@@ -677,6 +677,27 @@ public sealed class RunBoardChildViewModelTests
     }
 
     [Fact]
+    public async Task ProgramSelection_starts_with_a_program_the_station_approves()
+    {
+        var approved = "";
+        var programs = new ProgramSelectionViewModel(_ => { }, isApprovedForStation: id => id == approved);
+        await programs.RefreshProgramsAsync();
+        Assert.Same(programs.Programs[0], programs.SelectedProgram);
+        var other = programs.Programs[^1].Id;
+        Assert.NotEqual(programs.Programs[0].Id, other);
+
+        approved = other;
+        var fresh = new ProgramSelectionViewModel(_ => { }, isApprovedForStation: id => id == approved);
+        await fresh.RefreshProgramsAsync();
+        Assert.Equal(other, fresh.SelectedProgram?.Id);
+
+        // A later refresh keeps what the operator chose.
+        fresh.SelectedProgram = fresh.Programs[0];
+        await fresh.RefreshProgramsAsync();
+        Assert.Equal(fresh.Programs[0].Id, fresh.SelectedProgram?.Id);
+    }
+
+    [Fact]
     public async Task ProgramSelection_refresh_skips_load_when_token_is_already_cancelled()
     {
         var loads = 0;

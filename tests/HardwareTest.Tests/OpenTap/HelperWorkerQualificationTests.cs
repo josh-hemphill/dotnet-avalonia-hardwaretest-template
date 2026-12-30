@@ -393,6 +393,178 @@ public sealed class HelperWorkerQualificationTests
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "fixture-ready")));
     }
     [Theory]
+    [InlineData("recorded")]
+    [InlineData("no-session")]
+    [InlineData("unsafe-terminal")]
+    [InlineData("unreadable")]
+    [InlineData("unreadable-unsafe")]
+    [InlineData("unreadable-unreleased")]
+    [InlineData("answered-unreleased")]
+    [InlineData("early-stop")]
+    [InlineData("stop")]
+    [InlineData("stop-unsafe")]
+    [InlineData("stop-clear")]
+    [InlineData("late-stop")]
+    [InlineData("recording-stop")]
+    [InlineData("program-changed")]
+    [InlineData("unreleased")]
+    [InlineData("unreleased-gpib")]
+    public async Task Physical_identity_query_uses_the_station_permit_and_can_be_stopped(string scenario)
+    {
+        using var root = new TempDataDirectory();
+        const string driver = "keysight.34461a";
+        var unreadable = scenario is "unreadable" or "unreadable-unsafe" or "unreadable-unreleased";
+        var query = Query("*IDN?", unreadable ? "garbled" : "Keysight,34461A,MY0000,1.0");
+        if (scenario is "stop" or "stop-unsafe" or "stop-clear") query["blockUntilAbort"] = true;
+        var transcript = new JsonArray { query, new JsonObject { ["kind"] = "close" } };
+        await File.WriteAllTextAsync(Path.Combine(root.Path, "worker-transport-script.json"),
+            new JsonObject { ["Address"] = Address, ["Script"] = transcript, ["InterfaceClear"] = scenario == "stop-clear" }.ToJsonString());
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Name = "Voltage",
+            Operation = "DmmRead",
+            Instrument = new RegisteredInstrument { Name = "Meter", DriverId = driver, VisaAddress = Address },
+        });
+        var path = Path.Combine(root.Path, "meter.TapPlan");
+        plan.Save(path);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        var terminalSafe = scenario is not ("unsafe-terminal" or "stop-unsafe" or "unreadable-unsafe");
+        station.Interlock.TerminalSafe = terminalSafe;
+        var settings = new AppSettings
+        {
+            UseMockVisa = false,
+            DataDirectory = root.Path,
+            NativeGpibEndpoints = [new(Address, DriverId: driver) { EnableInterfaceClearOnSafetyStop = scenario == "stop-clear" }],
+        };
+        var bench = new BenchOperationCoordinator();
+        using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, bench: bench,
+            executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(20))
+        { TestMachinePolicy = station.Policy };
+        var program = ProgramCatalog.FromFile(path);
+        var target = new StationIdentityTarget(program.Id, program.Path, new(program.PlanSha256!, program.SidecarSha256),
+            "Meter", null, "", settings.NativeGpibEndpoints[0], false, null);
+        var dut = scenario == "no-session" ? new DutIdentity("") : new DutIdentity("QUALIFIED-DUT") { OperatorName = "Qualification operator" };
+        var replies = new List<string>();
+        Task Ask()
+        {
+            return worker.QueryStationIdentityAsync(target, dut, (reply, stop) =>
+            {
+                if (scenario == "recording-stop") worker.StopStationIdentity();
+                stop.ThrowIfCancellationRequested();
+                replies.Add(reply.Identity);
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+        }
+        // The instrument has answered, and only the private Worker still has to close.
+        if (scenario == "late-stop") worker.IdentityWorkerRetiring = worker.StopStationIdentity;
+        // Release can fail during setup or after the instrument has answered.
+        var unreleased = scenario switch
+        {
+            "unreleased" => "fail-setup-and-release.fixture",
+            "unreleased-gpib" => "wrong-address-and-release.fixture",
+            "unreadable-unreleased" or "answered-unreleased" => "fail-release.fixture",
+            _ => null,
+        };
+        if (unreleased is not null) await File.WriteAllTextAsync(Path.Combine(root.Path, unreleased), "");
+        if (scenario == "early-stop") await File.WriteAllTextAsync(Path.Combine(root.Path, "hold-dispatch.fixture"), "");
+        if (scenario == "program-changed") await File.WriteAllTextAsync(Path.Combine(root.Path, "change-program.fixture"), path);
+        var asking = Ask();
+        if (scenario == "early-stop")
+        {
+            await Marker(root.Path, "dispatch-held");
+            worker.StopRun(() => { });
+        }
+        if (scenario is "stop" or "stop-unsafe")
+        {
+            await Marker(root.Path, "provider-entered");
+            Assert.False(asking.IsCompleted);
+            // The shell Stop goes to the application client, which has no run of its own.
+            worker.StopRun(() => { });
+            await Marker(root.Path, "provider-stop-observed");
+            await File.WriteAllTextAsync(Path.Combine(root.Path, "release-provider"), "");
+        }
+        if (scenario == "stop-clear")
+        {
+            // Only the interface clear ends this read.
+            await Marker(root.Path, "provider-entered");
+            worker.StopRun(() => { });
+            await Marker(root.Path, "provider-interface-cleared");
+        }
+
+        if (scenario == "recorded")
+        {
+            await asking.WaitAsync(TimeSpan.FromSeconds(45));
+        }
+        else if (scenario is "early-stop" or "stop" or "stop-clear" or "late-stop" or "recording-stop")
+        {
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+        }
+        else
+        {
+            var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => asking.WaitAsync(TimeSpan.FromSeconds(45)));
+            // An open instrument must not read like an ordinary failure or stop, and the reason stays.
+            Assert.Equal(!station.Interlock.IsRecoveryConfirmed,
+                error.Message.Contains("did not confirm its safe state. Physical runs stay unavailable", StringComparison.Ordinal));
+            const string reason = "Identity requires four fields";
+            const string warning = "The station did not confirm its safe state. Physical runs stay unavailable until its recovery is confirmed.";
+            if (unreleased == "fail-release.fixture")
+            {
+                Assert.Contains("Fixture failure in Dispose", error.Message, StringComparison.Ordinal);
+                Assert.Equal(unreadable, error.Message.Contains(reason, StringComparison.Ordinal));
+                Assert.EndsWith(Environment.NewLine + warning, error.Message, StringComparison.Ordinal);
+            }
+            else if (unreadable)
+            {
+                Assert.Equal(terminalSafe ? reason : reason + Environment.NewLine + warning, error.Message);
+            }
+            if (unreleased is not null) Assert.StartsWith(error.InnerException!.Message, error.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
+        Assert.Equal(scenario == "recorded" ? 1 : 0, replies.Count);
+        Assert.Equal(terminalSafe && unreleased is null, station.Interlock.IsRecoveryConfirmed);
+        Assert.Null(bench.Current);
+        if (scenario == "unreadable-unsafe")
+        {
+            _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Ask().WaitAsync(TimeSpan.FromSeconds(45)));
+            Assert.Equal(1, station.Interlock.Dispatches);
+            Assert.Empty(replies);
+        }
+        if (scenario == "no-session") return;
+        if (unreleased is not null)
+        {
+            // Nothing proves that the connection closed, so the station stays unavailable.
+            File.Delete(Path.Combine(root.Path, unreleased));
+            _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Ask().WaitAsync(TimeSpan.FromSeconds(45)));
+            Assert.Equal(1, station.Interlock.Dispatches);
+            Assert.Empty(replies);
+            return;
+        }
+        if (scenario == "early-stop")
+        {
+            // Nothing was opened, so the station stays available for the next query.
+            Assert.False(File.Exists(Path.Combine(root.Path, "provider-opened")));
+            File.Delete(Path.Combine(root.Path, "hold-dispatch.fixture"));
+            await Ask().WaitAsync(TimeSpan.FromSeconds(45));
+            _ = Assert.Single(replies);
+            Assert.True(station.Interlock.IsRecoveryConfirmed);
+        }
+        if (scenario == "stop-unsafe")
+        {
+            // The station recovered meanwhile. A query stopped before it asks the station for
+            // anything does not blame it for the earlier one.
+            station.Interlock.IsRecoveryConfirmed = true;
+            var next = Ask();
+            worker.StopRun(() => { });
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next.WaitAsync(TimeSpan.FromSeconds(45)));
+            Assert.Equal((1, true), (station.Interlock.Dispatches, station.Interlock.IsRecoveryConfirmed));
+        }
+        CheckTerminal(root.Path);
+        if (scenario is "stop" or "stop-unsafe") Assert.True(File.Exists(Path.Combine(root.Path, "provider-stop-observed")));
+    }
+
+    [Theory]
     [InlineData("tektronix.afg3022b", "AFG3022B", 1)]
     [InlineData("tektronix.afg31022", "AFG31022", 2)]
     public async Task Published_worker_uses_the_exact_commissioned_afg_channel(string driverId, string model, int channel)

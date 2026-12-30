@@ -176,6 +176,9 @@ public sealed partial class RunExecutionViewModel
         await _host.RunOnUiAsync(() =>
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
+            if (selectionOnly || diagnostic) return;
+            _stepTree.StartFullRun();
+            _host.SyncHierarchyLive();
         }).ConfigureAwait(false);
         OpenTapRunSummary summary;
         try
@@ -243,7 +246,7 @@ public sealed partial class RunExecutionViewModel
         var unknownOrInterrupted = summary.Result == RunResult.Unknown || interrupted;
         await _host.RunOnUiAsync(() =>
         {
-            PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
+            PublishRunOutcome(selectionOnly, diagnostic, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
             if (references?.IsAcquisition == true && !unknownOrInterrupted)

@@ -135,7 +135,7 @@ Product-workspace example (this template’s golden `authoring.json` **omits** I
     { "package": "OpenTAP", "version": "^9.32.2" },
     { "package": "HardwareTest Basic", "version": "^0.3.0" },
     { "package": "HardwareTest Mixins", "version": "^0.1.0" },
-    { "package": "InstrumentComponents.OpenTap", "version": "0.4.0-alpha.4" }
+    { "package": "InstrumentComponents.OpenTap", "version": "0.4.0-alpha.5" }
   ],
   "optionalDependencies": [
     { "package": "Expressions", "version": "^1.5.0", "when": "planUsesExpressions" }
@@ -147,7 +147,7 @@ Product-workspace example (this template’s golden `authoring.json` **omits** I
 }
 ```
 
-`instrumentComponentsPackage` optionally overrides the bundled release with a trusted package path. Preparation prefers BootstrapOptions, then this manifest path, then `HARDWARETEST_INSTRUMENT_COMPONENTS_PACKAGE`; otherwise it installs the bundled 0.4.0-alpha.4 release offline or reuses a compatible selected home. Invalid explicit paths fail without fallback. This template workspace omits that dependency so sample/board-demo still validate without the library pack.
+`instrumentComponentsPackage` optionally overrides the bundled release with a trusted package path. Preparation prefers BootstrapOptions, then this manifest path, then `HARDWARETEST_INSTRUMENT_COMPONENTS_PACKAGE`; otherwise it installs the bundled 0.4.0-alpha.5 release offline or reuses a compatible selected home. Invalid explicit paths fail without fallback. This template workspace omits that dependency so sample/board-demo still validate without the library pack.
 
 Directory rules (same as today, plus the manifest):
 

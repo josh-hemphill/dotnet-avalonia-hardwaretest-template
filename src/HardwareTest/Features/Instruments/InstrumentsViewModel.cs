@@ -87,6 +87,12 @@ public partial class InstrumentsViewModel : ReactiveObject
                 RefreshCommission();
             }
 
+            if (args.PropertyName == nameof(IsBusy) && !IsBusy && _rediscoverVisa)
+            {
+                _rediscoverVisa = false;
+                _ = RefreshVisaDiscoverAsync();
+            }
+
             if (args.PropertyName == nameof(SelectedSlot)) this.RaisePropertyChanged(nameof(CanEditSelectedOverride));
 
             if (args.PropertyName == nameof(PlanFilter))
@@ -206,7 +212,43 @@ public partial class InstrumentsViewModel : ReactiveObject
 
     public event EventHandler? NavigateToRunRequested;
 
+    // The environment, the command line or an edited file can change an address as well. Another
+    // VISA mode can resolve the same binding differently, so only the current one counts here.
     private Task RefreshSlotsAsync()
+    {
+        var (identities, useMockVisa) = ReloadSlots();
+        var rebound = FindRebound();
+        bool Outdated(StationIdnRecord record)
+        {
+            return record.UseMockVisa == useMockVisa && rebound(record);
+        }
+
+        if (identities.Count == 0) return ForgetHiddenIdentitiesAsync(Outdated);
+        return identities.Any(Outdated) ? ForgetIdentitiesAsync(Outdated) : _forgetting;
+    }
+
+    // The page also has no identities when another program held the file through every attempt.
+    private Task ForgetHiddenIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+        => _forgetting = ShowIdentitiesAsync(ForgetIdentitiesAsync(outdated), _inventory);
+
+    private async Task ShowIdentitiesAsync(Task<bool> forgotten, StationSlotInventory? inventory)
+    {
+        // A file that is still held would only make a waiting query wait longer.
+        if (!await forgotten.ConfigureAwait(false) || _idnStore is null) return;
+        var identities = await Task.Run(_idnStore.List).ConfigureAwait(false);
+        if (identities.Count == 0) return;
+        await RunOnUiAsync(() =>
+        {
+            // A later refresh reads them itself.
+            if (_inventory != inventory) return;
+            foreach (var slot in SlotOverrides.Where(slot => !slot.HasLastIdn))
+                slot.LastIdnSummary = FindIdentity(slot, identities);
+            // Settings can have saved another route since the file was read.
+            ForgetReroutedIdentities();
+        }).ConfigureAwait(false);
+    }
+
+    private (IReadOnlyList<StationIdnRecord> Identities, bool UseMockVisa) ReloadSlots()
     {
         lock (_slotsGate)
         {
@@ -219,6 +261,9 @@ public partial class InstrumentsViewModel : ReactiveObject
             var saved = _settingsStore.AppSettings.PlanSlotOverrides;
             ReviewSavedEntries(saved);
             var useMockVisa = _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa;
+            // The page needs these to open. When another program holds the file, the window waits
+            // here for 150 ms and four attempts to read it at most, or until an update of the file that is under way ends.
+            var identities = _idnStore?.List() ?? [];
             var failures = 0;
             string? firstFailure = null;
             try
@@ -229,7 +274,7 @@ public partial class InstrumentsViewModel : ReactiveObject
                 {
                     try
                     {
-                        AddSlotsFromPlan(entry, _inventory.Describe(entry, saved), useMockVisa);
+                        AddSlotsFromPlan(entry, _inventory.Describe(entry, saved), useMockVisa, identities);
                     }
                     catch (Exception ex)
                     {
@@ -259,34 +304,31 @@ public partial class InstrumentsViewModel : ReactiveObject
                 string.Equals(slot.PlanId, selectedPlan, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(slot.SlotName, selectedSlot, StringComparison.OrdinalIgnoreCase))
                 ?? VisibleSlots.FirstOrDefault();
+            return (identities, useMockVisa);
         }
-
-        return Task.CompletedTask;
     }
 
     private void AddSlotsFromPlan(
         ProgramCatalogEntry program,
         IReadOnlyList<EditableInstrumentSlot> slots,
-        bool useMockVisa)
+        bool useMockVisa,
+        IReadOnlyList<StationIdnRecord> identities)
     {
         // Serialized steps can hold separate instances of the same logical binding.
         // Show identical metadata once; retain entries whose binding values differ.
         foreach (var entry in slots.DistinctBy(item => (item.Effective.Name, item.Effective.TypeName, item.PlanDefaultResource, item.Effective.RoleHint)))
         {
             var slot = entry.Effective;
-            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? _idnStore?.Find(program.Id, slot.Name) : null;
             var item = new SlotOverrideItemViewModel(
                 program.Id,
                 program.DisplayName,
                 slot,
                 entry.OverrideResource,
                 useMockVisa,
-                identity?.UseMockVisa == useMockVisa && MatchesIdentity(identity, program, slot.ResourceName)
-                    && string.IsNullOrEmpty(slot.ConfigurationIssue) && string.IsNullOrEmpty(slot.ConfigurationWarning)
-                    ? identity.IdnSummary : null,
-                entry.PlanDefaultResource,
-                entry.Preview)
+                planDefaultResource: entry.PlanDefaultResource,
+                preview: entry.Preview)
             { Program = program };
+            item.LastIdnSummary = FindIdentity(item, identities);
             SlotOverrides.Add(item);
         }
     }
@@ -389,12 +431,14 @@ public partial class InstrumentsViewModel : ReactiveObject
                     ?? "The station settings file is read-only.");
             }
             persisted = true;
+            var forgetting = Task.CompletedTask;
             await RunOnUiAsync(() =>
             {
                 if (action != SaveAction.Edit)
                 {
-                    _ = RefreshSlotsAsync();
+                    var hidden = ReloadSlots().Identities.Count == 0;
                     Status = (action == SaveAction.RemoveInvalid ? "Removed the selected entry. " : "Saved the selected entry. ") + Status;
+                    forgetting = hidden ? ForgetHiddenIdentitiesAsync(FindRebound()) : ForgetIdentitiesAsync(FindRebound());
                     return;
                 }
                 ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);
@@ -403,7 +447,9 @@ public partial class InstrumentsViewModel : ReactiveObject
                 Status = $"Saved {_settingsStore.AppSettings.PlanSlotOverrides.Count} slot override(s)."
                     + (HasDuplicateOverrides ? " Repeated entries remain unchanged." : string.Empty);
                 RefreshCommission();
+                forgetting = ForgetIdentitiesAsync(FindRebound());
             }).ConfigureAwait(false);
+            await forgetting.ConfigureAwait(false);
         }
         catch (Exception ex)
         {

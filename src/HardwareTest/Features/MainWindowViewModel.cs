@@ -84,6 +84,10 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (args.PropertyName == nameof(RunExecutionViewModel.AllowsTransportPause)) RaiseTransportProps();
         };
+        Instruments.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(InstrumentsViewModel.IsQueryingIdentity)) RaiseTransportProps();
+        };
         PauseResumeCommand = ReactiveCommand.CreateFromTask(PauseResumeAsync);
         PauseCommand = ReactiveCommand.Create(Pause);
         ResumeCommand = ReactiveCommand.Create(Resume);
@@ -165,21 +169,25 @@ public partial class MainWindowViewModel : ReactiveObject
         || (IsRunning && (RunTest.Run.AllowsTransportPause || _openTap.IsExecuting)));
 
     /// Footer Stop matches the Run header: abort a run or cancel an in-panel prompt.
-    public bool CanSafetyStop => IsRunning || IsAwaitingOperator;
+    public bool CanSafetyStop => IsRunning || IsAwaitingOperator || Instruments.IsQueryingIdentity;
+
+    /// Pause can cross a prompt that shows a live reading. Its readings stop until Resume.
+    private bool IsReadoutPaused => IsPaused && IsAwaitingOperator
+        && _openTap.PendingInteraction?.Readout is not null;
 
     /// Pause glyph when not soft-paused and not awaiting (including idle affordance).
     public bool ShowPauseIcon => !IsPaused && !IsAwaitingOperator;
     /// Resume (play) when soft-paused and not awaiting operator input.
-    public bool ShowResumeIcon => IsPaused && !IsAwaitingOperator;
+    public bool ShowResumeIcon => IsPaused && (!IsAwaitingOperator || IsReadoutPaused);
     /// Continue when the host is waiting on an operator interaction.
-    public bool ShowContinueIcon => IsAwaitingOperator;
+    public bool ShowContinueIcon => IsAwaitingOperator && !IsReadoutPaused;
 
     /// Single glyph for the Pause/Resume/Continue footer button (always visible).
     public FASymbol PauseResumeSymbol
     {
         get
         {
-            if (IsAwaitingOperator)
+            if (ShowContinueIcon)
             {
                 return FASymbol.Accept;
             }
@@ -192,7 +200,7 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         get
         {
-            if (IsAwaitingOperator)
+            if (ShowContinueIcon)
             {
                 return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true ? "Continue" : "Review prompt";
             }
@@ -205,7 +213,7 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         get
         {
-            if (IsAwaitingOperator)
+            if (ShowContinueIcon)
             {
                 return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true
                     ? "Continue the operator prompt" : "Review the waiting prompt on Run";
@@ -263,7 +271,7 @@ public partial class MainWindowViewModel : ReactiveObject
             return "Paused";
         }
 
-        return RunControl.IsRunning ? "Running" : "Idle";
+        return RunControl.IsRunning ? "Running" : Instruments.IsQueryingIdentity ? "Querying identity" : "Idle";
     }
 
     /// Assertive while Stop is in progress. Off while awaiting so the prompt card
@@ -504,7 +512,7 @@ public partial class MainWindowViewModel : ReactiveObject
             return;
         }
 
-        if (IsAwaitingOperator)
+        if (ShowContinueIcon)
         {
             await ContinueOperatorAsync().ConfigureAwait(true);
             return;
@@ -542,7 +550,7 @@ public partial class MainWindowViewModel : ReactiveObject
 
     private void Resume()
     {
-        if (!CanPauseResume || IsAwaitingOperator) return;
+        if (!CanPauseResume || ShowContinueIcon) return;
         RunControl.Resume();
         _openTap.ResumeTransport();
     }
@@ -557,6 +565,7 @@ public partial class MainWindowViewModel : ReactiveObject
 
         if (!RunControl.IsRunning && !IsAwaitingOperator)
         {
+            Instruments.StopIdentityQuery();
             return;
         }
 

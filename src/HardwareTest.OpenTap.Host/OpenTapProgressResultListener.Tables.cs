@@ -4,6 +4,9 @@ namespace HardwareTest.OpenTap.Host;
 
 internal sealed partial class ProgressResultListener
 {
+    private static readonly HashSet<string> EvidenceTables = new(StringComparer.OrdinalIgnoreCase)
+        { "Scalar", "Evaluated", "MeasurementOutcome", "Sample", "Capture", "Analyze" };
+
     public override void OnResultPublished(Guid stepRunId, ResultTable result)
     {
         if (!ReserveResult(result))
@@ -73,9 +76,14 @@ internal sealed partial class ProgressResultListener
             if (string.Equals(result.Name, "Analyze", StringComparison.OrdinalIgnoreCase))
             {
                 var meanCol = result.Columns.FirstOrDefault(c => c.Name == "Mean");
-                var key = meanCol is null || meanCol.Data.Length == 0
-                    ? null
-                    : $"mean={Convert.ToDouble(meanCol.Data.GetValue(0)):F4}";
+                double?[] means = meanCol is null ? [] : [.. meanCol.Data.Cast<object?>().Select(FiniteNumber)];
+                if (meanCol is null || means.Contains(null))
+                    RequireNoRows(stepRunId, result);
+                else if (means.Length > 0)
+                    _ = _analyses.Add(stepRunId);
+                // Without a text, the step would go on showing the mean of its previous repeat.
+                var key = meanCol is null ? null
+                    : means.FirstOrDefault() is { } mean ? $"mean={mean:F4}" : "mean=unavailable";
                 if (producer.Id is not null)
                 {
                     _updateNode(producer.Id, producer.Name, producer.Status, producer.Verdict, key);
@@ -120,7 +128,19 @@ internal sealed partial class ProgressResultListener
             {
                 RejectInstrumentPublication(result.Name);
             }
-            // Legacy unreserved malformed rows retain their established handling.
+            // Legacy unreserved malformed rows retain their established handling, unless the
+            // run also holds a skip. The rows that were lost cannot count as passing then.
+            else if (EvidenceTables.Contains(result.Name))
+            {
+                _ = _incompleteRows.Add(stepRunId);
+            }
         }
+    }
+
+    // Convert would also turn a Boolean or a named state into a number.
+    private static double? FiniteNumber(object? cell)
+    {
+        try { return cell is not (null or DBNull or bool or Enum) && Convert.ToDouble(cell) is var number && double.IsFinite(number) ? number : null; }
+        catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException) { return null; }
     }
 }

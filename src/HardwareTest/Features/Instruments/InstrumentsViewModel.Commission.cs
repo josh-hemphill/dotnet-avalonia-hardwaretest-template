@@ -134,6 +134,57 @@ public partial class InstrumentsViewModel
         return true;
     }
 
+    /// Tells which identities belong to another address than their slot has now. Such a slot must
+    /// be queried again, even when a later change restores the first address: the instrument there
+    /// may differ. Call this on the window thread, after a save or a refresh.
+    private Func<StationIdnRecord, bool> FindRebound()
+    {
+        var bindings = SlotOverrides.ToLookup(slot => (slot.PlanId.ToUpperInvariant(), slot.SlotName.ToUpperInvariant()), slot => slot.EffectiveResource);
+        return record =>
+        {
+            var bound = bindings[(record.PlanId.ToUpperInvariant(), record.SlotName.ToUpperInvariant())];
+            // A program that failed to load says nothing about its bindings. The time of the record
+            // does not count, because the station clock may have been set back since.
+            return bound.Any() && !bound.Contains(record.Resource, StringComparer.Ordinal);
+        };
+    }
+
+    private Task _forgetting = Task.CompletedTask;
+
+    // The store waits when another program holds its file, so this must not run on the window
+    // thread. A later refresh or save also waits for what an earlier one still has to forget.
+    private Task<bool> ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+    {
+        var forgotten = ForgetIdentitiesAsync(outdated, _forgetting);
+        _forgetting = forgotten;
+        return forgotten;
+    }
+
+    /// Tells whether the file could be updated.
+    private async Task<bool> ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated, Task earlier)
+    {
+        await earlier.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (_idnStore is null) return true;
+        var failure = await Task.Run(() =>
+        {
+            try { _idnStore.Forget(outdated); return null; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
+        }).ConfigureAwait(false);
+        if (failure is null) return true;
+        await RunOnUiAsync(() => Status += $" Recorded instrument identities could not be updated ({failure}). Query the instruments again.")
+            .ConfigureAwait(false);
+        return false;
+    }
+
+    private SlotOverrideItemViewModel[] SlotsSharing(SlotOverrideItemViewModel slot, string address)
+    {
+        var matches = SlotOverrides.Where(item => string.Equals(item.PlanId, slot.PlanId, StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(item.SlotName, slot.SlotName, StringComparison.OrdinalIgnoreCase)
+                || item.EffectiveResource == address)).ToList();
+        _ = matches.Remove(slot);
+        return [.. matches];
+    }
+
     private IReadOnlyList<SlotOverrideItemViewModel> SlotsForIdentityQuery(
         string address, string? target, out SlotOverrideItemViewModel? queriedSlot)
     {
@@ -192,7 +243,13 @@ public partial class InstrumentsViewModel
             return slot.SupportsIdentityQuery != false
                 && (_inventory?.AllowsManagedQuery(slot.EffectiveResource) == true
                     || (_hostCatalog is IOpenTapStationIdentity && slot.SupportsIdentityQuery == true
-                        && _inventory?.NativeRoute(slot.EffectiveResource) is not null));
+                        && _inventory?.NativeRoute(slot.EffectiveResource) is { } route && SlotsSharing(slot, route.Address).Length == 0));
+        }
+        // A script answers only the exchanges it contains, so its identity is optional.
+        bool NeedsQuery(SlotOverrideItemViewModel slot)
+        {
+            return !slot.HasLastIdn && AllowsQuery(slot)
+                && (!slot.UseMockVisa || _inventory?.NativeRoute(slot.EffectiveResource) is null);
         }
         const string manual = "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure.";
         if (BindingsReadOnly)
@@ -227,7 +284,7 @@ public partial class InstrumentsViewModel
             return;
         }
 
-        var needsIdn = VisibleSlots.FirstOrDefault(s => !s.HasLastIdn && AllowsQuery(s));
+        var needsIdn = VisibleSlots.FirstOrDefault(NeedsQuery);
         if (needsIdn is not null)
         {
             CommissionStepIndex = 2;

@@ -269,4 +269,69 @@ public sealed class OperatorDutReconfirmationTests
         public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential, string? pin = null, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
     }
+
+    [Theory]
+    [InlineData(true, "Check rail")]
+    [InlineData(false, "Check rail")]
+    [InlineData(true, "CHECK RAIL")]
+    [InlineData(false, "CHECK RAIL")]
+    public async Task Steps_that_share_a_name_each_keep_their_own_result_on_screen_and_in_the_saved_run(bool failsFirst, string secondName)
+    {
+        OpenTapStepNode Tree()
+        {
+            return new()
+            {
+                Id = "root",
+                Name = "Suite",
+                Path = "Suite",
+                IsStage = true,
+                Children = [new() { Id = "first", Name = "Check rail", Path = "Suite/Check rail" }, new() { Id = "second", Name = secondName, Path = "Suite/" + secondName }],
+            };
+        }
+        var runs = 0;
+        var tap = new FakeOpenTapSession(preloadSample: false)
+        {
+            SampleTreeFactory = Tree,
+            ReportSamples = false,
+            RunResponse = id =>
+            {
+                // The first run fails the other step, so an earlier result cannot stand in for this one.
+                var failed = failsFirst == (++runs == 2) ? "first" : "second";
+                StepResultRecord Step(string step, string name)
+                {
+                    return new() { StepId = step, StepPath = "Suite/" + name, StepType = "Check", Passed = step != failed, Message = step == failed ? "Fail" : "Pass" };
+                }
+                // Repeated steps publish more than once. The last result of each counts.
+                return new()
+                {
+                    RunId = id,
+                    PlanName = "Suite",
+                    Result = RunResult.Failed,
+                    Steps = [Step("first", "Check rail"), Step("second", secondName), Step("first", "Check rail"), Step("second", secondName)],
+                };
+            },
+        };
+        var temp = Directory.CreateTempSubdirectory("same-names-");
+        try
+        {
+            var store = new FileRunStore(temp.FullName);
+            var vm = new RunTestViewModel(tap, tap, tap, new OperatorSession(), new FakeRunControl(), new FakeReportService(), store,
+                new AppSettings { UseMockVisa = true })
+            { UiScheduler = action => action() };
+            await vm.ProgramSelection.RefreshProgramsAsync();
+            vm.SessionPanel.DutSerialInput = "DUT-A";
+            vm.SessionPanel.OperatorInput = "Technician";
+            await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+            await vm.Run.RunCommand.ExecuteAsync();
+            await vm.Run.RunCommand.ExecuteAsync();
+
+            var expected = failsFirst ? new[] { ("first", "Fail"), ("second", "Pass") } : [("first", "Pass"), ("second", "Fail")];
+            Assert.Equal(expected, StepHierarchy.Flatten(vm.StepTree.FullHierarchy).Where(step => step.Id != "root").Select(step => (step.Id, step.ChipText)));
+            var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+            Assert.Equal(expected, saved.Steps.OrderBy(step => step.StepId, StringComparer.Ordinal).Select(step => (step.StepId, step.OutcomeLabel)));
+            var triage = RunTriageSummary.FromRecord(saved);
+            Assert.Equal((1, 1), (triage.PathPassCount, triage.PathFailCount));
+        }
+        finally { temp.Delete(true); }
+    }
 }

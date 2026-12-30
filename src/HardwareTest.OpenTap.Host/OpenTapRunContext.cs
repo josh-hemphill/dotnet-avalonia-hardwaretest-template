@@ -241,6 +241,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     private OperatorInteractionResponse PresentPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
     {
+        Control.WaitBeforePrompt(request);
         RestorationNotice? notice = null;
         if (request.Restoration is { } duty)
         {
@@ -271,9 +272,10 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         {
             if (Control.Token.IsCancellationRequested) return;
             double? value = null;
+            var pauses = 0L;
             try
             {
-                value = Control.ReadPending(request.Id, read);
+                value = Control.ReadPending(request.Id, read, out pauses);
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
@@ -281,7 +283,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             }
             if (value is { } measured && !double.IsFinite(measured)) value = null;
             update = update with { Readout = request.Readout! with { Value = value }, ReadoutSequence = update.ReadoutSequence + 1 };
-            if (Control.UpdatePendingReadout(update))
+            if (Control.UpdatePendingReadout(update, pauses))
             {
                 _progress?.Report(new OpenTapProgress
                 {
@@ -602,6 +604,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         : !deviceFailures.IsEmpty ? DeviceFailureText()
                         : verdict == Verdict.Fail ? "One or more steps failed" : verdict == Verdict.Error ? guidance : null));
 
+            listener.SettleRowVerdicts();
             summary = await ApplySpectrumAsync(summary, spectrum ?? [], observedSpectrum).ConfigureAwait(false);
             summary = listener.CompleteObservations(summary);
             MergePreservedSamples(preservedSamples, sampleScopePaths);

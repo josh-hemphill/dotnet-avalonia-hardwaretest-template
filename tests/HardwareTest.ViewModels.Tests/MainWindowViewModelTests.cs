@@ -34,7 +34,8 @@ public sealed class MainWindowViewModelTests
         SettingsViewModel? settings = null,
         IReadOnlyList<Shell.ShellPage>? extraPages = null,
         HomeViewModel? home = null,
-        ReportPreviewViewModel? reportPreview = null)
+        ReportPreviewViewModel? reportPreview = null,
+        IOpenTapHostCatalog? instruments = null)
     {
         runStore ??= new FakeRunStore();
         runTest ??= new RunTestViewModel(
@@ -55,11 +56,44 @@ public sealed class MainWindowViewModelTests
             inspect,
             results,
             reportPreview ?? new ReportPreviewViewModel(runStore, new FakeReportService()),
-            new InstrumentsViewModel(store, new FakeVisaDiscovery(), openTap, new MockVisaSessionFactory(new VisaSessionGate())),
+            new InstrumentsViewModel(store, new FakeVisaDiscovery(), instruments ?? openTap, new MockVisaSessionFactory(new VisaSessionGate())),
             settings ?? new SettingsViewModel(store, openTap),
             runControl,
             openTap,
             extraPages: extraPages);
+    }
+
+    [Fact]
+    public async Task Stop_reaches_a_running_identity_query()
+    {
+        var worker = new IdentityWorker();
+        var vm = CreateMain(new FakeSettingsStore(), new FakeOpenTapSession(), new FakeRunControl(), instruments: worker);
+        Assert.False(vm.CanSafetyStop);
+        await vm.SafetyStopCommand.ExecuteAsync();
+        Assert.Equal(0, worker.Stops);
+
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+        vm.Instruments.IsQueryingIdentity = true;
+        Assert.True(vm.CanSafetyStop);
+        Assert.Contains(nameof(vm.CanSafetyStop), changed);
+        await vm.SafetyStopCommand.ExecuteAsync();
+
+        Assert.Equal(1, worker.Stops);
+        Assert.Contains("Stopping", vm.Instruments.Status);
+        vm.Instruments.IsQueryingIdentity = false;
+        Assert.False(vm.CanSafetyStop);
+    }
+
+    private sealed class IdentityWorker : IOpenTapHostCatalog, IOpenTapStationIdentity
+    {
+        public int Stops { get; private set; }
+        public void StopStationIdentity() => Stops++;
+        public Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
+            Func<StationIdentityReply, CancellationToken, Task> publish, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];
+        public IReadOnlyList<OpenTapPackageInfo> ListInstalledPackages() => [];
+        public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses() => [];
     }
 
     [Theory]
@@ -463,6 +497,41 @@ public sealed class MainWindowViewModelTests
         }
         finally { _ = release.TrySetResult(); }
         await run.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resume_is_offered_when_a_pause_crosses_a_live_reading_prompt(bool guarded)
+    {
+        var store = new FakeSettingsStore();
+        var openTap = new FakeOpenTapSession();
+        var runControl = new FakeRunControl();
+        var vm = CreateMain(store, openTap, runControl);
+        vm.NavigateToPageId(ShellNavigationPolicy.RunTest);
+        using var cts = new CancellationTokenSource();
+        runControl.AttachRun(cts);
+        openTap.BeginInteraction(OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        { Readout = new("Meter", "V") { LimitLow = 0, LimitHigh = 2, RequireInRange = guarded } });
+        Assert.Equal("Continue", vm.PauseResumeLabel);
+        runControl.Pause();
+        openTap.Pause();
+
+        Assert.Equal("Resume", vm.PauseResumeLabel);
+        Assert.True(vm.ShowResumeIcon);
+        Assert.False(vm.ShowContinueIcon);
+        Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PlayFilled, vm.PauseResumeSymbol);
+        if (guarded)
+        {
+            await vm.RunTest.ContinueOperatorAttentionAsync();
+            Assert.Contains("Select Resume", vm.RunTest.Status);
+        }
+
+        await vm.PauseResumeCommand.ExecuteAsync();
+        Assert.False(runControl.IsPaused);
+        Assert.True(openTap.IsAwaitingOperator);
+        Assert.Equal("Continue", vm.PauseResumeLabel);
+        openTap.Abort();
     }
 
     [Fact]

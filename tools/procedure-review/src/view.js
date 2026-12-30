@@ -155,26 +155,28 @@ function checklist() {
     const all = project.tests,
         n = all.length,
         done = count(all),
-        finished = suiteDone();
+        finished = suiteDone(),
+        by = {};
+    for (const t of all) by[status(t)] = (by[status(t)] || 0) + 1;
     main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>
  <div class="actions"><small>${icon("save")}${offline ? "File mode" : "Saved locally"}</small>
  ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
  <div class="page">${
      isExample()
-         ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${button("delete", "Delete example", "", projectId)}</div></div>`
+         ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${audit ? "" : button("delete", "Delete example", "", projectId)}</div></div>`
          : ""
- }<div class="between title"><div>${audit ? button("collection", icon("left") + esc(audit.data.name), "link", audit.data.id) : '<div class="caption">Migration checklist</div>'}<h1>${esc(suiteName())}</h1></div>
+ }<div class="between title"><div>${audit ? button("collection", icon("left") + esc(audit.data.name), "link", audit.data.id) : '<div class="caption">Migration checklist</div>'}<h1>${esc(currentSuiteTitle())}</h1></div>
  <div class="actions">${button("import", icon("upload") + "Import agent draft")}${button("add", icon("add") + "Add tests", finished ? "" : "primary")}</div></div>
  ${finished}${
      n
          ? `<div class="between metrics"><div class="flex"><b>${done} of ${n} reviewed</b>${Object.keys(
                states,
            )
-               .filter((s) => s !== "Reviewed" && all.some((t) => status(t) === s))
+               .filter((s) => s !== "Reviewed" && by[s])
                .map(
                    (s) =>
                        "<span>· " +
-                       all.filter((t) => status(t) === s).length +
+                       by[s] +
                        " " +
                        s.toLowerCase() +
                        "</span>",
@@ -186,7 +188,7 @@ function checklist() {
      states,
  )
      .map((s) => option(s, s, view.filter))
-     .join("")}</select></div><small id="showing"></small></div><div id="list"></div>`
+     .join("")}</select></div><small id="showing" role="status"></small></div><div id="list"></div>`
          : `<div class="empty"><h2>Start with the test names</h2><p>Paste a suite from your procedure. Add the code and references as you go.</p>${button("add", "Paste test names", "primary")}</div>`
  }
  <small>Review tracks human decisions for listed tests. Verify station behavior separately.</small></div>`;
@@ -323,12 +325,13 @@ function replies(t, n) {
             .map((e) =>
                 card(
                     e.text,
-                    "Response by " + esc(e.actor) + (e.rev === t.rev ? "" : " · recorded at r" + e.rev),
+                    "Response by " + esc(e.actor) + (e.rev === t.rev ? "" : " · recorded at r" + e.rev) +
+                        (M.earlier(n, e) ? " · given before this request" : ""),
                     "evidence:" + t.evidence.indexOf(e),
                 ),
             )
             .join("") +
-        `<div class="respond">${button("respond", given.length ? "Add another response" : "Respond", n.ask && !given.length ? "" : "link", noteIndex)}</div>`
+        `<div class="respond">${button("respond", given.length ? "Add another response" : "Respond", M.unanswered(t).includes(n) ? "" : "link", noteIndex)}</div>`
     );
 }
 function explain(t, n) {
@@ -362,8 +365,12 @@ function explain(t, n) {
 function drawRail(code) {
     const rail = code.nextElementSibling;
     rail.hidden = code.scrollHeight <= code.clientHeight + 1;
-    if (rail.hidden) return;
     // Showing the strip narrows the code, which can wrap more lines.
+    // A long path or symbol must leave room to read the code underneath.
+    const limit = code.clientHeight / 2;
+    for (const head of code.querySelectorAll(".filehead"))
+        head.classList.toggle("tall", head.offsetHeight > limit);
+    if (rail.hidden) return;
     const whole = code.scrollHeight;
     rail.style.right = code.offsetWidth - code.clientWidth + "px";
     const marks = [];
@@ -372,7 +379,7 @@ function drawRail(code) {
         if (!section.querySelector("pre")) {
             // A folded file keeps one mark where its header is.
             if ("cited" in section.dataset)
-                marks.push({ ref, kind: "lit", from: "", top: section.offsetTop, end: section.offsetTop + 40 });
+                marks.push({ ref, kind: "lit", from: "", top: section.offsetTop, end: section.offsetTop + section.offsetHeight });
             continue;
         }
         let last;
@@ -406,15 +413,25 @@ function drawRail(code) {
 const railWatch = new ResizeObserver((entries) => {
     for (const { target } of entries) if (target.isConnected) drawRail(target);
 });
+function stickyHeight(line) {
+    const head = line.closest("[data-ref]").querySelector(".filehead");
+    return head.classList.contains("tall") ? 0 : head.offsetHeight;
+}
+function revealLine(code, line) {
+    const header = stickyHeight(line);
+    const room = code.clientHeight - line.offsetHeight;
+    // Keep context above short lines and show the start of very long ones.
+    const offset = Math.max(header + 1, Math.min(room, Math.max(84, header + 10)));
+    code.scrollTop = Math.max(0, line.offsetTop - offset);
+}
 function showHit(code, always = true) {
     const hit = code.querySelector(".chosen") || code.querySelector(".lit");
     if (!hit) return;
     // File headers stay on top, so lines directly beneath one are not visible.
-    const top = hit.offsetTop - 84;
     const seen =
-        hit.offsetTop - 40 >= code.scrollTop &&
+        hit.offsetTop - stickyHeight(hit) >= code.scrollTop &&
         hit.offsetTop + hit.offsetHeight <= code.scrollTop + code.clientHeight;
-    if (always || !seen) code.scrollTop = Math.max(0, top);
+    if (always || !seen) revealLine(code, hit);
 }
 function reader() {
     const t = selected(),
@@ -451,7 +468,7 @@ function reader() {
  ${glyph("open", "left", "Previous test", order[idx - 1]?.id, idx < 1)}${glyph("open", "right", "Next test", order[idx + 1]?.id, idx === order.length - 1)}
  ${themeButton()}${glyph("more", "more", "Test actions")}</div></nav>`;
     main.innerHTML = `<div class="reader">${nav}
- <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([audit && suiteName(), t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
+ <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([audit && currentSuiteTitle(), t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
  ${panes(t, n)}
  <div class="context">${explain(t, n)}
  ${t.intent ? "<p><b>Expected behavior</b> · " + esc(t.intent) + "</p>" : ""}
@@ -482,9 +499,13 @@ function reader() {
  </div>`;
     railWatch.disconnect();
     for (const code of main.querySelectorAll(".code")) {
-        showHit(code);
         drawRail(code);
+        showHit(code);
         railWatch.observe(code);
     }
-    if (jump) main.querySelector(".chosen")?.scrollIntoView({ block: "center" });
+    if (jump) {
+        const chosen = main.querySelector(".chosen");
+        chosen?.scrollIntoView({ block: "center" });
+        if (chosen) showHit(chosen.closest(".code"), false);
+    }
 }

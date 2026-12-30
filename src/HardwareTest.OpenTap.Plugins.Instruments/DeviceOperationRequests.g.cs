@@ -1,5 +1,5 @@
-// Generated from Instrument Components 0.4.0-alpha.4 CatalogGenerated.cs.
-// Source SHA256: 7a292c9284edfc915c974ed67ffad33eb6a03a3162eeb2d5bf4f830c2aff215c
+// Generated from Instrument Components 0.4.0-alpha.5 CatalogGenerated.cs.
+// Source SHA256: 31547cd1130f710fa3d113abdccffbab39d5512ee4d5cbff24b6d384d5e7490b
 using InstrumentComponents.Drivers.Catalog;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
@@ -194,6 +194,9 @@ public static partial class DeviceOperationRequests
         "SpectrumAnalyzerReadSweepComplete" => new SpectrumAnalyzerReadSweepCompleteRequest(Optional(values, "timeout_seconds")),
         "SpectrumAnalyzerCaptureTimeTrace" => new SpectrumAnalyzerCaptureTimeTraceRequest(Optional(values, "timeout_seconds")),
         "SpectrumAnalyzerFetchCompletedTimeTrace" => new SpectrumAnalyzerFetchCompletedTimeTraceRequest(),
+        "OscilloscopePollSingle" => new OscilloscopePollSingleRequest(),
+        "OscilloscopeAbortAcquisition" => new OscilloscopeAbortAcquisitionRequest(),
+        "OscilloscopeConfigurePulseWidthTrigger" => new OscilloscopeConfigurePulseWidthTriggerRequest(EnumValue<PulseTriggerSource>(values, "source"), EnumValue<PulsePolarity>(values, "polarity"), EnumValue<PulseWidthCondition>(values, "condition"), Number(values, "width_seconds"), Number(values, "level_volts"), Number(values, "maximum_error_seconds")),
         _ => throw new ArgumentException($"Unknown operation: {operation}.")
     };
 }

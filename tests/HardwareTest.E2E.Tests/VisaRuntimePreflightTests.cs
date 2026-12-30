@@ -274,6 +274,13 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             vm.FocusProgram("unbound", "meter");
             Assert.Equal(warning, vm.Status);
             Assert.Contains("Keep the station idle", vm.Status, StringComparison.Ordinal);
+            // Another command cannot end the busy state this check still owns.
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            await vm.CheckVisaRuntimeCommand.ExecuteAsync();
+            await vm.RefreshVisaDiscoverCommand.ExecuteAsync();
+            await vm.RefreshOpenTapDiscoverCommand.ExecuteAsync();
+            Assert.True(vm.IsBusy);
+            Assert.Equal(warning, vm.Status);
             Assert.False(helper.Disposed);
             Assert.False(check.IsCompleted);
             Assert.Equal(1, helper.Kills);
@@ -425,7 +432,18 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             saved.NativeGpibSimulation = new("script", "unused");
             Write(data, saved);
             Validate(2, "Unverified", "--deployment-validate-native", plan, "--visa-preflight");
-            saved.NativeGpibSimulation = null;
+            // Operator refuses a misspelled or repeated script, so no provider may be asked either.
+            var script = """ "nativeGpibSimulation":{"path":"script","sha256":"unused"}""";
+            foreach (var damaged in new[] { script.Replace("nativeGpib", "NativeGpib", StringComparison.Ordinal), script + ""","nativeGpibSimulation":null""",
+                script.Replace("Simulation", "Simulations", StringComparison.Ordinal) })
+            {
+                saved.NativeGpibSimulation = null;
+                Write(data, saved);
+                var file = Path.Combine(data, "settings.json");
+                var text = File.ReadAllText(file);
+                File.WriteAllText(file, text[..text.LastIndexOf('}')] + "," + damaged + "}");
+                Validate(2, "Unverified", "--deployment-validate-native", plan, "--visa-preflight");
+            }
             Write(data, saved);
             saved.UseMockVisa = true;
             Write(seed, saved);

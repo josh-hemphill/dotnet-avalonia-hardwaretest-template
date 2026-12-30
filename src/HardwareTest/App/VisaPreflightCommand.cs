@@ -28,6 +28,7 @@ internal static class VisaPreflightCommand
             DocumentSchemaGate.RequireCurrentHeader(bytes, SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings);
             settings = JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)
                 ?? throw new InvalidDataException();
+            NativeGpibSimulationProfile.RequireScript(bytes, settings);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
             or JsonException or InvalidOperationException)
