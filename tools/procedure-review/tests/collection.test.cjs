@@ -8329,6 +8329,25 @@ test("exact names on populated rows do not hide empty alternatives to a manual c
         assert.deepEqual(w.file(), saved);
     }
 });
+test("canonical names identify one expected suite and its differently encoded filename", () => {
+    for (const name of ["Mètre A", "Me\u0300tre A"]) {
+        const other = name === "Mètre A" ? "Me\u0300tre A" : "Mètre A";
+        const skipped = [];
+        const w = world(C.expect(C.create("Rack"), [name, other], skipped));
+        assert.deepEqual(skipped, [[other, name]]);
+        for (const input of [
+            file(draft("rack-a"), other + ".review.json"),
+            { ...files.open(Buffer.from(JSON.stringify({ ...w.file(), drafts: { [other + ".review.json"]: draft("rack-a") } }))),
+                file: "rack.json" },
+        ]) {
+            const plan = C.plan(w.col, w.projects, [input]);
+            assert.deepEqual(plan.problems, []);
+            assert.equal(plan.next.suites.length, 1);
+            assert.equal(plan.next.suites[0].name, name);
+            assert.equal(plan.changes[0].confirmMatch, name);
+        }
+    }
+});
 test("canonical spellings of a manual review need the same placement check in either order", () => {
     for (const reverse of [false, true]) for (const key of [null, "core"])
     for (const name of ["Mètre A", "Me\u0300tre A"]) {

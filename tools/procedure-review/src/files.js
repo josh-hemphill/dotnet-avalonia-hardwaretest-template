@@ -371,13 +371,14 @@ const reviewFiles = (() => {
         return parts.join("");
     }
     function plain(s) {
-        const units = s
+        // A filename and a typed suite name can encode the same accent
+        // differently. Compare canonical forms without changing saved text.
+        const units = s.normalize()
             // Preserve siemens without reading the S in P.S.U as a unit.
             .replace(/(?<!\p{L})([pnuµμk])S(?!\p{L})/gu, "$1siemens")
             // A bare S needs a separate quantity. I2S, 4S and Phase S
             // are ordinary hardware names, including in lowercase IDs.
             .replace(/((?<![\p{L}\p{N}])\d+[\s._\p{Pd}\p{Ps}]+)S(?![\p{L}\p{N}])/gu, "$1siemens")
-            .replaceAll("Ω", "Ω") // OHM SIGN and Greek capital omega.
             .replace(/(?<!\p{L})([mM])(\p{L}+)/gu, prefix);
         return selections(polarity(units))
             // Mark a sign that ends a token before removing separators.

@@ -295,14 +295,15 @@ function suiteTable(suites) {
     if (!shown.length) return `<div class="empty"><h2>No matching suites</h2></div>`;
     return `<div class="scroll"><table class="suites"><thead><tr><th>Suite</th><th>State</th><th>Reviewed</th><th>Open questions</th><th>Recheck</th><th>Findings</th><th>Last activity</th><th><span class="hidden">Actions</span></th></tr></thead><tbody>${shown
         .map(({ name, index, project: id, stats: x }) => {
-            const suite = suites[index];
-            const identity = C.sameNameIds(suites, suite) ? `<small>Row ${index + 1} [${esc(suite.id)}]</small>` : "";
+            const title = suiteTitle(suites, index);
+            const identity = title === name ? "" : `<small>Row ${index + 1} [${esc(suites[index].id)}]</small>`;
             const state = C.state(x);
             const style = { Complete: "done", "No draft yet": "block", "In progress": "again" }[state] || "";
             const cells = x
                 ? `<td><span class="meter small"><span style="width:${x.tests ? (100 * x.reviewed) / x.tests : 0}%"></span></span>${x.reviewed} of ${x.tests}</td><td>${x.open.length || "–"}</td><td>${x.counts.Recheck || "–"}</td><td>${x.findings.length || "–"}</td><td>${esc(day(x.last))}<small>${esc(x.reviewers.join(", "))}</small></td>`
                 : `<td colspan="5">${button("suitefile", "Load its draft", "link", index)}</td>`;
-            return `<tr><th scope="row">${x ? button("opensuite", esc(name), "link", id) : esc(name)}${identity}</th><td><span class="tag ${style}">${state}</span></td>${cells}<td>${glyph("suitemenu", "more", "Actions for " + esc(name), index)}</td></tr>`;
+            const actions = glyph("suitemenu", "more", "Actions for " + esc(title), index);
+            return `<tr><th scope="row">${x ? button("opensuite", esc(name), "link", id) : esc(name)}${identity}</th><td><span class="tag ${style}">${state}</span></td>${cells}<td>${actions}</td></tr>`;
         })
         .join("")}</tbody></table></div>`;
 }

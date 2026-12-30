@@ -377,7 +377,8 @@ function redrawReader(control = "", { note = false } = {}) {
         const line =
             place.ref &&
             code.querySelector(`[data-ref="${place.ref}"] [data-line="${place.number}"]`);
-        code.scrollTop = line ? line.offsetTop - place.offset : place.scroll;
+        // A third pane can make this file's heading wrap onto more lines.
+        code.scrollTop = line ? line.offsetTop - Math.max(place.offset, stickyHeight(line) + 1) : place.scroll;
         if (note) showHit(code, false);
     }
     if (control) focusControl(control);

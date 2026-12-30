@@ -783,6 +783,14 @@ async function run(browser, part) {
         await p.locator('[data-version=ht] .code').evaluate((code) => { code.scrollTop = 0; });
         await p.locator('[data-version=ht] .rail [title="Go to L150"]').click();
         await visible(150);
+        await p.setViewportSize({ width: 1200, height: 900 });
+        await p.selectOption("#compare", "c18");
+        await p.locator('[data-version=ht] .rail [title="Go to L150"]').click();
+        await visible(150);
+        await click("+ Primary");
+        await visible(150);
+        await click("Hide primary source");
+        await visible(150);
         await click("Next note");
         await visible(200);
         await p.setViewportSize({ width: 1024, height: 400 });
@@ -1202,7 +1210,7 @@ async function run(browser, part) {
                 assert.ok(notice.includes("Other suites with this name · " + ids[1]), notice);
                 await inDialog("Cancel");
                 assert.deepEqual(await p.evaluate(() => store.read()), saved);
-                await p.getByRole("button", { name: "Actions for " + name, exact: true }).first().click();
+                await click("Actions for " + name + " · row 1 [" + ids[0] + "]");
                 await inDialog("Load a newer draft or backup");
                 await p.setInputFiles("[name=file]", pack(data));
                 await inDialog("Load");
