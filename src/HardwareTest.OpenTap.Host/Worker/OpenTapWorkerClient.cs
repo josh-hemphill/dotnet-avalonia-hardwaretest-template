@@ -923,7 +923,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                         {
                             Result = RunResult.Error,
                             Verdict = "Error",
-                            ErrorMessage = "Independent station safety did not confirm terminal shutdown; physical reuse is latched unavailable.",
+                            // The identity caller adds recovery guidance after its private
+                            // Worker retires. Keep the query failure it needs to report.
+                            ErrorMessage = method == WorkerProtocol.QueryStationIdentity
+                                ? summary.ErrorMessage ?? "The instrument identity could not be accepted."
+                                : "Independent station safety did not confirm terminal shutdown; physical reuse is latched unavailable.",
                         };
                     }
                 }

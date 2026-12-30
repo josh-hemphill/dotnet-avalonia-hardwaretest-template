@@ -35,7 +35,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
         {
             // Whoever asked or pressed Stop has to know that the instrument may still be driven.
             throw new InvalidOperationException((error is OperationCanceledException ? "The query was stopped." : error.Message)
-                + " The station did not confirm its safe state. Physical runs stay unavailable until its recovery is confirmed.", error);
+                + Environment.NewLine + "The station did not confirm its safe state. Physical runs stay unavailable until its recovery is confirmed.", error);
         }
         finally { Volatile.Write(ref _stopIdentity, null); }
     }

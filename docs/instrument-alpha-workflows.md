@@ -76,7 +76,7 @@ The 0.1 API and the alpha graph are incompatible. Preparation rejects an install
 
 For an existing alpha.1 through alpha.4 workspace, change the saved requirement to `0.4.0-alpha.5` and prepare a fresh home. Keep the previous home for rollback. Existing capture steps and stored dBm results retain their original schema. Confirm any Marker Y criteria against the selected display unit and rebuild the deployment package with the new exact dependency after validating its saved plans. Redeploy stations that used the alpha.3 candidate into a fresh installation from the public build.
 
-The alpha.5 VISA openers configure and verify GPIB framing, and distinguish clear timeouts from other failures. Recheck binary transfers and timeout handling during commissioning. The existing TDS1002 profile keeps its earlier operation set. Upgrading the packages does not select the upstream polling and pulse-trigger preview.
+The standalone OpenTAP wrapper uses the alpha.5 VISA openers, which configure and verify GPIB framing and distinguish clear timeouts from other failures. The station Worker opens native GPIB sessions through its own transport. Check framing, binary transfers and timeout handling on the route you commission. The existing TDS1002 profile keeps its earlier operation set. Upgrading the packages does not select the upstream polling and pulse-trigger preview.
 
 ## Package and validation provenance
 

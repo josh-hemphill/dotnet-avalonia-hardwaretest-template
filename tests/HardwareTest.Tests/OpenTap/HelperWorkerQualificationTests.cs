@@ -397,6 +397,7 @@ public sealed class HelperWorkerQualificationTests
     [InlineData("no-session")]
     [InlineData("unsafe-terminal")]
     [InlineData("unreadable")]
+    [InlineData("unreadable-unsafe")]
     [InlineData("early-stop")]
     [InlineData("stop")]
     [InlineData("stop-unsafe")]
@@ -410,7 +411,8 @@ public sealed class HelperWorkerQualificationTests
     {
         using var root = new TempDataDirectory();
         const string driver = "keysight.34461a";
-        var query = Query("*IDN?", scenario == "unreadable" ? "garbled" : "Keysight,34461A,MY0000,1.0");
+        var unreadable = scenario is "unreadable" or "unreadable-unsafe";
+        var query = Query("*IDN?", unreadable ? "garbled" : "Keysight,34461A,MY0000,1.0");
         if (scenario is "stop" or "stop-unsafe" or "stop-clear") query["blockUntilAbort"] = true;
         var transcript = new JsonArray { query, new JsonObject { ["kind"] = "close" } };
         await File.WriteAllTextAsync(Path.Combine(root.Path, "worker-transport-script.json"),
@@ -425,7 +427,8 @@ public sealed class HelperWorkerQualificationTests
         var path = Path.Combine(root.Path, "meter.TapPlan");
         plan.Save(path);
         using var station = PreparePhysicalFixture(root.Path, path);
-        station.Interlock.TerminalSafe = scenario is not ("unsafe-terminal" or "stop-unsafe");
+        var terminalSafe = scenario is not ("unsafe-terminal" or "stop-unsafe" or "unreadable-unsafe");
+        station.Interlock.TerminalSafe = terminalSafe;
         var settings = new AppSettings
         {
             UseMockVisa = false,
@@ -495,13 +498,25 @@ public sealed class HelperWorkerQualificationTests
             // An open instrument must not read like an ordinary failure or stop, and the reason stays.
             Assert.Equal(!station.Interlock.IsRecoveryConfirmed,
                 error.Message.Contains("did not confirm its safe state. Physical runs stay unavailable", StringComparison.Ordinal));
+            if (unreadable)
+            {
+                const string reason = "Identity requires four fields";
+                const string warning = "The station did not confirm its safe state. Physical runs stay unavailable until its recovery is confirmed.";
+                Assert.Equal(terminalSafe ? reason : reason + Environment.NewLine + warning, error.Message);
+            }
             if (unreleased is not null) Assert.StartsWith(error.InnerException!.Message, error.Message, StringComparison.Ordinal);
         }
 
         Assert.Equal(scenario == "no-session" ? 0 : 1, station.Interlock.Dispatches);
         Assert.Equal(scenario == "recorded" ? 1 : 0, replies.Count);
-        Assert.Equal(scenario is not ("unsafe-terminal" or "stop-unsafe") && unreleased is null, station.Interlock.IsRecoveryConfirmed);
+        Assert.Equal(terminalSafe && unreleased is null, station.Interlock.IsRecoveryConfirmed);
         Assert.Null(bench.Current);
+        if (scenario == "unreadable-unsafe")
+        {
+            _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Ask().WaitAsync(TimeSpan.FromSeconds(45)));
+            Assert.Equal(1, station.Interlock.Dispatches);
+            Assert.Empty(replies);
+        }
         if (scenario == "no-session") return;
         if (unreleased is not null)
         {
