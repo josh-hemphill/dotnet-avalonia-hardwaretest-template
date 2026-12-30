@@ -6369,6 +6369,72 @@ test("custom backup filenames that resemble sanitized project names still warn �
         assert.equal(w.project(name).tests[0].review, null, context);
     }
 });
+function signedRack() {
+    const w = world(C.expect(C.create("Rack"), ["Load", "Meter"]));
+    w.load([file(draft("load"))], 0);
+    review(w.project("Load"));
+    w.load([file(draft("meter"))], 1);
+    return w;
+}
+function meterDownload(w) {
+    const p = structuredClone(w.project("Load"));
+    M.apply(p, { type: "reopen", id: 1 });
+    return file({ ...M.record(p), name: "Meter" }, "Meter.project.json", "backup");
+}
+test("a backup named for another board checks the saved destination before withdrawing a review", () => {
+    for (const source of ["download", "renamed", "dictionary", "array"]) for (const filled of [false, true]) {
+        const w = signedRack();
+        if (!filled) Object.assign(w.col.suites[1], { key: null, project: null });
+        const saved = w.file();
+        const backup = meterDownload(w);
+        let input = backup;
+        if (source === "renamed") input = { ...backup, file: "June.json" };
+        if (source === "dictionary" || source === "array") {
+            const rack = w.file();
+            for (const s of rack.suites) delete s.project;
+            rack.entries = source === "array" ? [backup.data] : { [backup.file]: backup.data };
+            input = { ...files.open(Buffer.from(JSON.stringify(rack)), M.readable), file: "rack.json" };
+        }
+        const planned = C.plan(w.col, w.projects, [input]);
+        assert.deepEqual(planned.problems, []);
+        const [change] = planned.changes;
+        assert.deepEqual([change.confirmMatch, change.inferredSuite, change.reopened], ["Load", "Meter", 1]);
+        assert.deepEqual(w.file(), saved);
+        const retry = w.load([backup], 0);
+        assert.deepEqual(retry.problems, []);
+        assert.equal(retry.changes[0].confirmMatch, undefined);
+        assert.equal(w.project("Load").tests[0].review, null);
+        assert.deepEqual(w.file().suites[1], saved.suites[1]);
+        assert.equal(w.load([backup]).changes[0].confirmMatch, undefined);
+    }
+});
+test("a backup named for another board checks a reused name after a suite rename", () => {
+    const w = world(C.expect(C.create("Rack"), ["Meter"]));
+    w.load([file(draft("Meter"))], 0);
+    review(w.project("Meter"));
+    C.renameSuite(w.col.suites[0], "Load", w.project("Meter"));
+    w.col = C.expect(w.col, ["Meter"]);
+    const [change] = C.plan(w.col, w.projects, [meterDownload(w)]).changes;
+    assert.deepEqual([change.confirmMatch, change.inferredSuite, change.reopened], ["Load", "Meter", 1]);
+    assert.deepEqual(approvedSuites(w), ["Load"]);
+});
+test("a backup named for another board cannot preempt a packed sign-off through any draft ID", () => {
+    for (const secondary of [false, true]) for (const reverse of [false, true]) {
+        const source = signedRack(), w = world();
+        const backup = meterDownload(source);
+        if (secondary) {
+            const p = M.project("Meter");
+            for (const project of ["old-load", "load"]) M.apply(p, { type: "import", data: draft(project) });
+            backup.data = M.record(p);
+        }
+        const batch = [backup, file(source.file(), "rack.json", "collection")];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems.map((p) => p.file), [backup.file]);
+        assert.match(r.problems[0].message, /backup name fits “Meter” but a draft ID belongs to “Load”/);
+        assert.deepEqual(approvedSuites(w), ["Load"]);
+        for (const name of ["Load", "Meter"]) assert.deepEqual(w.project(name).events, source.project(name).events);
+    }
+});
 test("a genuine project download keeps its owner beside a suite named after its suffix", () => {
     for (const name of ["Load.project.json", "Load.project (1).json", "Load.project (1) (2).json"]) {
         const w = world(C.expect(C.create("Rack"), ["Load", "Load.project"]));

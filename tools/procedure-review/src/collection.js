@@ -3072,6 +3072,18 @@ function createCollections(M, files) {
                     change.draftSuite = draftSuite;
                 }
             }
+            // A download can be named for a different board even when
+            // its draft ID or history resolves the destination. Check
+            // the actual update, including entries inside collections.
+            // A manual project's first draft already prompted about
+            // its name beside an empty slot. Keep that binding.
+            if (restored && before?.events.length && (s.key || continuesHistory) && !inferred &&
+                !sameLabel(s.name, restored.name)) {
+                const matches = contentMatches(batch.filenames.listings, [restored.name.trim()]);
+                const accepted = s.key && manualHistory(before) && sameLabel(before.name, restored.name);
+                const other = matches.find((row) => row.id !== s.id && !(accepted && emptySlot(row, projects)));
+                if (other && !matches.some((row) => row.id === s.id)) inferred = other.name;
+            }
             if (inferred && inferred !== s.name) {
                 change.confirmMatch ??= input.matchedName ?? s.name;
                 change.inferredSuite = inferred;

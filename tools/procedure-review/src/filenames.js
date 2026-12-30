@@ -2,8 +2,9 @@
 // the filed and intended suites, as in files.apart. Only an ID-named
 // draft with a saved owner may request confirmation instead of refusal.
 function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMatches }, packedKeys) {
-    function misfiled({ filed, meant, referenced, backup, alternatives }, embedded = false) {
-        const detail = alternatives ? "The " + (referenced ? "reference" : "entry") + " is for “" + filed +
+    function misfiled({ filed, meant, referenced, backup, alternatives, projectName }, embedded = false) {
+        const detail = projectName ? "The backup name fits “" + filed + "” but a draft ID belongs to “" + meant + "”. " :
+            alternatives ? "The " + (referenced ? "reference" : "entry") + " is for “" + filed +
             "” but the backup also matches " + alternatives.map((n) => "“" + n + "”").join(", ") + ". " :
             referenced ? "The reference is for “" + filed + "” but the backup fits “" + meant + "”. " :
             "The file name fits “" + filed + "” but its contents fit “" + meant + "”. ";
@@ -57,7 +58,6 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
         // once against the whole batch, so an exact incoming label wins
         // over a similar local label or a shorter filename stem.
         const { label } = labels(input, listings.map((s) => s.name));
-        if (!label.length) return;
         const intended = [...owners];
         const pending = intended.map((s) => proposed?.get(s.id)).filter(Boolean);
         // A former name must still warn about files for other boards.
@@ -66,12 +66,19 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
         const candidates = listings.filter((s) => !s.id || !intended.some((row) =>
             row.id === s.id && (row.name !== s.name || proposed?.has(s.id))));
         const filed = similar(candidates, label);
-        if (!filed.length) return;
         // Exact agreement with the incoming owner is a duplicate, not
         // a mismatch, even when an older listing used the same name.
-        const conflict = intended.concat(pending)
+        const conflict = filed.length ? intended.concat(pending)
             .filter((s) => !hasName(label, s.name) && !hasName([filed[0].name], s.name))
-            .map((s) => apart(filed, [s])).find(Boolean);
+            .map((s) => apart(filed, [s])).find(Boolean) : undefined;
+        // A download repeats the project name, even when that name
+        // contradicts a packed draft owner. Protect the packed review
+        // before a loose file can take any of its IDs in either order.
+        if (!conflict && input.kind === "backup" && keys.some((key) => incoming?.get(key))) {
+            const inside = contentMatches(candidates, [input.data.name.trim()]);
+            const clash = intended.concat(pending).map((s) => apart(inside, [s])).find(Boolean);
+            if (clash) return { ...clash, projectName: true };
+        }
         // An agent can name a draft after its stable ID even when the
         // suite has been renamed. Confirm that owner in the batch.
         if (conflict && owner?.project && input.kind === "draft" &&

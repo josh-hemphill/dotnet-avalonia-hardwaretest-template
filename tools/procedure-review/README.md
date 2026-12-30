@@ -93,6 +93,8 @@ If the rename comes with its own project history, loading another file first cou
 
 A backup first looks for the suite that holds its draft. Otherwise it uses the project name inside the backup. A project ID or a generated file name can lose signs and symbols. If the suite with exactly that name already holds something else, the file never goes to one with a similar name.
 
+**When a backup names another suite.** If `Meter.project.json` names **Meter** inside but continues **Load**’s saved draft, check both names in **Confirm suite matches** before accepting a change. Cancel to keep the saved review. If the same import brings in **Load**’s draft from a collection, the app skips the conflicting backup in either file order. Compare the histories and load the backup from the intended suite’s menu.
+
 **Import order.** For distinct project IDs, the order of the files does not matter. If one collection supplies a review and another supplies a single loose draft named for that suite with the same project ID, the app loads the review and then applies the draft. The import report names the draft file. If the draft would restore a previous version, the app offers it for you to choose. For other files that share a project ID, including any ID in a backup, the first file loaded takes precedence and the app reports the conflict. Import the backup first to keep its review history.
 
 Names can encode the same accented letter in different ways. The app treats these as the same spelling when comparing suite names and filenames. It also treats the micro sign and Greek mu as equivalent, and tabs, nonbreaking spaces and repeated spaces as a single space. It keeps the original text and checks IDs and explicit file references literally.

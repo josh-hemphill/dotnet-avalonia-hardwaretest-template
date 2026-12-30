@@ -4593,6 +4593,7 @@ async function run(browser, part) {
         return ctx.close();
     }
     const conflicts = {
+        generatedbackup: { name: "Load", other: "Meter", generated: true, saved: true },
         exactdraft: { name: "Power-Supply", other: "Power Supply", draft: true },
         exactbackup: { name: "Power-Supply", other: "Power Supply" },
         pendingdraft: { name: "PSU legacy", other: "Power Supply", pending: true, draft: true },
@@ -4605,9 +4606,9 @@ async function run(browser, part) {
     if (Object.hasOwn(conflicts, part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const { name, other, pending, saved, keepName, ext, draft } = conflicts[part];
+        const { name, other, pending, saved, keepName, ext, draft, generated } = conflicts[part];
         const backup = !draft;
-        const [loose, rack] = await p.evaluate(async ({ example, name, other, pending, backup, keepName, saved }) => {
+        const [loose, rack] = await p.evaluate(async ({ example, name, other, pending, backup, keepName, saved, generated }) => {
             const local = C.expect(C.create("Rack"), saved ? [name, other] : [pending ? other : name]);
             const own = M.project(name);
             const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
@@ -4630,12 +4631,12 @@ async function run(browser, part) {
             }
             if (!pending) {
                 M.apply(own, { type: "reopen", id: 1 });
-                return [{ ...M.record(own), name: keepName ? name : "Template" }, rack];
+                return [{ ...M.record(own), name: generated ? other : keepName ? name : "Template" }, rack];
             }
             const peer = M.project("Template");
             for (const project of ["old-psu", "psu"]) M.apply(peer, { type: "import", data: { ...draft, project } });
             return [M.record(peer), rack];
-        }, { example, name, other, pending, backup, keepName, saved });
+        }, { example, name, other, pending, backup, keepName, saved, generated });
         const file = { ...pack(loose), name: other + (ext ?? (backup ? ".project.json" : ".json")) };
         await click("Import files");
         await p.setInputFiles("[name=file]", saved ? [file] : [file, { ...pack(rack), name: "Rack.collection.json" }]);
@@ -4645,8 +4646,13 @@ async function run(browser, part) {
         if (pending && await p.innerText("#dialogTitle") === "Replace saved details?") await inDialog("Replace and import");
         await p.waitForFunction(() => !busy);
         const report = await p.innerText("dialog");
-        assert.ok(report.includes("file name fits “" + other + "” but its contents fit “" + name + "”"), report);
-        await close();
+        if (generated) {
+            assert.match(report, /name matches “Meter”, but the history continues “Load”/);
+            await inDialog("Cancel");
+        } else {
+            assert.ok(report.includes("file name fits “" + other + "” but its contents fit “" + name + "”"), report);
+            await close();
+        }
         await p.reload();
         await p.waitForSelector(".suites");
         assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.name, s.key])),
@@ -4672,11 +4678,12 @@ async function run(browser, part) {
         console.log("PASS · exact batch name protects signed workbook row · " + part);
         return ctx.close();
     }
-    if (["incomingdraftfile", "incomingbackupfile", "secondarybackupfile"].includes(part)) {
-        const secondary = part === "secondarybackupfile", backup = part !== "incomingdraftfile";
+    if (["incomingdraftfile", "incomingbackupfile", "secondarybackupfile", "generatedincoming", "generatedsecondary"].includes(part)) {
+        const secondary = part.includes("secondary"), backup = part !== "incomingdraftfile";
+        const generated = part.startsWith("generated");
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const [incoming, rack] = await p.evaluate(async ({ example, backup, secondary }) => {
+        const [incoming, rack] = await p.evaluate(async ({ example, backup, secondary, generated }) => {
             const local = C.create("Rack");
             const own = M.project("Power Supply");
             const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
@@ -4688,18 +4695,18 @@ async function run(browser, part) {
             await saveCollection(backup && !secondary ? local : C.expect(local, ["Meter"]), [], { version: 0 });
             await openCollection(local.id);
             if (secondary) {
-                const peer = M.project("Template");
+                const peer = M.project(generated ? "Meter" : "Template");
                 for (const project of ["old-psu", "psu"])
                     M.apply(peer, { type: "import", data: { ...draft, project } });
                 return [M.record(peer), packed];
             }
             if (backup) {
                 M.apply(own, { type: "reopen", id: 1 });
-                return [{ ...M.record(own), name: "Template" }, packed];
+                return [{ ...M.record(own), name: generated ? "Meter" : "Template" }, packed];
             }
             draft.tests[0].configuration = "new load";
             return [draft, packed];
-        }, { example, backup, secondary });
+        }, { example, backup, secondary, generated });
         await p.getByRole("button", { name: "Import files", exact: true }).first().click();
         await p.setInputFiles("[name=file]", [
             { ...pack(incoming), name: backup ? "Meter.project.json" : "Meter.json" },
@@ -4708,7 +4715,8 @@ async function run(browser, part) {
         await inDialog("Import");
         await inDialog("Load decisions");
         await p.waitForFunction(() => !busy);
-        assert.match(await p.innerText("dialog"), /file name fits “Meter” but its contents fit “Power Supply”/);
+        assert.match(await p.innerText("dialog"), generated ? /backup name fits “Meter” but a draft ID belongs to “Power Supply”/ :
+            /file name fits “Meter” but its contents fit “Power Supply”/);
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
@@ -7506,6 +7514,9 @@ async function run(browser, part) {
         await run(browser, "savedsuffixbackup");
         await run(browser, "custombackup");
         await run(browser, "savedcustombackup");
+        await run(browser, "generatedbackup");
+        await run(browser, "generatedincoming");
+        await run(browser, "generatedsecondary");
         await run(browser, "secondarybackupfile");
         await run(browser, "reuseddraft");
         await run(browser, "reusedbackup");
