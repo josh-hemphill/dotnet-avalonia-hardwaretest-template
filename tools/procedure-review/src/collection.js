@@ -1748,6 +1748,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     s.id === sourceId(x.entry) && !continuesBoard(x.entry, s, col, projects, replayed));
             const separateRows = (x, y) => x.explicit && y.explicit && x.input !== y.input &&
                 x.input.data.id === y.input.data.id && sourceId(x.entry) !== sourceId(y.entry);
+            // A loose backup can use the renamed suite label while the
+            // inline continuation uses the original project name. Require
+            // evidence of that rename from the saved project, even on copy.
+            const renamedOwner = (extra, row) => {
+                if (extra.input !== row.input || extra.explicit || !row.explicit) return false;
+                const copy = extra.entry[copiedOwner];
+                const owner = copy ?? extra.stored;
+                const original = copy ? copy.projectName : projects.get(owner?.project)?.name;
+                return owner?.name === extra.p.name && original === row.p.name &&
+                    (!!copy || extra.stored === row.stored);
+            };
             const sameListing = (x, y) => {
                 // The same row across snapshots can be renamed. Otherwise
                 // a manifest listing both boards outweighs shared events,
@@ -1758,8 +1769,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // label by inference. It can still follow a renamed owner
                 // with the same internal project name.
                 const independent = (x.explicit || x.entry === x.input) && (y.explicit || y.entry === y.input);
-                if (!sameRow && label(x) !== label(y) && (independent ||
-                    (x.input !== y.input && x.p.name !== y.p.name))) {
+                if (!sameRow && label(x) !== label(y) && (independent || x.p.name !== y.p.name) &&
+                    !renamedOwner(x, y) && !renamedOwner(y, x)) {
                     const a = boards(label(x)), b = boards(label(y));
                     if (a.some((row, i) => row && b[i] && row !== b[i])) return false;
                 }
@@ -3717,9 +3728,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }),
                     ...((rename || onRefusal) && { rename, onRefusal, edited: source.edited }),
                 });
-            // A peer may have delivered the payload first. The bare
-            // listing still establishes an expected slot for confirmation.
-            else if (!s.unread && !s.needsDraft && !s.loose) bare.push(known.id);
+            // A peer can deliver the payload first, or a loose entry
+            // inside this file can fill the listing by name. Either
+            // way the expected slot still needs a shared-history check.
+            if (!s.unread && !s.needsDraft && !s.loose && (!packed || (s.project && !listedHistory(s))))
+                bare.push(known.id);
             if (s.unread?.length) queued.push({ file: s.name, unread: s.unread, several: s.several });
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
@@ -3786,7 +3799,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         data = separateManualIds(data, col, projects);
         const mapped = mapListings(data, col, projects).map((row, i) => {
             const { id, name } = col.suites[i];
-            return { ...row, [copiedOwner]: { id, name, collection: col.id } };
+            return { ...row, [copiedOwner]: { id, name, collection: col.id, projectName: projects.get(row.project)?.name } };
         });
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.

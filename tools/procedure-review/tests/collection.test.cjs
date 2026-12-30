@@ -6405,6 +6405,19 @@ test("a blank download cannot duplicate a freshly packed board under its suite l
         assert.deepEqual(w.project(a.name).events, later.events);
     }
 });
+test("a blank download yields to a new packed draft even when its ID differs from the label", () => {
+    for (const raw of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), data = draft("board-a"), p = M.project(data.project);
+        M.apply(p, { type: "import", data });
+        review(p);
+        const batch = [manualCollection("peer", { id: "a", name: "Board A",
+            ...(raw ? { draft: data } : { project: M.record(p) }) }), manualBackup(M.project("Board A"))];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => [s.id, s.name, s.key]), [["a", "Board A", data.project]]);
+        assert.deepEqual(approvedSuites(w), raw ? [] : ["Board A"]);
+    }
+});
 test("a missing project leaves its suite available without restoring another collection's link", () => {
     for (const packed of [false, true]) for (const raw of [false, true]) {
         const w = world(C.expect(C.create("Bench"), ["Board A"]));
@@ -6613,20 +6626,53 @@ test("loose blanks cannot suppress shared history on two differently spelled boa
         assert.deepEqual(approvedSuites(w), [withdraw ? "Board A" : "Board B"]);
     }
 });
+function sharedBoards(decision) {
+    const signed = signedManual("Board A");
+    const a = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "On A" });
+    if (decision === "withdraw" || decision === "identical") review(a);
+    const b = { ...structuredClone(a), name: "Board B" };
+    if (decision === "A newer") review(a);
+    if (decision === "sign") review(b);
+    if (decision === "withdraw") M.apply(b, { type: "reopen", id: 1 });
+    return [a, b];
+}
+test("a loose entry inside one manifest keeps its own board's decisions beside an inline review", () => {
+    for (const key of ["", "Board_B.project.json", "review.json"])
+    for (const mode of ["fresh", "open", "copy", "normalized"])
+    for (const decision of ["sign", "withdraw", "A newer", "identical"]) for (const reverse of [false, true]) {
+        const [a, b] = sharedBoards(decision);
+        const rows = [packedManual("s0", a), { id: "s1", name: b.name }];
+        const data = { ...world().file(), suites: reverse ? rows.reverse() : rows,
+            entries: key ? { [key]: M.record(b) } : [M.record(b)] };
+        const input = { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "bench.json" };
+        const local = mode === "normalized";
+        const w = world(local ? C.expect(C.create("Bench"), ["Board-A", "Board-B"]) :
+            mode === "fresh" ? C.create("Bench") : C.read(input.data));
+        if (mode === "copy") {
+            input.data = C.fill(input.data, w.col, w.projects).data;
+            w.col.id = "copy";
+        }
+        const r = w.load([input]);
+        const [left, right] = local ? ["Board-A", "Board-B"] : [a.name, b.name];
+        assert.deepEqual(r.problems, []);
+        assert.equal(w.col.suites.length, 2);
+        assert.deepEqual(w.project(left).events, a.events);
+        assert.deepEqual(w.project(right).events, b.events);
+        const change = r.changes.find((c) => c.name === right);
+        assert.equal(change.confirmMatch, right);
+        assert.deepEqual(change.related, [a.name]);
+        assert.deepEqual(approvedSuites(w).sort(), decision === "identical" ? [left, right] :
+            [decision === "sign" ? right : left]);
+    }
+});
 test("a partially filled manifest keeps both boards when a separate review shares their finding", () => {
     for (const source of ["download", "custom", "earlier peer", "later peer"])
     for (const normalized of [false, true]) for (const blank of [false, true])
     for (const decision of ["sign", "withdraw", "A newer", "identical"]) for (const reverse of [false, true]) {
         const w = world(normalized ? C.expect(C.create("Bench"), ["Board-A", "Board-B"]) : C.create("Bench"));
         const ids = w.col.suites.map((s) => s.id);
-        const signed = signedManual("Board A");
-        const a = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
-        M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "On A" });
-        if (decision === "withdraw" || decision === "identical") review(a);
-        const b = { ...structuredClone(a), name: "Board B" };
-        if (decision === "A newer") review(a);
-        if (decision === "sign") review(b);
-        if (decision === "withdraw") M.apply(b, { type: "reopen", id: 1 });
+        const [a, b] = sharedBoards(decision);
         const snapshot = manualCollection("snapshot", packedManual("s0", a),
             { id: "s1", name: b.name, project: blank ? M.record(M.project("Template")) : null });
         snapshot.data.id = "snapshot";

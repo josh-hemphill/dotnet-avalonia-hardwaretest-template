@@ -2564,7 +2564,7 @@ async function run(browser, part) {
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder",
         "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "batchpacked", "batchloose", "mixedsign", "mixedwithdraw",
-        "batchfreshpartial", "batchfreshpeerwithdraw",
+        "batchfreshpartial", "batchfreshpeerwithdraw", "batchfreshentry", "batchfreshentrywithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2669,6 +2669,12 @@ async function run(browser, part) {
             files = [pack(collection),
                 { ...pack({ ...a.project, name: a.name }), name: "Board_A.project.json" },
                 { ...pack(b.project), name: "Board_B.project.json" }];
+            if (part.startsWith("batchfreshentry")) {
+                collection.suites[0].project = { ...a.project, name: a.name };
+                delete collection.suites[1].project;
+                collection.entries = withdraw ? { "Board_B.project.json": b.project } : [b.project];
+                files = [pack(collection)];
+            }
             if (part === "batchfreshpartial" || part === "batchfreshpeerwithdraw") {
                 collection.suites[0].project = { ...a.project, name: a.name };
                 if (withdraw) delete collection.suites[1].project;
@@ -2816,7 +2822,7 @@ async function run(browser, part) {
         }
         if (emptyBoard) {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-            assert.match(await p.innerText("dialog"), part === "batchfreshpeerwithdraw" ?
+            assert.match(await p.innerText("dialog"), part === "batchfreshpeerwithdraw" || part === "batchfreshentrywithdraw" ?
                 /Project · Board B[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/ :
                 fresh && withdraw ?
                 /Project · Board A[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board B”[\s\S]*Expected suite · Board A/ :
@@ -6169,6 +6175,8 @@ async function run(browser, part) {
         await run(browser, "batchfreshwithdraw");
         await run(browser, "batchfreshpartial");
         await run(browser, "batchfreshpeerwithdraw");
+        await run(browser, "batchfreshentry");
+        await run(browser, "batchfreshentrywithdraw");
         await run(browser, "batchpacked");
         await run(browser, "batchloose");
         await run(browser, "batchblank");
