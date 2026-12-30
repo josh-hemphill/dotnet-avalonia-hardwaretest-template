@@ -895,6 +895,7 @@ async function run(browser, part) {
         "manualnamesakeblankcopy", "manualnamesakedraftidblankcopy",
         "manualnamesakeoldcopy", "manualnamesakedraftidoldcopy",
         "manualnamesakedraftidfresh",
+        "manualnamesakedraftidboundoldcopy",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -921,7 +922,12 @@ async function run(browser, part) {
                 return { input, backup: M.record(own) };
             }
             data.suites[0].project = "manual";
-            await store.put("manual", 0, M.record(own));
+            const local = structuredClone(own);
+            if (part.endsWith("boundoldcopy")) {
+                M.apply(local, { type: "import", data: { ...draft, project: "meter-other" } });
+                data.suites[0].key = "meter-other";
+            }
+            await store.put("manual", 0, M.record(local));
             if (part.endsWith("blankcopy")) {
                 data.suites[1].project = "blank";
                 await store.put("blank", 0, M.record(M.project(alternative)));
@@ -964,6 +970,7 @@ async function run(browser, part) {
             const saved = await p.evaluate(() => store.read());
             const menu = part === "manualnamesakedraftmenu";
             const separate = part.endsWith("copy");
+            const original = separate && await p.evaluate(() => store.read("manual"));
             const idMatch = part.includes("draftid");
             const backup = data.backup ?? data.entries?.[0] ?? data.suites?.[0].project ?? data;
             const draftId = idMatch ? "power-supply" : "meter-draft";
@@ -1029,7 +1036,7 @@ async function run(browser, part) {
             if (separate) {
                 assert.equal(placed.collection, "Rack (copy)");
                 assert.notEqual(placed.owner, "manual");
-                assert.deepEqual(await p.evaluate(async () => (await store.read("manual")).data.events), backup.events.slice(0, 3));
+                assert.deepEqual(await p.evaluate(() => store.read("manual")), original);
             } else if (data.backup) assert.equal(placed.collection, "New rack");
             else assert.equal(placed.owner, "manual");
             assert.equal(placed.signed, firstDraft && !part.endsWith("entry"));
@@ -6366,6 +6373,7 @@ async function run(browser, part) {
         await run(browser, "manualnamesakeoldcopy");
         await run(browser, "manualnamesakedraftidoldcopy");
         await run(browser, "manualnamesakedraftidfresh");
+        await run(browser, "manualnamesakedraftidboundoldcopy");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");

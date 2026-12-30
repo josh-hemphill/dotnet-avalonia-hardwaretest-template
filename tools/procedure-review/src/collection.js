@@ -2772,6 +2772,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
         const placementNames = blankIds?.size ? next.suites.filter((s) => !brought.has(s.id) || blankIds.has(s.id)) : listed;
+        // A draft in this batch may assign a key before the backup is
+        // considered. Ask about the same original slots in either order.
+        const emptyBefore = new Set(placementNames.filter((s) => emptySlot(s, projects)));
         // A standalone backup beside a partial manifest has the same
         // evidence as a separately stored entry. Check each packed
         // continuation once, even in a folder with many backups.
@@ -3222,7 +3225,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if ((!before?.events.length && !s.key && prior && restored && !startsWith(prior, restored.events)) ||
                         (continuesHistory && !s.key && manualHistory(before))) {
                         const alternative = (label) => similar(placementNames, [suiteLabel(label)])
-                            .find((row) => row !== s && emptySlot(row, projects))?.name;
+                            .find((row) => row !== s && emptyBefore.has(row))?.name;
                         if (!inferred || inferred === s.name) inferred = alternative(restored.name);
                         const draftSuite = key && alternative(key);
                         if (draftSuite && draftSuite !== inferred) {
@@ -3789,6 +3792,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (s.unreadBlank) known.unreadBlank = s.unreadBlank;
             }
             const reference = s.referenced && (s.looseFile || s.entryKey);
+            // A stored draft identifies only backups carrying that ID.
+            // A loose replacement may introduce a different first draft
+            // or continue the embedded manual history without one.
+            const owner = s[copiedOwner] ?? s[inlineOwner] ?? s[carriedProject];
+            const acceptedId = key && owner?.draftIds?.includes(key);
             if (packed)
                 queued.push({
                     file: s.name,
@@ -3805,7 +3813,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && (!s.referenced || !!s.project),
                     entryFile: s.looseFile ?? s[copiedFile],
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
-                    priorManualEvents: (s[copiedOwner] ?? s[inlineOwner] ?? s[historySource])?.manualEvents,
+                    priorManualEvents: acceptedId ? undefined : owner?.manualEvents ?? s[historySource]?.manualEvents,
                     alias,
                     name: s.name,
                     sourceFile: s[historySource]?.file,
@@ -3889,8 +3897,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const mapped = mapListings(data, col, projects).map((row, i) => {
             const { id, name } = col.suites[i];
             const project = projects.get(row.project);
-            const manualEvents = !row.key && manualHistory(project) ? project.events : undefined;
-            return { ...row, [copiedOwner]: { id, name, collection: col.id, projectName: project?.name, manualEvents } };
+            const manualEvents = manualHistory(project) ? project.events : undefined;
+            const draftIds = project && imports(project);
+            return { ...row, [copiedOwner]: { id, name, collection: col.id, projectName: project?.name, manualEvents, draftIds } };
         });
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.

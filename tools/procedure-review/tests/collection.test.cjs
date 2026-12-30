@@ -8300,6 +8300,58 @@ test("a copy checks the final loose continuation after replacing an embedded anc
         assert.deepEqual(w.file(), saved);
     }
 });
+test("a sibling draft in the same batch cannot hide a competing manual name by arriving first", () => {
+    for (const reverse of [false, true]) for (const firstDraft of [false, true]) {
+        const p = signedManual("Meter");
+        const w = world();
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        w.col = C.expect(w.col, ["Meter"]);
+        if (firstDraft) M.apply(p, { type: "import", data: draft("power-supply") });
+        M.apply(p, { type: "reopen", id: 1 });
+        const pair = [manualBackup(p), file(draft("Meter"), "Meter.json")];
+        if (reverse) pair.reverse();
+        const r = w.load(pair);
+        assert.deepEqual(r.problems, []);
+        const change = r.changes.find((c) => c.name === "Load meter");
+        assert.equal(change.confirmMatch, "Load meter");
+        assert.equal(change.inferredSuite, "Meter");
+        assert.deepEqual(w.project("Load meter").events, p.events);
+        assert.equal(w.col.suites[1].key, "Meter");
+    }
+});
+test("a copy trusts only draft IDs already accepted for the final manual backup", () => {
+    for (const accepted of ["meter-other", "power-supply"]) for (const incoming of ["sign", "withdraw", "manual"]) {
+        const w = world();
+        const manual = incoming === "manual";
+        const p = signedManual(manual ? "Meter" : "Load meter");
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        const alternative = manual ? "Meter" : "Power Supply";
+        w.col = C.expect(w.col, [alternative]);
+        const body = w.file();
+        if (manual) body.suites[1].needsDraft = true;
+        M.apply(w.project("Load meter"), { type: "import", data: draft(accepted) });
+        w.col.suites[0].key = accepted;
+        const saved = w.file();
+        if (!manual) M.apply(p, { type: "import", data: draft("power-supply") });
+        if (incoming === "sign") review(p, 2);
+        else M.apply(p, { type: "reopen", id: 1 });
+        body.entries = [M.record(p)];
+        const data = files.open(Buffer.from(JSON.stringify(body)), M.readable).data;
+        const copy = world({ ...C.read(data), id: "other", name: "Audit (copy)" });
+        const r = copy.load([file(C.fill(data, w.col, w.projects).data, "audit.json", "collection")]);
+        assert.deepEqual(actions(r), ["Load meter new"]);
+        const [change] = r.changes;
+        const confirm = manual || accepted !== "power-supply";
+        assert.equal(change.confirmMatch, confirm ? "Load meter" : undefined);
+        assert.equal(change.inferredSuite, manual ? alternative : undefined);
+        assert.equal(change.draftSuite, !manual && confirm ? alternative : undefined);
+        assert.deepEqual(copy.project("Load meter").events, p.events);
+        assert.deepEqual(r.without, [alternative]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
 test("a fresh import checks the first draft of a loose continuation against the other listings", () => {
     for (const listed of [false, true]) for (const reverse of [false, true]) for (const withdraw of [false, true]) {
         const p = signedManual("Load meter");
