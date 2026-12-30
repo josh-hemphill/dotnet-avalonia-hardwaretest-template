@@ -6303,6 +6303,125 @@ test("a blank snapshot cannot reserve the suite named inside a manual download",
         assert.deepEqual(approvedSuites(w), ["Board A"]);
     }
 });
+test("a blank template and a later download share one expected or newly imported board", () => {
+    for (const state of ["expected", "fresh", "foreign", "renumbered"])
+    for (const custom of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), row = { id: "a", name: "Board A" };
+        if (state !== "fresh") w.load([manualCollection("local", row)]);
+        const snapshot = w.file();
+        if (state === "foreign" || state === "renumbered") snapshot.id = "peer";
+        snapshot.suites = [{ ...row, id: state === "renumbered" ? "external" : row.id,
+            project: M.record(M.project("Template")) }];
+        const signed = signedManual(custom ? "Template" : row.name);
+        const download = manualBackup(signed);
+        if (custom) download.file = "Board A.json";
+        const batch = [file(snapshot, "snapshot.json", "collection"), download];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r), ["Board A new"]);
+        assert.equal(r.changes[0].confirmMatch, custom ? row.name : undefined);
+        assert.deepEqual(w.col.suites.map((s) => s.id), [row.id]);
+        assert.deepEqual(w.project(row.name).events, signed.events);
+        assert.deepEqual(approvedSuites(w), [row.name]);
+    }
+});
+test("an event-free backup never blocks a withdrawal from the same board", () => {
+    for (const source of ["packed", "loose", "two collections", "peer", "former name", "proposed rename"])
+    for (const reverse of [false, true]) {
+        const w = world(), p = signedManual("Board A");
+        w.load([manualCollection("saved", { id: "a", name: p.name, project: M.record(p) })]);
+        const original = w.col.suites[0].project;
+        const first = w.file(), blank = M.project(p.name);
+        first.suites[0].project = M.record(blank);
+        if (source === "proposed rename") {
+            first.edited = "2099-01-01T00:00:00.000Z";
+            first.suites[0].name = "Bench A";
+        }
+        if (source === "former name") {
+            first.edited = "2000-01-01T00:00:00.000Z";
+            C.renameSuite(w.col.suites[0], "New Board", w.project(p.name));
+        }
+        if (source === "peer") {
+            first.id = "peer";
+            first.suites[0].id = "other";
+        }
+        const before = source === "loose" ? { ...manualBackup(blank), file: "early/Board_A.project.json" } :
+            file(first, "early.json", "collection");
+        M.apply(p, { type: "reopen", id: 1 });
+        const last = w.file();
+        last.suites[0].project = M.record(p);
+        const after = source === "two collections" ? file(last, "later.json", "collection") :
+            { ...manualBackup(p), file: "later/Board_A.project.json" };
+        const r = w.load(reverse ? [after, before] : [before, after]);
+        const destination = source === "former name" ? "New Board" : p.name;
+        assert.deepEqual(actions(r), [destination + " updated"]);
+        if (source === "proposed rename") {
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /Import the collection separately.*rename to “Bench A”/);
+            assert.deepEqual(actions(w.load([before])), ["Bench A unchanged"]);
+        } else assert.deepEqual(r.problems, []);
+        assert.equal(r.changes[0].reopened, 1);
+        assert.deepEqual(w.col.suites.map((s) => s.project), [original]);
+        assert.deepEqual(w.projects.get(original).events, p.events);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("a refused download preserves the incoming blank template through a rename or conflict", () => {
+    for (const mode of ["rename", "former label", "ambiguous", "misfiled"])
+    for (const reverse of [false, true]) {
+        const w = world(), rename = mode === "rename" || mode === "former label";
+        if (rename) w.load([manualCollection("saved", { id: "a", name: "Earlier" })]);
+        const project = M.record(M.project("Template"));
+        const rows = [{ id: "a", name: "Board A", project }];
+        if (!rename) rows.push({ id: "b", name: mode === "ambiguous" ? "Board A" : "Board B", project });
+        const snapshot = { ...w.file(), suites: rows, edited: "2099-01-01T00:00:00.000Z" };
+        const download = manualBackup(signedManual(mode === "former label" ? "Earlier" : "Board A"));
+        if (mode === "misfiled") download.file = "Board_B.project.json";
+        const batch = [file(snapshot, "snapshot.json", "collection"), download];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, rename ? /renames.*intended suite/ :
+            mode === "ambiguous" ? /More than one suite/ : /file name fits/);
+        assert.deepEqual(w.file().suites.map(({ id, name, project }) => ({ id, name, project })), rows);
+        assert.deepEqual(approvedSuites(w), []);
+        if (rename) {
+            assert.deepEqual(actions(w.load([download], 0)), ["Board A updated"]);
+            assert.deepEqual(approvedSuites(w), ["Board A"]);
+        }
+    }
+});
+test("shared downloads fill empty or differently named templates only after confirmation", () => {
+    const b = signedManual("Board B");
+    const a = M.replay({ ...M.record(b), name: "Board A", events: b.events.slice(0, -1) });
+    M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+    const signed = { ...structuredClone(a), name: b.name };
+    review(signed);
+    for (const local of ["empty", "template", "named"]) for (const named of [false, true])
+    for (const source of ["local", "peer", "renumbered"]) for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Bench"), [a.name, b.name]));
+        if (local !== "empty") for (const s of w.col.suites) {
+            s.project = s.id;
+            w.projects.set(s.project, M.project(local === "template" ? "Template" : s.name));
+        }
+        const ids = w.col.suites.map((s) => s.id);
+        const snapshot = w.file();
+        if (source !== "local") snapshot.id = "peer";
+        for (const [i, s] of snapshot.suites.entries()) {
+            if (source === "renumbered") s.id = "external" + i;
+            s.project = M.record(M.project(named ? s.name : "Template"));
+        }
+        const batch = [file(snapshot, "snapshot.json", "collection"), manualBackup(a), manualBackup(signed)];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+        assert.equal(r.changes.length, 2);
+        for (const change of r.changes) {
+            assert.equal(change.confirmMatch, change.name);
+            assert.deepEqual(change.related, [change.name === a.name ? b.name : a.name]);
+        }
+        assert.deepEqual(approvedSuites(w), [b.name]);
+    }
+});
 test("a blank snapshot keeps the shared-history and differing-label prompts on the original suites", () => {
     const signed = signedManual("Board B");
     const a = M.replay({ ...M.record(signed), name: "Board A", events: signed.events.slice(0, -1) });

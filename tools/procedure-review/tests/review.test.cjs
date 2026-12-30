@@ -34,6 +34,19 @@ function manual(id, depends = [], name = "Meter") {
         target: { ...legacy, file: "Meter.cs" },
     };
 }
+test("an incomplete manual excerpt names the missing field and source before saving", () => {
+    const p = M.project("Bench");
+    M.apply(p, { type: "add", names: ["Meter"], group: "Setup" });
+    const saved = structuredClone(p);
+    for (const role of ["legacy", "target"])
+    for (const [key, field] of [["file", "File and symbol"], ["revision", "Revision"], ["text", "Code excerpt"]]) {
+        const cmd = manual(1);
+        cmd[role][key] = "  ";
+        const section = role === "target" ? "HardwareTest implementation" : "legacy source";
+        assert.throws(() => M.apply(p, cmd), { message: "Fill in “" + field + "” for the " + section + "." });
+        assert.deepEqual(p, saved);
+    }
+});
 function tmp(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ht-review-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

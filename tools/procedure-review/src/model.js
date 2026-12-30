@@ -235,6 +235,9 @@ function createModel(validateReview, schema) {
     // Clarifications an agent asked for that nobody has given. They never block.
     const unanswered = (t) => t.notes.filter((n) => n.ask && responses(t, n).every((e) => earlier(n, e)));
     function manualRef(id, role, file, revision, from, text) {
+        const section = role === "target" ? "HardwareTest implementation" : "legacy source";
+        for (const [label, value] of [["File and symbol", file], ["Revision", revision], ["Code excerpt", text]])
+            requireValue(typeof value === "string" && value.trim(), "Fill in “" + label + "” for the " + section + ".");
         requireValue(Number.isInteger(from) && from >= 1 && from <= 10000000, "Invalid first line.");
         single(file, 300);
         single(revision);

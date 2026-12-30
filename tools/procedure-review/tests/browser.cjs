@@ -643,12 +643,13 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (part === "manualunits" || part === "manualemptyname" || part === "manualblanksnapshot") {
+    if (["manualunits", "manualemptyname", "manualblanksnapshot", "blankexpected", "blankwithdraw"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const snapshot = part === "manualblanksnapshot";
+        const expected = part === "blankexpected", withdraw = part === "blankwithdraw";
+        const snapshot = part === "manualblanksnapshot" || expected || withdraw;
         const empty = part === "manualemptyname" || snapshot;
-        const backup = await p.evaluate(async ({ empty, snapshot }) => {
+        const backup = await p.evaluate(async ({ empty, snapshot, expected, withdraw }) => {
             const name = empty ? "Board A" : "10 mV";
             const data = C.expect(C.create("Bench"), [name]);
             const q = M.project(name);
@@ -657,37 +658,46 @@ async function run(browser, part) {
             M.apply(q, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
                 depends: [], legacy: source, target: { ...source, file: "Meter.cs" } });
             const sign = () => M.apply(q, { type: "review", id: 1, actor: "Mel" });
-            if (!empty) {
+            if (!empty || withdraw) {
                 sign();
                 data.suites[0].project = "manual";
                 await store.put("manual", 0, M.record(q));
-            } else if (snapshot) {
+            } else if (snapshot && !expected) {
                 data.suites[0].project = "manual";
                 await store.put("manual", 0, M.record(M.project("Template")));
             }
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
-            if (empty) sign();
+            if (empty && !withdraw) sign();
             else M.apply(q, { type: "reopen", id: 1 });
             return M.record(q);
-        }, { empty, snapshot });
+        }, { empty, snapshot, expected, withdraw });
         const saved = await p.evaluate(() => store.read());
         await click("Import files");
         if (snapshot) {
-            const own = await p.evaluate(() => C.record(audit.data, audit.projects));
+            const own = await p.evaluate((withdraw) => {
+                const data = C.record(audit.data, audit.projects);
+                data.suites[0].project = M.record(M.project(withdraw ? "Board A" : "Template"));
+                return data;
+            }, withdraw);
             await p.setInputFiles("[name=file]", [pack(own), { ...pack(backup), name: "Board_A.project.json" }]);
             await inDialog("Import");
             await inDialog("Load decisions");
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-            assert.match(await p.innerText("dialog"), /0 new · 1 updated/);
+            assert.match(await p.innerText("dialog"), expected ? /1 new · 0 updated/ : /0 new · 1 updated/);
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
-            assert.deepEqual(await p.evaluate(() => {
+            const result = await p.evaluate(() => {
                 const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
-                return [audit.data.suites.map((s) => s.project), rows.filter((row) => row.includes("Mel")).map((row) => row[0])];
-            }), [["manual"], ["Board A"]]);
+                return { ids: listed.map((s) => s.id), project: audit.data.suites[0].project,
+                    events: listed[0].project.events, approved: rows.filter((row) => row.includes("Mel")).map((row) => row[0]) };
+            });
+            assert.deepEqual(result.ids, [own.suites[0].id]);
+            if (!expected) assert.equal(result.project, "manual");
+            assert.deepEqual(result.events, backup.events);
+            assert.deepEqual(result.approved, withdraw ? [] : ["Board A"]);
             assert.deepEqual(errors, []);
             console.log("PASS · a backup beside its blank snapshot updates the original suite");
             return ctx.close();
@@ -2456,7 +2466,7 @@ async function run(browser, part) {
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder",
-        "batchdownloads", "mixedsign", "mixedwithdraw",
+        "batchdownloads", "batchexpected", "mixedsign", "mixedwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2468,7 +2478,8 @@ async function run(browser, part) {
         const stale = part.startsWith("stale");
         const withdraw = part.endsWith("withdraw");
         const plainBoards = part.startsWith("plainboards");
-        const downloads = part === "batchdownloads";
+        const expected = part === "batchexpected";
+        const downloads = part === "batchdownloads" || expected;
         const emptyBoard = part === "batchempty" || part === "batchblank" || plainBoards || downloads;
         const mixed = part.startsWith("mixed");
         const peer = part.startsWith("mixedpeer");
@@ -2500,7 +2511,7 @@ async function run(browser, part) {
             }
             const finding = () => M.apply(t, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
             if (!tie && !batch) finding();
-            if (downloads) {
+            if (downloads && blank) {
                 a.project = "a";
                 await store.put(a.project, 0, M.record(M.project("Template")));
             } else if (!emptyA) {
@@ -2519,7 +2530,7 @@ async function run(browser, part) {
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: board, project }, ...(batch ? [sibling] : [])] };
         }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || plainBoards || part.startsWith("batch"),
-            emptyBoard, blank: part === "batchblank" || downloads, downloads, emptyA, fork, board, missing, renamed, previous,
+            emptyBoard, blank: part === "batchblank" || part === "batchdownloads", downloads, emptyA, fork, board, missing, renamed, previous,
             setup: part.includes("own") ? "Board A" : "Template" });
         if (stale) {
             // The decision changes A's version without updating the collection.
@@ -2549,7 +2560,12 @@ async function run(browser, part) {
         let files;
         if (downloads) {
             const [b, a] = incoming.suites;
-            files = [pack(await p.evaluate(() => C.record(audit.data, audit.projects))),
+            const collection = await p.evaluate(() => {
+                const data = C.record(audit.data, audit.projects);
+                for (const s of data.suites) s.project ??= M.record(M.project("Template"));
+                return data;
+            });
+            files = [pack(collection),
                 { ...pack({ ...a.project, name: a.name }), name: "Board_A.project.json" },
                 { ...pack(b.project), name: "Board_B.project.json" }];
         }
@@ -2680,15 +2696,22 @@ async function run(browser, part) {
             assert.match(await p.innerText("dialog"),
                 /Project · Board B[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
             if (downloads) {
+                await inDialog("Cancel");
                 assert.deepEqual(await p.evaluate(() => store.read()), saved);
+                await click("Import files");
+                await p.setInputFiles("[name=file]", files);
+                await inDialog("Import");
+                await inDialog("Load decisions");
                 await inDialog("Use these matches");
                 await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-                assert.match(await p.innerText("dialog"), /0 new · 2 updated/);
+                assert.match(await p.innerText("dialog"), expected ? /2 new · 0 updated/ : /0 new · 2 updated/);
                 await close();
                 assert.deepEqual(await approvals(), ["Board B"]);
-                assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.project)), ["a", "b"]);
+                assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.id)),
+                    incoming.suites.map((s) => s.id).reverse());
+                if (!expected) assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.project)), ["a", "b"]);
                 assert.deepEqual(errors, []);
-                console.log("PASS · separate project downloads update both original blank suites");
+                console.log("PASS · separate project downloads update both original blank suites · " + part);
                 return ctx.close();
             }
             await inDialog("Cancel");
@@ -5959,6 +5982,8 @@ async function run(browser, part) {
         await run(browser, "manualunits");
         await run(browser, "manualemptyname");
         await run(browser, "manualblanksnapshot");
+        await run(browser, "blankexpected");
+        await run(browser, "blankwithdraw");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
@@ -6005,6 +6030,7 @@ async function run(browser, part) {
         await run(browser, "plainboards");
         await run(browser, "plainboardsfolder");
         await run(browser, "batchdownloads");
+        await run(browser, "batchexpected");
         await run(browser, "batchblank");
         await run(browser, "mixedsign");
         await run(browser, "mixedwithdraw");

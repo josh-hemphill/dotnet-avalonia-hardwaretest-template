@@ -160,6 +160,8 @@ Submitted changes are stored in IndexedDB in the current browser. Navigation pre
 
 If a folder holds several backups of a manual suite, the import report names the older backups and keeps the continuation, even across a rename or the first draft. Different collection exports can give one suite different IDs. The app compares the saved review history across files. To keep two suites with shared history separate, list them together in one collection. Import that collection first, then load any additional work from the intended suite’s menu. Use the same menu if the app reports a previous suite name. If the histories branch, compare them separately and load one at a time.
 
+An empty template can travel in the same folder as a completed project backup. A matching backup with review history takes priority, including a withdrawal. If the template also renames a suite, check the import report. You may need to import the collection separately to confirm the rename, then load the backup from that suite’s menu.
+
 If a project download names a different board, the app may hold back both that file and another backup that shares its findings. Compare them before loading either one from the intended suite’s menu. A browser suffix such as the number in **Board_A.project (1).json** does not change the board name. A date added before **.project.json** becomes part of the board name. To organize backups by date, keep the original filename in a dated folder.
 
 If a collection file gives a manual copy the same suite ID as the original, check the project names before applying work from one to the other. Cancel to keep them separate. A copy can share every earlier decision with the original.
