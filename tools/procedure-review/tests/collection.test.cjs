@@ -8313,9 +8313,11 @@ test("identical suite names require an explicit choice for the first manual draf
         M.apply(p, { type: "import", data: draft(key) });
         if (withdraw) M.apply(p, { type: "reopen", id: 1 });
         else review(p, 2);
-        const r = w.load([manualBackup(p)]);
-        assert.deepEqual(r.changes, []);
-        assert.match(r.problems[0].message, /More than one suite.*intended suite/);
+        const r = C.plan(w.col, w.projects, [manualBackup(p)]);
+        assert.deepEqual(r.problems, []);
+        assert.equal(r.changes[0].confirmMatch, "Meter");
+        assert.equal(r.changes[0].suite, reverse ? 1 : 0);
+        assert.deepEqual(r.changes[0].sameNameIds, [w.col.suites[reverse ? 0 : 1].id]);
         assert.deepEqual(w.file(), saved);
         const chosen = w.load([manualBackup(p)], target);
         assert.deepEqual(chosen.problems, []);
@@ -8367,6 +8369,47 @@ test("a copy trusts only draft IDs already accepted for the final manual backup"
         const copy = world({ ...C.read(data), id: "other", name: "Audit (copy)" });
         const r = copy.load([file(C.fill(data, w.col, w.projects).data, "audit.json", "collection")]);
         assert.deepEqual(actions(r), ["Load meter new"]);
+        const [change] = r.changes;
+        const confirm = manual || accepted !== "power-supply";
+        assert.equal(change.confirmMatch, confirm ? "Load meter" : undefined);
+        assert.equal(change.inferredSuite, manual ? alternative : undefined);
+        assert.equal(change.draftSuite, !manual && confirm ? alternative : undefined);
+        assert.deepEqual(copy.project("Load meter").events, p.events);
+        assert.deepEqual(r.without, [alternative]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("diverging manual histories in a partial copy disclose competing empty suites", () => {
+    for (const inline of [true, false]) for (const manual of [false, true])
+    for (const accepted of ["meter-other", "power-supply", null]) {
+        // An unkeyed loose fork with no separate ownership is refused.
+        if (!inline && (manual || !accepted)) continue;
+        const w = world();
+        const p = signedManual(manual ? "Meter" : "Load meter");
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        const alternative = manual ? "Meter" : "Power Supply";
+        w.col = C.expect(w.col, [alternative]);
+        const body = w.file();
+        const here = w.project("Load meter");
+        if (accepted) M.apply(here, { type: "import", data: draft(accepted) });
+        else M.apply(here, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Local" });
+        w.col.suites[0].key = accepted;
+        const saved = w.file();
+        if (manual) M.apply(p, { type: "reopen", id: 1 });
+        else {
+            M.apply(p, { type: "import", data: draft("power-supply") });
+            review(p, 2);
+        }
+        if (inline) body.suites[0].project = M.record(p);
+        else {
+            delete body.suites[0].project;
+            body.entries = [M.record(p)];
+        }
+        const data = files.open(Buffer.from(JSON.stringify(body)), M.readable).data;
+        const copy = world({ ...C.read(data), id: "other", name: "Audit (copy)" });
+        const r = copy.load([file(C.fill(data, w.col, w.projects).data, "audit.json", "collection")]);
+        assert.deepEqual(r.problems, []);
         const [change] = r.changes;
         const confirm = manual || accepted !== "power-supply";
         assert.equal(change.confirmMatch, confirm ? "Load meter" : undefined);
@@ -11875,6 +11918,8 @@ test("a returning manual review keeps its owner and the corrected listing keeps 
         assert.deepEqual(retry.without, []);
         assert.deepEqual(w.col.suites.map((s) => s.id), ids);
         assert.deepEqual(w.col.suites.map((s) => s.key), [key, heldKey]);
+        if (firstDraft && !rename)
+            assert.deepEqual(retry.changes.find((c) => c.suite === 1).sameNameIds, [ids[0]]);
         const rows = w.col.suites.map((s) => ({ ...s, project: w.projects.get(s.project) }));
         const tests = C.sheets(w.col, rows).find((s) => s.name === "Tests").rows;
         assert.deepEqual(tests.filter((r) => r.includes("Mel")).map((r) => r[0]), [rename || name + " [" + (heldKey ?? ids[1]) + "]"]);

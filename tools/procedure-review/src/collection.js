@@ -717,6 +717,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // without treating the incoming backup as a local fallback.
     const copiedOwner = Symbol("copiedOwner");
     const inlineOwner = Symbol("inlineOwner");
+    const relatedOwner = Symbol("relatedOwner");
     // Keep the filename for confirmation without matching the resolved copy again.
     const copiedFile = Symbol("copiedFile");
     const fallbackId = Symbol("fallbackId");
@@ -3227,11 +3228,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         const alternative = (label) => {
                             const matches = similar(placementNames, [suiteLabel(label)])
                                 .filter((row) => row !== s && emptyBefore.has(row));
-                            // A name-only confirmation cannot distinguish two
-                            // identical labels. The suite menu selects by row.
-                            if (matches.some((row) => row.name === s.name))
-                                throw Error("More than one suite here has this name. Load the backup from the intended suite.");
-                            return matches[0]?.name;
+                            // The same label can refer to distinct listings,
+                            // including a gap being repaired in this batch.
+                            const twins = matches.filter((row) => row.name === s.name);
+                            if (twins.length) {
+                                change.confirmMatch ??= s.name;
+                                change.sameNameIds = twins.map((row) => row.id);
+                            }
+                            return matches.find((row) => row.name !== s.name)?.name;
                         };
                         const projectSuite = alternative(restored.name);
                         if (!inferred || inferred === s.name) inferred = projectSuite;
@@ -3803,7 +3807,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A stored draft identifies only backups carrying that ID.
             // A loose replacement may introduce a different first draft
             // or continue the embedded manual history without one.
-            const owner = s[copiedOwner] ?? s[inlineOwner] ?? s[carriedProject];
+            const owner = s[copiedOwner] ?? s[inlineOwner] ?? s[carriedProject] ?? s[relatedOwner];
             const acceptedId = key && owner?.draftIds?.includes(key);
             if (packed)
                 queued.push({
@@ -3923,7 +3927,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const p = replayed(row.project);
             if (p) {
                 for (const key of imports(p)) keys.add(key);
-                if (manualHistory(p) && !row.loose && !looseEntry(row)) supplied.push({ row, p });
+                if (manualHistory(p) && !row.loose) supplied.push({ row, p });
             } else if (row.draft && loads({ kind: "draft", data: row.draft })) keys.add(row.draft.project);
             else if (row.project || row.draft) invalid.add(row);
         }
@@ -3940,15 +3944,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const available = manualOwnership(data, { ...col, suites: resolved }, projects, replayed);
         // Match against the saved collection before making an independent
         // copy. Two different owners can both have the same template name.
-        const inlineOwners = new Map();
+        const inlineOwners = new Map(), relatedOwners = new Map();
         for (const { row, p } of supplied) {
             const candidates = manualOwners(resolved.filter((s) => available(row, s)), projects, row, p);
             if (candidates.length !== 1) continue;
             const [s] = candidates;
             const saved = projects.get(s.project);
-            if (continuesManual(s, saved, row, p)) {
+            if (!looseEntry(row) && continuesManual(s, saved, row, p)) {
                 provided.add(s.id);
                 inlineOwners.set(row.id, s[copiedOwner]);
+            } else if (!manualCopy(s, saved, row, p)) {
+                // manualOwners established a common first event. A fork
+                // needs the same placement check, but cannot replace or
+                // claim the stored history when filling the other rows.
+                relatedOwners.set(row.id, s[copiedOwner]);
             }
         }
         const held = resolved.filter((s) => !provided.has(s.id) && projects.has(s.project));
@@ -3956,6 +3965,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const listings = protectNames(data.suites, invalid, { ...col, suites: resolved }, projects);
         const suites = listings.flatMap((s) => {
             if (inlineOwners.has(s.id)) return { ...s, [inlineOwner]: inlineOwners.get(s.id) };
+            if (s.project && relatedOwners.has(s.id)) return { ...s, [relatedOwner]: relatedOwners.get(s.id) };
             // A refused assignment leaves an empty unread list to hold
             // back the name. Actual unreadable fields must stay visible.
             if (s.project || s.draft || s.loose || s.unread?.length) return s;

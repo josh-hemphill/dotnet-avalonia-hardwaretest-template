@@ -946,6 +946,7 @@ async function run(browser, part) {
         "manualnamesakeoldcopy", "manualnamesakedraftidoldcopy",
         "manualnamesakedraftidfresh",
         "manualnamesakedraftidboundoldcopy",
+        "manualnamesakedraftidforkcopy", "manualnamesakedraftidlooseforkcopy",
         "manualnamesakedraftduplicate",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
@@ -975,7 +976,7 @@ async function run(browser, part) {
             }
             data.suites[0].project = "manual";
             const local = structuredClone(own);
-            if (part.endsWith("boundoldcopy")) {
+            if (part.endsWith("boundoldcopy") || part.endsWith("forkcopy")) {
                 M.apply(local, { type: "import", data: { ...draft, project: "meter-other" } });
                 data.suites[0].key = "meter-other";
             }
@@ -996,7 +997,7 @@ async function run(browser, part) {
                 else if (draft) M.apply(own, { type: "review", id: 2, actor: "Lee" });
                 else M.apply(own, { type: "reopen", id: 1 });
                 if (part === "manualnamesakedraftcopy") input.suites.forEach((s, i) => (s.id = "row" + i));
-                if (part === "manualnamesakedraftidblankcopy") {
+                if (part === "manualnamesakedraftidblankcopy" || part === "manualnamesakedraftidforkcopy") {
                     input.suites[0].project = M.record(own);
                     return input;
                 }
@@ -1031,9 +1032,13 @@ async function run(browser, part) {
                 await p.setInputFiles("[name=file]", pack(data));
                 await inDialog("Import");
                 await inDialog("Load decisions");
-                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-                assert.match(await p.innerText("dialog"), /More than one suite.*intended suite/);
-                await close();
+                await p.waitForFunction(() => !busy);
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                const ids = await p.evaluate(() => audit.data.suites.map((s) => s.id));
+                const notice = await p.innerText("dialog");
+                assert.ok(notice.includes("Expected suite · Power Supply · row 1 [" + ids[0] + "]"), notice);
+                assert.ok(notice.includes("Other suites with this name · " + ids[1]), notice);
+                await inDialog("Cancel");
                 assert.deepEqual(await p.evaluate(() => store.read()), saved);
                 await p.getByRole("button", { name: "Actions for Power Supply", exact: true }).first().click();
                 await inDialog("Load a newer draft or backup");
@@ -6453,6 +6458,8 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftidoldcopy");
         await run(browser, "manualnamesakedraftidfresh");
         await run(browser, "manualnamesakedraftidboundoldcopy");
+        await run(browser, "manualnamesakedraftidforkcopy");
+        await run(browser, "manualnamesakedraftidlooseforkcopy");
         await run(browser, "manualnamesakedraftduplicate");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
