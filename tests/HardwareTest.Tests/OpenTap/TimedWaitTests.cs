@@ -454,6 +454,14 @@ public sealed class TimedWaitTests
         Assert.Equal(["Skipped", worked ? "Pass" : "Skipped", "Skipped"], run.Steps.Select(step => step.OutcomeLabel));
     }
 
+    [Fact]
+    public async Task Step_without_a_verdict_leaves_a_run_with_a_skipped_measurement_undecided()
+    {
+        var run = await RunPlanAsync(Plan(new RepeatStep { Name = "Leakage" }, new NotApplicableStep { Name = "Option" }, new QuietStep { Name = "Legacy" }), SkipAll);
+        Assert.Equal(["Pass", "Skipped", "NotSet"], run.Steps.Select(step => step.Message));
+        Assert.Equal((RunResult.Unknown, "Inconclusive"), (run.Result, run.Verdict));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
