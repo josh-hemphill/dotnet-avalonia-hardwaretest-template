@@ -12565,6 +12565,44 @@ test("a missing format marker leaves a project ID reserved for correction · " +
         assert.deepEqual(approvedSuites(saved), ["Supply [core]"]);
     }
 });
+test("a filename clash protects every equivalent listing from a separate signed backup", () => {
+    for (const [a, b] of [["Power Supply", "Power  Supply"], ["Mètre A", "Me\u0300tre A"]])
+    for (const reverse of [false, true]) for (const byFile of [false, true]) {
+        const w = world(), p = M.project(a);
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "one", name: a }, { id: "two", name: b }, { id: "three", name: "Other" }];
+        if (reverse) suites.reverse();
+        const misplaced = M.project(byFile ? "Other" : a);
+        M.apply(misplaced, { type: "import", data: draft("misplaced") });
+        const entries = { [(byFile ? a : "Other") + ".json"]: M.record(misplaced), second: M.record(p) };
+        const input = { ...w.file(), suites, entries };
+        const opened = files.open(Buffer.from(JSON.stringify(input)), M.readable);
+        const plan = w.load([{ ...opened, file: "rack.json" }]);
+        assert.match(plan.problems[0].message, /file name fits/);
+        assert.deepEqual(plan.without, suites.map((s) => s.name));
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, null, null, "core"]);
+        assert.deepEqual(approvedSuites(w), [a + " [core]"]);
+    }
+});
+test("a populated manual namesake needs an explicit choice even with equivalent spelling", () => {
+    for (const [a, b] of [["Power Supply", "Power  Supply"], ["Mètre A", "Me\u0300tre A"]])
+    for (const reverse of [false, true]) {
+        const w = world(), p = signedManual(a), q = M.project(b);
+        M.apply(q, { type: "add", names: ["Other"], group: "Old" });
+        const suites = [{ id: "first", name: a, project: M.record(p) }, { id: "second", name: b, project: M.record(q) }];
+        if (reverse) suites.reverse();
+        w.load([file({ ...w.file(), suites }, "rack.json", "collection")]);
+        M.apply(p, { type: "reopen", id: 1 });
+        const r = C.plan(w.col, w.projects, [manualBackup(p)]);
+        assert.deepEqual(r.changes, []);
+        assert.match(r.problems[0].message, /More than one suite/);
+        const chosen = w.load([manualBackup(p)], reverse ? 1 : 0);
+        assert.deepEqual(chosen.problems, []);
+        assert.deepEqual(w.project(a).events, p.events);
+        assert.deepEqual(w.project(b).events, q.events);
+    }
+});
 test("a damaged filename cannot reserve a different literal suite ID or source reference", () => {
     for (const [a, b] of [["Mètre", "Me\u0300tre"], ["Power Supply", "Power  Supply"]]) for (const field of ["id", "source"]) {
         const row = { id: "slot", name: "Other", [field]: a + ".json" };

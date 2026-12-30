@@ -464,8 +464,12 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 throw Error("More than one suite holds this review history. Load the backup from the intended suite.");
             if (linked.length) {
                 const [s] = linked;
+                // A populated namesake requires choosing the row even when
+                // only its spacing or encoding differs. Empty alternatives
+                // are also checked at confirmation before saving.
                 if (key || s.key || s.name !== name || (label && label !== name) ||
-                    !suites.some((x) => x !== s && !x.key && x.name === s.name)) return s;
+                    !suites.some((x) => x !== s && !x.key &&
+                        (x.name === s.name || (projects.has(x.project) && hasName([s.name], x.name))))) return s;
             } else if (diverged)
                 throw Error("Both copies contain different review work. The one here was kept. Open the backup separately to compare.");
             else if (aliases.length)

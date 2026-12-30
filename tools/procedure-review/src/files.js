@@ -952,7 +952,7 @@ const reviewFiles = (() => {
                 const clash = conflict(free, x) ?? conflict(suites, x);
                 if (!clash) continue;
                 for (const s of free)
-                    if (s.name === clash.filed || s.name === clash.meant) s.needsDraft = true;
+                    if (hasName([clash.filed, clash.meant], s.name)) s.needsDraft = true;
                 clashes.push({ file: x.label, ...clash });
                 // A stored project ID or review history can still settle
                 // this when the receiving collection is known.
