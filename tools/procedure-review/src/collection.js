@@ -2915,13 +2915,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const accepted = source && source.collection === (input.foreignCollection ?? next.id) &&
                         source.name === name?.trim() && source.destination === s.name &&
                         (!source.project || source.project === restored.name);
-                    const moved = listing && listing !== s.id &&
-                        name && plain(name) !== plain(s.name) && !accepted;
-                    // A renamed copy can retain the ID at its source or
-                    // regain it locally when a peer renumbers its rows.
-                    const renamedCopy = input.foreignCollection && (listing === s.id || input.listingId === s.id) && name &&
-                        name.trim() !== s.name && !accepted;
-                    if ((shared.size && !direct) || moved || renamedCopy) {
+                    // Normalized names can find a match, but only the
+                    // original listing can rename it without this prompt.
+                    const moved = listing && (listing !== s.id || input.foreignCollection) &&
+                        name && name.trim() !== s.name && !accepted;
+                    if ((shared.size && !direct) || moved) {
                         change.confirmMatch = s.name;
                         change.sourceSuite = name;
                         if (shared.size) change.sharedSuites = [...shared];

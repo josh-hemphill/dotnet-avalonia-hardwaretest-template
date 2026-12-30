@@ -862,10 +862,11 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (["firstdraft", "firstbackup", "copyid", "firstpeer"].includes(part)) {
+    if (["firstdraft", "firstbackup", "copyid", "firstpeer", "firstsimilar"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async ({ example, backup, copy, renamed }) => {
+        const renamed = part === "firstpeer" || part === "firstsimilar";
+        const incoming = await p.evaluate(async ({ example, backup, copy, renamed, similar }) => {
             const local = M.project("Power rails");
             M.apply(local, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -888,7 +889,7 @@ async function run(browser, part) {
             if (renamed) {
                 M.apply(local, { type: "import", data: draft });
                 return { ...C.record(C.create("Peer"), new Map()), suites: [
-                    { id: data.suites[0].id, name: "Load meter", project: M.record(local) },
+                    { id: similar ? "other" : data.suites[0].id, name: similar ? "Power_rails" : "Load meter", project: M.record(local) },
                 ] };
             }
             const peer = M.project("Thermal limits");
@@ -896,7 +897,7 @@ async function run(browser, part) {
             return { ...C.record(C.create("Peer"), new Map()), suites: [
                 { id: data.suites[0].id, name: peer.name, ...(backup ? { project: M.record(peer) } : { draft }) },
             ] };
-        }, { example, backup: part === "firstbackup", copy: part === "copyid", renamed: part === "firstpeer" });
+        }, { example, backup: part === "firstbackup", copy: part === "copyid", renamed, similar: part === "firstsimilar" });
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
         const load = async () => {
@@ -912,7 +913,8 @@ async function run(browser, part) {
             const text = await p.innerText("dialog");
             for (const label of part === "copyid"
                 ? ["Project · Power rails (copy) (copy)", "Expected suite · Power rails", "update “Power rails” with work from a separate copy"]
-                : [part === "firstpeer" ? "Saved suite · Load meter" : "Saved suite · Thermal limits",
+                : [part === "firstsimilar" ? "Saved suite · Power_rails" :
+                    part === "firstpeer" ? "Saved suite · Load meter" : "Saved suite · Thermal limits",
                     "Expected suite · Power rails", "Draft ID · thermal"])
                 assert.ok(text.includes(label), text);
             assert.deepEqual(await stored(), before);
@@ -929,7 +931,7 @@ async function run(browser, part) {
             return [suites[0].key, !!suites[1].project, rows.length - 1,
                 rows.filter((r) => r.includes("Mel")).map((r) => r[0])];
         }), part === "copyid" ? [null, false, 1, []] : ["thermal", false, example.tests.length + 1, ["Power rails"]]);
-        if (part === "firstpeer") {
+        if (renamed) {
             incoming.suites[0].project = await p.evaluate((record) => {
                 const q = M.replay(record);
                 M.apply(q, { type: "reopen", id: 1 });
@@ -938,7 +940,7 @@ async function run(browser, part) {
         }
         await load();
         assert.equal(await p.innerText("#dialogTitle"), "Import results");
-        if (part === "firstpeer") {
+        if (renamed) {
             assert.match(await p.innerText("dialog"), /1 updated/);
             await close();
             await p.reload();
@@ -6075,6 +6077,7 @@ async function run(browser, part) {
         await run(browser, "editfields");
         await run(browser, "firstdraft");
         await run(browser, "firstpeer");
+        await run(browser, "firstsimilar");
         await run(browser, "firstbackup");
         await run(browser, "copyid");
         await run(browser, "blankmatch");

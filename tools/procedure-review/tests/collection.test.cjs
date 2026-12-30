@@ -2820,6 +2820,32 @@ test("a batch of separate board exports explains how to load both histories", ()
         assert.deepEqual(approvedSuites(w), signed ? ["Board C"] : []);
     }
 });
+test("a first manual match requires confirmation even when both labels normalize alike", () => {
+    for (const name of ["Board_A", "Board-A", "BOARD A"]) for (const foreign of [true, false])
+    for (const action of ["sign", "withdraw", "draft"]) {
+        const w = world(), q = signedManual("Board A");
+        const p = action === "sign" ? M.replay({ ...M.record(q), events: q.events.slice(0, -1) }) : structuredClone(q);
+        if (action === "withdraw") M.apply(q, { type: "reopen", id: 1 });
+        if (action === "draft") M.apply(q, { type: "import", data: draft("board") });
+        w.load([manualCollection("saved", { id: "d", name: p.name, project: M.record(p) })]);
+        const before = w.file();
+        const peer = () => file({ ...before, id: foreign ? "peer" : before.id,
+            suites: [{ id: "c", name, project: M.record(q) }] }, "boards.json", "collection");
+        const plan = C.plan(w.col, w.projects, [peer()]);
+        assert.deepEqual(plan.problems, []);
+        assert.equal(plan.changes[0].confirmMatch, p.name);
+        assert.equal(plan.changes[0].sourceSuite, name);
+        assert.deepEqual(w.file(), before);
+        assert.deepEqual(actions(w.load([peer()])), ["Board A updated"]);
+        assert.deepEqual(approvedSuites(w), action === "withdraw" ? [] : [p.name]);
+        if (action === "withdraw") review(q);
+        else M.apply(q, { type: "reopen", id: 1 });
+        const next = w.load([peer()]);
+        assert.deepEqual(actions(next), ["Board A updated"]);
+        assert.equal(next.changes[0].confirmMatch, undefined);
+        assert.deepEqual(w.project(p.name).events, q.events);
+    }
+});
 test("a new listing must confirm a different label even if one board kept the template name", () => {
     for (const name of ["Board C", "Board D"]) for (const foreign of [true, false]) for (const withdraw of [true, false]) {
         const w = world(), q = signedManual(name);
