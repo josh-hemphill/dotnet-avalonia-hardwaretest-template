@@ -373,13 +373,14 @@ function sharedWorkText(names, setups) {
 // Check the proposed destinations together, before writing any records.
 function confirmMatches(placements, save) {
     const matches = [];
-    for (const { expected, project, file, sourceSuite, inferredSuite, priorProject, sharedSuites, sharedSetups } of placements) {
+    for (const { expected, project, file, sourceSuite, inferredSuite, draftSuite, priorProject, sharedSuites, sharedSetups } of placements) {
         const key = C.keyOf(project);
         matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
             (key && key !== project.name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
             (inferredSuite ? `<small>The name matches “${esc(inferredSuite)}”, but the history continues “${esc(expected)}”.</small>` : "") +
+            (draftSuite ? `<small>The draft ID matches “${esc(draftSuite)}”, but the history continues “${esc(expected)}”.</small>` : "") +
             (sharedSuites ? `<small>Also shares ${esc(sharedWorkText(sharedSuites, sharedSetups))}.</small>` : "") +
             (priorProject ? `<small>This will update “${esc(priorProject)}” with work from a separate copy.</small>` : "") +
             (file ? `<small>File · ${esc(file)}</small>` : "") +
@@ -403,7 +404,7 @@ async function load(base, chosen, target) {
         // A new pairing can require confirmation even when its project
         // is unchanged and therefore absent from the pending writes.
         .map((c) => ({ expected: c.confirmMatch, project: c.project ?? base.projects.get(c.id), file: c.sourceFile,
-            sourceSuite: c.sourceSuite, inferredSuite: c.inferredSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites ?? c.related,
+            sourceSuite: c.sourceSuite, inferredSuite: c.inferredSuite, draftSuite: c.draftSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites ?? c.related,
             sharedSetups: c.sharedSetups }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
     if (!replacements.length) return save();

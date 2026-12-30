@@ -8200,6 +8200,56 @@ test("the first draft on a manual continuation needs confirmation beside an empt
         assert.equal(later.changes[0].inferredSuite, undefined);
     }
 });
+test("a separate copy checks a manual continuation against the empty suite beside it", () => {
+    for (const inline of [false, true]) for (const renumber of [false, true])
+    for (const mode of ["sign", "withdraw", "unchanged", "bound"]) for (const draftId of [null, "meter-draft"]) {
+        if (!draftId && mode === "bound") continue;
+        const incoming = signedManual("Meter");
+        if (mode === "bound") M.apply(incoming, { type: "import", data: draft(draftId) });
+        const before = mode === "sign" ? M.replay({ ...M.record(incoming), events: incoming.events.slice(0, -1) }) :
+            structuredClone(incoming);
+        if (draftId && mode !== "bound" && mode !== "unchanged")
+            M.apply(incoming, { type: "import", data: draft(draftId) });
+        if (mode === "withdraw" || mode === "bound") M.apply(incoming, { type: "reopen", id: 1 });
+        const w = world();
+        w.load([manualBackup(before)]);
+        w.col.suites[0].name = "Load meter";
+        w.col = C.expect(w.col, ["Meter"]);
+        const saved = w.file();
+        const body = { ...saved, suites: saved.suites.map(({ id, name }, i) => ({ id: renumber ? "row" + i : id, name })) };
+        if (inline) body.suites[0].project = M.record(incoming);
+        else body.entries = [M.record(incoming)];
+        const data = files.open(Buffer.from(JSON.stringify(body)), M.readable).data;
+        const copy = world({ ...C.read(data), id: "other", name: "Audit (copy)" });
+        const r = copy.load([file(C.fill(data, w.col, w.projects).data, "audit.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r), ["Load meter new"]);
+        const confirm = mode === "sign" || mode === "withdraw";
+        assert.equal(r.changes[0].confirmMatch, confirm ? "Load meter" : undefined);
+        assert.equal(r.changes[0].inferredSuite, confirm ? "Meter" : undefined);
+        assert.deepEqual(r.without, ["Meter"]);
+        assert.deepEqual(copy.project("Load meter").events, incoming.events);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("a first draft ID can match a different empty suite from the manual project name", () => {
+    for (const name of ["Load meter", "Bench"]) {
+        const p = signedManual(name);
+        const w = world();
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        w.col = C.expect(w.col, ["Bench", "Power supply"]);
+        M.apply(p, { type: "import", data: draft("power-supply") });
+        const [change] = w.load([manualBackup(p)]).changes;
+        assert.equal(change.confirmMatch, "Load meter");
+        assert.equal(change.inferredSuite, name === "Bench" ? "Bench" : undefined);
+        assert.equal(change.draftSuite, "Power supply");
+        M.apply(p, { type: "reopen", id: 1 });
+        const [later] = w.load([manualBackup(p)]).changes;
+        assert.equal(later.confirmMatch, undefined);
+        assert.equal(later.draftSuite, undefined);
+    }
+});
 test("manual continuations disclose the listed spelling without conflating ratings or polarity", () => {
     for (const [name, alternative, matches] of [
         ["Meter", "meter", true], ["Power Supply", "power-supply", true], ["Power Supply", "Power [Supply]", true],
