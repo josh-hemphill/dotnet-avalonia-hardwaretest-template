@@ -446,9 +446,15 @@ const reviewFiles = (() => {
         // extension first would hide a separate suite named Load.draft
         // in Load.draft.project.json when the project inside is Load.
         const generated = saved(inside);
-        if (file.replace(/\.project\.json$/i, "") === generated) return { label: [], picks: [] };
+        if (/\.project\.json$/i.test(file) && file.slice(0, -".project.json".length) === generated)
+            return { label: [], picks: [] };
         const label = [stem(file, names)];
-        if (label[0] === generated) return { label: [], picks: [] };
+        // Older manifests use the saved project name as a reference
+        // even without the download suffix. Preserve that binding unless
+        // sanitizing the name produced a different listed label. A loose
+        // file has no such binding and must keep its label for warnings.
+        if (suiteIds && label[0] === generated && (inside === generated || !hasName(names, generated)))
+            return { label: [], picks: [] };
         const same = [inside, generated].map(letters).includes(letters(label[0]));
         return { label, picks: same ? [] : label };
     }

@@ -4592,14 +4592,22 @@ async function run(browser, part) {
         console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
         return ctx.close();
     }
-    if (["exactdraft", "exactbackup", "pendingdraft", "pendingbackup", "suffixbackup", "savedsuffixbackup"].includes(part)) {
+    const conflicts = {
+        exactdraft: { name: "Power-Supply", other: "Power Supply", draft: true },
+        exactbackup: { name: "Power-Supply", other: "Power Supply" },
+        pendingdraft: { name: "PSU legacy", other: "Power Supply", pending: true, draft: true },
+        pendingbackup: { name: "PSU legacy", other: "Power Supply", pending: true },
+        suffixbackup: { name: "Load", other: "Load.draft", keepName: true },
+        savedsuffixbackup: { name: "Load", other: "Load.draft", keepName: true, saved: true },
+        custombackup: { name: "PSU+5V", other: "PSU_5V", keepName: true, ext: ".review.project.json" },
+        savedcustombackup: { name: "PSU+5V", other: "PSU_5V", keepName: true, ext: ".backup.json", saved: true },
+    };
+    if (Object.hasOwn(conflicts, part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const pending = part.startsWith("pending"), backup = part.endsWith("backup");
-        const suffix = part.endsWith("suffixbackup"), saved = part === "savedsuffixbackup";
-        const name = suffix ? "Load" : pending ? "PSU legacy" : "Power-Supply";
-        const other = suffix ? "Load.draft" : "Power Supply";
-        const [loose, rack] = await p.evaluate(async ({ example, name, other, pending, backup, suffix, saved }) => {
+        const { name, other, pending, saved, keepName, ext, draft } = conflicts[part];
+        const backup = !draft;
+        const [loose, rack] = await p.evaluate(async ({ example, name, other, pending, backup, keepName, saved }) => {
             const local = C.expect(C.create("Rack"), saved ? [name, other] : [pending ? other : name]);
             const own = M.project(name);
             const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
@@ -4622,13 +4630,13 @@ async function run(browser, part) {
             }
             if (!pending) {
                 M.apply(own, { type: "reopen", id: 1 });
-                return [{ ...M.record(own), name: suffix ? name : "Template" }, rack];
+                return [{ ...M.record(own), name: keepName ? name : "Template" }, rack];
             }
             const peer = M.project("Template");
             for (const project of ["old-psu", "psu"]) M.apply(peer, { type: "import", data: { ...draft, project } });
             return [M.record(peer), rack];
-        }, { example, name, other, pending, backup, suffix, saved });
-        const file = { ...pack(loose), name: other + (backup ? ".project.json" : ".json") };
+        }, { example, name, other, pending, backup, keepName, saved });
+        const file = { ...pack(loose), name: other + (ext ?? (backup ? ".project.json" : ".json")) };
         await click("Import files");
         await p.setInputFiles("[name=file]", saved ? [file] : [file, { ...pack(rack), name: "Rack.collection.json" }]);
         await inDialog("Import");
@@ -7496,6 +7504,8 @@ async function run(browser, part) {
         for (const part of ["exactdraft", "exactbackup", "pendingdraft", "pendingbackup"]) await run(browser, part);
         await run(browser, "suffixbackup");
         await run(browser, "savedsuffixbackup");
+        await run(browser, "custombackup");
+        await run(browser, "savedcustombackup");
         await run(browser, "secondarybackupfile");
         await run(browser, "reuseddraft");
         await run(browser, "reusedbackup");

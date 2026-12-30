@@ -85,6 +85,8 @@ A draft matches a suite by its project ID, then by name. The matcher usually ign
 
 A suite name can include a suffix such as `.draft`. If **Load** and **Load.draft** are both listed, the app checks `Load.draft.project.json` against **Load.draft**. A repeated download of **Load** may be named `Load.project (1).json`.
 
+Keep the original backup filename where possible. For **PSU+5V**, the app downloads `PSU_5V.project.json`. If you rename it to `PSU_5V.backup.json` and a separate suite is named **PSU_5V**, the app reports a mismatch. Check the contents and use the menu on **PSU+5V** to confirm the destination.
+
 **Drafts named after their ID.** If you rename a suite to **PSU legacy** and add another suite named **PSU**, the draft ID `psu` still belongs to **PSU legacy**. When a changed draft named `psu.json` repeats that ID exactly, check the destination under **Confirm suite matches**. You can accept the update in the same batch. A file named `Meter.json` with that ID still gets skipped if **Meter** is another listed suite.
 
 If the rename comes with its own project history, loading another file first could prevent the rename. When the old or proposed name also fits another board, import the collection first. Check the resulting suite names and load the revision from the intended row. For backups containing several draft IDs, check all of them. Even an earlier ID can be claimed by another suite in the same import.

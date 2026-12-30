@@ -6332,6 +6332,43 @@ test("a backup suffix cannot hide a longer suite name · " + source, () => {
         assert.equal(w.project("Load").tests[0].review, null);
     }
 });
+for (const source of ["saved", "incoming", "embedded"])
+test("custom backup filenames that resemble sanitized project names still warn · " + source, () => {
+    for (const [name, other] of [["PSU+5V", "PSU_5V"], ["Rail A", "Rail_A"], ["Load.1", "Load_1"]])
+    for (const suffix of [".json", ".backup.json", ".review.project.json", ".project.json", ".project (1).json"])
+    for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Rack"), [name]));
+        w.load([file(draft("plus5"))], 0);
+        review(w.project(name));
+        const signed = w.file().suites[0].project.events;
+        const withdrawn = structuredClone(w.project(name));
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const loose = file({ ...M.record(withdrawn), name }, other + suffix, "backup");
+        const batch = [loose];
+        if (source === "incoming") {
+            batch.push(file({ ...w.file(), suites: [{ id: "new", name: other, draft: draft("other") }] }, "rack.json", "collection"));
+        } else {
+            w.col = C.expect(w.col, ["Other"]);
+            w.col.suites[1].name = other;
+            if (source === "embedded") {
+                const rack = w.file();
+                delete rack.suites[0].project;
+                rack.entries = { [loose.file]: loose.data };
+                batch[0] = { ...files.open(Buffer.from(JSON.stringify(rack)), M.readable), file: "rack.json" };
+            }
+        }
+        const result = w.load(reverse ? batch.reverse() : batch);
+        const context = JSON.stringify({ source, name, suffix, reverse, problems: result.problems });
+        if (suffix.startsWith(".project")) {
+            assert.deepEqual(result.problems, [], context);
+        } else {
+            assert.ok(result.problems.some((x) => x.message.includes(other) && x.message.includes(name)), context);
+            assert.deepEqual(w.project(name).events, signed, context);
+            assert.deepEqual(w.load([loose], 0).problems, []);
+        }
+        assert.equal(w.project(name).tests[0].review, null, context);
+    }
+});
 test("a genuine project download keeps its owner beside a suite named after its suffix", () => {
     for (const name of ["Load.project.json", "Load.project (1).json", "Load.project (1) (2).json"]) {
         const w = world(C.expect(C.create("Rack"), ["Load", "Load.project"]));
