@@ -8148,6 +8148,11 @@ test("a continuing manual history follows its renamed suite ahead of an empty na
                 assert.deepEqual(actions(result), ["Load meter updated"]);
                 assert.deepEqual(approvedSuites(w), ["Load meter"]);
                 assert.deepEqual(result.without, listed ? [files.suiteLabel(name)] : []);
+                const [change] = result.changes;
+                // A foreign collection already prompts for its different
+                // label. Only a listed alternative gets the extra warning.
+                assert.equal(change.confirmMatch, listed || input.kind === "collection" ? "Load meter" : undefined);
+                assert.equal(change.inferredSuite, listed ? files.suiteLabel(name) : undefined);
                 assert.deepEqual(actions(w.load([manualBackup(before)])), ["Load meter unchanged"]);
             }
         const ambiguous = world();

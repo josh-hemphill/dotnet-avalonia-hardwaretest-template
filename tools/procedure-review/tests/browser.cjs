@@ -888,13 +888,14 @@ async function run(browser, part) {
         console.log("PASS · a conflicting filename leaves approval and stored data untouched · " + part);
         return ctx.close();
     }
-    if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualfolder", "manualfolderreverse",
+    if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualnamesake", "manualnamesakeentry", "manualfolder", "manualfolderreverse",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
-            const data = C.expect(C.create("Rack"), ["DC supply"]);
+            const namesake = part.startsWith("manualnamesake");
+            const data = C.expect(C.create("Rack"), namesake ? ["DC supply", "Power Supply"] : ["DC supply"]);
             const own = M.project(["manualfolderduplicate", "manualfolderdated"].includes(part) ? "DC supply" : "Power Supply");
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -906,6 +907,10 @@ async function run(browser, part) {
             await store.put("manual", 0, M.record(own));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
+            if (namesake) {
+                M.apply(own, { type: "reopen", id: 1 });
+                return part === "manualnamesake" ? M.record(own) : { ...input, entries: [M.record(own)] };
+            }
             if (part.startsWith("manualfolder")) {
                 M.apply(own, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Meter drifts" });
                 const early = structuredClone(M.record(own));
@@ -921,6 +926,30 @@ async function run(browser, part) {
             return input;
         }, part);
         const copy = part === "manualcopy";
+        if (part.startsWith("manualnamesake")) {
+            const saved = await p.evaluate(() => store.read());
+            for (const accept of [false, true]) {
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(data));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                assert.match(await p.innerText("dialog"),
+                    /The name matches “Power Supply”, but the history continues “DC supply”[\s\S]*Expected suite · DC supply/);
+                await inDialog(accept ? "Use these matches" : "Cancel");
+                if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), saved);
+            }
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => [audit.data.suites.map((s) => s.project ?? null),
+                audit.projects.get("manual").tests[0].review]), [["manual", null], null]);
+            assert.deepEqual(errors, []);
+            console.log("PASS · confirm a renamed continuation beside its empty namesake · " + part);
+            return ctx.close();
+        }
         const folder = part.startsWith("manualfolder");
         const conflict = part.startsWith("manualfolderconflict");
         if (folder) {
@@ -6229,6 +6258,8 @@ async function run(browser, part) {
         await run(browser, "copyids");
         await run(browser, "updateids");
         await run(browser, "manualowner");
+        await run(browser, "manualnamesake");
+        await run(browser, "manualnamesakeentry");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");

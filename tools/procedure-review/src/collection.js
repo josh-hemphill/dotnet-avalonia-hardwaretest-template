@@ -3201,10 +3201,19 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         }
                     }
                 }
-                if (target === null && s && input.inferredName && input.inferredName !== s.name &&
-                    change.action !== "unchanged") {
-                    change.confirmMatch ??= input.matchedName ?? s.name;
-                    change.inferredSuite = input.inferredName;
+                if (target === null && s && change.action !== "unchanged") {
+                    // A standalone continuation can also point at an
+                    // empty namesake of the renamed manual project.
+                    let inferred = input.inferredName;
+                    if (!inferred && continuesHistory && !input.origin && !key && manualHistory(before)) {
+                        const label = suiteLabel(restored.name);
+                        if (listed.some((row) => row !== s && row.name === label && emptySlot(row, projects)))
+                            inferred = label;
+                    }
+                    if (inferred && inferred !== s.name) {
+                        change.confirmMatch ??= input.matchedName ?? s.name;
+                        change.inferredSuite = inferred;
+                    }
                 }
                 if (restored && !before?.events.length) {
                     const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
