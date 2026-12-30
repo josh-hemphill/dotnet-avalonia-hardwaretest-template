@@ -1602,6 +1602,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 groups.get(first).push({ input, entry, p, key: keyOf(p), explicit, canOwn });
             }
         }
+        if (!groups.size) return chosen;
         const destination = ({ entry, p, key, explicit, canOwn }, byFile = false) => {
             const known = col.suites.find((s) => !byFile && s.id === entry.id) ?? col.suites.find((s) => key && s.key === key);
             if (known) return known;
@@ -2538,6 +2539,10 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         };
         const loads = (x) => !attempt(x).error;
         const replayed = (data) => data && attempt({ kind: "backup", data }).value;
+        // Standalone drafts and project downloads have no manifest to
+        // repair. They still compete with each other in the placement pass.
+        if (!chosen.some((x) => x.kind === "collection"))
+            return { checked: chosen, expected: [...col.suites], loads, replayed, pending: new Map(), attempt };
         // On a corrected import the exact namesake may already be held
         // separately from the missing suite. Give the corrected draft a
         // chance to fill the gap before redirecting the returning entry.
@@ -2685,6 +2690,546 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         const blankIds = new Set(blanks.map((x) => x.id).filter((id) => id && !packedWork.has(id)));
         return { active, fallback, changing, placeholders, blankIds };
     }
+    // Resolve an input against the batch's original listings and accepted
+    // claims. A missing row in the proposal means create one. No proposal
+    // means a blank fallback has already been satisfied.
+    function resolvePlacement(input, batch) {
+        const { kind, data, id, name, unread, several, near, clash } = input;
+        const { next, projects, target, current, attempt, listed, held, touched, fallback, brought,
+            ambiguous, accounted, changing, changingNames, leaves } = batch;
+        if (input.problem) throw Error(input.problem);
+        if (clash) throw misfiled(clash, true);
+        if (near) called(near, near.map((s) => s.name));
+        if (several) throw Error(severalMessage(unread));
+        if (unread) throw Error(unreadMessage(unread));
+        const { value, error } = attempt(input);
+        if (error) throw error;
+        const restored = kind === "backup" ? value : null;
+        const key = restored ? keyOf(restored) : data.project;
+        let byFilename = false;
+        // A backup ID can find the suite holding that draft, but it can
+        // lose signs and units that the project name keeps.
+        const own = [name, restored ? restored.name : key].filter(Boolean);
+        let s = input.deferred ? undefined :
+            next.suites.find((x) => (id && x.id === id) || (input.owner && x.project === input.owner));
+        const looseBlank = fallback.has(input) && !input.listingId;
+        if (looseBlank && !s && target === null) {
+            // A packed review can introduce a new suite whose
+            // download uses the suite label, not the project name.
+            // Include successful placements when checking for an
+            // exact match, without making them available to fill.
+            const placed = next.suites.filter((row) => !brought.has(row.id) || touched.has(row));
+            const { label, picks } = labels(input, placed.map((row) => row.name));
+            const meant = contentMatches(placed, own);
+            const wrong = apart(similar(placed, label), meant);
+            if (wrong) throw misfiled(wrong);
+            const wanted = [...own, ...(picks ?? label)];
+            const slot = called(placed.some((row) => hasName(wanted, row.name)) ? placed : listed, wanted);
+            if (slot && touched.has(slot)) return;
+        }
+        if (ambiguous.has(key)) {
+            if (target !== null) s = next.suites[target];
+            if (!held.get(s)?.includes(key)) throw Error(ambiguous.get(key));
+        }
+        s ??=
+            next.suites.find((x) => key && x.key === key) ??
+            (key || looseBlank ? undefined : next.suites.find((x) => touched.get(x)?.same === same(kind, data))) ??
+            // A suite can hold several drafts, each with an ID of its own.
+            (restored ? undefined : next.suites.find((x) => held.get(x)?.includes(key)));
+        if (target !== null) {
+            const wanted = next.suites[target];
+            if (s && s !== wanted)
+                throw Error("The suite “" + s.name + "” already uses the project ID " + key + ".");
+            if (current(wanted) && wanted.key && wanted.key !== key && (restored || !held.get(wanted).includes(key)) &&
+                !earlierManual(current(wanted), restored))
+                throw Error(
+                    "This file has the project ID " +
+                        (key ?? "(none)") +
+                        " but the suite uses " +
+                        wanted.key +
+                        ". Keep the same ID so earlier reviews carry over.",
+                );
+            s = wanted;
+        }
+        // When no earlier file established ownership, use the
+        // packed listing, including its usual confirmation checks.
+        s ??= input.deferred;
+        if (!s && restored) {
+            const separate = accounted.size && !key && manualHistory(restored) && listed.some((row) =>
+                row.name === restored.name && emptySlot(row, projects));
+            const available = separate ? listed.filter((row) =>
+                row.name === restored.name || !accounted.has(row)) : listed;
+            s = backupHolder(available, projects, restored, key);
+            if (s) {
+                const { label } = labels(input, listed.map((x) => x.name));
+                const wrong = apart(similar(listed, label), [s]);
+                if (wrong) throw misfiled(wrong);
+            }
+        }
+        // Check the project and its filename against both sides
+        // of a proposed rename before placing a download by name.
+        // A saved owner or an explicit suite choice takes priority.
+        if (changing.size && !input.listingId && target === null && !current(s)?.events.length) {
+            const { label } = labels(input, [...changing]);
+            const match = similar(changingNames, [...own, ...label])[0];
+            if (match) throw Error("A blank snapshot renames the suite “" + match.name +
+                "”. Import the collection first, then load the backup from the intended suite.");
+        }
+        // An expected suite without a project takes the first file with its name.
+        // Names that differ only in punctuation can still belong to different drafts.
+        if (!s) {
+            const names = listed.map((x) => x.name);
+            const { label, picks } = labels(input, names);
+            // The backup of a suite made by hand has no project ID, so its name finds that suite.
+            const loaded = restored && !key
+                ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
+            // An event-free project has no identity beyond its
+            // listing. Use the same match and confirmation as an
+            // empty slot, after checking the incoming draft IDs.
+            const available = (x) => !touched.has(x) && emptySlot(x, projects);
+            const free = listed.filter((x) => (!restored || !x.needsDraft || (x.name === key && x.name === restored.name)) &&
+                (loaded.includes(x) || available(x)) && !leaves(x, input));
+            const meant = similar(free, own),
+                filed = similar(free, label);
+            const both = meant.filter((x) => filed.includes(x));
+            // The suite that the contents or the file name fit can also have its draft already.
+            const wrong = apart(filed, contentMatches(free, own)) ??
+                apart(similar(listed, label), contentMatches(listed, own));
+            if (wrong) throw misfiled(wrong);
+            const wanted = [...own, ...(picks ?? label)];
+            s = called(both.length ? both : free, wanted);
+            byFilename = !!s && filed.includes(s) && !meant.includes(s);
+            // A suite with a similar name is not the one, when the exact one is taken or
+            // waits for another of these files.
+            const exact = !s || !hasName(wanted, s.name)
+                ? listed.find((x) => hasName(wanted, x.name)) : undefined;
+            // A sibling filled by another file in this batch was still
+            // empty at the start. Report the same conflict in either order.
+            const sibling = exact && (s ?? similar(listed.filter((x) => !current(x) && !hasName(wanted, x.name)), wanted)[0]);
+            if (sibling)
+                throw Error(
+                    "“" +
+                        exact.name +
+                        (current(exact) || touched.has(exact) ? "” already holds something else" : "” is the suite of another file") +
+                        ", and “" +
+                        sibling.name +
+                        "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
+                );
+        }
+        if (!s && fallback.has(input) && next.suites.some((row) => touched.get(row)?.sourceName === restored.name))
+            return;
+        return { input, s, restored, key, byFilename };
+    }
+    // Refuse disputed IDs and conflicting histories before mutating a row.
+    // Return false only for an already satisfied blank.
+    function checkPlacement({ input, s, restored, key }, batch) {
+        const { kind } = input;
+        const { col, next, current, target, touched, held, fallback, seenProjects } = batch;
+        // An unassigned file cannot choose between two explicit
+        // listings for the same draft. Keep both names for review.
+        const incoming = restored ? imports(restored) : [key];
+        const disputed = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.ids.size > 1);
+        if (disputed)
+            throw Error("More than one listed suite uses the project ID " + disputed +
+                ". Load the file from the suite it belongs to.");
+        const related = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.shared);
+        if (related)
+            throw Error("The suite for " + related + " shares the project ID " + seenProjects.get(related).shared +
+                " with another listed suite. Load the file from the suite it belongs to.");
+        if (s && fallback.has(input)) {
+            if (touched.has(s) && input.rename && input.rename !== s.name)
+                throw Error("Another file updates “" + s.name +
+                    "”. Import the collection separately to review the proposed rename to “" + input.rename + "”.");
+            if (touched.has(s) || sameBlank(current(s), restored)) return false;
+        }
+        // The same suite in two copies can have been given different drafts.
+        if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)) &&
+            !earlierManual(current(s), restored))
+            throw Error(
+                "“" +
+                    s.name +
+                    "” uses the project ID " +
+                    s.key +
+                    " here and " +
+                    (key ?? "(none)") +
+                    " in the file. The one here was kept. Open the other as a separate project to compare them.",
+            );
+        // Every draft the file brings along has to be free, not only its first.
+        const added = incoming.filter((k) => !held.get(s)?.includes(k));
+        for (const x of next.suites) {
+            const shared = x !== s && added.find((k) => held.get(x)?.includes(k));
+            if (shared) {
+                const conflict = taken({ name: x.name, key: shared });
+                if (s && !current(s) && !touched.has(s) && col.suites.some((row) => row.id === s.id))
+                    conflict.message += " The listed suite “" + s.name + "” is still empty.";
+                throw conflict;
+            }
+        }
+        if (s && touched.has(s))
+            throw Error(
+                touched.get(s).key === key
+                    ? "Same suite as " + touched.get(s).file + (key && !input.listingId && !touched.get(s).listingId
+                        ? ". Give each suite's draft its own project ID."
+                        : kind === "draft" && touched.get(s).kind === "draft"
+                        ? ". Import the newer draft on its own."
+                        : ". Import the newer backup on its own.")
+                    : "“" + s.name + "” holds this draft and " + touched.get(s).sourceFile + ". Import this file again to load it too.",
+            );
+        return true;
+    }
+    // Replay a proposed change without installing it. A loose draft paired
+    // with a backup is consumed here, even if it needs a separate retry.
+    function mergeProject({ input, s, restored, key }, batch) {
+        const { file, kind, data, id } = input;
+        const { current, projects, target, pending, next, renames, problems } = batch;
+        const before = current(s);
+        // Never recreate a deleted project under its old ID. A
+        // second collection may still reference that missing ID.
+        const change = { file, kind, id: before ? s.project : null, action: "new", reopened: 0, absent: 0 };
+        let continuesHistory = false;
+        let result,
+            drafts = [];
+        if (restored) {
+            result = restored;
+            if (before) {
+                if (startsWith(before.events, restored.events)) {
+                    change.action = "unchanged";
+                    result = before;
+                }
+                else if (startsWith(restored.events, before.events)) {
+                    change.action = "updated";
+                    continuesHistory = before.events.length > 0;
+                }
+                else if (!human(restored)) {
+                    // The file adds no review work. It can still hold a newer draft.
+                    const found = combine(
+                        before,
+                        restored,
+                        "The file has a different draft of “" +
+                            s.name +
+                            "”, and the order they were loaded in does not show which is current. The one here was kept. To use the other, import its own file.",
+                    );
+                    change.action = found.both ? "updated" : "unchanged";
+                    result = found.both ?? before;
+                    drafts = found.drafts;
+                } else if (!human(before)) {
+                    const found = combine(
+                        restored,
+                        before,
+                        "The backup of “" +
+                            s.name +
+                            "” was made with a different draft. The one here was kept. To use the backup, remove this suite, import the backup, then import the draft you want.",
+                    );
+                    result = found.both ?? restored;
+                    drafts = found.drafts;
+                    change.action = "updated";
+                    // The reviewer's work moved onto the draft that was already here.
+                    if (result !== restored) change.reopened = lost(restored, result);
+                } else
+                    throw Error(
+                        "Both copies of “" +
+                            s.name +
+                            "” contain review work. The one here was kept. Open the backup as a separate project to compare them.",
+                    );
+            }
+            if (before && change.action === "updated") {
+                // Project downloads can carry a suite label.
+                // Keep the underlying manual project name across
+                // loose updates so a peer's collection can return.
+                const looseManual = !input.listingId && continuesHistory && manualHistory(before);
+                const shortened = before.name.length > 160 && restored.name === suiteLabel(before.name);
+                if (looseManual || (!key && (shortened || (target !== null && copySources([s], projects, restored).length))))
+                    result = { ...result, name: before.name };
+                change.reopened ||= lost(before, result);
+            }
+            if (pending.has(data)) {
+                const { entry, file, source, listing } = pending.get(data);
+                pending.delete(data);
+                try {
+                    const draft = entry.draft;
+                    if (returns(result, draft)) change.offered = draft;
+                    else {
+                        const updated = structuredClone(result);
+                        if (M.apply(updated, { type: "import", data: draft })) {
+                            change.reopened += lost(result, updated);
+                            if (before) change.action = "updated";
+                            result = updated;
+                        }
+                        drafts.push(draft);
+                    }
+                    change.revisionFile = file;
+                    change.revisionName = draft.project;
+                    const proposed = s?.pendingName;
+                    if (source && source.id === next.id && source.edited === next.edited &&
+                        proposed?.edited === source.edited && proposed.name === listing.name.trim())
+                        renames.set(s, proposed.name);
+                } catch (error) {
+                    problems.push({ file: entry.looseFile, message: error.message });
+                }
+            }
+            const { reviewed, reviewers } = stats(result);
+            change.reviewed = reviewed;
+            change.reviewers = reviewers;
+        } else {
+            // Keep the source on the report after the reviewer
+            // chooses a draft previously offered with a backup.
+            if (input.revisionFile) {
+                change.revisionFile = input.revisionFile;
+                change.revisionName = data.project;
+            }
+            drafts = [data];
+            result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
+            if (!M.apply(result, { type: "import", data })) change.action = "unchanged";
+            else if (id && before && returns(before, data)) {
+                // Anybody can open an older collection file again, and an agent can go
+                // back on purpose. Keep the draft here and let the reviewer decide. A
+                // draft chosen on its own is that decision.
+                result = before;
+                drafts = [];
+                change.action = "unchanged";
+                change.offered = data;
+            } else if (before) {
+                change.action = "updated";
+                change.added = result.tests.length - before.tests.length;
+                change.reopened = lost(before, result);
+            }
+        }
+        change.absent = absent(result, drafts);
+        return { before, change, result, continuesHistory };
+    }
+    // Compare the proposed history with other boards. Mark the change for
+    // confirmation or reject it before the batch records any ownership.
+    function checkAttribution({ input, s, restored, key, byFilename }, { before, change, continuesHistory }, batch) {
+        const { name, id } = input;
+        const { target, next, siblingHistories, expectedSlot, emptyBefore, manualUpdates, listed, projects, relatives } = batch;
+        // Restore as copy preserves the entire original history.
+        // A reused suite ID cannot authorize switching between
+        // independent projects, even when the suite labels agree.
+        if (target === null && continuesHistory && manualHistory(before) &&
+            (before.name !== restored.name || (name && name !== s.name && name !== before.name)) &&
+            manualCopy(s, before, { name: name ?? restored.name }, restored)) {
+            change.confirmMatch = s.name;
+            change.priorProject = before.name;
+            if (name && name !== s.name) change.sourceSuite = name;
+        }
+        // An inline project can be packed under the wrong original
+        // ID. Compare histories before breaking ties by name and ID.
+        // A batch can assign a temporary ID to a peer's row.
+        const listing = input.origin ?? input.listingId;
+        const originalListing = !input.foreignCollection && !input.inferred && listing === s?.id;
+        if (target === null && continuesHistory && manualHistory(before)) {
+            const shared = new Set(), closer = new Set(), labels = sharedLabels();
+            const n = before.events.length;
+            for (const [label, saved] of siblingHistories(input, s)) {
+                if (saved.events.length < n) continue;
+                // The incoming history already contains all n events
+                // on this board. Compare the sibling once, including
+                // any later decisions it shares with the backup.
+                const { common, reviewWork } = manualRelation(saved, restored, true);
+                if (!common || common < n) continue;
+                shared.add(label);
+                if (common > n) closer.add(label);
+                labels.add(label, reviewWork);
+            }
+            if (closer.size) {
+                const names = [...closer];
+                const common = names.every(labels.setupOnly) ? "of its setup" :
+                    names.some(labels.setupOnly) ? "of its setup or review history" : "review history";
+                throw Error("This backup shares more " + common + " with " +
+                    names.map((label) => "“" + label + "”").join(", ") +
+                    ". Compare the reviews and load the backup from the intended suite.");
+            }
+            const direct = originalListing && restored.name === s.name && name === s.name;
+            // A separate collection can retain the suite ID while
+            // its owner renames the board. The first update records
+            // the pairing, even if it only adds a draft. Ask first.
+            const origin = manualOrigin(s, input.foreignCollection ?? next.id, input.origin);
+            const source = origin?.name ? origin : (input.foreignCollection && input.origin === s.id && s.manualSource);
+            const accepted = source && source.collection === (input.foreignCollection ?? next.id) &&
+                source.name === name?.trim() && source.destination === s.name &&
+                (!source.project || source.project === restored.name);
+            // Normalized names can find a match, but only the
+            // original listing can rename it without this prompt.
+            // A loose project's temporary ID supplies no suite
+            // label of its own after accepting its project name.
+            const moved = listing && (listing !== s.id || input.foreignCollection) &&
+                name && name.trim() !== s.name && !accepted &&
+                (input.origin || plain(name) !== plain(s.name));
+            if ((shared.size && !direct) || moved) {
+                change.confirmMatch = s.name;
+                change.sourceSuite = name;
+                if (shared.size) change.sharedSuites = [...shared];
+                labels.describe(change);
+            }
+        }
+        // A signed continuation can be packed under its draft ID
+        // beside an empty listing. Show both labels before using
+        // that pairing for the first time.
+        if (target === null && input.pair?.manual && input.packedLabel &&
+            (change.action === "updated" || (input.rename && input.pair.listing !== s.id)) &&
+            input.packedLabel !== s.name && (s.pairedRow?.listing !== input.pair.listing ||
+                s.pairedRow?.id !== input.pair.id)) {
+            change.confirmMatch = s.name;
+            change.sourceSuite = input.packedLabel;
+        }
+        // Hand-built tests alone do not identify an incoming draft.
+        // Only a shared history, a bound ID or an explicit target
+        // establishes ownership before checking inferred matches.
+        if (target === null && s && !s.key && !continuesHistory && change.action !== "unchanged") {
+            const expected = input.matchedName ?? s.name;
+            // Only the original collection can identify a missing
+            // suite by its listing ID. Other files can reuse both
+            // that ID and the name without sharing the same work.
+            if (restored && s.needsDraft &&
+                (input.nameOwner !== s.id || input.listingId !== s.id || input.inferred))
+                change.confirmMatch = expected;
+            if (input.copiedFrom) {
+                // A separate copy can inherit an unsigned history.
+                // Later decisions follow it, even without a draft ID.
+                const owner = input.copiedFrom;
+                if (owner.id !== s.id && (owner.name !== expected || owner.needsDraft)) {
+                    change.confirmMatch = expected;
+                    change.sourceSuite = owner.name;
+                }
+            } else if (!id || input.matchedName || input.inferred) {
+                // A separator can mean a list, a rating or a title break.
+                const source = input.matchedName && name !== expected ? name : undefined;
+                // A packed raw draft normally uses its ID as the
+                // label. A distinct label names a source suite.
+                const moved = restored ? source || restored.name !== expected :
+                    source && (source !== key || input.listingId === id);
+                const ambiguous = key && [expected, source, restored?.name].some(
+                    (label) => label && label !== key && /[&,;/]/.test(label));
+                // A loose dictionary entry can have been placed by
+                // filename before unpacking. Its outer manifest name
+                // alone does not explain the choice to the reviewer.
+                const byEntry = !restored && input.entryFile && input.listingId !== key && plain(name) !== plain(key);
+                // Check a backup or standalone file even with one
+                // available slot if a filled row looks identical.
+                // A listed draft repair carries no saved decisions.
+                const namesake = (restored || !id) && expectedSlot(s) && sameNameIds(next.suites, s, expected);
+                if (ambiguous || moved || byFilename || byEntry || namesake) {
+                    if (source) change.sourceSuite = source;
+                    change.confirmMatch = expected;
+                }
+            }
+        }
+        if (target === null && s && change.action !== "unchanged") {
+            // Check the final match regardless of packaging. A
+            // newer backup can inherit an older listing's ID
+            // without resolving the empty namesake beside it.
+            let inferred = input.inferredName;
+            // The first draft can arrive inside this backup. Only
+            // an ID already held here establishes the destination.
+            // A loose entry may have replaced an embedded ancestor.
+            // Compare the final backup against the copy source or,
+            // on a fresh import, the listing that supplied its ID.
+            const prior = input.priorManualEvents;
+            if ((!before?.events.length && !s.key && prior && restored && !startsWith(prior, restored.events)) ||
+                (continuesHistory && !s.key && manualHistory(before))) {
+                // A separate copy has no local rows. Remember the
+                // continuation until all carried rows are present.
+                manualUpdates.add(change);
+                // This is a warning, not an assignment. An exact
+                // match on a populated row must not mask a similar
+                // spelling on one of the empty alternatives.
+                const alternatives = emptyBefore.filter((row) => row !== s);
+                const destination = displayedName(s.name);
+                const alternative = (label) => {
+                    const matches = similar(alternatives, [suiteLabel(label)]);
+                    // The same label can refer to distinct listings,
+                    // including a gap being repaired in this batch.
+                    if (matches.some((row) => displayedName(row.name) === destination)) change.confirmMatch ??= s.name;
+                    return matches.find((row) => displayedName(row.name) !== destination)?.name;
+                };
+                const projectSuite = alternative(restored.name);
+                if (!inferred || inferred === s.name) inferred = projectSuite;
+                const draftSuite = key && alternative(key);
+                if (draftSuite && draftSuite !== inferred) {
+                    change.confirmMatch ??= input.matchedName ?? s.name;
+                    change.draftSuite = draftSuite;
+                }
+            }
+            if (inferred && inferred !== s.name) {
+                change.confirmMatch ??= input.matchedName ?? s.name;
+                change.inferredSuite = inferred;
+            }
+        }
+        if (restored && !before?.events.length) {
+            const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
+            // Portable exports do not carry local matches. A
+            // separate listing can still share a review
+            // after both its project and suite were renamed.
+            if (manualHistory(restored)) {
+                const incomingWork = hasReviewWork(restored);
+                const labels = sharedLabels();
+                for (const [label, saved] of siblingHistories(input, s)) {
+                    const relation = manualRelation(saved, restored, true);
+                    if (!sharesReview(relation, incomingWork)) continue;
+                    related.push(label);
+                    labels.add(label, relation.reviewWork);
+                }
+                labels.describe(change);
+                // Matching names and reused IDs do not establish
+                // ownership of work on an existing empty destination.
+                // A new suite brought in by the file has no local match to confirm.
+                if (related.length && incomingWork && target === null && expectedSlot(s) &&
+                    !s.key && change.action !== "unchanged")
+                    change.confirmMatch ??= input.matchedName ?? s.name;
+            }
+            if (related.length) change.related = [...new Set(related)];
+        }
+    }
+    // Install a checked project into the detached collection and register
+    // its claims for later inputs. Renames wait until all files are placed.
+    function applyPlacement({ input, s, restored, key }, { result, change }, batch) {
+        const { file, kind, data, id, name } = input;
+        const { next, held, touched, renames, aliases, changes } = batch;
+        const listing = input.origin ?? input.listingId;
+        if (!s || s === input.deferred) {
+            if (!s) s = suite(name ?? suiteLabel(restored?.name ?? data.project), id);
+            else if (next.suites.some((x) => x.id === id)) s = suite(s.name);
+            next.suites.push(s);
+            if (next.suites.length > maxSuites)
+                throw (next.suites.pop(), Error("Split collections larger than 200 suites."));
+        }
+        if (input.replacement?.name && input.replacement.owner === s.id) {
+            if (next.suites.length >= maxSuites) throw Error("Split collections larger than 200 suites.");
+            next.suites.push(suite(input.replacement.name));
+        }
+        s.key = keyOf(result);
+        delete s.needsDraft;
+        held.set(s, imports(result));
+        touched.set(s, { file, kind, key, sourceName: restored?.name ?? key, sourceFile: input.sourceFile ?? file,
+            same: same(kind, data), listingId: input.listingId });
+        if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id))
+            renames.set(s, input.rename);
+        // Only an accepted update can establish a local pairing.
+        if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
+        if (change.confirmMatch && input.foreignCollection && listing === s.id &&
+            input.name !== s.name && manualHistory(restored))
+            s.manualSource = { collection: input.foreignCollection, name: input.name.trim(), destination: s.name };
+        // Remember the peer's original listing locally, never the
+        // temporary ID allocated to resolve a collision.
+        change.name = renames.get(s) ?? s.name;
+        if (input.origin && manualHistory(restored)) {
+            // For a carried review the user confirmed the original
+            // source, not the new ID assigned by the copy.
+            const from = input.copiedFrom;
+            const confirmed = from && change.confirmMatch && change.sourceSuite === from.name;
+            rememberManualListing(next, s, confirmed ?
+                { origin: from.id, name: from.name, foreignCollection: from.collection } : input,
+                restored.name, result.name, change);
+        }
+        if (input.foreignCollection && name && name !== change.name) change.sourceSuite ??= name;
+        change.sourceName = restored ? restored.name : key;
+        change.sourceFile = input.sourceFile ?? file;
+        if (input.entryFile) change.sourceFile += " · " + input.entryFile;
+        change.suite = next.suites.indexOf(s);
+        if (change.action !== "unchanged") change.project = result;
+        if (input.alias) aliases.add(input.alias);
+        changes.push(change);
+    }
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
         // Old collections can have several owners of a draft. The first
@@ -2830,513 +3375,19 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         }
         const contenders = fallback.size ? inputs.filter((x) => !fallback.has(x) || !x.listingId) : active;
         const { leaves } = claims(next.suites, projects, contenders, brought, loads, replayed);
+        const batch = {
+            col, next, projects, target, current, attempt, listed, held, touched, fallback, brought,
+            ambiguous, accounted, changing, changingNames, leaves, seenProjects, pending, renames,
+            problems, siblingHistories, expectedSlot, emptyBefore, manualUpdates, relatives, aliases, changes,
+        };
         for (const input of fallback.size ? active.concat([...fallback]) : active) {
-            const { file, kind, data, id, name, unread, several, near, clash } = input;
+            const { file, id } = input;
             try {
-                if (input.problem) throw Error(input.problem);
-                if (clash) throw misfiled(clash, true);
-                if (near) called(near, near.map((s) => s.name));
-                if (several) throw Error(severalMessage(unread));
-                if (unread) throw Error(unreadMessage(unread));
-                const { value, error } = attempt(input);
-                if (error) throw error;
-                const restored = kind === "backup" ? value : null;
-                const key = restored ? keyOf(restored) : data.project;
-                let byFilename = false;
-                // A backup ID can find the suite holding that draft, but it can
-                // lose signs and units that the project name keeps.
-                const own = [name, restored ? restored.name : key].filter(Boolean);
-                let s = input.deferred ? undefined :
-                    next.suites.find((x) => (id && x.id === id) || (input.owner && x.project === input.owner));
-                const looseBlank = fallback.has(input) && !input.listingId;
-                if (looseBlank && !s && target === null) {
-                    // A packed review can introduce a new suite whose
-                    // download uses the suite label, not the project name.
-                    // Include successful placements when checking for an
-                    // exact match, without making them available to fill.
-                    const placed = next.suites.filter((row) => !brought.has(row.id) || touched.has(row));
-                    const { label, picks } = labels(input, placed.map((row) => row.name));
-                    const meant = contentMatches(placed, own);
-                    const wrong = apart(similar(placed, label), meant);
-                    if (wrong) throw misfiled(wrong);
-                    const wanted = [...own, ...(picks ?? label)];
-                    const slot = called(placed.some((row) => hasName(wanted, row.name)) ? placed : listed, wanted);
-                    if (slot && touched.has(slot)) continue;
-                }
-                if (ambiguous.has(key)) {
-                    if (target !== null) s = next.suites[target];
-                    if (!held.get(s)?.includes(key)) throw Error(ambiguous.get(key));
-                }
-                s ??=
-                    next.suites.find((x) => key && x.key === key) ??
-                    (key || looseBlank ? undefined : next.suites.find((x) => touched.get(x)?.same === same(kind, data))) ??
-                    // A suite can hold several drafts, each with an ID of its own.
-                    (restored ? undefined : next.suites.find((x) => held.get(x)?.includes(key)));
-                if (target !== null) {
-                    const wanted = next.suites[target];
-                    if (s && s !== wanted)
-                        throw Error("The suite “" + s.name + "” already uses the project ID " + key + ".");
-                    if (current(wanted) && wanted.key && wanted.key !== key && (restored || !held.get(wanted).includes(key)) &&
-                        !earlierManual(current(wanted), restored))
-                        throw Error(
-                            "This file has the project ID " +
-                                (key ?? "(none)") +
-                                " but the suite uses " +
-                                wanted.key +
-                                ". Keep the same ID so earlier reviews carry over.",
-                        );
-                    s = wanted;
-                }
-                // When no earlier file established ownership, use the
-                // packed listing, including its usual confirmation checks.
-                s ??= input.deferred;
-                if (!s && restored) {
-                    const separate = accounted.size && !key && manualHistory(restored) && listed.some((row) =>
-                        row.name === restored.name && emptySlot(row, projects));
-                    const available = separate ? listed.filter((row) =>
-                        row.name === restored.name || !accounted.has(row)) : listed;
-                    s = backupHolder(available, projects, restored, key);
-                    if (s) {
-                        const { label } = labels(input, listed.map((x) => x.name));
-                        const wrong = apart(similar(listed, label), [s]);
-                        if (wrong) throw misfiled(wrong);
-                    }
-                }
-                // Check the project and its filename against both sides
-                // of a proposed rename before placing a download by name.
-                // A saved owner or an explicit suite choice takes priority.
-                if (changing.size && !input.listingId && target === null && !current(s)?.events.length) {
-                    const { label } = labels(input, [...changing]);
-                    const match = similar(changingNames, [...own, ...label])[0];
-                    if (match) throw Error("A blank snapshot renames the suite “" + match.name +
-                        "”. Import the collection first, then load the backup from the intended suite.");
-                }
-                // An expected suite without a project takes the first file with its name.
-                // Names that differ only in punctuation can still belong to different drafts.
-                if (!s) {
-                    const names = listed.map((x) => x.name);
-                    const { label, picks } = labels(input, names);
-                    // The backup of a suite made by hand has no project ID, so its name finds that suite.
-                    const loaded = restored && !key
-                        ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
-                    // An event-free project has no identity beyond its
-                    // listing. Use the same match and confirmation as an
-                    // empty slot, after checking the incoming draft IDs.
-                    const available = (x) => !touched.has(x) && emptySlot(x, projects);
-                    const free = listed.filter((x) => (!restored || !x.needsDraft || (x.name === key && x.name === restored.name)) &&
-                        (loaded.includes(x) || available(x)) && !leaves(x, input));
-                    const meant = similar(free, own),
-                        filed = similar(free, label);
-                    const both = meant.filter((x) => filed.includes(x));
-                    // The suite that the contents or the file name fit can also have its draft already.
-                    const wrong = apart(filed, contentMatches(free, own)) ??
-                        apart(similar(listed, label), contentMatches(listed, own));
-                    if (wrong) throw misfiled(wrong);
-                    const wanted = [...own, ...(picks ?? label)];
-                    s = called(both.length ? both : free, wanted);
-                    byFilename = !!s && filed.includes(s) && !meant.includes(s);
-                    // A suite with a similar name is not the one, when the exact one is taken or
-                    // waits for another of these files.
-                    const exact = !s || !hasName(wanted, s.name)
-                        ? listed.find((x) => hasName(wanted, x.name)) : undefined;
-                    // A sibling filled by another file in this batch was still
-                    // empty at the start. Report the same conflict in either order.
-                    const sibling = exact && (s ?? similar(listed.filter((x) => !current(x) && !hasName(wanted, x.name)), wanted)[0]);
-                    if (sibling)
-                        throw Error(
-                            "“" +
-                                exact.name +
-                                (current(exact) || touched.has(exact) ? "” already holds something else" : "” is the suite of another file") +
-                                ", and “" +
-                                sibling.name +
-                                "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
-                        );
-                }
-                if (!s && fallback.has(input) && next.suites.some((row) => touched.get(row)?.sourceName === restored.name))
-                    continue;
-                // An unassigned file cannot choose between two explicit
-                // listings for the same draft. Keep both names for review.
-                const incoming = restored ? imports(restored) : [key];
-                const disputed = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.ids.size > 1);
-                if (disputed)
-                    throw Error("More than one listed suite uses the project ID " + disputed +
-                        ". Load the file from the suite it belongs to.");
-                const related = !s && !input.listingId && incoming.find((k) => seenProjects.get(k)?.shared);
-                if (related)
-                    throw Error("The suite for " + related + " shares the project ID " + seenProjects.get(related).shared +
-                        " with another listed suite. Load the file from the suite it belongs to.");
-                if (s && fallback.has(input)) {
-                    if (touched.has(s) && input.rename && input.rename !== s.name)
-                        throw Error("Another file updates “" + s.name +
-                            "”. Import the collection separately to review the proposed rename to “" + input.rename + "”.");
-                    if (touched.has(s) || sameBlank(current(s), restored)) continue;
-                }
-                // The same suite in two copies can have been given different drafts.
-                if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)) &&
-                    !earlierManual(current(s), restored))
-                    throw Error(
-                        "“" +
-                            s.name +
-                            "” uses the project ID " +
-                            s.key +
-                            " here and " +
-                            (key ?? "(none)") +
-                            " in the file. The one here was kept. Open the other as a separate project to compare them.",
-                    );
-                // Every draft the file brings along has to be free, not only its first.
-                const added = incoming.filter((k) => !held.get(s)?.includes(k));
-                for (const x of next.suites) {
-                    const shared = x !== s && added.find((k) => held.get(x)?.includes(k));
-                    if (shared) {
-                        const conflict = taken({ name: x.name, key: shared });
-                        if (s && !current(s) && !touched.has(s) && col.suites.some((row) => row.id === s.id))
-                            conflict.message += " The listed suite “" + s.name + "” is still empty.";
-                        throw conflict;
-                    }
-                }
-                if (s && touched.has(s))
-                    throw Error(
-                        touched.get(s).key === key
-                            ? "Same suite as " + touched.get(s).file + (key && !input.listingId && !touched.get(s).listingId
-                                ? ". Give each suite's draft its own project ID."
-                                : kind === "draft" && touched.get(s).kind === "draft"
-                                ? ". Import the newer draft on its own."
-                                : ". Import the newer backup on its own.")
-                            : "“" + s.name + "” holds this draft and " + touched.get(s).sourceFile + ". Import this file again to load it too.",
-                    );
-                const before = current(s);
-                // Never recreate a deleted project under its old ID. A
-                // second collection may still reference that missing ID.
-                const change = { file, kind, id: before ? s.project : null, action: "new", reopened: 0, absent: 0 };
-                let continuesHistory = false;
-                let result,
-                    drafts = [];
-                if (restored) {
-                    result = restored;
-                    if (before) {
-                        if (startsWith(before.events, restored.events)) {
-                            change.action = "unchanged";
-                            result = before;
-                        }
-                        else if (startsWith(restored.events, before.events)) {
-                            change.action = "updated";
-                            continuesHistory = before.events.length > 0;
-                        }
-                        else if (!human(restored)) {
-                            // The file adds no review work. It can still hold a newer draft.
-                            const found = combine(
-                                before,
-                                restored,
-                                "The file has a different draft of “" +
-                                    s.name +
-                                    "”, and the order they were loaded in does not show which is current. The one here was kept. To use the other, import its own file.",
-                            );
-                            change.action = found.both ? "updated" : "unchanged";
-                            result = found.both ?? before;
-                            drafts = found.drafts;
-                        } else if (!human(before)) {
-                            const found = combine(
-                                restored,
-                                before,
-                                "The backup of “" +
-                                    s.name +
-                                    "” was made with a different draft. The one here was kept. To use the backup, remove this suite, import the backup, then import the draft you want.",
-                            );
-                            result = found.both ?? restored;
-                            drafts = found.drafts;
-                            change.action = "updated";
-                            // The reviewer's work moved onto the draft that was already here.
-                            if (result !== restored) change.reopened = lost(restored, result);
-                        } else
-                            throw Error(
-                                "Both copies of “" +
-                                    s.name +
-                                    "” contain review work. The one here was kept. Open the backup as a separate project to compare them.",
-                            );
-                    }
-                    if (before && change.action === "updated") {
-                        // Project downloads can carry a suite label.
-                        // Keep the underlying manual project name across
-                        // loose updates so a peer's collection can return.
-                        const looseManual = !input.listingId && continuesHistory && manualHistory(before);
-                        const shortened = before.name.length > 160 && restored.name === suiteLabel(before.name);
-                        if (looseManual || (!key && (shortened || (target !== null && copySources([s], projects, restored).length))))
-                            result = { ...result, name: before.name };
-                        change.reopened ||= lost(before, result);
-                    }
-                    if (pending.has(data)) {
-                        const { entry, file, source, listing } = pending.get(data);
-                        pending.delete(data);
-                        try {
-                            const draft = entry.draft;
-                            if (returns(result, draft)) change.offered = draft;
-                            else {
-                                const updated = structuredClone(result);
-                                if (M.apply(updated, { type: "import", data: draft })) {
-                                    change.reopened += lost(result, updated);
-                                    if (before) change.action = "updated";
-                                    result = updated;
-                                }
-                                drafts.push(draft);
-                            }
-                            change.revisionFile = file;
-                            change.revisionName = draft.project;
-                            const proposed = s?.pendingName;
-                            if (source && source.id === next.id && source.edited === next.edited &&
-                                proposed?.edited === source.edited && proposed.name === listing.name.trim())
-                                renames.set(s, proposed.name);
-                        } catch (error) {
-                            problems.push({ file: entry.looseFile, message: error.message });
-                        }
-                    }
-                    const { reviewed, reviewers } = stats(result);
-                    change.reviewed = reviewed;
-                    change.reviewers = reviewers;
-                } else {
-                    // Keep the source on the report after the reviewer
-                    // chooses a draft previously offered with a backup.
-                    if (input.revisionFile) {
-                        change.revisionFile = input.revisionFile;
-                        change.revisionName = data.project;
-                    }
-                    drafts = [data];
-                    result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
-                    if (!M.apply(result, { type: "import", data })) change.action = "unchanged";
-                    else if (id && before && returns(before, data)) {
-                        // Anybody can open an older collection file again, and an agent can go
-                        // back on purpose. Keep the draft here and let the reviewer decide. A
-                        // draft chosen on its own is that decision.
-                        result = before;
-                        drafts = [];
-                        change.action = "unchanged";
-                        change.offered = data;
-                    } else if (before) {
-                        change.action = "updated";
-                        change.added = result.tests.length - before.tests.length;
-                        change.reopened = lost(before, result);
-                    }
-                }
-                // Restore as copy preserves the entire original history.
-                // A reused suite ID cannot authorize switching between
-                // independent projects, even when the suite labels agree.
-                if (target === null && continuesHistory && manualHistory(before) &&
-                    (before.name !== restored.name || (name && name !== s.name && name !== before.name)) &&
-                    manualCopy(s, before, { name: name ?? restored.name }, restored)) {
-                    change.confirmMatch = s.name;
-                    change.priorProject = before.name;
-                    if (name && name !== s.name) change.sourceSuite = name;
-                }
-                // An inline project can be packed under the wrong original
-                // ID. Compare histories before breaking ties by name and ID.
-                // A batch can assign a temporary ID to a peer's row.
-                const listing = input.origin ?? input.listingId;
-                const originalListing = !input.foreignCollection && !input.inferred && listing === s?.id;
-                if (target === null && continuesHistory && manualHistory(before)) {
-                    const shared = new Set(), closer = new Set(), labels = sharedLabels();
-                    const n = before.events.length;
-                    for (const [label, saved] of siblingHistories(input, s)) {
-                        if (saved.events.length < n) continue;
-                        // The incoming history already contains all n events
-                        // on this board. Compare the sibling once, including
-                        // any later decisions it shares with the backup.
-                        const { common, reviewWork } = manualRelation(saved, restored, true);
-                        if (!common || common < n) continue;
-                        shared.add(label);
-                        if (common > n) closer.add(label);
-                        labels.add(label, reviewWork);
-                    }
-                    if (closer.size) {
-                        const names = [...closer];
-                        const common = names.every(labels.setupOnly) ? "of its setup" :
-                            names.some(labels.setupOnly) ? "of its setup or review history" : "review history";
-                        throw Error("This backup shares more " + common + " with " +
-                            names.map((label) => "“" + label + "”").join(", ") +
-                            ". Compare the reviews and load the backup from the intended suite.");
-                    }
-                    const direct = originalListing && restored.name === s.name && name === s.name;
-                    // A separate collection can retain the suite ID while
-                    // its owner renames the board. The first update records
-                    // the pairing, even if it only adds a draft. Ask first.
-                    const origin = manualOrigin(s, input.foreignCollection ?? next.id, input.origin);
-                    const source = origin?.name ? origin : (input.foreignCollection && input.origin === s.id && s.manualSource);
-                    const accepted = source && source.collection === (input.foreignCollection ?? next.id) &&
-                        source.name === name?.trim() && source.destination === s.name &&
-                        (!source.project || source.project === restored.name);
-                    // Normalized names can find a match, but only the
-                    // original listing can rename it without this prompt.
-                    // A loose project's temporary ID supplies no suite
-                    // label of its own after accepting its project name.
-                    const moved = listing && (listing !== s.id || input.foreignCollection) &&
-                        name && name.trim() !== s.name && !accepted &&
-                        (input.origin || plain(name) !== plain(s.name));
-                    if ((shared.size && !direct) || moved) {
-                        change.confirmMatch = s.name;
-                        change.sourceSuite = name;
-                        if (shared.size) change.sharedSuites = [...shared];
-                        labels.describe(change);
-                    }
-                }
-                // A signed continuation can be packed under its draft ID
-                // beside an empty listing. Show both labels before using
-                // that pairing for the first time.
-                if (target === null && input.pair?.manual && input.packedLabel &&
-                    (change.action === "updated" || (input.rename && input.pair.listing !== s.id)) &&
-                    input.packedLabel !== s.name && (s.pairedRow?.listing !== input.pair.listing ||
-                        s.pairedRow?.id !== input.pair.id)) {
-                    change.confirmMatch = s.name;
-                    change.sourceSuite = input.packedLabel;
-                }
-                // Hand-built tests alone do not identify an incoming draft.
-                // Only a shared history, a bound ID or an explicit target
-                // establishes ownership before checking inferred matches.
-                if (target === null && s && !s.key && !continuesHistory && change.action !== "unchanged") {
-                    const expected = input.matchedName ?? s.name;
-                    // Only the original collection can identify a missing
-                    // suite by its listing ID. Other files can reuse both
-                    // that ID and the name without sharing the same work.
-                    if (restored && s.needsDraft &&
-                        (input.nameOwner !== s.id || input.listingId !== s.id || input.inferred))
-                        change.confirmMatch = expected;
-                    if (input.copiedFrom) {
-                        // A separate copy can inherit an unsigned history.
-                        // Later decisions follow it, even without a draft ID.
-                        const owner = input.copiedFrom;
-                        if (owner.id !== s.id && (owner.name !== expected || owner.needsDraft)) {
-                            change.confirmMatch = expected;
-                            change.sourceSuite = owner.name;
-                        }
-                    } else if (!id || input.matchedName || input.inferred) {
-                        // A separator can mean a list, a rating or a title break.
-                        const source = input.matchedName && name !== expected ? name : undefined;
-                        // A packed raw draft normally uses its ID as the
-                        // label. A distinct label names a source suite.
-                        const moved = restored ? source || restored.name !== expected :
-                            source && (source !== key || input.listingId === id);
-                        const ambiguous = key && [expected, source, restored?.name].some(
-                            (label) => label && label !== key && /[&,;/]/.test(label));
-                        // A loose dictionary entry can have been placed by
-                        // filename before unpacking. Its outer manifest name
-                        // alone does not explain the choice to the reviewer.
-                        const byEntry = !restored && input.entryFile && input.listingId !== key && plain(name) !== plain(key);
-                        // Check a backup or standalone file even with one
-                        // available slot if a filled row looks identical.
-                        // A listed draft repair carries no saved decisions.
-                        const namesake = (restored || !id) && expectedSlot(s) && sameNameIds(next.suites, s, expected);
-                        if (ambiguous || moved || byFilename || byEntry || namesake) {
-                            if (source) change.sourceSuite = source;
-                            change.confirmMatch = expected;
-                        }
-                    }
-                }
-                if (target === null && s && change.action !== "unchanged") {
-                    // Check the final match regardless of packaging. A
-                    // newer backup can inherit an older listing's ID
-                    // without resolving the empty namesake beside it.
-                    let inferred = input.inferredName;
-                    // The first draft can arrive inside this backup. Only
-                    // an ID already held here establishes the destination.
-                    // A loose entry may have replaced an embedded ancestor.
-                    // Compare the final backup against the copy source or,
-                    // on a fresh import, the listing that supplied its ID.
-                    const prior = input.priorManualEvents;
-                    if ((!before?.events.length && !s.key && prior && restored && !startsWith(prior, restored.events)) ||
-                        (continuesHistory && !s.key && manualHistory(before))) {
-                        // A separate copy has no local rows. Remember the
-                        // continuation until all carried rows are present.
-                        manualUpdates.add(change);
-                        // This is a warning, not an assignment. An exact
-                        // match on a populated row must not mask a similar
-                        // spelling on one of the empty alternatives.
-                        const alternatives = emptyBefore.filter((row) => row !== s);
-                        const destination = displayedName(s.name);
-                        const alternative = (label) => {
-                            const matches = similar(alternatives, [suiteLabel(label)]);
-                            // The same label can refer to distinct listings,
-                            // including a gap being repaired in this batch.
-                            if (matches.some((row) => displayedName(row.name) === destination)) change.confirmMatch ??= s.name;
-                            return matches.find((row) => displayedName(row.name) !== destination)?.name;
-                        };
-                        const projectSuite = alternative(restored.name);
-                        if (!inferred || inferred === s.name) inferred = projectSuite;
-                        const draftSuite = key && alternative(key);
-                        if (draftSuite && draftSuite !== inferred) {
-                            change.confirmMatch ??= input.matchedName ?? s.name;
-                            change.draftSuite = draftSuite;
-                        }
-                    }
-                    if (inferred && inferred !== s.name) {
-                        change.confirmMatch ??= input.matchedName ?? s.name;
-                        change.inferredSuite = inferred;
-                    }
-                }
-                if (restored && !before?.events.length) {
-                    const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
-                    // Portable exports do not carry local matches. A
-                    // separate listing can still share a review
-                    // after both its project and suite were renamed.
-                    if (manualHistory(restored)) {
-                        const incomingWork = hasReviewWork(restored);
-                        const labels = sharedLabels();
-                        for (const [label, saved] of siblingHistories(input, s)) {
-                            const relation = manualRelation(saved, restored, true);
-                            if (!sharesReview(relation, incomingWork)) continue;
-                            related.push(label);
-                            labels.add(label, relation.reviewWork);
-                        }
-                        labels.describe(change);
-                        // Matching names and reused IDs do not establish
-                        // ownership of work on an existing empty destination.
-                        // A new suite brought in by the file has no local match to confirm.
-                        if (related.length && incomingWork && target === null && expectedSlot(s) &&
-                            !s.key && change.action !== "unchanged")
-                            change.confirmMatch ??= input.matchedName ?? s.name;
-                    }
-                    if (related.length) change.related = [...new Set(related)];
-                }
-                change.absent = absent(result, drafts);
-                if (!s || s === input.deferred) {
-                    if (!s) s = suite(name ?? suiteLabel(restored?.name ?? data.project), id);
-                    else if (next.suites.some((x) => x.id === id)) s = suite(s.name);
-                    next.suites.push(s);
-                    if (next.suites.length > maxSuites)
-                        throw (next.suites.pop(), Error("Split collections larger than 200 suites."));
-                }
-                if (input.replacement?.name && input.replacement.owner === s.id) {
-                    if (next.suites.length >= maxSuites) throw Error("Split collections larger than 200 suites.");
-                    next.suites.push(suite(input.replacement.name));
-                }
-                s.key = keyOf(result);
-                delete s.needsDraft;
-                held.set(s, imports(result));
-                touched.set(s, { file, kind, key, sourceName: restored?.name ?? key, sourceFile: input.sourceFile ?? file,
-                    same: same(kind, data), listingId: input.listingId });
-                if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id))
-                    renames.set(s, input.rename);
-                // Only an accepted update can establish a local pairing.
-                if (input.pair && input.nameOwner === s.id) s.pairedRow = input.pair;
-                if (change.confirmMatch && input.foreignCollection && listing === s.id &&
-                    input.name !== s.name && manualHistory(restored))
-                    s.manualSource = { collection: input.foreignCollection, name: input.name.trim(), destination: s.name };
-                // Remember the peer's original listing locally, never the
-                // temporary ID allocated to resolve a collision.
-                change.name = renames.get(s) ?? s.name;
-                if (input.origin && manualHistory(restored)) {
-                    // For a carried review the user confirmed the original
-                    // source, not the new ID assigned by the copy.
-                    const from = input.copiedFrom;
-                    const confirmed = from && change.confirmMatch && change.sourceSuite === from.name;
-                    rememberManualListing(next, s, confirmed ?
-                        { origin: from.id, name: from.name, foreignCollection: from.collection } : input,
-                        restored.name, result.name, change);
-                }
-                if (input.foreignCollection && name && name !== change.name) change.sourceSuite ??= name;
-                change.sourceName = restored ? restored.name : key;
-                change.sourceFile = input.sourceFile ?? file;
-                if (input.entryFile) change.sourceFile += " · " + input.entryFile;
-                change.suite = next.suites.indexOf(s);
-                if (change.action !== "unchanged") change.project = result;
-                if (input.alias) aliases.add(input.alias);
-                changes.push(change);
+                const proposal = resolvePlacement(input, batch);
+                if (!proposal || !checkPlacement(proposal, batch)) continue;
+                const merged = mergeProject(proposal, batch);
+                checkAttribution(proposal, merged, batch);
+                applyPlacement(proposal, merged, batch);
             } catch (err) {
                 // A readable packed entry can still lose a project ID to
                 // another listing during placement. Preserve the gap on
@@ -4092,6 +4143,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             missing = suites.length - loaded.length;
         const summary = [
             [{ title: col.name }],
+            ...(col.id ? [["Collection ID", col.id]] : []),
             ["Auditor", col.auditor || "Not recorded"],
             ["Exported (UTC)", at],
             ["Progress", reviewed + " of " + total + " listed tests reviewed"],

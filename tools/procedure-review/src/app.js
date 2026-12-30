@@ -266,11 +266,11 @@ async function commit(cmd, after = "stay") {
     if (data.events.length > 20000 || C.projectSize(next) > M.maxBytes)
         throw Error("Project limit reached. Export this work and continue in a new project.");
     const also = await claim(cmd);
-    const records = [{ id: projectId, expected: version, data }, ...also];
+    const records = [{ id: projectId, expected: version, data, alone: !audit }, ...also];
     const left =
         also.length
             ? room(audit.data, new Map(audit.projects).set(projectId, next), audit, records, "Nothing was changed.")
-            : undefined;
+            : audit && decisionGuard(audit.data, projectId);
     if (!offline) {
         await store.save(records, left, checkLinked);
         version++;

@@ -79,6 +79,22 @@ function syncSuite() {
     audit.versions.set(projectId, version);
     audit.data.suites.find((s) => s.project === projectId).key = C.keyOf(project);
 }
+// A rename or removal can change where an approval appears without touching
+// the project. Compare what the reviewer saw, allowing unrelated suite edits.
+function checkSuiteIdentity(open, stored, id) {
+    const index = open.suites.findIndex((s) => s.project === id);
+    const current = stored?.suites.findIndex((s) => s.project === id) ?? -1;
+    if (current < 0 || index < 0 || stored.id !== open.id || stored.name !== open.name ||
+        stored.auditor !== open.auditor || stored.suites[current].id !== open.suites[index].id ||
+        stored.suites[current].name !== open.suites[index].name ||
+        suiteTitle(stored.suites, current) !== suiteTitle(open.suites, index))
+        throw Error("Another tab changed this suite or its collection. Reopen it from Projects before editing.");
+}
+// Decisions do not rewrite the collection. Check its stored row inside
+// the same transaction as the project version and size checks.
+function decisionGuard(open, id) {
+    return { ids: [recordId(open.id)], check: ([saved]) => checkSuiteIdentity(open, saved?.data, id) };
+}
 // A draft gives its suite a project ID, and code makes the collection larger. Another tab
 // may have used that ID or the space, so check what is stored now. Saving the collection
 // along with the suite makes the other tab's own change fail if it works from an older copy.
@@ -101,6 +117,9 @@ async function refreshListed(suites = false) {
     const { data, version: known } = audit;
     const same = !suites && (await store.read(recordId(data.id)))?.version === known;
     const next = same ? audit : await readCollection(data.id, true);
+    // Code edits also write the collection, guarded by this snapshot's
+    // version. Never silently adopt a new destination before that write.
+    if (suites) checkSuiteIdentity(data, next?.data, projectId);
     if (!next?.data.suites.some((s) => s.project === projectId)) {
         // Another tab deleted the collection or took this suite out of it. The review is
         // complete on its own, and the auditor and conclusions are not about it any more.
@@ -118,6 +137,7 @@ async function refreshListed(suites = false) {
         }
         audit = next;
         syncSuite();
+        if (!suites) draw();
     }
 }
 // A collection's version alone cannot tell us which suite is next.
@@ -789,7 +809,7 @@ async function storedCollection(id) {
     if (!saved) throw Error("Collection unavailable. Reopen Projects to see the current list.");
     return saved;
 }
-const collectionIdentity = (id) => `<small>Collection ID · [${esc(id)}]</small>`;
+const collectionIdentity = (id) => `<small class="collection-id">Collection ID · [${esc(id)}]</small>`;
 function collectionMenu() {
     const { id, name } = audit.data;
     modal(
@@ -917,11 +937,14 @@ function workbookRows() {
 function exportLabels() {
     const index = audit?.data.suites.findIndex((s) => s.project === projectId) ?? -1;
     if (index < 0) return { name: project.name, filename: project.name };
-    const name = C.labelled(workbookRows())[index].name;
+    const rows = C.labelled(workbookRows());
+    const name = rows[index].name;
     // Sanitizing or shortening a filename can collapse even distinct IDs.
     // Put the row first for namesakes. Keep the full label in the document.
     const suites = audit.data.suites;
-    const filename = C.sameNameIds(suites, suites[index]) ? "row-" + (index + 1) + "-" + name : name;
+    const stem = reviewFiles.saved(name).toLowerCase();
+    const clash = rows.some((row, i) => i !== index && reviewFiles.saved(row.name).toLowerCase() === stem);
+    const filename = clash || C.sameNameIds(suites, suites[index]) ? "row-" + (index + 1) + "-" + name : name;
     return { name, filename };
 }
 async function downloadWorkbook() {

@@ -519,6 +519,7 @@ svg {
     background: var(--soft);
     font-weight: 600;
 }
+.collection-id,
 .suites small {
     display: block;
 }

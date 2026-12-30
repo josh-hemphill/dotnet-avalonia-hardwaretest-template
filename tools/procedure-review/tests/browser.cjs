@@ -643,10 +643,14 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (part === "unicodebook" || part === "unicodemenus" || part === "singleexports" || part === "longexports") {
+    if (["unicodebook", "unicodemenus", "singleexports", "longexports", "prefixexports", "signexports"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const labels = part === "longexports" ? Array(2).fill("Power Supply ".repeat(10).trim()) : ["10 Ω", "10 Ω"];
+        const prefix = "Power Supply ".repeat(10);
+        const distinct = part === "prefixexports" || part === "signexports";
+        const labels = part === "longexports" ? Array(2).fill(prefix.trim()) :
+            part === "prefixexports" ? [prefix + "A", prefix + "B"] :
+            part === "signexports" ? ["+5 V rail", "−5 V rail"] : ["10 Ω", "10 Ω"];
         if (part === "unicodebook") labels.push("Load 10 µA", "Load 10 μA", "Load 10 V", "Load 10\u00a0V");
         const ids = await p.evaluate(async (labels) => {
             const pair = labels.map((name, i) => {
@@ -663,17 +667,17 @@ async function run(browser, part) {
             await openCollection(data.id);
             return data.suites.map((s) => s.id);
         }, labels);
-        if (part === "singleexports" || part === "longexports") {
+        if (part.endsWith("exports")) {
             const rack = await p.evaluate(() => audit.data.id);
             for (const [j, name] of labels.entries()) {
                 await p.reload();
                 await p.waitForSelector(".suites");
                 await p.locator(".suites [data-action=opensuite]").nth(j).click();
-                const title = name + " [" + ids[j] + "]";
+                const title = distinct ? name : name + " [" + ids[j] + "]";
                 const get = async (label) => {
                     await click("Export");
                     const [download] = await Promise.all([p.waitForEvent("download"), inDialog(label)]);
-                    if (part === "longexports" && !label.includes("JSON"))
+                    if (part !== "singleexports" && !label.includes("JSON"))
                         assert.ok(download.suggestedFilename().startsWith("row-" + (j + 1) + "-"), download.suggestedFilename());
                     return fs.readFileSync(await download.path(), "utf8");
                 };
@@ -776,6 +780,8 @@ async function run(browser, part) {
                 await p.locator("dialog").waitFor({ state: "hidden" });
                 assert.ok((await p.innerText(".page")).includes("Collection ID · [" + id + "]"));
                 assert.equal((await p.innerText(".suites")).includes("Mel"), id === "copy-0");
+                const book = await download("Download Excel workbook");
+                assert.ok(book.includes(">Collection ID<") && book.includes(">" + id + "<"));
             }
             assert.deepEqual(await p.evaluate(() => store.read()), before);
             assert.deepEqual(errors, []);
@@ -4519,6 +4525,68 @@ async function run(browser, part) {
         console.log("PASS · compare collection details before saving, cancel, accept and keep newer edits");
         return ctx.close();
     }
+    if (["swapsign", "removesign", "renamesign", "siblingsign"].includes(part)) {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            const own = M.project("Template");
+            M.apply(own, { type: "add", names: ["Meter", "Supply"], group: "Bench" });
+            const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+            for (const t of own.tests) M.apply(own, { type: "edit", id: t.id, name: t.name, group: "Bench", intent: "Read",
+                config: "", depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+            const pair = [["left", own], ["right", structuredClone(own)]];
+            const rack = C.attach(C.create("Rack", "", "", "rack"), new Map(), pair);
+            rack.suites.forEach((s, i) => C.renameSuite(s, i ? "Board B" : "Board A", own));
+            for (const [id, value] of pair) await store.put(id, 0, M.record(value));
+            await saveCollection(rack, [], { version: 0 });
+            await openCollection("rack");
+            await loadProject("left");
+        });
+        const other = await ctx.newPage();
+        await other.goto(url);
+        await other.waitForFunction(() => projectId === "left");
+        await row("Meter");
+        await click("Mark reviewed & next");
+        await fill("actor", "Lee");
+        await other.evaluate(async (part) => {
+            if (part === "siblingsign") {
+                await loadProject("right");
+                await commit({ type: "review", id: 1, actor: "Mel" });
+            }
+            const next = structuredClone(audit.data);
+            if (part === "removesign") next.suites.shift();
+            else if (part === "renamesign") next.name = "Other rack";
+            else if (part === "siblingsign") next.suites[1].name = "Spare";
+            else [next.suites[0].name, next.suites[1].name] = ["Board B", "Board A"];
+            await saveCollection(C.stamp(next, audit.data));
+        }, part);
+        const before = await p.evaluate(() => store.read());
+        await inDialog("Confirm review");
+        await p.waitForFunction(() => !busy);
+        const sibling = part === "siblingsign";
+        if (sibling) await p.locator("dialog").waitFor({ state: "hidden" });
+        else {
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+            assert.match(await p.innerText(".dialogError"), /Another tab.*Reopen/);
+            assert.equal(await p.evaluate(() => project.tests[0].review), null);
+            await close();
+        }
+        await other.evaluate(() => openCollection("rack"));
+        const [download] = await Promise.all([other.waitForEvent("download"), (async () => {
+            await click("Export", other);
+            await click("Download Excel workbook", other);
+        })()]);
+        const lines = fs.readFileSync(await download.path(), "utf8").match(/<row\b[^>]*>.*?<\/row>/gs);
+        const credited = lines.filter((r) => r.includes(">Lee<"));
+        assert.equal(credited.length > 0, sibling);
+        if (sibling) {
+            assert.ok(credited.every((r) => r.includes("Board A")));
+            assert.ok(lines.some((r) => r.includes("Spare") && r.includes(">Mel<")));
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · check suite identity during a decision in another tab · " + part);
+        return ctx.close();
+    }
     if (["progress", "skip", "renameprogress", "staleprogress"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -5650,7 +5718,6 @@ async function run(browser, part) {
         await reopen();
         await click("Import agent draft", second);
         await second.setInputFiles("[name=file]", draft("late-one"));
-        await remove();
         await second.evaluate(() => {
             window.saving = store.save;
             store.save = async () => {
@@ -5660,6 +5727,10 @@ async function run(browser, part) {
         await click("Import draft", second);
         await second.locator("dialog[open] .dialogError", { hasText: "Storage full" }).waitFor();
         await second.evaluate(() => (store.save = window.saving));
+        await remove();
+        await click("Import draft", second);
+        await second.locator("dialog[open] .dialogError", { hasText: "Another tab" }).waitFor();
+        assert.deepEqual(await second.evaluate(async () => [project.events.length, (await store.read("out")).data.events.length]), [1, 1]);
         await click("Close dialog", second);
         // An overview that another tab deleted, with its reviews, can still be exported.
         await second.evaluate(async (data) => {
@@ -7036,6 +7107,8 @@ async function run(browser, part) {
         await run(browser, "unicodebook");
         await run(browser, "singleexports");
         await run(browser, "longexports");
+        await run(browser, "prefixexports");
+        await run(browser, "signexports");
         await run(browser, "unicodemenus");
         await run(browser, "wrappedheader");
         await run(browser, "stalecursor");
@@ -7050,6 +7123,10 @@ async function run(browser, part) {
         await run(browser, "skip");
         await run(browser, "renameprogress");
         await run(browser, "staleprogress");
+        await run(browser, "swapsign");
+        await run(browser, "removesign");
+        await run(browser, "renamesign");
+        await run(browser, "siblingsign");
         await run(browser, "copymatch");
         await run(browser, "copygap");
         await run(browser, "copydraft");

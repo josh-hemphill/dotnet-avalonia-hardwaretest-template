@@ -381,6 +381,9 @@ const reviewFiles = (() => {
     };
     function plain(s) {
         const units = displayedName(s)
+            // A separate number marker (Fixture #2) can be omitted from
+            // an ID. An attached # is part of a signal name such as CS#.
+            .replace(/(?<=\s)#(?=\d)/gu, "")
             // Preserve siemens without reading the S in P.S.U as a unit.
             .replace(/(?<!\p{L})([pnuµμk])S(?!\p{L})/gu, "$1siemens")
             // A bare S needs a separate quantity. I2S, 4S and Phase S

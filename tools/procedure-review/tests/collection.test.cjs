@@ -3272,6 +3272,26 @@ test("title separators match the corresponding draft ID · " + title, () => {
     assert.notEqual(files.plain("PSU - 5 V"), files.plain("PSU -5 V"));
     assert.equal(files.plain("PSU (– 5 V)"), files.plain("PSU -5 V"));
 });
+test("a separated fixture number matches an ID without dropping signal markers or ratings", () => {
+    for (const [name, key, matches] of [
+        ["Fixture #2", "fixture-2", true], ["Fixture #12", "fixture-2", false],
+        ["CS#", "CS", false], ["CS#2", "CS2", false], ["Load 5%", "Load 5", false],
+    ]) {
+        assert.equal(files.plain(name) === files.plain(key), matches, name);
+    }
+    for (const packed of [false, true]) {
+        const w = world(C.expect(C.create("Rack"), ["Fixture #2"]));
+        const [slot] = w.col.suites;
+        const data = draft("fixture-2");
+        const input = packed ? file({ ...w.file(), suites: [{ id: slot.id, name: slot.name, draft: data }] },
+            "rack.json", "collection") : file(data, "fixture-2.json");
+        const result = w.load([input]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(result.without, []);
+        assert.deepEqual(w.col.suites.map((s) => [s.id, s.name, s.key]), [[slot.id, slot.name, data.project]]);
+        assert.deepEqual(actions(w.load([input])), ["Fixture #2 unchanged"]);
+    }
+});
 test("signs, decimals and number groups keep suite names apart", () => {
     const fractions = ["PSU .5V", "PSU 5V", "PSU -.5V", "PSU -5V", "PSU (.5 V)", "Rev.5"];
     const [half, , minus] = C.expect(C.create("Audit"), fractions).suites.map((s) => s.name);
