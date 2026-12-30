@@ -370,9 +370,11 @@ const reviewFiles = (() => {
         }
         return parts.join("");
     }
-    // Compare labels and filenames as rendered. HTML collapses tabs and repeated spaces.
-    // Preserve the spelling in storage and keep IDs and references literal.
-    const displayedName = (s) => typeof s === "string" ? s.toWellFormed().normalize().replace(/[ \t]+/g, " ") : s;
+    // Compare labels and filenames as rendered. Account for the two micro
+    // symbols and spaces used between a quantity and its unit. Keep IDs,
+    // references and stored spellings literal.
+    const displayedName = (s) => typeof s === "string"
+        ? s.toWellFormed().normalize().replaceAll("µ", "μ").replace(/[ \t\u00a0\u202f]+/g, " ") : s;
     const hasName = (names, label) => {
         const key = displayedName(label);
         return names.some((name) => displayedName(name) === key);
@@ -391,7 +393,6 @@ const reviewFiles = (() => {
             // VIN: -5 V and VIN (-5 V) name a negative measurement.
             .replace(/(?<=[\p{L}\p{N}\p{Pe}])[+−](?![\p{L}\p{N}]|[.,]\d)|[+−](?=\s*(?:$|\p{Pe}))/gu, "$&~")
             .toLowerCase()
-            .replaceAll("\u00b5", "\u03bc") // Two characters for the same micro sign.
             .replace(/(?<![\p{L}\p{N}])[!\\](?=\p{L})/gu, "$&\0")
             .replace(/((?<=\d)[.,:/]|(?<![\p{L}\p{N}])[.,])(?=\d)/gu, "$1\0")
             .replace(/(?<=\d)(?:\s|(?![%#*@]|[.,:/]\0)\p{P})+(?=(?:[.,]\0)?\d)/gu, "~")
@@ -517,8 +518,9 @@ const reviewFiles = (() => {
         const references = new Set(suites.flatMap((s) => s.hints ?? []).filter(Boolean));
         const suiteIds = new Set(suites.filter((s) => !s.draft && !s.project && !s.several).map((s) => s.id));
         const literalKeys = new Set([...references, ...suiteIds]);
-        const listedNames = new Set(suites.map((s) => s.name).filter(Boolean));
-        const isListed = (key) => literalKeys.has(key) || listedNames.has(key);
+        const listedNames = new Set(suites.map((s) => displayedName(s.name)).filter(Boolean));
+        const listedName = (key) => listedNames.has(displayedName(key));
+        const isListed = (key) => literalKeys.has(key) || listedName(key);
         // Keep the diagnostic with the damaged record. A matching listing
         // reports it there, otherwise it still belongs in Not loaded.
         const damage = [], damagedLabels = new Map(), damagedIds = new Map(), damagedNames = new Map();
@@ -541,9 +543,11 @@ const reviewFiles = (() => {
                 for (const key of keys) if (key && (!hintOnly || !map.has(key))) map.set(key, item);
             };
             index(damagedLabels, labels);
-            index(damagedNames, names);
             index(damagedIds, item.keys);
-            return labels.some(isListed) || item.keys.some(isListed) || names.some((name) => listedNames.has(name));
+            // Match display names as place() would, without broadening
+            // the literal ID and reference lookups above.
+            index(damagedNames, [...labels, ...item.keys, ...names].map(displayedName));
+            return labels.some(isListed) || item.keys.some(isListed) || names.some(listedName);
         };
         const tables = new Set(["entries", "drafts", "projects", "backups", "files", "records"]);
         const damagedTables = new Set();
@@ -584,7 +588,7 @@ const reviewFiles = (() => {
             // for a blank sibling by its entry key or display filename.
             const shared = referring.length > 1 && cells.filter(({ key, kind }) => kind !== "empty" ||
                 (!array && [key, ...stems(key)].some((label) =>
-                    referring.some((s) => s.id === label || s.name === label)))).length > 1;
+                    referring.some((s) => s.id === label || hasName([label], s.name))))).length > 1;
             let hasRecord = false;
             for (const { key, item, kind } of cells) {
                 // Two distinct entry keys identify a table even when
@@ -668,7 +672,7 @@ const reviewFiles = (() => {
                 return "damaged";
             return "metadata";
         }
-        const blanks = new Map();
+        const blanks = new Map(), blankNames = new Map();
         const loose = Object.entries(data)
             .filter(([k]) => !known.includes(k))
             .flatMap(([field, v]) => {
@@ -686,11 +690,14 @@ const reviewFiles = (() => {
                     // the suite by display name or filename as well as ID.
                     if (single.container && !Array.isArray(single.container))
                         for (const [key, item] of Object.entries(single.container)) {
-                            const labels = [key, ...stems(key)].filter((k) => suiteIds.has(k) || listedNames.has(k) || cellReference(k));
+                            const labels = [key, ...stems(key)].filter((k) => suiteIds.has(k) || listedName(k) || cellReference(k));
                             if (!labels.length) continue;
                             const kind = cell(item, true), location = field + "[" + key + "]";
                             if (kind === "damaged") remember(key, undefined, location, true);
-                            if (kind === "empty") for (const label of labels) blanks.set(label, location);
+                            if (kind === "empty") for (const label of labels) {
+                                blanks.set(label, location);
+                                blankNames.set(displayedName(label), location);
+                            }
                         }
                     return [];
                 }
@@ -773,8 +780,9 @@ const reviewFiles = (() => {
         for (const s of suites) {
             if (s.draft || s.project || s.several) continue;
             // Use the same precedence as place, even if both records are broken.
-            const blank = blanks.get(s.id) ?? s.hints?.map((hint) => blanks.get(hint)).find(Boolean) ?? blanks.get(s.name);
-            const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(s.name);
+            const name = displayedName(s.name);
+            const blank = blanks.get(s.id) ?? s.hints?.map((hint) => blanks.get(hint)).find(Boolean) ?? blankNames.get(name);
+            const item = damaged(s.id) ?? s.hints?.map(damaged).find(Boolean) ?? damaged(s.name) ?? damagedNames.get(name);
             if (!item) {
                 // An independent draft can resolve a blank. Keep the
                 // reservation for backups even if they arrive later.

@@ -640,17 +640,19 @@ function newCollection() {
 }
 async function addSuites() {
     const saved = await loose();
+    // Help distinguish same-name downloads without replaying every saved
+    // project. A damaged history must not prevent choosing another one.
+    const choice = ({ id, data, updated }) => {
+        const draft = Array.isArray(data.events) && data.events.find((e) => e?.cmd?.type === "import")?.cmd.data?.project;
+        const info = (typeof draft === "string" ? "Draft ID · " + draft + " · " : "") + "Last saved " + new Date(updated).toLocaleString();
+        return `<label class="tick"><input name="project" type="checkbox" value="${esc(id)}"><span>${esc(data.name)}<small>${esc(info)} [${esc(id)}]</small></span></label>`;
+    };
     modal(
         "Add suites",
         `<p>List suites whose drafts are still to come.</p>${expected()}
  ${
      saved.length
-         ? `<details><summary>Add saved projects (${saved.length})</summary>${saved
-               .map(
-                   (x) =>
-                       `<label class="tick"><input name="project" type="checkbox" value="${esc(x.id)}">${esc(x.data.name)}</label>`,
-               )
-               .join("")}</details>`
+         ? `<details><summary>Add saved projects (${saved.length})</summary>${saved.map(choice).join("")}</details>`
          : ""
  }`,
         "Add suites",

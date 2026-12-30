@@ -6021,6 +6021,7 @@ test("a file for a suite that has its draft already does not land in another one
 });
 test("display-equivalent names never silently claim a signed project on the strength of spacing or encoding", () => {
     for (const [a, b] of [["10 Ω", "10 Ω"], ["Mètre A", "Me\u0300tre A"],
+        ["Load 10 µA", "Load 10 μA"], ["Load 10 V", "Load 10\u00a0V"], ["Load 10 V", "Load 10\u202fV"],
         ["Power Supply", "Power  Supply"], ["Power Supply", "Power\tSupply"]]) {
         for (const reverse of [false, true]) for (const drafted of [false, true]) {
             const w = world(C.expect(C.create("Rack"), [a, "Spare"]));
@@ -6059,17 +6060,18 @@ test("canonical exact names reserve occupied suites before similar spellings", (
     const project = M.project("Meter");
     M.apply(project, { type: "import", data: draft("k2") });
     review(project);
-    for (const label of ["Mètre A", "Me\u0300tre A"]) for (const reverse of [false, true]) {
-        const name = label === "Mètre A" ? "Me\u0300tre A" : "Mètre A";
+    const pairs = [["Mètre A", "Me\u0300tre A", "Mètre-A"], ["Load 10 µA", "Load 10 μA", "Load-10 µA"],
+        ["Load 10 V", "Load 10\u00a0V", "Load-10 V"]];
+    for (const [a, b, sibling] of pairs) for (const [label, name] of [[a, b], [b, a]]) for (const reverse of [false, true]) {
         const w = world();
         w.load([file(draft("k1"))]);
-        w.col = C.expect(w.col, ["Mètre-A"]);
+        w.col = C.expect(w.col, [sibling]);
         w.col.suites[0].name = label;
         if (reverse) w.col.suites.reverse();
         const saved = w.file();
         const backup = { ...M.record(project), name };
         const attached = C.attach(w.col, w.projects, [["p2", M.replay(backup)]]);
-        assert.equal(attached.suites.find((s) => s.name === "Mètre-A").project, null);
+        assert.equal(attached.suites.find((s) => s.name === sibling).project, null);
         assert.equal(attached.suites[2].project, "p2");
         for (const input of [file(backup, files.saved(name) + ".project.json", "backup"), file(draft("k2"), name + ".json")]) {
             const plan = C.plan(w.col, w.projects, [input]);
@@ -6080,7 +6082,7 @@ test("canonical exact names reserve occupied suites before similar spellings", (
         for (const entry of [{ backups: [backup] }, { drafts: { [name + ".json"]: draft("k2") } }]) {
             const suites = saved.suites.map((s) => s.project ? { id: s.id, name: label, draft: draft("k1") } : s);
             const read = files.open(Buffer.from(JSON.stringify({ ...saved, suites, ...entry }))).data;
-            const similar = read.suites.find((s) => s.name === "Mètre-A");
+            const similar = read.suites.find((s) => s.name === sibling);
             assert.ok(!similar.project && !similar.draft);
             assert.equal(read.suites.length, 3);
         }
@@ -12563,11 +12565,22 @@ test("a missing format marker leaves a project ID reserved for correction · " +
         assert.deepEqual(approvedSuites(saved), ["Supply [core]"]);
     }
 });
-for (const ref of ["draft", "source", "id", "stem", "name", "hint"])
+test("a damaged filename cannot reserve a different literal suite ID or source reference", () => {
+    for (const [a, b] of [["Mètre", "Me\u0300tre"], ["Power Supply", "Power  Supply"]]) for (const field of ["id", "source"]) {
+        const row = { id: "slot", name: "Other", [field]: a + ".json" };
+        const entries = { [b + ".json"]: null, [a + ".json"]: draft("expected") };
+        const peer = { ...world().file(), suites: [row], entries };
+        const { data } = files.open(Buffer.from(JSON.stringify(peer)), M.readable);
+        assert.deepEqual(data.unreadEntries, [b + ".json"]);
+        assert.equal(data.suites[0].draft.project, "expected");
+        assert.equal(data.suites[0].unreadReference, undefined);
+    }
+});
+for (const ref of ["draft", "source", "id", "stem", "name", "hint", "spaces", "accent"])
 test("an unreadable dictionary value keeps its listing separate from a signed namesake · " + ref, () => {
     for (const bad of [null, "", " \t", "{", false, 0, {}, [draft("psu")], { data: draft("psu") },
         { project: "psu", tests: null }]) for (const reverse of [true, false]) {
-        const w = world(), name = "Power supply", p = M.project(name);
+        const w = world(), name = ref === "accent" ? "Mètre A" : "Power supply", p = M.project(name);
         M.apply(p, { type: "import", data: draft("power-supply") });
         review(p);
         const row = { id: ref === "id" ? "psu.json" : ref === "stem" ? "psu" : "slot", name };
@@ -12575,7 +12588,8 @@ test("an unreadable dictionary value keeps its listing separate from a signed na
         if (ref === "hint") row.source = "psu";
         const peer = { ...w.file(), suites: [row] };
         const input = (entry) => {
-            const values = [[ref === "name" ? name + ".json" : "psu.json", entry], ["second", M.record(p)]];
+            const label = { name, spaces: "Power  supply", accent: "Me\u0300tre A" }[ref] ?? "psu";
+            const values = [[label + ".json", entry], ["second", M.record(p)]];
             if (reverse) values.reverse();
             return { file: "peer.json", ...files.open(Buffer.from(JSON.stringify({ ...peer, entries: Object.fromEntries(values) }))) };
         };
@@ -12584,7 +12598,7 @@ test("an unreadable dictionary value keeps its listing separate from a signed na
         assert.deepEqual(r.problems.map((x) => x.file), [name]);
         assert.match(r.problems[0].message, /cannot read/);
         assert.deepEqual(w.col.suites.map((s) => s.key), [null, "power-supply"]);
-        assert.deepEqual(approvedSuites(w), ["Power supply [power-supply]"]);
+        assert.deepEqual(approvedSuites(w), [name + " [power-supply]"]);
         const corrected = M.project(name);
         M.apply(corrected, { type: "import", data: draft("psu") });
         for (const value of [draft("psu"), M.record(corrected)]) {
@@ -12594,7 +12608,7 @@ test("an unreadable dictionary value keeps its listing separate from a signed na
             assert.deepEqual(retry.problems, []);
             assert.deepEqual(retry.without, []);
             assert.deepEqual(restored.col.suites.map((s) => s.key), ["psu", "power-supply"]);
-            assert.deepEqual(approvedSuites(restored), ["Power supply [power-supply]"]);
+            assert.deepEqual(approvedSuites(restored), [name + " [power-supply]"]);
         }
     }
 });

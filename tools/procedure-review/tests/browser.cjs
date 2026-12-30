@@ -647,6 +647,7 @@ async function run(browser, part) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const labels = ["10 Ω", "10 Ω"];
+        if (part === "unicodebook") labels.push("Load 10 µA", "Load 10 μA", "Load 10 V", "Load 10\u00a0V");
         const ids = await p.evaluate(async (labels) => {
             const pair = labels.map((name, i) => {
                 const value = M.project("Template");
@@ -703,7 +704,7 @@ async function run(browser, part) {
         console.log("PASS · equivalent suite names keep their identity · " + part);
         return ctx.close();
     }
-    if (part === "spacedtwins") {
+    if (part === "spacedtwins" || part === "savedtwins") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const peer = await p.evaluate(async (example) => {
@@ -714,11 +715,24 @@ async function run(browser, part) {
             M.apply(signed, { type: "import", data: { ...example, project: "peer", tests } });
             M.apply(signed, { type: "review", id: 1, actor: "Lee" });
             await store.put("peer", 0, M.record(signed));
+            await store.put("manual", 0, M.record(M.project("Power  Supply")));
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return M.record(signed);
         }, example);
         const before = await p.evaluate(() => store.read());
+        if (part === "savedtwins") {
+            await click("Add suites");
+            await p.locator("dialog summary").click();
+            const labels = p.locator("dialog label.tick");
+            assert.match(await labels.filter({ has: p.locator('[value="peer"]') }).innerText(), /Draft ID · peer · Last saved .* \[peer\]/);
+            assert.match(await labels.filter({ has: p.locator('[value="manual"]') }).innerText(), /Last saved .* \[manual\]/);
+            await close();
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+            assert.deepEqual(errors, []);
+            console.log("PASS · saved namesakes show draft, save time and local ID before selection");
+            return ctx.close();
+        }
         await click("Import files");
         await p.setInputFiles("[name=file]", pack(peer));
         await inDialog("Import");
@@ -729,7 +743,7 @@ async function run(browser, part) {
         assert.deepEqual(await p.evaluate(() => store.read()), before);
         await click("Add suites");
         await p.locator("dialog summary").click();
-        await p.check("[name=project]");
+        await p.check('[name=project][value="peer"]');
         await inDialog("Add suites");
         await p.locator(".dialogError", { hasText: "More than one suite" }).waitFor();
         await close();
@@ -1836,7 +1850,7 @@ async function run(browser, part) {
         console.log("PASS · a correction with identical display text persists both fields");
         return ctx.close();
     }
-    const damaged = ["unreadkey", "unreadid", "unreadname", "localname", "splitfiles", "emptyfile", "topfield",
+    const damaged = ["unreadkey", "unreadid", "unreadname", "unreadspaces", "unreadaccent", "localname", "splitfiles", "emptyfile", "topfield",
         "wrappedkey", "flagkey", "filewrapper", "encodedwrapper", "customwrapper", "cutwrapper", "draftwrapper",
         "countwrapper", "fieldkeys", "fieldgaps", "fieldalias", "tableref", "sharedtable", "cellrefs", "cellids", "topref", "filemeta",
         "wrappedcell", "zerometa", "namedcell", "encodedcell", "formatmeta", "badtext", "blankfile", "invalidfile", "savedgap",
@@ -1931,7 +1945,8 @@ async function run(browser, part) {
             return ctx.close();
         }
         if (damaged.includes(part)) {
-            const second = { ...signed.suites[0].project, name: "Supply" };
+            const supply = part === "unreadspaces" ? "Supply A" : part === "unreadaccent" ? "Supply Å" : "Supply";
+            const second = { ...signed.suites[0].project, name: supply };
             if (part === "tablepriority") {
                 const data = { ...signed, suites: [{ id: "backups", name: "Supply" }],
                     drafts: [{ ...example, project: "Supply" }], backups: [second] };
@@ -2353,11 +2368,11 @@ async function run(browser, part) {
                 return ctx.close();
             }
             const byId = ["unreadid", "encodedwrapper", "customwrapper", "countwrapper", "fragmentid"].includes(part);
-            const byName = part === "unreadname" || part === "localname";
+            const byName = ["unreadname", "localname", "unreadspaces", "unreadaccent"].includes(part);
             const custom = part === "wrappedkey" || part === "flagkey";
             const split = ["splitfiles", "topfield", "filewrapper", "draftwrapper"].includes(part) || custom;
             const hint = split ? { source: "intended" } : byId ? { source: "expected" } : byName ? {} : { draft: "expected.json" };
-            const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: "Supply", ...hint }];
+            const suites = [part === "cutwrapper" ? { id: "intended", name: "Supply" } : { id: "slot", name: supply, ...hint }];
             if (["tableref", "directfragment", "tableduplicate"].includes(part)) suites[0].draft = "entries";
             if (part === "duplicatestem") delete suites[0].draft;
             const shared = part === "sharedtable" || part === "tablegap";
@@ -2390,7 +2405,8 @@ async function run(browser, part) {
             for (const broken of [true, false]) {
                 const expected = { ...example, project: "expected" };
                 if (broken) delete expected.format;
-                const key = byName ? "Supply.json" : "expected.json";
+                const key = part === "unreadspaces" ? "Supply  A.json" : part === "unreadaccent" ? "Supply A\u030a.json" :
+                    byName ? "Supply.json" : "expected.json";
                 const unreadable = part === "emptyfile" ? "" : "{";
                 const entries = byId ? [second, expected] : { [key]: broken ? unreadable : expected, second };
                 await p.getByRole("button", { name: "Import files", exact: true }).first().click();
@@ -2507,7 +2523,7 @@ async function run(browser, part) {
                     ...(refused ? ["batch"] : []),
                     ...(separate ? [broken ? null : "other", null] : []),
                     ...(cellrefs ? [part === "cellids" ? broken ? null : "auxiliary" : "other", "batch"] : []),
-                    "core"], ["Supply [core]"]]);
+                    "core"], [supply + " [core]"]]);
             }
             assert.deepEqual(errors, []);
             console.log("PASS · an unreadable reference cannot take an independent signed review · " + part);
@@ -6743,6 +6759,7 @@ async function run(browser, part) {
         await run(browser, "manualnamesakespaceshadowcase");
         await run(browser, "accentoccupied");
         await run(browser, "spacedtwins");
+        await run(browser, "savedtwins");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
@@ -6921,6 +6938,8 @@ async function run(browser, part) {
         await run(browser, "unreadkey");
         await run(browser, "unreadid");
         await run(browser, "unreadname");
+        await run(browser, "unreadspaces");
+        await run(browser, "unreadaccent");
         await run(browser, "localname");
         await run(browser, "splitfiles");
         await run(browser, "emptyfile");
