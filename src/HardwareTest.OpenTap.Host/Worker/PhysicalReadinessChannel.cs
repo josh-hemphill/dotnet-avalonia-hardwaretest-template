@@ -18,6 +18,8 @@ internal sealed class PhysicalReadinessChannel : IDisposable
     internal PhysicalReadinessChannel()
     {
         Address = "ht-ready-" + Guid.NewGuid().ToString("N");
+        // A Unix pipe is a socket file in the temporary folder. The Worker does not inherit TMPDIR, so give it the full path.
+        if (!OperatingSystem.IsWindows()) Address = Path.Combine(Path.GetTempPath(), Address);
         pipe = new NamedPipeServerStream(Address, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         connected = pipe.WaitForConnectionAsync();

@@ -352,6 +352,8 @@ public sealed class ProgramExecutionAdmissionTests
         var selected = await session.PrepareDiagnosticAsync(paths, default);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var pipe = new PhysicalReadinessChannel();
+        // The Worker starts without TMPDIR, so a bare name would send it to another folder on Unix.
+        Assert.Equal(!OperatingSystem.IsWindows(), Path.IsPathRooted(pipe.Address));
         var listening = PhysicalReadinessChannel.ServeAsync(pipe.Address, () => session, deadline.Token);
         WorkerPrepareRunResult response;
         try
