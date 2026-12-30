@@ -2267,7 +2267,7 @@ public sealed class RunTestViewModelTests
         session.AcknowledgeOperatorResponse = async response =>
         {
             session.Resume(response);
-            if (announced) vm.IngestProgress(new OpenTapProgress { Message = string.Empty, AnsweredInteractionId = door.Id });
+            if (announced) vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = door.Id });
             vm.IngestProgress(new OpenTapProgress { Message = soak.Message, AwaitingOperator = true, InteractionRequest = soak });
             for (var tries = 0; vm.Interaction.RequestId != soak.Id && tries < 200; tries++) await Task.Delay(10);
             Assert.Equal(soak.Id, vm.Interaction.RequestId);
@@ -2376,6 +2376,85 @@ public sealed class RunTestViewModelTests
         // The reply belongs to the first request, whose answer counted.
         Assert.Equal((true, second.Message, null), (vm.Interaction.IsAwaitingOperator, vm.Interaction.OperatorPromptMessage, vm.Interaction.InteractionValidationError));
         Assert.Equal(second.Id, session.PendingInteraction?.Id);
+        session.Abort();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Prompt_with_a_reused_ID_starts_empty_after_the_countdown_that_the_first_one_covered(bool late)
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        List<Action>? held = null;
+        vm.UiScheduler = action => { if (held is null) action(); else held.Add(action); };
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        vm.IsRunning = true;
+        static OperatorInteractionRequest Ask(string field)
+        {
+            return OperatorInteractionRequest.ConfirmOnly($"Scan the {field}") with { Id = "scan", Fields = [new() { Id = field, Label = field }] };
+        }
+
+        OperatorInteractionRequest soak = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true),
+            cable = Ask("cable"), fixture = Ask("fixture");
+        void Show(OperatorInteractionRequest request)
+        {
+            vm.IngestProgress(new OpenTapProgress { Message = request.Message, StatusText = "Running", AwaitingOperator = true, InteractionRequest = request });
+        }
+
+        session.BeginInteraction(soak);
+        vm.RevealWaitingOperatorRequest();
+        session.BeginInteraction(cable);
+        vm.RevealWaitingOperatorRequest();
+        vm.Interaction.InteractionFields[0].Value = "CABLE-7";
+        session.AcknowledgeOperatorResponse = async response =>
+        {
+            session.Resume(response);
+            if (late) held = []; // The user interface is busy until the last frame has arrived.
+            var focused = 0;
+            vm.Interaction.RequestFocusFirstField += (_, _) => focused++;
+            vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = cable.Id });
+            // The countdown returns in the same step, so the card never shows as closed in between.
+            // It asks once for the keyboard, which leaves a control in use alone. A second request would not.
+            if (!late) Assert.Equal((soak.Id, true, 1), (vm.Interaction.RequestId, vm.Interaction.IsAwaitingOperator, focused));
+            Show(soak);
+            session.BeginInteraction(fixture);
+            Show(fixture);
+            var waiting = held ?? [];
+            held = null;
+            foreach (var action in waiting) action();
+            for (var tries = 0; vm.Interaction.RequestId != fixture.Id && tries < 200; tries++) await Task.Delay(10);
+            return false;
+        };
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+
+        var field = Assert.Single(vm.Interaction.InteractionFields);
+        Assert.Equal((fixture.Message, "fixture", "", null), (vm.Interaction.OperatorPromptMessage, field.Id, field.Value, vm.Interaction.InteractionValidationError));
+        session.Abort();
+    }
+
+    [Fact]
+    public async Task Prompt_with_a_reused_ID_opens_when_the_end_of_the_first_one_is_handled_late()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        List<Action>? held = null;
+        vm.UiScheduler = action => { if (held is null) action(); else held.Add(action); };
+        vm.IsRunning = true;
+        OperatorInteractionRequest door = OperatorInteractionRequest.ConfirmOnly("Close the door"),
+            again = OperatorInteractionRequest.ConfirmOnly("Scan the fixture") with { Id = "scan" };
+        // The reply has already brought back the door prompt.
+        session.BeginInteraction(door);
+        vm.RevealWaitingOperatorRequest();
+        held = [];
+        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = again.Id });
+        session.BeginInteraction(again);
+        vm.IngestProgress(new OpenTapProgress { Message = again.Message, StatusText = "Awaiting operator", AwaitingOperator = true, InteractionRequest = again });
+        var waiting = held;
+        held = null;
+        foreach (var action in waiting) action();
+        for (var tries = 0; vm.Interaction.RequestId != again.Id && tries < 200; tries++) await Task.Delay(10);
+        Assert.Equal((again.Id, again.Message), (vm.Interaction.RequestId, vm.Interaction.OperatorPromptMessage));
         session.Abort();
     }
 
@@ -2553,7 +2632,7 @@ public sealed class RunTestViewModelTests
         Assert.Equal((question.Id, "Awaiting"), (vm.Interaction.RequestId, Row()));
 
         // Once the host has its answer, the step runs, also while the other question stays open.
-        vm.IngestProgress(new() { Message = "", AnsweredInteractionId = covered.Id });
+        vm.IngestProgress(new() { Message = "", ClosedInteractionId = covered.Id });
         vm.IngestProgress(start);
         Draw();
         Assert.Equal("Running", Row());

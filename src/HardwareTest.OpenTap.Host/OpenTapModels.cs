@@ -84,11 +84,9 @@ public sealed class OpenTapProgress
     public string? OperatorPromptMessage { get; init; }
     public OperatorInteractionRequest? InteractionRequest { get; init; }
     public bool IsInteractionUpdate { get; init; }
-    /// This prompt is over and its card must close: its timed wait elapsed, or it was answered and no request with another ID is open.
+    /// This prompt is over: the host accepted an answer or its timed wait ended. Sent before the next request,
+    /// because the reply to an answer can arrive later or get lost.
     public string? ClosedInteractionId { get; init; }
-    /// The host accepted an answer to this prompt and another request takes its place. Sent before that request,
-    /// because the reply to the client can arrive later or get lost.
-    public string? AnsweredInteractionId { get; init; }
     public RunResult? Result { get; init; }
     public MeasurementSampleEvent? Sample { get; init; }
     public MeasurementSampleEvent[]? CaptureSamples { get; init; }

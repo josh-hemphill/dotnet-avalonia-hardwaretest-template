@@ -29,14 +29,17 @@ public partial class RunTestViewModel
 
     internal void RevealWaitingOperatorRequest()
     {
-        if (_runSession.PendingInteraction is { } request)
-        {
-            Interaction.Apply(request, fallbackMessage: null);
-            Interaction.IsAwaitingOperator = true;
-            _ = PinWaitingStep();
-            RefreshHero();
-            Interaction.RequestAttention();
-        }
+        if (ShowWaitingOperatorRequest()) Interaction.RequestAttention();
+    }
+
+    private bool ShowWaitingOperatorRequest()
+    {
+        if (_runSession.PendingInteraction is not { } request) return false;
+        Interaction.Apply(request, fallbackMessage: null);
+        Interaction.IsAwaitingOperator = true;
+        _ = PinWaitingStep();
+        RefreshHero();
+        return true;
     }
 
     private bool PinWaitingStep()
@@ -63,18 +66,12 @@ public partial class RunTestViewModel
 
     /// The host's own word that a request is over. For an answer it can come before the reply or instead of it.
     /// The end of a timed wait does not touch a manual pause.
-    private void FinishRequest(string requestId, bool replaced)
+    private void FinishRequest(string requestId)
     {
         EndPause(requestId);
-        if (replaced)
-        {
-            Interaction.Forget(requestId);
-            return;
-        }
-
-        CompleteOperatorResponse(requestId);
-        // The next request can have the same ID and can already be here.
-        if (_runSession.PendingInteraction?.Id == requestId) RevealWaitingOperatorRequest();
+        CloseRequest(requestId);
+        // The next request can already be here, even with the same ID.
+        if (Interaction.RequestId is null) _ = ShowWaitingOperatorRequest();
         ReportPauseAfterWait();
         RefreshHero();
     }
@@ -262,6 +259,11 @@ public partial class RunTestViewModel
     private void CompleteOperatorResponse(string? requestId)
     {
         ClearPendingOperatorState(requestId);
+        CloseRequest(requestId);
+    }
+
+    private void CloseRequest(string? requestId)
+    {
         if (requestId is not null) Interaction.Forget(requestId);
         if (Interaction.RequestId != requestId) return;
         Interaction.CloseCard();

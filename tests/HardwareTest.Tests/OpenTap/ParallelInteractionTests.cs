@@ -522,8 +522,8 @@ public sealed class ParallelInteractionTests
         var running = RunBranches(context, early, late, value =>
         {
             worker.ApplyFromProgress(value);
-            if ((value.AnsweredInteractionId ?? value.ClosedInteractionId) is { } over)
-                lock (frames) frames.Add((value.ClosedInteractionId is null ? "Answered" : "Closed", over, false));
+            if (value.ClosedInteractionId is { } closed)
+                lock (frames) frames.Add(("Closed", closed, false));
             if (value.InteractionRequest is not { } request || value.StatusText is null) return;
             lock (frames) frames.Add((request.Message, value.StatusText, value.IsInteractionUpdate));
             if (request.Id == second.Id) covered.Set();
@@ -546,9 +546,9 @@ public sealed class ParallelInteractionTests
         }
 
         Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);
-        // The client learns that its answer counted before it shows the next card. Without a next one the card closes.
+        // The client learns that its answer counted before it shows the next card.
         Assert.Equal([(second.Message, "Awaiting operator", false), (first.Message, status, true),
-            ("Answered", second.Id, false), (first.Message, status, false), ("Closed", first.Id, false)], frames);
+            ("Closed", second.Id, false), (first.Message, status, false), ("Closed", first.Id, false)], frames);
         Assert.Null(worker.PendingInteraction);
     }
 

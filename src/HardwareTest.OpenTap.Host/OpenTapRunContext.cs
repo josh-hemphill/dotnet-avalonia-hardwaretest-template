@@ -296,7 +296,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 });
             }
         });
-        Announce(over: request.Id);
+        Announce(closed: request.Id);
         if (!response.Cancelled && notice is not null)
         {
             Control.Token.ThrowIfCancellationRequested();
@@ -313,7 +313,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         using (TapThread.Current.AbortToken.Register(() => ended = Control.EndWait(request.Id)))
             response = wait.Running ? CountDown(request, wait) : Control.WaitForInteractionResponse(request.Id);
         // The countdown of a started wait replaces the offer. A stop ends the whole run.
-        Announce(over: response.WaitElapsed || response.Skipped || ended ? request.Id : null, answered: response.Skipped);
+        Announce(closed: response.WaitElapsed || response.Skipped || ended ? request.Id : null);
         return response;
     }
 
@@ -343,20 +343,18 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     /// Tells the client which request is on screen now, also when one returns after a parallel prompt covered it.
     /// Reading and reporting under one lock keeps the frames of parallel branches in order.
-    private void Announce(string? over = null, bool answered = true, OperatorInteractionRequest? opened = null)
+    private void Announce(string? closed = null, OperatorInteractionRequest? opened = null)
     {
         lock (_announceSync)
         {
-            var shown = Control.PendingInteraction;
-            if (over is not null)
+            if (closed is not null)
             {
-                // The reply to an answer can get lost. If no other request takes the place of this one, its card must close.
-                var closes = !answered || shown is null || shown.Id == over;
-                _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closes ? over : null, AnsweredInteractionId = closes ? null : over });
+                _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closed });
                 // A step of another branch can already have asked again with the same ID.
-                if (_announcedId == over) _announcedId = null;
+                if (_announcedId == closed) _announcedId = null;
             }
 
+            var shown = Control.PendingInteraction;
             // Covered from the start: it has no card yet, but its row must show its state and follow a pause.
             if (opened is not null && shown is not null && shown.Id != opened.Id)
             {

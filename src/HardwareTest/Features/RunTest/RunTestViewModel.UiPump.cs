@@ -53,9 +53,10 @@ public partial class RunTestViewModel
             return;
         }
 
-        if ((progress.ClosedInteractionId ?? progress.AnsweredInteractionId) is { } over)
+        if (progress.ClosedInteractionId is { } closed)
         {
-            PostToUi(() => FinishRequest(over, replaced: progress.ClosedInteractionId is null));
+            ClearPendingOperatorState(closed); // At once, because the next request can have the same ID.
+            PostToUi(() => FinishRequest(closed));
             return;
         }
 
