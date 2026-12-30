@@ -11,6 +11,44 @@ namespace HardwareTest.ViewModels.Tests;
 public sealed class SkippedObservationUiTests
 {
     [Theory]
+    [InlineData("Running", RunResult.Error, "Error", false)]
+    [InlineData("Awaiting operator", RunResult.Cancelled, "Cancelled", false)]
+    [InlineData("Running", RunResult.Unknown, "Fail", false)]
+    [InlineData("Awaiting operator", null, "Fail", false)]
+    [InlineData("Running", RunResult.Error, "Fail", true)]
+    public void An_interrupted_step_cannot_keep_the_program_running(
+        string live, RunResult? result, string expected, bool selection)
+    {
+        var tree = new StepTreeViewModel(() => [new()
+        {
+            Name = "Group", Id = "group", Path = "Group", IsStage = true,
+            Children = [new() { Name = "Rail", Id = "rail", Path = "Group/Rail" },
+                new() { Name = "Erase", Id = "memory", Path = "Group/Erase" }],
+        }]);
+        tree.RebuildFromHost();
+        tree.ApplyStepResults([], RunResult.Failed);
+        if (!selection) tree.StartFullRun();
+        tree.SyncFromNodes();
+        _ = tree.ApplyLiveStep("rail", "Group/Rail", "Pass", "Pass", null);
+        _ = tree.ApplyLiveStep("memory", "Group/Erase", live, "NotSet", "in progress");
+        tree.SyncFromNodes();
+        string Program() => Assert.Single(tree.Stages, stage => stage.Step is null).ChipText;
+        Assert.Equal(live == "Running" ? "Running" : "Awaiting", Program());
+
+        // A lost Worker may return a terminal summary without the step it started.
+        if (result.HasValue) tree.ApplyStepResults([], result.Value, selectionOnly: selection);
+        tree.EndFullRun();
+        Assert.Equal(expected, Program());
+        tree.SyncFromNodes();
+        Assert.Equal(expected, Program());
+        var group = Assert.Single(tree.FullHierarchy);
+        Assert.Equal("Pending", group.ChipText);
+        Assert.Equal(["Pass", "Pending"], group.Children.Select(step => step.ChipText));
+        Assert.Equal(1, group.CompletedLeaves);
+        Assert.True(string.IsNullOrEmpty(group.Children[1].KeyValue));
+    }
+
+    [Theory]
     [InlineData("Pass", "Pass", 2)]
     [InlineData("NA", "Skipped", 2)]
     [InlineData("Skipped", "Skipped", 2)]

@@ -322,6 +322,10 @@ public partial class StepTreeViewModel
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
+        // A lost Worker can report a terminal run result without finishing every live step.
+        // Clear those placeholders before groups decide which outcomes to keep.
+        _ = ClearUnfinishedSteps(flat);
+
         // Inner groups first, because an outer one asks what they measured.
         foreach (var group in flat.Where(step => step.Children.Count > 0).Reverse())
         {
@@ -440,12 +444,31 @@ public partial class StepTreeViewModel
         ResetSteps();
     }
 
-    /// Only a run that failed before it had any outcome gets here with the program still running.
+    /// A run can end before it publishes a summary, even after streaming step updates.
     public void EndFullRun()
     {
-        if (!_underWay) return;
+        var cleared = ClearUnfinishedSteps(StepHierarchy.Flatten(_fullHierarchy));
+        if (!_underWay && !cleared) return;
         _underWay = false;
         RollupParentStatuses();
+    }
+
+    // Without a final step record there is no step verdict to infer from the run.
+    // Reset the backing node too, so the next UI refresh cannot restore a live status.
+    private static bool ClearUnfinishedSteps(IEnumerable<HierarchyStepViewModel> steps)
+    {
+        var cleared = false;
+        foreach (var step in steps)
+        {
+            if (step.Children.Count != 0 || step.ChipText is not ("Running" or "Awaiting")) continue;
+            step.Measured = false;
+            step.Node.StatusText = "Pending";
+            step.Node.Verdict = "NotSet";
+            step.Node.KeyValue = null;
+            step.SyncFromNode();
+            cleared = true;
+        }
+        return cleared;
     }
 
     private void ResetSteps()
