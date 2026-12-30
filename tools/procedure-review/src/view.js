@@ -365,8 +365,12 @@ function explain(t, n) {
 function drawRail(code) {
     const rail = code.nextElementSibling;
     rail.hidden = code.scrollHeight <= code.clientHeight + 1;
-    if (rail.hidden) return;
     // Showing the strip narrows the code, which can wrap more lines.
+    // A long path or symbol must leave room to read the code underneath.
+    const limit = code.clientHeight / 2;
+    for (const head of code.querySelectorAll(".filehead"))
+        head.classList.toggle("tall", head.offsetHeight > limit);
+    if (rail.hidden) return;
     const whole = code.scrollHeight;
     rail.style.right = code.offsetWidth - code.clientWidth + "px";
     const marks = [];
@@ -375,7 +379,7 @@ function drawRail(code) {
         if (!section.querySelector("pre")) {
             // A folded file keeps one mark where its header is.
             if ("cited" in section.dataset)
-                marks.push({ ref, kind: "lit", from: "", top: section.offsetTop, end: section.offsetTop + 40 });
+                marks.push({ ref, kind: "lit", from: "", top: section.offsetTop, end: section.offsetTop + section.offsetHeight });
             continue;
         }
         let last;
@@ -409,15 +413,25 @@ function drawRail(code) {
 const railWatch = new ResizeObserver((entries) => {
     for (const { target } of entries) if (target.isConnected) drawRail(target);
 });
+function stickyHeight(line) {
+    const head = line.closest("[data-ref]").querySelector(".filehead");
+    return head.classList.contains("tall") ? 0 : head.offsetHeight;
+}
+function revealLine(code, line) {
+    const header = stickyHeight(line);
+    const room = code.clientHeight - line.offsetHeight;
+    // Keep context above short lines and show the start of very long ones.
+    const offset = Math.max(header + 1, Math.min(room, Math.max(84, header + 10)));
+    code.scrollTop = Math.max(0, line.offsetTop - offset);
+}
 function showHit(code, always = true) {
     const hit = code.querySelector(".chosen") || code.querySelector(".lit");
     if (!hit) return;
     // File headers stay on top, so lines directly beneath one are not visible.
-    const top = hit.offsetTop - 84;
     const seen =
-        hit.offsetTop - 40 >= code.scrollTop &&
+        hit.offsetTop - stickyHeight(hit) >= code.scrollTop &&
         hit.offsetTop + hit.offsetHeight <= code.scrollTop + code.clientHeight;
-    if (always || !seen) code.scrollTop = Math.max(0, top);
+    if (always || !seen) revealLine(code, hit);
 }
 function reader() {
     const t = selected(),
@@ -485,9 +499,13 @@ function reader() {
  </div>`;
     railWatch.disconnect();
     for (const code of main.querySelectorAll(".code")) {
-        showHit(code);
         drawRail(code);
+        showHit(code);
         railWatch.observe(code);
     }
-    if (jump) main.querySelector(".chosen")?.scrollIntoView({ block: "center" });
+    if (jump) {
+        const chosen = main.querySelector(".chosen");
+        chosen?.scrollIntoView({ block: "center" });
+        if (chosen) showHit(chosen.closest(".code"), false);
+    }
 }

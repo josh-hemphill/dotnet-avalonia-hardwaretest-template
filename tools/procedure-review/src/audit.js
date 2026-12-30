@@ -286,12 +286,14 @@ function suiteTable(suites) {
     if (!shown.length) return `<div class="empty"><h2>No matching suites</h2></div>`;
     return `<div class="scroll"><table class="suites"><thead><tr><th>Suite</th><th>State</th><th>Reviewed</th><th>Open questions</th><th>Recheck</th><th>Findings</th><th>Last activity</th><th><span class="hidden">Actions</span></th></tr></thead><tbody>${shown
         .map(({ name, index, project: id, stats: x }) => {
+            const suite = suites[index];
+            const identity = C.sameNameIds(suites, suite) ? `<small>Row ${index + 1} [${esc(suite.id)}]</small>` : "";
             const state = C.state(x);
             const style = { Complete: "done", "No draft yet": "block", "In progress": "again" }[state] || "";
             const cells = x
                 ? `<td><span class="meter small"><span style="width:${x.tests ? (100 * x.reviewed) / x.tests : 0}%"></span></span>${x.reviewed} of ${x.tests}</td><td>${x.open.length || "–"}</td><td>${x.counts.Recheck || "–"}</td><td>${x.findings.length || "–"}</td><td>${esc(day(x.last))}<small>${esc(x.reviewers.join(", "))}</small></td>`
                 : `<td colspan="5">${button("suitefile", "Load its draft", "link", index)}</td>`;
-            return `<tr><th scope="row">${x ? button("opensuite", esc(name), "link", id) : esc(name)}</th><td><span class="tag ${style}">${state}</span></td>${cells}<td>${glyph("suitemenu", "more", "Actions for " + esc(name), index)}</td></tr>`;
+            return `<tr><th scope="row">${x ? button("opensuite", esc(name), "link", id) : esc(name)}${identity}</th><td><span class="tag ${style}">${state}</span></td>${cells}<td>${glyph("suitemenu", "more", "Actions for " + esc(name), index)}</td></tr>`;
         })
         .join("")}</tbody></table></div>`;
 }
@@ -379,7 +381,7 @@ function confirmMatches(placements, save) {
             (key && key !== project.name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
-            (sameNameIds ? `<small>Other suites with this name · ${sameNameIds.map(esc).join(", ")}. Cancel to choose a different row from its suite menu.</small>` : "") +
+            (sameNameIds ? `<small>Other suites with this name · ${sameNameIds.map(esc).join(", ")}. To change the destination, cancel and load the individual backup from the intended row’s menu. For a collection file, export that backup from a separate copy first.</small>` : "") +
             (inferredSuite ? `<small>The name matches “${esc(inferredSuite)}”, but the history continues “${esc(expected)}”.</small>` : "") +
             (draftSuite ? `<small>The draft ID matches “${esc(draftSuite)}”, but the history continues “${esc(expected)}”.</small>` : "") +
             (sharedSuites ? `<small>Also shares ${esc(sharedWorkText(sharedSuites, sharedSetups))}.</small>` : "") +
@@ -643,8 +645,12 @@ async function addSuites() {
             const placements = [];
             for (const [id, project] of chosen) {
                 const suite = data.suites.find((s) => s.project === id);
-                if (listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name)))
-                    placements.push({ expected: suite.name, project });
+                if (listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name))) {
+                    const sameNameIds = C.sameNameIds(data.suites, suite);
+                    const expected = sameNameIds ? suite.name + " · row " + (data.suites.indexOf(suite) + 1) +
+                        " [" + suite.id + "]" : suite.name;
+                    placements.push({ expected, sameNameIds, project });
+                }
             }
             return confirmMatches(placements, async () => {
                 const projects = new Map([...base.projects, ...chosen]);

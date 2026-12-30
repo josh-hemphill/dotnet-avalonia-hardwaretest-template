@@ -8300,6 +8300,67 @@ test("a copy checks the final loose continuation after replacing an embedded anc
         assert.deepEqual(w.file(), saved);
     }
 });
+test("exact names on populated rows do not hide empty alternatives to a manual continuation", () => {
+    for (const peer of [false, true]) for (const reverse of [false, true])
+    for (const key of [null, "Power-Supply", "meter-draft"]) for (const copy of [false, true]) {
+        const w = world(), p = signedManual("Power Supply");
+        w.load([manualBackup(p)]);
+        const row = w.col.suites[0];
+        C.renameSuite(row, "DC supply", w.projects.get(row.project));
+        w.col = C.expect(w.col, ["power-supply"]);
+        if (peer) {
+            w.load([file(draft("other-psu"))]);
+            C.renameSuite(w.col.suites[2], "Power Supply");
+        } else C.renameSuite(w.col.suites[0], "Power Supply", w.projects.get(row.project));
+        if (reverse) w.col.suites.reverse();
+        const saved = w.file();
+        if (key) M.apply(p, { type: "import", data: draft(key) });
+        M.apply(p, { type: "reopen", id: 1 });
+        const body = { ...saved, suites: saved.suites.map((s) =>
+            s.id === row.id ? { ...s, project: M.record(p) } : s) };
+        const data = files.open(Buffer.from(JSON.stringify(body)), M.readable).data;
+        const r = copy ? world({ ...C.read(data), id: "copy" }).load([
+            file(C.fill(data, w.col, w.projects).data, "copy.json", "collection"),
+        ]) : C.plan(w.col, w.projects, [manualBackup(p)]);
+        assert.deepEqual(r.problems, []);
+        const change = r.changes.find((c) => c.project?.name === p.name);
+        assert.equal(change.confirmMatch, peer ? "DC supply" : "Power Supply");
+        assert.equal(change.inferredSuite, "power-supply");
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("duplicate row labels include spacing and Unicode variants that look alike", () => {
+    const suites = [{ id: "a", name: "Mètre A" }, { id: "b", name: "Me\u0300tre  A" },
+        { id: "c", name: "Mètre\tA" }, { id: "d", name: "Mètre B" }];
+    assert.deepEqual(C.sameNameIds(suites, suites[0]), ["b", "c"]);
+    assert.equal(C.sameNameIds(suites, suites[3]), undefined);
+});
+test("confirmation identifies the destination when both same-name suites share a setup", () => {
+    for (const target of [0, 1]) for (const reverse of [false, true]) for (const withdraw of [false, true]) {
+        const incoming = signedManual("Template");
+        const base = withdraw ? structuredClone(incoming) :
+            M.replay({ ...M.record(incoming), events: incoming.events.slice(0, -1) });
+        const w = world();
+        const pair = [["a", base], ["b", structuredClone(base)]];
+        w.col = C.attach(w.col, w.projects, pair);
+        w.projects = new Map(pair);
+        for (const s of w.col.suites) C.renameSuite(s, "Meter", w.projects.get(s.project));
+        M.apply(incoming, { type: "import", data: draft("core") });
+        if (withdraw) M.apply(incoming, { type: "reopen", id: 1 });
+        else review(incoming, 2, "Lee");
+        const ids = w.col.suites.map((s) => s.id);
+        if (reverse) w.col.suites.reverse();
+        const peer = { ...w.file(), id: "peer", suites: [{ id: ids[target], name: "Meter", project: M.record(incoming) }] };
+        const result = w.load([file(peer, "peer.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        const [change] = result.changes;
+        assert.equal(change.confirmMatch, "Meter");
+        assert.equal(change.suite, reverse ? 1 - target : target);
+        assert.deepEqual(change.sameNameIds, [ids[1 - target]]);
+        assert.deepEqual(w.projects.get(pair[target][0]).events, incoming.events);
+        assert.deepEqual(w.projects.get(pair[1 - target][0]).events, base.events);
+    }
+});
 test("identical suite names require an explicit choice for the first manual draft", () => {
     for (const key of ["Meter", "meter-draft"]) for (const withdraw of [false, true])
     for (const target of [0, 1]) for (const reverse of [false, true]) {

@@ -349,7 +349,8 @@ function places() {
     return new Map(
         Array.from(main.querySelectorAll("[data-version]"), (el) => {
             const code = el.querySelector(".code");
-            const line = [...code.querySelectorAll(".line")].find((x) => x.offsetTop - 40 >= code.scrollTop);
+            const line = [...code.querySelectorAll(".line")].find((x) =>
+                x.offsetTop >= code.scrollTop && x.offsetTop - stickyHeight(x) >= code.scrollTop);
             return [
                 el.dataset.version,
                 {
@@ -487,7 +488,8 @@ function act(action, arg) {
             const section = main.querySelector('[data-ref="' + ref + '"]'),
                 code = section.closest(".code");
             const line = number && section.querySelector('[data-line="' + number + '"]');
-            code.scrollTop = line ? line.offsetTop - 84 : section.offsetTop;
+            if (line) revealLine(code, line);
+            else code.scrollTop = section.offsetTop;
             return code.focus({ preventScroll: true });
         }
         case "cite": {

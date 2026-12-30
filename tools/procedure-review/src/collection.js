@@ -150,6 +150,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const state = (x) =>
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
     const suiteName = (name) => line(name, "a suite name");
+    // Compare names as rendered. HTML collapses tabs and repeated spaces.
+    const displayedName = (name) => name.normalize().replace(/[ \t]+/g, " ");
+    function sameNameIds(suites, row, name = row.name) {
+        const labels = new Set([displayedName(name), displayedName(row.name)]);
+        const other = suites.filter((s) => s.id !== row.id && labels.has(displayedName(s.name)));
+        if (other.length) return other.map((s) => s.id);
+    }
     // Downloaded backups may still carry an earlier suite label. Keep
     // recent names locally for conflict checks only, never for placement.
     function renameSuite(row, name, project) {
@@ -2775,7 +2782,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const placementNames = blankIds?.size ? next.suites.filter((s) => !brought.has(s.id) || blankIds.has(s.id)) : listed;
         // A draft in this batch may assign a key before the backup is
         // considered. Ask about the same original slots in either order.
-        const emptyBefore = new Set(placementNames.filter((s) => emptySlot(s, projects)));
+        const emptyBefore = placementNames.filter((s) => emptySlot(s, projects));
         // A standalone backup beside a partial manifest has the same
         // evidence as a separately stored entry. Check each packed
         // continuation once, even in a folder with many backups.
@@ -3225,16 +3232,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const prior = input.priorManualEvents;
                     if ((!before?.events.length && !s.key && prior && restored && !startsWith(prior, restored.events)) ||
                         (continuesHistory && !s.key && manualHistory(before))) {
+                        // This is a warning, not an assignment. An exact
+                        // match on a populated row must not mask a similar
+                        // spelling on one of the empty alternatives.
+                        const alternatives = emptyBefore.filter((row) => row !== s);
                         const alternative = (label) => {
-                            const matches = similar(placementNames, [suiteLabel(label)])
-                                .filter((row) => row !== s && emptyBefore.has(row));
+                            const matches = similar(alternatives, [suiteLabel(label)]);
                             // The same label can refer to distinct listings,
                             // including a gap being repaired in this batch.
-                            const twins = matches.filter((row) => row.name === s.name);
-                            if (twins.length) {
-                                change.confirmMatch ??= s.name;
-                                change.sameNameIds = twins.map((row) => row.id);
-                            }
+                            if (matches.some((row) => row.name === s.name)) change.confirmMatch ??= s.name;
                             return matches.find((row) => row.name !== s.name)?.name;
                         };
                         const projectSuite = alternative(restored.name);
@@ -3351,6 +3357,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         for (const s of next.suites) {
             if (s.unreadBlank && s.needsDraft) problems.push({ file: s.name, message: unreadMessage([s.unreadBlank]) });
             delete s.unreadBlank;
+        }
+        // Every confirmation must distinguish equal display names, even
+        // when both suites have work. Use the final rows after alias removal.
+        for (const c of changes) if (c.confirmMatch) {
+            const row = next.suites[c.suite];
+            const ids = sameNameIds(next.suites, row, c.confirmMatch) ?? sameNameIds(col.suites, row, c.confirmMatch);
+            if (ids) c.sameNameIds = ids;
         }
         const without = next.suites.filter((s) => !touched.has(s) && !current(s)).map((s) => s.name);
         return { next, changes, problems, without };
@@ -4262,6 +4275,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         stamp,
         details,
         suiteName,
+        sameNameIds,
         renameSuite,
         expect,
         attach,

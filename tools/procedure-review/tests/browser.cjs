@@ -643,6 +643,99 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "twinsetup") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const peer = await p.evaluate(async (example) => {
+            const own = M.project("Template");
+            M.apply(own, { type: "add", names: ["Measure"], group: "Base" });
+            const pair = [["left", own], ["right", structuredClone(own)]];
+            const projects = new Map(pair);
+            const data = C.attach(C.create("Rack"), new Map(), pair);
+            for (const s of data.suites) C.renameSuite(s, "Meter", projects.get(s.project));
+            for (const [id, value] of pair) await store.put(id, 0, M.record(value));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            const input = C.record(data, projects);
+            M.apply(own, { type: "import", data: { ...example, project: "core", tests: [{ ...example.tests[0], notes: [] }] } });
+            M.apply(own, { type: "review", id: 2, actor: "Lee" });
+            return { ...input, id: "peer", suites: [{ ...input.suites[1], project: M.record(own) }] };
+        }, example);
+        const ids = await p.evaluate(() => audit.data.suites.map((s) => s.id));
+        const saved = await p.evaluate(() => store.read());
+        for (const accept of [false, true]) {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", pack(peer));
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            const text = await p.innerText("dialog");
+            assert.ok(text.includes("Expected suite · Meter · row 2 [" + ids[1] + "]"), text);
+            assert.ok(text.includes("Other suites with this name · " + ids[0]), text);
+            assert.ok((await p.innerText(".suites")).includes("Row 2 [" + ids[1] + "]"));
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), saved);
+        }
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) =>
+            audit.projects.get(s.project).tests[1]?.review?.actor ?? null)), [null, "Lee"]);
+        await click("Export");
+        const [download] = await Promise.all([p.waitForEvent("download"), click("Download Excel workbook")]);
+        const rows = fs.readFileSync(await download.path(), "utf8").match(/<row\b[^>]*>.*?<\/row>/gs);
+        assert.ok(rows.some((r) => r.includes("Meter [" + ids[0] + "]")));
+        const signed = rows.filter((r) => r.includes(">Lee<"));
+        assert.ok(signed.length && signed.every((r) => r.includes("Meter [core]")));
+        assert.deepEqual(errors, []);
+        console.log("PASS · populated suites with identical names disclose the selected row and IDs");
+        return ctx.close();
+    }
+    if (part === "wrappedheader") {
+        await p.setViewportSize({ width: 1024, height: 720 });
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async (example) => {
+            const test = example.tests[0];
+            const side = test.excerpts.find((e) => e.source === "ht");
+            Object.assign(side, { from: 1, to: 280, file: "hardware/".repeat(22) + "Meter.cs",
+                symbol: "LoadTest".repeat(15), text: Array.from({ length: 280 }, (_, i) => "Run(" + i + ");").join("\n") });
+            test.notes = [150, 200].map((from) => ({ ...test.notes[0], title: "Check " + from,
+                citations: [{ excerpt: side.id, from, to: from }] }));
+            const own = M.project("Bench");
+            M.apply(own, { type: "import", data: { ...example, tests: [test] } });
+            await newProject(own);
+            navigate(1);
+        }, example);
+        const visible = async (n, tall = false) => {
+            const bounds = await p.locator('[data-version=ht] [data-line="' + n + '"]').evaluate((line) => {
+                const rect = line.getBoundingClientRect(), code = line.closest(".code").getBoundingClientRect();
+                const head = line.closest("section").querySelector(".filehead").getBoundingClientRect();
+                return { top: rect.top, bottom: rect.bottom, start: Math.max(code.top, head.bottom),
+                    end: code.bottom, height: head.height, pane: code.height };
+            });
+            assert.ok(bounds.height > 84, JSON.stringify(bounds));
+            assert.equal(bounds.height > bounds.pane / 2, tall, JSON.stringify(bounds));
+            assert.ok(bounds.top >= bounds.start && bounds.bottom <= bounds.end, JSON.stringify(bounds));
+        };
+        await visible(150);
+        await p.locator('[data-version=ht] .code').evaluate((code) => { code.scrollTop = 0; });
+        await p.locator('[data-version=ht] .rail [title="Go to L150"]').click();
+        await visible(150);
+        await click("Next note");
+        await visible(200);
+        await p.setViewportSize({ width: 1024, height: 400 });
+        await p.waitForSelector("[data-version=ht] .filehead.tall");
+        await p.locator('[data-version=ht] .rail [title^="Go to L150"]').click();
+        await visible(150, true);
+        await p.locator("#explain summary").click();
+        await p.locator("#explain [data-action=cite]").click();
+        await visible(200, true);
+        assert.deepEqual(errors, []);
+        console.log("PASS · wrapped source headers leave the selected line visible");
+        return ctx.close();
+    }
     if (part === "stalequestion" || part === "stalecursor") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -947,7 +1040,7 @@ async function run(browser, part) {
         "manualnamesakedraftidfresh",
         "manualnamesakedraftidboundoldcopy",
         "manualnamesakedraftidforkcopy", "manualnamesakedraftidlooseforkcopy",
-        "manualnamesakedraftduplicate",
+        "manualnamesakedraftduplicate", "manualnamesakeshadowcase", "manualnamesakedraftshadowcase",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -958,6 +1051,7 @@ async function run(browser, part) {
             const alternative = part.endsWith("case") ? "power-supply" : "Power Supply";
             const data = C.expect(C.create("Rack"), namesake ? ["DC supply", alternative] : ["DC supply"]);
             if (part.endsWith("draftduplicate")) C.renameSuite(data.suites[0], alternative);
+            if (part.endsWith("shadowcase")) C.renameSuite(data.suites[0], "Power Supply");
             const own = M.project(["manualfolderduplicate", "manualfolderdated"].includes(part) || part.includes("draftid") ? "DC supply" : "Power Supply");
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -1020,6 +1114,7 @@ async function run(browser, part) {
             tests: [{ ...example.tests[0], notes: [] }] } });
         const copy = part === "manualcopy";
         if (part.startsWith("manualnamesake")) {
+            const destination = part.endsWith("shadowcase") ? "Power Supply" : "DC supply";
             const saved = await p.evaluate(() => store.read());
             const menu = part === "manualnamesakedraftmenu";
             const separate = part.endsWith("copy");
@@ -1091,8 +1186,8 @@ async function run(browser, part) {
                 const text = await p.innerText("dialog");
                 const alternative = part.endsWith("case") ? "power-supply" : "Power Supply";
                 const basis = idMatch ? "draft ID" : "name";
-                assert.ok(text.includes("The " + basis + " matches “" + alternative + "”, but the history continues “DC supply”"), text);
-                assert.match(text, /Expected suite · DC supply/);
+                assert.ok(text.includes("The " + basis + " matches “" + alternative + "”, but the history continues “" + destination + "”"), text);
+                assert.ok(text.includes("Expected suite · " + destination), text);
                 if (firstDraft) assert.ok(text.includes("Draft ID · " + draftId), text);
                 if (part.endsWith("pair")) assert.match(await p.innerText("dialog"), /File · Power_Supply\.project\.json/);
                 await inDialog(accept ? "Use these matches" : "Cancel");
@@ -1125,7 +1220,7 @@ async function run(browser, part) {
             else assert.equal(placed.owner, "manual");
             assert.equal(placed.signed, firstDraft && !part.endsWith("entry"));
             assert.deepEqual(placed.keys, menu ? [null, draftId] : [firstDraft ? draftId : null, null]);
-            assert.deepEqual(placed.credit, placed.signed ? [menu ? "Power Supply" : "DC supply"] : []);
+            assert.deepEqual(placed.credit, placed.signed ? [menu ? "Power Supply" : destination] : []);
             assert.deepEqual(placed.events[menu ? 1 : 0], backup.events);
             if (!menu) assert.deepEqual(placed.events[1], part.endsWith("blankcopy") ? [] : null);
             assert.deepEqual(errors, []);
@@ -6252,7 +6347,8 @@ async function run(browser, part) {
         p.locator('[data-version=ht] [data-line="' + number + '"]').evaluate((el) => {
             const code = el.closest(".code").getBoundingClientRect(),
                 line = el.getBoundingClientRect();
-            return line.top >= code.top && line.bottom <= code.bottom;
+            const header = el.closest("section").querySelector(".filehead").getBoundingClientRect();
+            return line.top >= Math.max(code.top, header.bottom) && line.bottom <= code.bottom;
         });
     assert.deepEqual([await inView(20), await inView(260)], [true, false]);
     await shot("scroll-marks");
@@ -6461,6 +6557,8 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftidforkcopy");
         await run(browser, "manualnamesakedraftidlooseforkcopy");
         await run(browser, "manualnamesakedraftduplicate");
+        await run(browser, "manualnamesakeshadowcase");
+        await run(browser, "manualnamesakedraftshadowcase");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
@@ -6481,6 +6579,8 @@ async function run(browser, part) {
         await run(browser, "missinglink");
         await run(browser, "staleprojectcopy");
         await run(browser, "stalequestion");
+        await run(browser, "twinsetup");
+        await run(browser, "wrappedheader");
         await run(browser, "stalecursor");
         await run(browser, "stalelistingcopy");
         await run(browser, "stalemissingcopy");
