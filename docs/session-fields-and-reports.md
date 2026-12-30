@@ -61,6 +61,8 @@ For DUT serial `DUT-42`, the saved record can contain the following values.
 
 DUT history continues to use DUT identity and the plan. Changing the fixture leaves that history together. Two DUTs tested on the same fixture keep separate histories. Enter only the real DUT serial, part number and revision in the built-in DUT fields. Station and fixture entries cannot satisfy identity requirements, configure instrument routes or change the station health profile. External physical programs still require the DUT serial and operator, including external station health programs. Serial-free station health smoke remains available when the mock program permits it.
 
+The Worker checks required session fields before every run, simulated runs included. Operator and deployment smoke supply them. A custom runner that calls `OpenTapWorkerClient` itself must set `DutIdentity.SessionFields`, or the run is refused with `Execution requires confirmed session field`. The Advanced Procedure example runner shows how.
+
 ## Choose constraints and migrate existing programs
 
 - `integer` accepts an optional sign and digits. For the example above, 50 and 500 pass, while 49, 501 and 100.5 fail. `number` accepts invariant decimal input. Limits are inclusive, use decimal precision and may be one-sided. Integer limits must be whole numbers. `unit` is a numeric display label of up to 32 characters. Enter just the value in Operator.
@@ -133,6 +135,8 @@ Operator resolves **each field** in order of precedence. Command line wins over 
 | `prioritizeAcceptance` | `prioritizeAcceptanceReportPlots` | false |
 
 A station value wins even when it equals the built-in value. Setting the station cap to 2 selects two figures for either program when both have at least two eligible captures. When the station disables plots, the built-in report keeps the **Plots** heading and displays "Plot section disabled." It omits figures and counts. A station recipe's existing `reportPlotPolicy` sets all four keys together. Omit it to inherit the seed. To set only some keys, use the station settings seed. Check **Settings sources and diagnostics** for the source of each setting. Saving unrelated settings preserves inheritance.
+
+Earlier releases wrote all four keys to `settings.json` on every save. After an upgrade, those keys still count as station choices, so the station ignores the program's values. To use the program's values, stop Operator, back up `settings.json`, then remove the keys that the station should inherit.
 
 Built-in reports apply one cap across all eligible series. With priority enabled, exact acceptance matches come first, including failed evaluations. The report lists rendered and eligible counts, identifies each capture omitted by the cap and lists incomplete series separately. A zero cap retains those counts. The full samples and evaluation data remain in the run. Custom reports can import `report-plots` from `lib/plot/report-plots.typ` to follow this policy.
 
