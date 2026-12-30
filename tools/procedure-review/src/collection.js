@@ -3072,18 +3072,6 @@ function createCollections(M, files) {
                     change.draftSuite = draftSuite;
                 }
             }
-            // A download can be named for a different board even when
-            // its draft ID or history resolves the destination. Check
-            // the actual update, including entries inside collections.
-            // A manual project's first draft already prompted about
-            // its name beside an empty slot. Keep that binding.
-            if (restored && before?.events.length && (s.key || continuesHistory) && !inferred &&
-                !sameLabel(s.name, restored.name)) {
-                const matches = contentMatches(batch.filenames.listings, [restored.name.trim()]);
-                const accepted = s.key && manualHistory(before) && sameLabel(before.name, restored.name);
-                const other = matches.find((row) => row.id !== s.id && !(accepted && emptySlot(row, projects)));
-                if (other && !matches.some((row) => row.id === s.id)) inferred = other.name;
-            }
             if (inferred && inferred !== s.name) {
                 change.confirmMatch ??= input.matchedName ?? s.name;
                 change.inferredSuite = inferred;
@@ -3370,8 +3358,28 @@ function createCollections(M, files) {
             const row = next.suites[c.suite];
             const prior = target === null && c.kind === "backup" && c.action === "updated" &&
                 col.suites.find((s) => s.id === row.id);
-            const manual = prior && !prior.key && manualHistory(projects.get(prior.project));
-            if (!manual && !manualUpdates.has(c) && !c.confirmMatch) continue;
+            const before = prior ? projects.get(prior.project) : undefined;
+            const manual = manualHistory(before);
+            // Check the actual rows after renames. The old label may now
+            // belong to another board, and a proposed name alone cannot
+            // tell us whether that board holds a project.
+            if (before?.events.length && (prior.key || manualUpdates.has(c)) &&
+                !c.inferredSuite && !sameLabel(row.name, c.sourceName)) {
+                // A peer's previous name still warns about its downloads.
+                // Exclude the destination's own former name from that test.
+                const peers = col.suites.filter((old) => old.id !== row.id);
+                const matches = contentMatches(next.suites.concat(peers), [c.sourceName.trim()]);
+                const accepted = prior.key && manual && sameLabel(before.name, c.sourceName);
+                // A manual project's first draft already prompted about
+                // an existing empty alternative. Keep only that binding.
+                const other = matches.find((peer) => peer !== row && !(accepted && !touched.has(peer) &&
+                    peers.some((old) => old.id === peer.id && old.name === peer.name && emptySlot(old, projects))));
+                if (other && !matches.includes(row)) {
+                    c.confirmMatch ??= row.name;
+                    c.inferredSuite = other.name;
+                }
+            }
+            if (!prior?.key && !manual && !manualUpdates.has(c) && !c.confirmMatch) continue;
             const ids = sameNameIds(next.suites, row, c.confirmMatch) ??
                 sameNameIds(col.suites, prior || row, c.confirmMatch);
             if (ids) {

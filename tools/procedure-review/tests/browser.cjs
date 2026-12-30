@@ -4774,12 +4774,13 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile",
-        "reuseddraft", "reusedbackup", "reusedid"].includes(part)) {
+        "reuseddraft", "reusedbackup", "reusedid", "reusedoriginalbackup"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const reused = part.startsWith("reused"), confirm = part === "reusedid";
+        const original = part === "reusedoriginalbackup";
+        const reused = part.startsWith("reused"), confirm = part === "reusedid" || original;
         const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = reused || part.startsWith("rename");
-        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused }) => {
+        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original }) => {
             const rack = C.create("Rack");
             let incoming, meter;
             for (const id of ["PSU", rename ? "Load" : "Meter"]) {
@@ -4797,7 +4798,7 @@ async function run(browser, part) {
                     if (backup) {
                         M.apply(own, { type: "reopen", id: 1 });
                         incoming = M.record(own);
-                        if (reused) incoming.name = "Template";
+                        if (reused && !original) incoming.name = "Template";
                     } else {
                         incoming = structuredClone(draft);
                         incoming.tests[0].configuration = "new load";
@@ -4813,8 +4814,8 @@ async function run(browser, part) {
                     : [{ ...meter.suites[1], name: "Meter" }];
             }
             return [incoming, meter];
-        }, { example, backup, batch, rename, reused });
-        const label = confirm ? "psu" : reused ? "PSU" : "Meter";
+        }, { example, backup, batch, rename, reused, original });
+        const label = part === "reusedid" ? "psu" : reused ? "PSU" : "Meter";
         const file = { ...pack(data), name: label + (backup ? ".project.json" : ".json") };
         const files = [file];
         if (batch || rename) {
@@ -4840,9 +4841,22 @@ async function run(browser, part) {
             await p.waitForFunction(() => !busy);
             if (confirm) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-                assert.match(await p.innerText("dialog"), /draft ID matches “PSU”[^]*Expected suite · PSU legacy/);
+                assert.match(await p.innerText("dialog"), original ? /name matches “PSU”[^]*Expected suite · PSU legacy/ :
+                    /draft ID matches “PSU”[^]*Expected suite · PSU legacy/);
                 await inDialog("Cancel");
                 assert.deepEqual(await p.evaluate(() => store.read()), before);
+                assert.deepEqual(await credit(), ["PSU", "Load"]);
+                if (original) {
+                    await click("Import files");
+                    await p.setInputFiles("[name=file]", files.reverse());
+                    await inDialog("Import");
+                    await inDialog("Load decisions");
+                    await inDialog("Replace and import");
+                    await inDialog("Use these matches");
+                    await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                    await close();
+                    assert.deepEqual(await credit(), ["PSU"]);
+                }
             } else {
                 assert.match(await p.innerText("dialog"), /file name fits “PSU” but its contents fit “PSU legacy”/);
                 await close();
@@ -7520,6 +7534,7 @@ async function run(browser, part) {
         await run(browser, "secondarybackupfile");
         await run(browser, "reuseddraft");
         await run(browser, "reusedbackup");
+        await run(browser, "reusedoriginalbackup");
         await run(browser, "reusedid");
         await run(browser, "incomingbackupfile");
         await run(browser, "importtitle");

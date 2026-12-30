@@ -68,15 +68,19 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
         const filed = similar(candidates, label);
         // Exact agreement with the incoming owner is a duplicate, not
         // a mismatch, even when an older listing used the same name.
-        const conflict = filed.length ? intended.concat(pending)
-            .filter((s) => !hasName(label, s.name) && !hasName([filed[0].name], s.name))
-            .map((s) => apart(filed, [s])).find(Boolean) : undefined;
+        function mismatch(matches, names) {
+            if (!matches.length) return;
+            return intended.concat(pending)
+                .filter((s) => !hasName(names, s.name) && !hasName([matches[0].name], s.name))
+                .map((s) => apart(matches, [s])).find(Boolean);
+        }
+        const conflict = mismatch(filed, label);
         // A download repeats the project name, even when that name
         // contradicts a packed draft owner. Protect the packed review
         // before a loose file can take any of its IDs in either order.
         if (!conflict && input.kind === "backup" && keys.some((key) => incoming?.get(key))) {
-            const inside = contentMatches(candidates, [input.data.name.trim()]);
-            const clash = intended.concat(pending).map((s) => apart(inside, [s])).find(Boolean);
+            const names = [input.data.name.trim()];
+            const clash = mismatch(contentMatches(candidates, names), names);
             if (clash) return { ...clash, projectName: true };
         }
         // An agent can name a draft after its stable ID even when the

@@ -6105,7 +6105,7 @@ test("both names of a simultaneous suite rename can expose a conflicting downloa
         assert.equal(w.project("PSU").tests[0].review, null);
     }
 });
-for (const kind of ["draft", "backup", "ID-named draft"])
+for (const kind of ["draft", "backup", "ID-named draft", "original backup"])
 test("a vacated name cannot excuse a download after another suite claims it · " + kind, () => {
     for (const bare of [true, false]) for (const add of [true, false]) for (const reverse of [false, true]) {
         const w = world();
@@ -6120,20 +6120,22 @@ test("a vacated name cannot excuse a download after another suite claims it · "
         else rack.suites[1].name = "PSU";
         const withdrawn = structuredClone(w.project("PSU"));
         M.apply(withdrawn, { type: "reopen", id: 1 });
-        const loose = kind === "backup"
-            ? file({ ...M.record(withdrawn), name: "Template" }, "PSU.project.json", kind)
+        const original = kind === "original backup";
+        const loose = original || kind === "backup"
+            ? file({ ...M.record(withdrawn), name: original ? "PSU" : "Template" }, "PSU.project.json", "backup")
             : file(draft("psu", (d) => d.tests[0].configuration = "new load"), kind === "draft" ? "PSU.json" : "psu.json");
         const batch = [loose, file(rack, "rack.json", "collection")];
         const r = w.load(reverse ? batch.reverse() : batch);
         assert.equal(w.project("PSU legacy").tests.length, withdrawn.tests.length);
         assert.equal(w.col.suites.find((s) => s.name === "PSU").key, add ? "psu-new" : "load");
-        if (bare && kind === "ID-named draft") {
+        if (bare && (original || kind === "ID-named draft")) {
             assert.deepEqual(r.problems, []);
             const c = r.changes.find((c) => c.name === "PSU legacy");
-            assert.deepEqual([c.confirmMatch, c.draftSuite, c.reopened], ["PSU legacy", "PSU", 1]);
+            assert.deepEqual([c.confirmMatch, original ? c.inferredSuite : c.draftSuite, c.reopened], ["PSU legacy", "PSU", 1]);
         } else {
             assert.deepEqual(r.problems.map((x) => x.file), [loose.file]);
-            assert.match(r.problems[0].message, /file name fits “PSU” but its contents fit “PSU legacy”/);
+            assert.match(r.problems[0].message, original ? /backup name fits “PSU” but a draft ID belongs to “PSU legacy”/ :
+                /file name fits “PSU” but its contents fit “PSU legacy”/);
             assert.deepEqual(w.project("PSU legacy").events, saved);
         }
     }
@@ -8746,6 +8748,29 @@ test("the first draft on a manual continuation needs confirmation beside an empt
         assert.deepEqual(actions(later), ["Load meter updated"]);
         assert.equal(later.changes[0].confirmMatch, undefined);
         assert.equal(later.changes[0].inferredSuite, undefined);
+    }
+});
+test("a bound manual backup checks another board changing its name in the same batch", () => {
+    for (const [from, to] of [["Load", "Meter"], ["Meter", "Load"]])
+    for (const filled of [true, false]) for (const reverse of [true, false]) {
+        const w = world(), p = signedManual("Meter");
+        M.apply(p, { type: "import", data: draft("psu") });
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Legacy";
+        w.col = C.expect(w.col, [from]);
+        if (filled) w.load([file(draft("load"))], 1);
+        const saved = w.file(), rack = w.file();
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites = [{ ...rack.suites[1], name: to }];
+        M.apply(p, { type: "reopen", id: 1 });
+        const batch = [manualBackup(p), file(rack, "rack.json", "collection")];
+        const r = C.plan(w.col, w.projects, reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        const c = r.changes.find((x) => x.name === "Legacy");
+        const prompt = filled || to === "Meter";
+        assert.deepEqual([c.confirmMatch, c.inferredSuite, c.reopened],
+            [prompt ? "Legacy" : undefined, prompt ? "Meter" : undefined, 1]);
+        assert.deepEqual(w.file(), saved);
     }
 });
 test("a separate copy checks a manual continuation against the empty suite beside it", () => {
