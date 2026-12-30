@@ -14,6 +14,7 @@ public sealed class IdentityCheckStep : RuntimeAwareTestStep
 
     public override void Run()
     {
+        WaitIfPaused();
         if (Instrument is null)
         {
             UpgradeVerdict(Verdict.Error);

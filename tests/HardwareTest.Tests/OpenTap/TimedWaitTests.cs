@@ -488,6 +488,29 @@ public sealed class TimedWaitTests
         else Assert.Equal(0, wait.TimedWait.WaitedSeconds);
     }
 
+    [Fact]
+    public async Task Identity_check_does_not_start_while_the_program_is_held()
+    {
+        using var control = new OpenTapRunControlState();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var meter = new QuietMeter();
+        var running = RunPlanAsync(Plan(new QuietStep
+        {
+            Name = "Before",
+            Act = () =>
+            {
+                control.Pause();
+                held.SetResult();
+            },
+        }, new IdentityCheckStep { Name = "Identity", Instrument = meter, Dut = new HardwareDut() }), (_, _) => { }, control: control);
+        _ = await Task.WhenAny(running, held.Task).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(500)));
+        Assert.Equal(0, meter.Queries);
+        control.Resume(transportOnly: true);
+        _ = await running;
+        Assert.Equal(1, meter.Queries);
+    }
+
     /// A Time Guard that lets the program go on when its time is up.
     private static ITestStep Guard(ITestStep child, double seconds = 1)
     {
@@ -1177,6 +1200,22 @@ public sealed class TimedWaitTests
             Results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"], new[] { "12.4" }, new[] { "NA" }, new[] { "Option not fitted" });
             UpgradeVerdict(Verdict.Pass);
         }
+    }
+
+    private sealed class QuietMeter : HardwareDmm
+    {
+        internal int Queries { get; private set; }
+
+        public override string QueryIdn()
+        {
+            Queries++;
+            return "QUIET";
+        }
+
+        public override void ConfigureDcVolts() { }
+        public override double ReadVoltage() => 0;
+        public override void OutputOff() { }
+        public override void Reset() { }
     }
 
     /// Tells when a Time Guard around it runs out.
