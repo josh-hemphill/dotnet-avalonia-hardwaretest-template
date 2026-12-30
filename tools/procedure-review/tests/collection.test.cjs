@@ -8234,14 +8234,18 @@ test("a separate copy checks a manual continuation against the empty suite besid
 });
 test("a packed blank still counts as an empty alternative for a manual continuation", () => {
     for (const inline of [false, true]) for (const reverse of [false, true])
-    for (const byId of [false, true]) for (const occupied of [false, true]) {
+    for (const byId of [false, true]) for (const occupied of [false, "manual", "draft"]) {
         const w = world();
         const p = signedManual(byId ? "Load meter" : "Meter");
         w.load([manualBackup(p)]);
         w.col.suites[0].name = "Load meter";
         w.col = C.expect(w.col, ["Meter"]);
         const other = M.project("Meter");
-        if (occupied) M.apply(other, { type: "add", names: ["Peer"], group: "Bench" });
+        if (occupied === "manual") M.apply(other, { type: "add", names: ["Peer"], group: "Bench" });
+        if (occupied === "draft") {
+            M.apply(other, { type: "import", data: draft("meter-other") });
+            w.col.suites[1].key = "meter-other";
+        }
         w.projects.set("peer", other);
         w.col.suites[1].project = "peer";
         const saved = w.file();
@@ -8294,6 +8298,28 @@ test("a copy checks the final loose continuation after replacing an embedded anc
         assert.deepEqual(copy.project("Load meter").events, p.events);
         assert.deepEqual(r.without, [alternative]);
         assert.deepEqual(w.file(), saved);
+    }
+});
+test("a fresh import checks the first draft of a loose continuation against the other listings", () => {
+    for (const listed of [false, true]) for (const reverse of [false, true]) for (const withdraw of [false, true]) {
+        const p = signedManual("Load meter");
+        const w = world();
+        w.load([manualBackup(p)]);
+        w.col = C.expect(w.col, ["Power Supply"]);
+        const older = w.file();
+        M.apply(p, { type: "import", data: draft("power-supply") });
+        if (withdraw) M.apply(p, { type: "reopen", id: 1 });
+        else review(p, 2);
+        const fresh = world();
+        if (listed) fresh.col = C.expect(fresh.col, ["Load meter", "Power Supply"]);
+        const pair = [file(older, "earlier.json", "collection"), manualBackup(p)];
+        if (reverse) pair.reverse();
+        const r = fresh.load(pair);
+        assert.deepEqual(actions(r), ["Load meter new"]);
+        assert.equal(r.changes[0].confirmMatch, "Load meter");
+        assert.equal(r.changes[0].draftSuite, "Power Supply");
+        assert.deepEqual(fresh.project("Load meter").events, p.events);
+        assert.deepEqual(r.without, ["Power Supply"]);
     }
 });
 test("a first draft ID can match a different empty suite from the manual project name", () => {

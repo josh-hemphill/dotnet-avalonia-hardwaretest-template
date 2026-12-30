@@ -894,6 +894,7 @@ async function run(browser, part) {
         "manualnamesakecopy", "manualnamesakedraftcopy", "manualnamesakedraftid",
         "manualnamesakeblankcopy", "manualnamesakedraftidblankcopy",
         "manualnamesakeoldcopy", "manualnamesakedraftidoldcopy",
+        "manualnamesakedraftidfresh",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -910,6 +911,15 @@ async function run(browser, part) {
                 depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
             M.apply(own, { type: "review", id: 1, actor: "Mel" });
             const input = C.record(data, new Map());
+            if (part.endsWith("draftidfresh")) {
+                const fresh = C.create("New rack");
+                await saveCollection(fresh, [], { version: 0 });
+                await openCollection(fresh.id);
+                input.suites[0].project = structuredClone(M.record(own));
+                M.apply(own, { type: "import", data: draft });
+                M.apply(own, { type: "review", id: 2, actor: "Lee" });
+                return { input, backup: M.record(own) };
+            }
             data.suites[0].project = "manual";
             await store.put("manual", 0, M.record(own));
             if (part.endsWith("blankcopy")) {
@@ -955,9 +965,10 @@ async function run(browser, part) {
             const menu = part === "manualnamesakedraftmenu";
             const separate = part.endsWith("copy");
             const idMatch = part.includes("draftid");
-            const backup = data.entries?.[0] ?? data.suites?.[0].project ?? data;
+            const backup = data.backup ?? data.entries?.[0] ?? data.suites?.[0].project ?? data;
             const draftId = idMatch ? "power-supply" : "meter-draft";
-            const incoming = [pack(data)];
+            const incoming = data.backup ? [{ ...pack(data.input), name: "earlier.json" },
+                { ...pack(backup), name: "DC_supply.project.json" }] : [pack(data)];
             if (part.endsWith("pair")) {
                 // Recreate the collection as exported before the rename.
                 const old = await p.evaluate(() => {
@@ -979,7 +990,7 @@ async function run(browser, part) {
                     await p.selectOption("[name=into]", "copy");
                     await inDialog("Continue");
                 } else {
-                    await click("Import files");
+                    await p.locator(".actions [data-action=loadsuites]").click();
                     await p.setInputFiles("[name=file]", incoming);
                     await inDialog("Import");
                 }
@@ -1019,7 +1030,8 @@ async function run(browser, part) {
                 assert.equal(placed.collection, "Rack (copy)");
                 assert.notEqual(placed.owner, "manual");
                 assert.deepEqual(await p.evaluate(async () => (await store.read("manual")).data.events), backup.events.slice(0, 3));
-            } else assert.equal(placed.owner, "manual");
+            } else if (data.backup) assert.equal(placed.collection, "New rack");
+            else assert.equal(placed.owner, "manual");
             assert.equal(placed.signed, firstDraft && !part.endsWith("entry"));
             assert.deepEqual(placed.keys, menu ? [null, draftId] : [firstDraft ? draftId : null, null]);
             assert.deepEqual(placed.credit, placed.signed ? [menu ? "Power Supply" : "DC supply"] : []);
@@ -6353,6 +6365,7 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftidblankcopy");
         await run(browser, "manualnamesakeoldcopy");
         await run(browser, "manualnamesakedraftidoldcopy");
+        await run(browser, "manualnamesakedraftidfresh");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");

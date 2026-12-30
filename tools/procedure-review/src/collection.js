@@ -1981,7 +1981,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         // can cross board labels even when both projects
                         // still carry the same internal name.
                         const inferred = !later.explicit && later.entry !== later.input && !later.entry.loose;
-                        const source = { file: later.input.file, inferredName: inferred ? later.entry.name : undefined };
+                        const source = { file: later.input.file, inferredName: inferred ? later.entry.name : undefined,
+                            manualEvents: s.project.events };
                         replacements.set(s, { ...s, project, [historySource]: source });
                         consumed.add(later.entry);
                         continue;
@@ -3214,10 +3215,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     let inferred = input.inferredName;
                     // The first draft can arrive inside this backup. Only
                     // an ID already held here establishes the destination.
-                    // A loose entry may have replaced an embedded ancestor
-                    // since fill(). Compare the actual backup to be saved.
-                    const copied = input.copiedManualEvents;
-                    if ((copied && restored && !startsWith(copied, restored.events)) ||
+                    // A loose entry may have replaced an embedded ancestor.
+                    // Compare the final backup against the copy source or,
+                    // on a fresh import, the listing that supplied its ID.
+                    const prior = input.priorManualEvents;
+                    if ((!before?.events.length && !s.key && prior && restored && !startsWith(prior, restored.events)) ||
                         (continuesHistory && !s.key && manualHistory(before))) {
                         const alternative = (label) => similar(placementNames, [suiteLabel(label)])
                             .find((row) => row !== s && emptySlot(row, projects))?.name;
@@ -3803,7 +3805,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && (!s.referenced || !!s.project),
                     entryFile: s.looseFile ?? s[copiedFile],
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
-                    copiedManualEvents: (s[copiedOwner] ?? s[inlineOwner])?.manualEvents,
+                    priorManualEvents: (s[copiedOwner] ?? s[inlineOwner] ?? s[historySource])?.manualEvents,
                     alias,
                     name: s.name,
                     sourceFile: s[historySource]?.file,
