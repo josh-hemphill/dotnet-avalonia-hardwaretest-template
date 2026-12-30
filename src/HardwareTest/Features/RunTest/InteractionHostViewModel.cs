@@ -38,6 +38,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     [Reactive] private bool _readoutReady = true;
     /// Set while a pause stops the live reading that the prompt needs.
     [Reactive] private string? _readoutNote;
+    /// Set on an ordinary prompt during a pause, which its answer ends.
+    [Reactive] private string? _pauseNote;
+    private bool _isQuestion;
     private OperatorPromptReadout? _requiredReadout;
     private InteractionFieldViewModel? _invalidChoice;
 
@@ -114,6 +117,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         ContinueAutomationName = request?.Wait is not null ? "Start wait" : "Continue operator prompt";
         IsMessageExpanded = false;
         IsWait = request?.Wait is not null;
+        _isQuestion = request is { Wait: null };
         IsWaitRunning = request?.Wait?.Running == true;
         CanSkipWait = request?.Wait?.CanSkip == true;
         _waitPause = IsWaitRunning ? request!.Wait!.Pause : WaitPausePolicy.Never;
@@ -167,7 +171,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     /// Its row must show its state, also if another request covers it before its card has been drawn.
     internal void Track(OperatorInteractionRequest? request)
     {
-        if (request?.ProducerStepId is { } step) _openRequests[step] = request;
+        if (request?.ProducerStepId is not { } step) return;
+        _openRequests[step] = request;
+        RefreshPause();
     }
 
     /// A request that is over does not return, so its entries must not fill a later one with the same ID.
@@ -195,6 +201,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         ContinueLabel = "Continue";
         ContinueAutomationName = "Continue operator prompt";
         ResetReadout();
+        _isQuestion = false;
         IsWait = false;
         IsWaitRunning = false;
         CanSkipWait = false;
@@ -341,6 +348,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
         var readingChanged = readingPaused != (ReadoutNote is not null);
         ReadoutNote = readingPaused ? "The run is paused, so there is no new reading. Select Resume before you continue." : null;
         if (readingChanged && _requiredReadout is { } readout) RetireReading(readout);
+        PauseNote = !paused || readingPaused || !_isQuestion ? null
+            : _openRequests.Values.Any(open => open.Wait is { Running: true, Pause: WaitPausePolicy.FreezeCountdown })
+                ? "A countdown is paused. Your answer also resumes it." : "The run is paused. Your answer also resumes it.";
         // A pause that was already on its way holds the program after any wait, also one that offers none.
         var pause = paused && IsWait && _waitPause == WaitPausePolicy.Never ? WaitPausePolicy.AfterWait : _waitPause;
         CanPauseWait = pause != WaitPausePolicy.Never || readingPaused;

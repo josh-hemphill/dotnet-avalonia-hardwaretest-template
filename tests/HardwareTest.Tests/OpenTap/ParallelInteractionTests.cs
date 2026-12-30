@@ -673,6 +673,38 @@ public sealed class ParallelInteractionTests
         Assert.Equal((stop || mean ? 0 : 1, stop ? 0 : 2), (meter.Configured, meter.Read));
     }
 
+    [Fact]
+    public async Task Starting_an_offered_wait_does_not_let_a_step_of_another_branch_in()
+    {
+        var time = new ManualTime();
+        using var control = new OpenTapRunControlState(time);
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        using ManualResetEventSlim shown = new(), starting = new();
+        var meter = new CountingMeter();
+        var late = new LateParent { Name = "Late", Before = () => { _ = shown.Wait(Limit); starting.Set(); } };
+        late.ChildTestSteps.Add(new AcquireVoltageStep { Name = "Acquire", Instrument = meter, SampleCount = 2, IntervalMs = 0 });
+        var started = false;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = RunBranches(context, new TimedWaitStep { Name = "Soak", DurationSeconds = 60, Skip = WaitSkipPolicy.BeforeStart }, late, value =>
+        {
+            if (value.InteractionRequest is not { Wait.Running: false } offer) return;
+            shown.Set();
+            Assert.True(starting.Wait(Limit));
+            Thread.Sleep(200); // The other step waits for the hold by now.
+            started = Answer(control, offer);
+            // This is the thread of the wait, so its countdown cannot open yet.
+            Thread.Sleep(300);
+        }, timeout.Token);
+        await time.Counting.WaitAsync(Limit);
+        Assert.True(started);
+        Assert.Equal((0, 0), (meter.Configured, meter.Read));
+        time.Advance(60);
+        Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);
+        Assert.Equal((1, 2), (meter.Configured, meter.Read));
+        Assert.True(control.WaitPauseGate(0));
+    }
+
     private static Task<OpenTapRunSummary> RunBranches(OpenTapRunContext context, ITestStep one, ITestStep two, Action<OpenTapProgress> report, CancellationToken stop)
     {
         var parallel = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.ParallelStep").CreateInstance();

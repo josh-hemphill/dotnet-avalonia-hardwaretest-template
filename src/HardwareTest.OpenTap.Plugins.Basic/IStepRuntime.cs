@@ -12,6 +12,10 @@ public interface IStepRuntime
 
     void WaitIfPaused();
 
+    /// Keeps other steps waiting in <see cref="WaitIfPaused"/> until it is disposed, also between two requests.
+    /// The step that holds them must not call WaitIfPaused itself. Null if the runtime cannot do this.
+    IDisposable? HoldOtherSteps() => null;
+
     /// Blocks until the host returns a response (typically after Avalonia Continue).
     OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request);
 

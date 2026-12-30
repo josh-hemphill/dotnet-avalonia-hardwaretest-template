@@ -799,6 +799,47 @@ public sealed class TimedWaitWorkflowTests
         Dispatcher.UIThread.RunJobs();
     }
 
+    [AvaloniaTheory]
+    [InlineData(900, 600)]
+    [InlineData(1280, 800)]
+    public async Task Prompt_over_a_frozen_countdown_says_that_the_answer_resumes_it(int width, int height)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var worker = E2EHarness.RequireApp().Services.GetRequiredService<OpenTapWorkerClient>();
+        var window = shown.Window;
+        (window.Width, window.Height) = (width, height);
+        shown.Main.NavigateToPageId("RunTest");
+        var card = shown.Main.RunTest.Interaction;
+        card.SettleDelay = _ => Task.CompletedTask;
+        using var cancellation = new CancellationTokenSource();
+        shown.Main.RunControl.AttachRun(cancellation);
+        shown.Main.RunControl.Pause();
+        var soak = OperatorInteractionRequest.ForWait("Let the unit warm up.", "Soak", 600, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown) with { ProducerStepId = Guid.NewGuid() };
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door.");
+        foreach (var request in new[] { soak, door })
+        {
+            worker.ApplyFromProgress(new() { Message = request.Message, AwaitingOperator = true, OperatorPromptMessage = request.Message, InteractionRequest = request });
+            shown.Main.RunTest.RevealWaitingOperatorRequest();
+            await E2EHarness.WaitUntilAsync(() => card.OperatorPromptMessage == request.Message, TimeSpan.FromSeconds(10), "The request never reached the card.");
+        }
+
+        await E2EHarness.PumpUiAsync();
+        var host = window.GetVisualDescendants().OfType<InteractionHostView>().Single(view => view.IsEffectivelyVisible);
+        var border = host.FindControl<Border>("PromptCard")!;
+        var note = host.FindControl<TextBlock>("PauseNote")!;
+        Assert.Equal("A countdown is paused. Your answer also resumes it.", note.Text);
+        foreach (var control in new Control[] { note, host.FindControl<Button>("ContinueButton")! })
+        {
+            Assert.True(control.IsEffectivelyVisible, control.Name);
+            Assert.InRange(control.TranslatePoint(default, border)!.Value.Y, 0, border.Bounds.Height - control.Bounds.Height);
+        }
+
+        Capture(window, $"prompt-over-paused-countdown-{width}");
+        card.Clear();
+        card.IsAwaitingOperator = false;
+        shown.Main.RunControl.DetachRun();
+    }
+
     private static void Capture(Window window, string name)
     {
         var directory = Environment.GetEnvironmentVariable("HARDWARETEST_UI_EVIDENCE_DIRECTORY");

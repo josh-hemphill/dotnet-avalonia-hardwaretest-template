@@ -282,6 +282,26 @@ public sealed class SkippedObservationTests
     }
 
     [Theory]
+    [InlineData(false, false, RunResult.Skipped)]
+    [InlineData(false, true, RunResult.Skipped)]
+    [InlineData(true, false, RunResult.Passed)]
+    public async Task Pass_of_an_empty_group_does_not_judge_the_reading_of_its_parent(bool evaluated, bool nested, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var parent = new Container(results =>
+        {
+            if (evaluated) results.Publish("Evaluated", ["Name", "Value", "Verdict"], "Level", 1.0, "Pass");
+            else results.Publish("Sample", ["Channel", "Value"], "VDC", 1.0);
+        }, Verdict.NotSet)
+        { Name = "Parent" };
+        var group = new TestGroupStep { Name = "Empty" };
+        if (nested) group.ChildTestSteps.Add(new TestGroupStep { Name = "Inner" });
+        parent.ChildTestSteps.Add(group);
+        var summary = await Execute(temp, new(), parent, Skip());
+        Assert.Equal(expected, summary.Result);
+    }
+
+    [Theory]
     [InlineData(true, Verdict.Pass, "SKIPPED")]
     [InlineData(true, Verdict.Fail, "FAIL")]
     [InlineData(false, Verdict.Pass, "PASS")]

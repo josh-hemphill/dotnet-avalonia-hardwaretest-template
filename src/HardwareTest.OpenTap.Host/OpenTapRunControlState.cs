@@ -27,6 +27,8 @@ public sealed class OpenTapRunControlState : IDisposable
     private bool _manualPause;
     // A stop has arrived. Its token can take a while to reach every open request.
     private bool _stopping;
+    // Steps that keep the program held between two requests of their own.
+    private int _holds;
     private CancellationTokenRegistration _stopRegistration;
     // Keyed by request: another prompt can cover a running wait on screen without ending it.
     private readonly Dictionary<string, WaitClock> _waitClocks = new(StringComparer.Ordinal);
@@ -340,7 +342,7 @@ public sealed class OpenTapRunControlState : IDisposable
             {
                 stop.ThrowIfCancellationRequested();
                 _cts?.Token.ThrowIfCancellationRequested();
-                paused = IsPaused || IsStopOnItsWay;
+                paused = IsHeld;
             }
 
             // Never call a product clock under the control lock. A pause must
@@ -367,7 +369,7 @@ public sealed class OpenTapRunControlState : IDisposable
                 {
                     stop.ThrowIfCancellationRequested();
                     _cts?.Token.ThrowIfCancellationRequested();
-                    if (!IsPaused && !IsStopOnItsWay) return;
+                    if (!IsHeld) return;
                 }
             }
             _ = _pauseGate.Wait(waitMs, stop);
@@ -633,10 +635,40 @@ public sealed class OpenTapRunControlState : IDisposable
     /// A stop has ended the countdowns, and the token that ends the program is not signalled yet. No step may start in between.
     private bool IsStopOnItsWay => _stopping && _cts is { IsCancellationRequested: false };
 
+    private bool IsHeld => IsPaused || IsStopOnItsWay || _holds > 0;
+
     private void SetPauseGate_NoLock()
     {
-        if (IsPaused || IsStopOnItsWay) _pauseGate.Reset();
+        if (IsHeld) _pauseGate.Reset();
         else _pauseGate.Set();
+    }
+
+    /// Keeps other steps from starting until it is disposed, also while no request is open.
+    internal IDisposable HoldOtherSteps() => new StepHold(this);
+
+    private sealed class StepHold : IDisposable
+    {
+        private OpenTapRunControlState? _control;
+
+        public StepHold(OpenTapRunControlState control)
+        {
+            _control = control;
+            Change(control, 1);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _control, null) is { } control) Change(control, -1);
+        }
+
+        private static void Change(OpenTapRunControlState control, int by)
+        {
+            lock (control._sync)
+            {
+                control._holds += by;
+                control.SetPauseGate_NoLock();
+            }
+        }
     }
 
     public OperatorInteractionResponse HandleInteraction(OperatorInteractionRequest request)

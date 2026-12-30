@@ -111,6 +111,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     public void WaitIfPaused() => Control.WaitIfPaused();
 
+    public IDisposable HoldOtherSteps() => Control.HoldOtherSteps();
+
     void IExecutionResourceBudget.ReserveHardwareOperations(int count)
         => ReserveHardwareOperations(count);
 

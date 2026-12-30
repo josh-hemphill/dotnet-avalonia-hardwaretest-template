@@ -86,6 +86,9 @@
       <TextBlock x:Name="ReadoutNote" DockPanel.Dock="Bottom" Margin="0,6,0,0" Text="{Binding Interaction.ReadoutNote}" TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Polite"
                  IsVisible="{Binding Interaction.ReadoutNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+      <TextBlock x:Name="PauseNote" DockPanel.Dock="Bottom" Margin="0,6,0,0" Text="{Binding Interaction.PauseNote}" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite"
+                 IsVisible="{Binding Interaction.PauseNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
 
       <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="0,0,0,6"
                  KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">

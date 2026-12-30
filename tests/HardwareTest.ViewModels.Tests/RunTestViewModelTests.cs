@@ -2404,7 +2404,7 @@ public sealed class RunTestViewModelTests
         vm.UiScheduler = action => action();
         vm.Interaction.SettleDelay = _ => Task.CompletedTask;
         vm.IsRunning = true;
-        var soak = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown);
+        var soak = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown) with { ProducerStepId = Guid.NewGuid() };
         var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
         session.BeginInteraction(soak);
         vm.RevealWaitingOperatorRequest();
@@ -2414,13 +2414,35 @@ public sealed class RunTestViewModelTests
         session.BeginInteraction(door);
         vm.IngestProgress(new OpenTapProgress { Message = door.Message, AwaitingOperator = true, InteractionRequest = door });
         Assert.Equal((door.Id, false), (vm.Interaction.RequestId, vm.Interaction.IsWaitRunning));
+        // The operator has to know this before answering.
+        Assert.Equal("A countdown is paused. Your answer also resumes it.", vm.Interaction.PauseNote);
         await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Null(vm.Interaction.PauseNote);
 
         // Continue ends the pause in the host, so the returned card must not claim that its countdown is frozen.
         Assert.Equal((soak.Id, true, true), (vm.Interaction.RequestId, vm.Interaction.IsAwaitingOperator, vm.Interaction.IsWaitRunning));
         Assert.False(control.IsPaused || vm.Interaction.IsWaitFrozen);
         vm.IngestProgress(session.CloseWait(soak));
         Assert.False(vm.Interaction.IsAwaitingOperator);
+        session.Abort();
+    }
+
+    [Fact]
+    public void Prompt_says_that_its_answer_ends_a_pause()
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.IsRunning = true;
+        session.BeginInteraction(OperatorInteractionRequest.ConfirmOnly("Close the door"));
+        vm.RevealWaitingOperatorRequest();
+        Assert.Null(vm.Interaction.PauseNote);
+        control.Pause();
+        session.Pause();
+        Assert.Equal("The run is paused. Your answer also resumes it.", vm.Interaction.PauseNote);
         session.Abort();
     }
 

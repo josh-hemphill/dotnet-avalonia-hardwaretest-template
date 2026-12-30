@@ -69,43 +69,35 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
             throw;
         }
 
+        string outcome;
+        double waited;
+        // Start closes the offer before the countdown opens. No other branch may begin a step in between.
+        using (HoldOtherSteps()) (outcome, waited) = OfferAndCount();
+        // Record first. A stop that arrives now ends the program, not the wait that already ended.
+        Finish(outcome, waited);
+        // The answer can also arrive just before the stop itself.
+        HoldIfPaused();
+    }
+
+    private (string Outcome, double Waited) OfferAndCount()
+    {
         if (Skip is WaitSkipPolicy.BeforeStart or WaitSkipPolicy.BeforeStartOrWhileWaiting)
         {
             var offer = RequestInteraction(OperatorInteractionRequest.ForWait(Message, Name, DurationSeconds, canSkip: true, running: false, Pause,
                 canSkipLater: Skip == WaitSkipPolicy.BeforeStartOrWhileWaiting));
-            if (offer.Skipped)
-            {
-                Finish(SkippedOutcome, 0);
-                HoldIfPaused();
-                return;
-            }
-
-            if (offer.Cancelled || TapThread.Current.AbortToken.IsCancellationRequested)
-            {
-                Finish(StoppedOutcome, 0);
-                return;
-            }
+            if (offer.Skipped) return (SkippedOutcome, 0);
+            if (offer.Cancelled || TapThread.Current.AbortToken.IsCancellationRequested) return (StoppedOutcome, 0);
         }
 
         Log.Info("Timed wait: {0} s. {1}", DurationSeconds, Message);
         var response = RequestInteraction(OperatorInteractionRequest.ForWait(Message, Name, DurationSeconds,
             canSkip: Skip is WaitSkipPolicy.WhileWaiting or WaitSkipPolicy.BeforeStartOrWhileWaiting, running: true, Pause));
-        if (response.Cancelled)
-        {
-            Finish(StoppedOutcome, response.WaitedSeconds);
-            return;
-        }
-
+        if (response.Cancelled) return (StoppedOutcome, response.WaitedSeconds);
+        if (response.Skipped) return (SkippedOutcome, response.WaitedSeconds);
+        if (response.WaitElapsed) return (CompletedOutcome, response.WaitedSeconds);
         // A host that merely acknowledges the prompt did not hold the procedure.
-        if (!response.Skipped && !response.WaitElapsed)
-        {
-            TapThread.ThrowIfAborted();
-            throw new InvalidOperationException("This plan requires a host that supports timed waits.");
-        }
-
-        // Record first. A stop that arrives now ends the program, not the wait that already ended.
-        Finish(response.Skipped ? SkippedOutcome : CompletedOutcome, response.WaitedSeconds);
-        HoldIfPaused();
+        TapThread.ThrowIfAborted();
+        throw new InvalidOperationException("This plan requires a host that supports timed waits.");
     }
 
     /// Holds here, not in the next step: not every step can pause before it touches hardware. The pause comes first,
@@ -126,10 +118,7 @@ public sealed class TimedWaitStep : RuntimeAwareTestStep
         switch (outcome)
         {
             case CompletedOutcome: UpgradeVerdict(Verdict.Pass); break;
-            case StoppedOutcome:
-                UpgradeVerdict(Verdict.Aborted);
-                HoldIfPaused(); // The answer can arrive just before the stop itself.
-                break;
+            case StoppedOutcome: UpgradeVerdict(Verdict.Aborted); break;
             default: Log.Info("Timed wait skipped by the operator."); break;
         }
     }

@@ -5,7 +5,7 @@ namespace HardwareTest.OpenTap.Host;
 internal sealed partial class ProgressResultListener
 {
     [Flags]
-    private enum Observations { None = 0, Pass = 1, Skip = 2, Fail = 4, Cancel = 8, Error = 16, Pending = 32, SkipWait = 64, Work = 128 }
+    private enum Observations { None = 0, Pass = 1, Skip = 2, Fail = 4, Cancel = 8, Error = 16, Pending = 32, SkipWait = 64, Work = 128, Empty = 256 }
 
     // Key by execution, never by name, authored step or "current" step. Result callbacks
     // can arrive on either side of completion, including after the next repeat starts.
@@ -157,10 +157,15 @@ internal sealed partial class ProgressResultListener
             var evidence = _observations.GetValueOrDefault(id) | inside;
             // Only a group or loop is nothing but its children. Another parent of a skipped wait can have done work of its own.
             var container = OpenTapStepKinds.IsGrouping(execution.Step) && step.Message is "Pass" or "NotSet";
-            if (container && evidence == Observations.None) _ = empty.Add(id);
+            if (container && (evidence & ~Observations.Empty) == Observations.None)
+            {
+                _ = empty.Add(id);
+                evidence |= Observations.Empty;
+            }
+
             if (!container && children.Contains(id)) evidence |= Observations.Work;
             // A step can take a reading and explain a skip in separate tables. Its Pass is its own
-            // unless a child did something. A skipped wait did nothing.
+            // unless it can come from a child. A skipped wait passes nothing on, but an empty group passes.
             if (_completedVerdicts[id] == "Pass" && (inside & ~Observations.SkipWait) == 0 && measured.Contains(id)) evidence |= Observations.Pass;
             if (_measurementOutcomes.ContainsKey(id)) evidence |= Observations.Fail;
             // A negative row in another step also blocks a mixed group, even if

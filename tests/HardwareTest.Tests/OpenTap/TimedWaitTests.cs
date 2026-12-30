@@ -416,7 +416,7 @@ public sealed class TimedWaitTests
         using var control = new OpenTapRunControlState();
         var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = WaitPausePolicy.AfterWait };
-        var plan = Plan(Guard(wait, seconds: 2));
+        var plan = Plan(Guard(wait));
         // The engine raises this on the thread of the step, and the guard ends that thread when its time is up.
         plan.BreakOffered += (_, offered) =>
         {
@@ -571,8 +571,9 @@ public sealed class TimedWaitTests
         Assert.Equal(1, meter.Queries);
     }
 
-    /// A Time Guard that lets the program go on when its time is up.
-    private static ITestStep Guard(ITestStep child, double seconds = 1)
+    /// A Time Guard that lets the program go on when its time is up. Its real clock also counts the start of the child,
+    /// so the time leaves room for a slow machine. Tests that need an exact order use <see cref="EndedBranch"/>.
+    private static ITestStep Guard(ITestStep child, double seconds = 5)
     {
         OpenTapPluginSearch.SearchSerialized();
         var guard = EngineStep("TimeGuardStep");
@@ -596,12 +597,18 @@ public sealed class TimedWaitTests
     public async Task Pause_still_holds_the_program_when_a_Time_Guard_runs_out(WaitSkipPolicy skip, bool stop)
     {
         using var control = new OpenTapRunControlState();
-        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously), opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var next = 0;
-        var running = RunPlanAsync(Plan(Guard(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip, Pause = WaitPausePolicy.FreezeCountdown }),
-            new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
+        var guard = new EndedBranch { Name = "Guard", When = opened.Task };
+        guard.ChildTestSteps.Add(new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip, Pause = WaitPausePolicy.FreezeCountdown });
+        var running = RunPlanAsync(Plan(guard, new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
         {
-            if (value.InteractionRequest is not null && !value.IsInteractionUpdate) context.Pause();
+            if (value.InteractionRequest is not null && !value.IsInteractionUpdate)
+            {
+                context.Pause();
+                _ = opened.TrySetResult();
+            }
+
             if (value.ClosedInteractionId is not null) _ = closed.TrySetResult();
         }, control: control);
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(20));
@@ -628,9 +635,10 @@ public sealed class TimedWaitTests
         var finishedFirst = false; // Noted by the event itself, because the test can continue much later.
         var next = 0;
         var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip, Pause = WaitPausePolicy.AfterWait };
-        var watch = new AbortWatch { Name = "Watch", Aborted = () => expired.TrySetResult() };
-        watch.ChildTestSteps.Add(wait);
-        var running = RunPlanAsync(Plan(Guard(watch, seconds: 2), new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
+        // Ends its branch as a Time Guard does, but only once the wait is over.
+        var guard = new EndedBranch { Name = "Guard", When = finished.Task, Ended = () => expired.TrySetResult() };
+        guard.ChildTestSteps.Add(wait);
+        var running = RunPlanAsync(Plan(guard, new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
         {
             if (value.Verdict is "Pass" or "Skipped" && !finished.Task.IsCompleted)
             {
@@ -1306,16 +1314,36 @@ public sealed class TimedWaitTests
         public override void Reset() { }
     }
 
-    /// Tells when a Time Guard around it runs out.
+    /// Runs its children on a thread of their own and ends that thread on request, like a Time Guard whose time is up.
     [AllowAnyChild]
-    public sealed class AbortWatch : TestStep
+    public sealed class EndedBranch : TestStep
     {
-        internal Action Aborted { get; init; } = () => { };
+        internal Task When { get; init; } = Task.CompletedTask;
+        internal Action Ended { get; init; } = () => { };
 
         public override void Run()
         {
-            using var registration = TapThread.Current.AbortToken.Register(Aborted);
-            _ = RunChildSteps();
+            using var done = new ManualResetEventSlim();
+            var branch = TapThread.Start(() =>
+            {
+                try
+                {
+                    _ = RunChildSteps();
+                }
+                catch (OperationCanceledException)
+                {
+                    // Ended below.
+                }
+                finally
+                {
+                    done.Set();
+                }
+            }, "Branch");
+            _ = When.Wait(TimeSpan.FromSeconds(20));
+            branch.Abort();
+            Ended();
+            done.Wait();
+            Verdict = Verdict.Inconclusive; // Instead of what its children reported, as a Time Guard does.
         }
     }
 
