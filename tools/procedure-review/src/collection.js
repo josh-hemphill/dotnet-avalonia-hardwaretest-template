@@ -1564,20 +1564,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const namedTogether = x.input === y.input && sameName && (
                 packed(x.input).some((s) => s !== y.entry && !s.loose && s.name === x.p.name) ||
                 (!y.named.length && owner && owner === y.stored && x.entry.name === owner.name && label(y) === x.p.name));
-            const names = [label(y), ...knownNames(owner)];
+            const board = y.fileBoard ?? label(y);
+            const names = [board, ...knownNames(owner)];
             const file = x.entry === x.input ? x.input.file : x.entry.looseFile;
             // A standalone backup may be saved under a date or a note.
-            // Generated download names and collection keys carry labels.
+            // Generated download names, collection keys and filenames
+            // matching a listed suite carry board labels.
             const generated = /\.project(?: \(\d+\))?\.json$/i.test(file);
+            const sameProject = names.includes(x.p.name) || (sameName && !!y.fileBoard);
+            // Exact filenames can distinguish two listed suites even
+            // when their labels differ only in punctuation.
+            const matchesBoard = x.fileBoard && y.fileBoard ? x.fileBoard === y.fileBoard :
+                x.filed && names.some((name) => plain(name) === plain(x.filed));
             const differentFile = x.filed && !namedTogether &&
-                (generated || x.entry.looseFile || !names.includes(x.p.name)) &&
-                !names.some((name) => plain(name) === plain(x.filed));
+                (generated || x.entry.looseFile || x.fileBoard || !sameProject) && !matchesBoard;
             const differentProject = !x.explicit && y.explicit && owner && sameName &&
                 !namedTogether && !names.includes(x.p.name) && projects.get(owner.project)?.name !== x.p.name;
             if (differentFile || differentProject) {
-                const other = differentFile ? x.filed : x.p.name;
+                const other = differentFile ? x.fileBoard ?? x.filed : x.p.name;
                 conflictingLabels.set(x.p, other);
-                refuse(x, "“" + other + "” shares history with “" + label(y) +
+                refuse(x, "“" + other + "” shares history with “" + board +
                     "”. Compare the reviews and load the backup from the intended suite.");
                 return false;
             }
@@ -1632,6 +1638,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const leaf = file.split("/").at(-1);
                     const original = leaf.replace(/(\.project) \(\d+\)(?=\.json$)/i, "$1");
                     x.filed = original === leaf ? picks?.[0] : outer(original, x.p.name, expectedNames).picks[0];
+                    if (x.filed && x.entry === x.input) {
+                        const matches = similar(expected, [x.filed]);
+                        if (matches.length === 1) x.fileBoard = matches[0].name;
+                    }
                 }
                 const stored = x.entry.looseFile ? listed?.owner ?? destination(x, true) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
@@ -1786,7 +1796,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // check the other's label before treating it as a duplicate.
             const downloads = [];
             for (const x of group.filter((x) => x.input === x.entry && !rejected.has(x.entry) &&
-                (x.named.length || x.stored)).sort((a, b) => Number(!!a.filed) - Number(!!b.filed))) {
+                (x.named.length || x.stored || x.fileBoard)).sort((a, b) => Number(!!a.filed) - Number(!!b.filed))) {
                 const duplicate = downloads.find((y) => x.p.name === y.p.name && sameListing(x, y) &&
                     x.p.events.length === y.p.events.length && startsWith(x.p.events, y.p.events));
                 if (!duplicate) downloads.push(x);
@@ -2661,8 +2671,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // The backup of a suite made by hand has no project ID, so its name finds that suite.
                     const loaded = restored && !key
                         ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
+                    // An exact backup filename can propose a blank manual
+                    // suite. Confirm the assignment just as for an empty slot.
+                    const blank = (x) => manualHistory(restored) && !key && !x.key &&
+                        !current(x).events.length && picks?.includes(x.name) && !touched.has(x);
                     const free = listed.filter((x) => (!restored || !x.needsDraft || (x.name === key && x.name === restored.name)) &&
-                        (current(x) ? loaded.includes(x) : !touched.has(x)) && !leaves(x, input));
+                        (current(x) ? loaded.includes(x) || blank(x) : !touched.has(x)) && !leaves(x, input));
                     const meant = similar(free, own),
                         filed = similar(free, label);
                     const both = meant.filter((x) => filed.includes(x));

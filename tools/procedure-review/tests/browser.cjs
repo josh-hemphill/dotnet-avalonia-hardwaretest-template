@@ -2366,7 +2366,7 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
-        "batchsign", "batchwithdraw", "batchempty", "batchblank", "mixedsign", "mixedwithdraw",
+        "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "mixedsign", "mixedwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2377,7 +2377,8 @@ async function run(browser, part) {
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
         const withdraw = part.endsWith("withdraw");
-        const emptyBoard = part === "batchempty" || part === "batchblank";
+        const plainBoards = part === "plainboards";
+        const emptyBoard = part === "batchempty" || part === "batchblank" || plainBoards;
         const mixed = part.startsWith("mixed");
         const peer = part.startsWith("mixedpeer");
         const snapshot = part.startsWith("mixedsnapshot");
@@ -2423,7 +2424,7 @@ async function run(browser, part) {
             const project = M.record({ ...t, name: batch ? board : withdraw ? "Board A" : "Template" });
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: board, project }, ...(batch ? [sibling] : [])] };
-        }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || part.startsWith("batch"),
+        }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || plainBoards || part.startsWith("batch"),
             emptyBoard, blank: part === "batchblank", emptyA, fork, board, missing, renamed, previous,
             setup: part.includes("own") ? "Board A" : "Template" });
         if (stale) {
@@ -2452,6 +2453,11 @@ async function run(browser, part) {
             });
         };
         let files;
+        if (plainBoards) {
+            const [b, a] = incoming.suites;
+            files = [{ ...pack(a.project), name: "Board A.json" },
+                { ...pack({ ...b.project, name: "Template" }), name: "Board B.json" }];
+        }
         if (mixed) {
             const sibling = incoming.suites.pop();
             const project = { ...sibling.project, name: template || previous ? "Template" : sibling.name };
@@ -2541,6 +2547,31 @@ async function run(browser, part) {
             assert.deepEqual(await p.evaluate(async () => (await store.read("b")).data.events.length), withdraw ? 3 : 2);
             assert.deepEqual(errors, []);
             console.log("PASS · a peer listing cannot transfer a decision · " + part);
+            return ctx.close();
+        }
+        if (plainBoards) {
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            assert.match(await p.innerText("dialog"),
+                /Project · Template[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
+            await inDialog("Use these matches");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            assert.match(await p.innerText("dialog"), /“Board A” shares history with “Board B”[\s\S]*intended suite/);
+            assert.doesNotMatch(await p.innerText("dialog"), /predates/);
+            await close();
+            assert.deepEqual(await approvals(), ["Board B"]);
+            await click("Actions for Board A");
+            await inDialog("Load its draft");
+            await p.setInputFiles("[name=file]", files[0]);
+            await inDialog("Load");
+            await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            assert.match(await p.innerText("dialog"), /1 new[\s\S]*New\s+Board A/);
+            await close();
+            assert.deepEqual(await approvals(), ["Board B"]);
+            assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) =>
+                audit.projects.get(s.project).events.length)), [3, 4]);
+            assert.deepEqual(errors, []);
+            console.log("PASS · separate board filenames retain the shared finding and only B's sign-off");
             return ctx.close();
         }
         if (emptyBoard) {
@@ -5845,6 +5876,7 @@ async function run(browser, part) {
         await run(browser, "batchsign");
         await run(browser, "batchwithdraw");
         await run(browser, "batchempty");
+        await run(browser, "plainboards");
         await run(browser, "batchblank");
         await run(browser, "mixedsign");
         await run(browser, "mixedwithdraw");

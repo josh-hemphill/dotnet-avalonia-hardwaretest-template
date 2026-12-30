@@ -6251,6 +6251,39 @@ test("an unfilled or diverged board's download still identifies shared work · "
             }
         }
 });
+test("standalone filenames distinguish listed boards sharing a template and a finding", () => {
+    const signed = signedManual("Template");
+    const first = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    M.apply(first, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+    for (const board of ["Board B", "Board-A"]) for (const blank of [false, true])
+    for (const action of ["sign", "finding", "duplicate"])
+    for (const reverse of [false, true]) {
+        const w = world();
+        w.load([manualCollection("local", ...["Board A", board].map((name, i) => ({
+            id: "s" + i, name, ...(blank ? { project: M.record(M.project("Template")) } : {}),
+        })))]);
+        const last = structuredClone(first);
+        if (action === "sign") review(last);
+        if (action === "finding") M.apply(last, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "B" });
+        const a = { ...manualBackup(first), file: "Board A.json" };
+        const b = { ...manualBackup(last), file: board + ".json" };
+        const result = w.load(reverse ? [b, a] : [a, b]);
+        const keepA = action === "duplicate" && !reverse;
+        const [kept, other] = keepA ? ["Board A", board] : [board, "Board A"];
+        assert.deepEqual(actions(result), [kept + (blank ? " updated" : " new")]);
+        assert.equal(result.changes[0].confirmMatch, kept);
+        assert.deepEqual(result.changes[0].related, [other]);
+        assert.equal(result.problems.length, 1);
+        assert.equal(result.problems[0].file, other + ".json");
+        assert.match(result.problems[0].message, /shares history with .*intended suite/);
+        assert.doesNotMatch(result.problems[0].message, /predates/);
+        assert.deepEqual(w.project(kept).events, last.events);
+        assert.equal(w.project(other)?.events.length ?? 0, 0);
+        assert.deepEqual(w.load([keepA ? b : a], keepA ? 1 : 0).problems, []);
+        assert.deepEqual(w.project(other).events, first.events);
+        assert.deepEqual(w.project(kept).events, last.events);
+    }
+});
 test("refusing a download still leaves its findings available for comparison", () => {
     const signed = signedManual("Template");
     const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });

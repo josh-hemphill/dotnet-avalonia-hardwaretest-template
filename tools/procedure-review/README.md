@@ -88,7 +88,7 @@ If two people independently attach copies of a hand-built template with distinct
 
 Opening a collection as a separate copy keeps its suite IDs. If the same ID has different names in the two collections, check the saved and expected names before accepting new manual review work. If these are different boards, cancel and add the other board as a new suite. Load its project backup from that suite’s menu. The browser remembers a confirmed match locally. After exporting and restoring a collection, you may need to confirm the match again.
 
-When two files contain the same manual history, importing them together can flag one as identical or older. For separate boards with different IDs, check their names and import the files one at a time. If they share an ID, add a new suite and load its project backup as described above. Check the suite list and review counts before exporting.
+When two files contain the same manual history, importing them together can flag one as identical or older. A custom filename such as `Monday.json` may be treated as a note unless it names a listed suite. For separate boards with different IDs, check their names and import the files one at a time. If they share an ID, add a new suite and load its project backup as described above. Check the suite list and review counts before exporting.
 
 A downloaded project backup can carry a renamed suite's label. Loading a continuation keeps the original hand-built project name so you can switch between project backups and collection files. If a different suite shares more of its review history, the import report names that suite and leaves the backup unloaded. Compare the histories, then load the backup from the intended suite's menu.
 
