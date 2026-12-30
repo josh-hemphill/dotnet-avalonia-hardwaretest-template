@@ -398,6 +398,8 @@ public sealed class HelperWorkerQualificationTests
     [InlineData("unsafe-terminal")]
     [InlineData("unreadable")]
     [InlineData("unreadable-unsafe")]
+    [InlineData("unreadable-unreleased")]
+    [InlineData("answered-unreleased")]
     [InlineData("early-stop")]
     [InlineData("stop")]
     [InlineData("stop-unsafe")]
@@ -411,7 +413,7 @@ public sealed class HelperWorkerQualificationTests
     {
         using var root = new TempDataDirectory();
         const string driver = "keysight.34461a";
-        var unreadable = scenario is "unreadable" or "unreadable-unsafe";
+        var unreadable = scenario is "unreadable" or "unreadable-unsafe" or "unreadable-unreleased";
         var query = Query("*IDN?", unreadable ? "garbled" : "Keysight,34461A,MY0000,1.0");
         if (scenario is "stop" or "stop-unsafe" or "stop-clear") query["blockUntilAbort"] = true;
         var transcript = new JsonArray { query, new JsonObject { ["kind"] = "close" } };
@@ -456,8 +458,14 @@ public sealed class HelperWorkerQualificationTests
         }
         // The instrument has answered, and only the private Worker still has to close.
         if (scenario == "late-stop") worker.IdentityWorkerRetiring = worker.StopStationIdentity;
-        // The host or the connector refuses the session, and then cannot close it.
-        var unreleased = scenario switch { "unreleased" => "fail-setup-and-release.fixture", "unreleased-gpib" => "wrong-address-and-release.fixture", _ => null };
+        // Release can fail during setup or after the instrument has answered.
+        var unreleased = scenario switch
+        {
+            "unreleased" => "fail-setup-and-release.fixture",
+            "unreleased-gpib" => "wrong-address-and-release.fixture",
+            "unreadable-unreleased" or "answered-unreleased" => "fail-release.fixture",
+            _ => null,
+        };
         if (unreleased is not null) await File.WriteAllTextAsync(Path.Combine(root.Path, unreleased), "");
         if (scenario == "early-stop") await File.WriteAllTextAsync(Path.Combine(root.Path, "hold-dispatch.fixture"), "");
         if (scenario == "program-changed") await File.WriteAllTextAsync(Path.Combine(root.Path, "change-program.fixture"), path);
@@ -498,10 +506,16 @@ public sealed class HelperWorkerQualificationTests
             // An open instrument must not read like an ordinary failure or stop, and the reason stays.
             Assert.Equal(!station.Interlock.IsRecoveryConfirmed,
                 error.Message.Contains("did not confirm its safe state. Physical runs stay unavailable", StringComparison.Ordinal));
-            if (unreadable)
+            const string reason = "Identity requires four fields";
+            const string warning = "The station did not confirm its safe state. Physical runs stay unavailable until its recovery is confirmed.";
+            if (unreleased == "fail-release.fixture")
             {
-                const string reason = "Identity requires four fields";
-                const string warning = "The station did not confirm its safe state. Physical runs stay unavailable until its recovery is confirmed.";
+                Assert.Contains("Fixture failure in Dispose", error.Message, StringComparison.Ordinal);
+                Assert.Equal(unreadable, error.Message.Contains(reason, StringComparison.Ordinal));
+                Assert.EndsWith(Environment.NewLine + warning, error.Message, StringComparison.Ordinal);
+            }
+            else if (unreadable)
+            {
                 Assert.Equal(terminalSafe ? reason : reason + Environment.NewLine + warning, error.Message);
             }
             if (unreleased is not null) Assert.StartsWith(error.InnerException!.Message, error.Message, StringComparison.Ordinal);

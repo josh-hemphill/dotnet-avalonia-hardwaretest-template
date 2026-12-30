@@ -324,6 +324,7 @@ internal sealed class ScriptedStation
                         if (_pending is not null) throw Fail("Close with undrained response.");
                         _ = Next("close");
                         if (_index != _commands.Length) throw Fail("Close before the transcript completed.");
+                        if (File.Exists(Path.Combine(_directory, "fail-release.fixture"))) throw new IOException("Fixture failure in Dispose");
                         if (File.Exists(Path.Combine(_directory, "provider-violations.log"))) throw Fail("A previous fixture protocol violation remains unresolved.");
                         File.WriteAllText(Path.Combine(_directory, "provider-terminal.json"), JsonSerializer.Serialize(new
                         {

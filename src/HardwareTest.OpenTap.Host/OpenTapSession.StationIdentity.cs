@@ -87,8 +87,19 @@ public sealed partial class OpenTapSession
             // A silent or different instrument, or Stop, ends this query like a failed run.
             // The application still asks the station for its own terminal feedback. An
             // unresolved close throws, which leaves physical reuse latched unavailable.
-            catch (Exception error) when (!opening || !Unreleased(error)) { failure = error; }
-            finally { owner.Close(); }
+            catch (Exception error)
+            {
+                failure = error;
+                if (opening && Unreleased(error)) throw;
+            }
+            finally
+            {
+                try { owner.Close(); }
+                catch (Exception closeError) when (failure is not null)
+                {
+                    throw new AggregateException("Instrument identity query and session close both failed.", failure, closeError);
+                }
+            }
         }
         finally
         {
