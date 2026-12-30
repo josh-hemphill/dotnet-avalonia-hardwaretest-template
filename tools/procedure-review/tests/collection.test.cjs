@@ -6206,12 +6206,21 @@ test("a project download remains distinct from a different saved board in the ba
         const plan = C.plan(w.col, w.projects, inputs);
         assert.deepEqual(w.file(), saved);
         assert.ok(!plan.problems.some((x) => /predates/.test(x.message)));
-        if (layout === "filename" || (layout === "unlabelled" && action === "independent")) {
-            // Within one manifest, a conflicting filename or a loose fork
-            // requires separate imports before either board can change.
+        if (layout === "filename" || layout === "unlabelled") {
+            // A fork still requires separate imports. When the filename
+            // agrees with the project, identify the shared new finding
+            // on both boards just as for a neutral filename.
             assert.deepEqual(plan.changes, []);
             assert.equal(plan.problems.length, 2);
-            for (const problem of plan.problems) assert.match(problem.message, /Several entries fit.*one at a time/);
+            if (action === "independent") {
+                for (const problem of plan.problems) assert.match(problem.message, /Several entries fit.*one at a time/);
+            } else {
+                const messages = new Map(plan.problems.map((p) => [p.file, p.message]));
+                assert.match(messages.get("Board A"), /more review history with “Board B”.*intended suite/);
+                assert.match(messages.get("Board B"), /more review history with “Board A”.*intended suite/);
+                assert.deepEqual(w.load(inputs).changes, []);
+                assert.deepEqual(w.file().suites, saved.suites);
+            }
             continue;
         }
         if (action === "independent") {
