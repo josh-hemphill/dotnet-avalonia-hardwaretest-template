@@ -2767,11 +2767,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     next.suites.find((x) => (id && x.id === id) || (input.owner && x.project === input.owner));
                 const looseBlank = fallback.has(input) && !input.listingId;
                 if (looseBlank && !s && target === null) {
-                    const { label, picks } = labels(input, listed.map((row) => row.name));
-                    const meant = contentMatches(listed, own);
-                    const wrong = apart(similar(listed, label), meant);
+                    // A packed review can introduce a new suite whose
+                    // download uses the suite label, not the project name.
+                    // Include successful placements when checking for an
+                    // exact match, without making them available to fill.
+                    const placed = next.suites.filter((row) => !brought.has(row.id) || touched.has(row));
+                    const { label, picks } = labels(input, placed.map((row) => row.name));
+                    const meant = contentMatches(placed, own);
+                    const wrong = apart(similar(placed, label), meant);
                     if (wrong) throw misfiled(wrong);
-                    const slot = called(listed, [...own, ...(picks ?? label)]);
+                    const wanted = [...own, ...(picks ?? label)];
+                    const slot = called(placed.some((row) => wanted.includes(row.name)) ? placed : listed, wanted);
                     if (slot && touched.has(slot)) continue;
                 }
                 if (ambiguous.has(key)) {

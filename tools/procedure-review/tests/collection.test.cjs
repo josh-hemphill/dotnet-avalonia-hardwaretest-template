@@ -6382,6 +6382,29 @@ test("a loose blank gives way to the actual placement even when file and project
         assert.deepEqual(approvedSuites(w), kind === "raw" ? [] : [destination]);
     }
 });
+test("a blank download cannot duplicate a freshly packed board under its suite label", () => {
+    for (const sibling of [null, "Board-A", "Template"]) for (const reverse of [false, true])
+    for (const custom of [false, true]) {
+        const w = world(), p = signedManual("Template");
+        const a = { id: "a", name: "Board A", project: M.record(p) };
+        const packed = manualCollection("saved", a, ...(sibling ? [{ id: "b", name: sibling }] : []));
+        const blank = custom ? file(M.record(M.project("Unassigned")), "Board A.json", "backup") :
+            manualBackup(M.project(a.name));
+        const r = w.load(reverse ? [packed, blank] : [blank, packed]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r), ["Board A new"]);
+        assert.deepEqual(w.col.suites.map((s) => s.id), sibling ? ["a", "b"] : ["a"]);
+        assert.deepEqual(r.without, sibling ? [sibling] : []);
+        assert.deepEqual(approvedSuites(w), [a.name]);
+        const later = { ...structuredClone(p), name: a.name };
+        M.apply(later, { type: "reopen", id: 1 });
+        const update = w.load([manualBackup(later)]);
+        assert.deepEqual(update.problems, []);
+        assert.deepEqual(actions(update), ["Board A updated"]);
+        assert.deepEqual(approvedSuites(w), []);
+        assert.deepEqual(w.project(a.name).events, later.events);
+    }
+});
 test("packed drafts and keyed backups fill saved blank projects just like standalone files", () => {
     for (const kind of ["draft", "draft first", "manual first"])
     for (const collector of [false, true]) for (const differs of [false, true]) {

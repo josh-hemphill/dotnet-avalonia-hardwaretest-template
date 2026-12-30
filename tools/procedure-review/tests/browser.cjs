@@ -644,17 +644,19 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["manualunits", "manualemptyname", "manualblanksnapshot", "blankexpected", "blankwithdraw",
-        "blankdraft", "blanktransition", "blankloose", "blankcollected"].includes(part)) {
+        "blankdraft", "blanktransition", "blankloose", "blankcollected", "blankpacked"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const loose = part === "blankloose";
-        const expected = part === "blankexpected" || part === "blankdraft" || loose, withdraw = part === "blankwithdraw";
+        const packed = part === "blankpacked";
+        const expected = part === "blankexpected" || part === "blankdraft" || loose || packed, withdraw = part === "blankwithdraw";
         const collected = part === "blankcollected";
         const snapshot = part === "manualblanksnapshot" || expected || withdraw || part === "blanktransition" || collected;
         const empty = part === "manualemptyname" || snapshot;
         const backup = await p.evaluate(async ({ empty, snapshot, expected, withdraw, part, example }) => {
             const name = empty ? "Board A" : "10 mV";
             const data = C.expect(C.create("Bench"), [name]);
+            if (part === "blankpacked") data.suites = [];
             const q = M.project(name);
             M.apply(q, { type: "add", names: ["Meter"], group: "Own" });
             const source = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -684,18 +686,20 @@ async function run(browser, part) {
             return M.record(q);
         }, { empty, snapshot, expected, withdraw, part, example });
         const saved = await p.evaluate(() => store.read());
-        await click("Import files");
+        await p.locator(".actions [data-action=loadsuites]").click();
         if (snapshot) {
-            const own = await p.evaluate((withdraw) => {
+            const own = await p.evaluate(({ withdraw, packed, backup }) => {
                 const data = C.record(audit.data, audit.projects);
-                data.suites[0].project = M.record(M.project(withdraw ? "Board A" : "Template"));
+                if (packed) data.suites.push({ id: "a", name: "Board A", project: { ...backup, name: "Template" } });
+                else data.suites[0].project = M.record(M.project(withdraw ? "Board A" : "Template"));
                 return data;
-            }, withdraw || loose);
+            }, { withdraw: withdraw || loose, packed, backup });
+            const download = packed ? await p.evaluate(() => M.record(M.project("Board A"))) : backup;
             const selected = collected ? [pack(await p.evaluate((data) =>
                 C.pack("Collector", [{ kind: "backup", file: "Board_A.project.json", data }]), backup))] :
                 loose ? [{ ...pack(own.suites[0].project), name: "Board_A.project.json" },
                 { ...pack(backup), name: "Board-A.project.json" }] :
-                [pack(own), { ...pack(backup), name: "Board_A.project.json" }];
+                [pack(own), { ...pack(download), name: "Board_A.project.json" }];
             await p.setInputFiles("[name=file]", selected);
             await inDialog("Import");
             await inDialog("Load decisions");
@@ -716,16 +720,34 @@ async function run(browser, part) {
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
-            const result = await p.evaluate(() => {
+            const readBoard = () => p.evaluate(() => {
                 const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                 const rows = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
                 return { ids: listed.map((s) => s.id), project: audit.data.suites[0].project,
                     events: listed[0].project.events, approved: rows.filter((row) => row.includes("Mel")).map((row) => row[0]) };
             });
+            const result = await readBoard();
             assert.deepEqual(result.ids, [own.suites[0].id]);
             if (!expected) assert.equal(result.project, "manual");
             assert.deepEqual(result.events, backup.events);
             assert.deepEqual(result.approved, withdraw ? [] : ["Board A"]);
+            if (packed) {
+                const later = await p.evaluate((backup) => {
+                    const q = M.replay(backup);
+                    M.apply(q, { type: "reopen", id: 1 });
+                    return M.record(q);
+                }, backup);
+                await click("Import files");
+                await p.setInputFiles("[name=file]", { ...pack(later), name: "Board_A.project.json" });
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                assert.match(await p.innerText("dialog"), /0 new · 1 updated/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await readBoard(), { ...result, events: later.events, approved: [] });
+            }
             assert.deepEqual(errors, []);
             console.log("PASS · a backup beside its blank snapshot updates the original suite · " + part);
             return ctx.close();
@@ -6047,6 +6069,7 @@ async function run(browser, part) {
         await run(browser, "blanktransition");
         await run(browser, "blankloose");
         await run(browser, "blankcollected");
+        await run(browser, "blankpacked");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
