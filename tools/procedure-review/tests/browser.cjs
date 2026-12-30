@@ -4588,14 +4588,14 @@ async function run(browser, part) {
         console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
         return ctx.close();
     }
-    if (["helddraft", "heldbackup", "batchdraft", "batchbackup"].includes(part)) {
+    if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const backup = part.endsWith("backup"), batch = part.startsWith("batch");
-        const [data, meter] = await p.evaluate(async ({ example, backup, batch }) => {
+        const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = part.startsWith("rename");
+        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename }) => {
             const rack = C.create("Rack");
             let incoming, meter;
-            for (const id of ["PSU", "Meter"]) {
+            for (const id of ["PSU", rename ? "Load" : "Meter"]) {
                 const own = M.project(id);
                 const draft = { ...example, project: id, tests: [{ ...example.tests[0], notes: [] }] };
                 M.apply(own, { type: "import", data: draft });
@@ -4618,11 +4618,16 @@ async function run(browser, part) {
             }
             await saveCollection(rack, [], { version: 0 });
             await openCollection(rack.id);
+            if (rename) {
+                meter = C.record(audit.data, audit.projects);
+                meter.edited = new Date(Date.parse(meter.edited) + 500).toISOString();
+                meter.suites = [{ ...meter.suites[1], name: "Meter" }];
+            }
             return [incoming, meter];
-        }, { example, backup, batch });
+        }, { example, backup, batch, rename });
         const file = { ...pack(data), name: backup ? "Meter.project.json" : "Meter.json" };
         const files = [file];
-        if (batch) {
+        if (batch || rename) {
             files.push({ ...pack(meter), name: "Rack.collection.json" });
             if (backup) files.reverse();
         }
@@ -4639,15 +4644,16 @@ async function run(browser, part) {
         await click("Import files");
         await p.setInputFiles("[name=file]", files);
         await inDialog("Import");
-        if (backup) await inDialog("Load decisions");
+        if (backup || rename) await inDialog("Load decisions");
+        if (rename) await inDialog("Replace and import");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         assert.match(await p.innerText("dialog"), /file name fits “Meter” but its contents fit “PSU”/);
         await close();
         const saved = await p.evaluate(() => store.read());
-        if (batch) assert.deepEqual(saved.find((x) => x.id === "PSU"), before.find((x) => x.id === "PSU"));
+        if (batch || rename) assert.deepEqual(saved.find((x) => x.id === "PSU"), before.find((x) => x.id === "PSU"));
         else assert.deepEqual(saved, before);
         assert.deepEqual(await credit(), batch ? ["PSU"] : ["PSU", "Meter"]);
-        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.key)), ["PSU", "Meter"]);
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.key)), ["PSU", rename ? "Load" : "Meter"]);
         for (const cancel of [true, false]) {
             await click("Actions for PSU");
             await inDialog("Load a newer draft or backup");
@@ -7293,6 +7299,8 @@ async function run(browser, part) {
         await run(browser, "heldbackup");
         await run(browser, "batchdraft");
         await run(browser, "batchbackup");
+        await run(browser, "renamedraftfile");
+        await run(browser, "renamebackupfile");
         await run(browser, "importtitle");
         await run(browser, "staleoverview");
         await run(browser, "stalesuite");

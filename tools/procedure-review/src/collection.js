@@ -318,6 +318,22 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         }
         if (filed.length) return apart(filed, owner ? [owner] : contentMatches(listings, own));
     }
+    // Recognize either name during a rename, without making a second
+    // slot available or applying a proposed edit before its file loads.
+    function filenameListings(col, next, inputs) {
+        const listings = next.suites.slice();
+        const names = new Map(listings.map((s) => [s.id, s.name]));
+        for (const s of col.suites)
+            if (names.has(s.id) && names.get(s.id) !== s.name) listings.push(s);
+        for (const input of inputs) {
+            if (input.deferred) listings.push(input.deferred);
+            if (input.replacement?.name) listings.push({ name: input.replacement.name });
+            const id = input.nameOwner ?? input.id;
+            if (input.rename && input.edited === next.edited && names.has(id) && names.get(id) !== input.rename)
+                listings.push({ id, name: input.rename });
+        }
+        return listings;
+    }
     function claims(suites, projects, chosen, brought, loads, replayed, listings) {
         const names = suites.map((s) => s.name),
             listed = suites.filter((s) => !brought.has(s.id)),
@@ -3386,7 +3402,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             }
         }
         const contenders = fallback.size ? inputs.filter((x) => !fallback.has(x) || !x.listingId) : active;
-        const listings = next.suites.concat(inputs.flatMap((x) => x.deferred ?? []));
+        const listings = filenameListings(col, next, inputs);
         const { leaves } = claims(next.suites, projects, contenders, brought, loads, replayed, listings);
         const batch = {
             // Incoming listings can expose a misnamed download even when

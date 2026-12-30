@@ -6081,6 +6081,30 @@ test("a skipped file leaves an expected slot free in a mixed batch · " + kind, 
         assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["PSU", valid ? "supply" : null], ["Meter", "Meter"]]);
     }
 });
+for (const kind of ["draft", "backup"])
+test("both names of a simultaneous suite rename can expose a conflicting download · " + kind, () => {
+    for (const bare of [false, true]) for (const reverse of [false, true]) for (const label of ["Load", "Meter"]) {
+        const w = world();
+        w.load([file(draft("PSU")), file(draft("Load"))]);
+        review(w.project("PSU"));
+        const before = w.file();
+        const renamed = { ...before.suites[1], name: "Meter" };
+        if (bare) delete renamed.project;
+        const newer = { ...before, suites: [renamed], edited: new Date(Date.parse(before.edited) + 500).toISOString() };
+        const withdrawn = structuredClone(w.project("PSU"));
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const incoming = kind === "backup" ? file(M.record(withdrawn), label + ".project.json", kind) :
+            file(draft("PSU", (d) => d.tests[0].configuration = "new load"), label + ".json");
+        const batch = [incoming, file(newer, "rack.json", "collection")];
+        const result = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(result.problems.map((x) => x.file), [incoming.file]);
+        assert.ok(result.problems[0].message.includes("file name fits “" + label + "” but its contents fit “PSU”"));
+        assert.deepEqual(w.file().suites[0], before.suites[0]);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["PSU", "PSU"], ["Meter", "Load"]]);
+        assert.deepEqual(w.load([incoming], 0).problems, []);
+        assert.equal(w.project("PSU").tests[0].review, null);
+    }
+});
 test("a draft download counter can also be the number of a listed suite", () => {
     const w = world();
     w.load([file(draft("PSU")), file(draft("PSU-1"))]);
