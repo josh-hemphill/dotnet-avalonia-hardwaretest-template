@@ -294,9 +294,9 @@
       "hardwaretest.authoring.core": {
         "type": "Project",
         "dependencies": {
-          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "HardwareTest.Core": "[0.1.0, )",
           "HardwareTest.Deployment": "[0.1.0, )",
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.3.0, )",
@@ -309,12 +309,6 @@
         "type": "Project",
         "dependencies": {
           "HardwareTest.Authoring.Core": "[0.1.0, )"
-        }
-      },
-      "hardwaretest.formulaengine": {
-        "type": "Project",
-        "dependencies": {
-          "Parlot": "[1.5.9, )"
         }
       },
       "hardwaretest.core": {
@@ -344,6 +338,12 @@
         "type": "Project",
         "dependencies": {
           "HardwareTest.MachinePolicy": "[0.1.0, )"
+        }
+      },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
         }
       },
       "hardwaretest.machinepolicy": {

@@ -444,12 +444,6 @@
           "xunit.v3.runner.common": "[3.2.2]"
         }
       },
-      "hardwaretest.formulaengine": {
-        "type": "Project",
-        "dependencies": {
-          "Parlot": "[1.5.9, )"
-        }
-      },
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
@@ -494,6 +488,12 @@
           "InstrumentComponents.IO": "[0.1.0-alpha.2, 0.1.0-alpha.2]",
           "OpenTAP": "[9.35.0, )",
           "System.IO.Ports": "[10.0.0, )"
+        }
+      },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
         }
       },
       "hardwaretest.machinepolicy": {

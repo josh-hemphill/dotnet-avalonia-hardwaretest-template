@@ -534,12 +534,6 @@
         "resolved": "0.94.1",
         "contentHash": "11YMr7FnAbL83bQmVxlhbIKHvSLxjO81D12Ej0QMSGXMDTxNA9MTOa4MQxx43nv5el/efuPHwzyrj6a5ha2gug=="
       },
-      "hardwaretest.formulaengine": {
-        "type": "Project",
-        "dependencies": {
-          "Parlot": "[1.5.9, )"
-        }
-      },
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
@@ -567,6 +561,12 @@
         "type": "Project",
         "dependencies": {
           "HardwareTest.MachinePolicy": "[0.1.0, )"
+        }
+      },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
         }
       },
       "hardwaretest.machinepolicy": {

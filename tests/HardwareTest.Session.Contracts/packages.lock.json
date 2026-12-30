@@ -170,12 +170,6 @@
           "Microsoft.Bcl.AsyncInterfaces": "6.0.0"
         }
       },
-      "hardwaretest.formulaengine": {
-        "type": "Project",
-        "dependencies": {
-          "Parlot": "[1.5.9, )"
-        }
-      },
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
@@ -197,6 +191,12 @@
           "Serilog.Sinks.SyslogMessages": "[4.1.0, )",
           "SerilogTracing": "[2.4.0, )",
           "System.CommandLine": "[2.0.12, )"
+        }
+      },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
         }
       },
       "hardwaretest.machinepolicy": {
