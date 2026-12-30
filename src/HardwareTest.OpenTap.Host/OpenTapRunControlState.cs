@@ -516,14 +516,9 @@ public sealed class OpenTapRunControlState : IDisposable
             }
         }
         var response = completion.Task.GetAwaiter().GetResult();
-        var stateChanged = false;
-        lock (_sync)
-        {
-            _ = _interactions.Remove(requestId);
-            stateChanged = response.Cancelled && _open.Count == 0;
-        }
-
-        if (stateChanged) RaiseOperatorState();
+        lock (_sync) _ = _interactions.Remove(requestId);
+        // The engine can end an offer without an answer, and then a request that it covered shows again.
+        if (response.Cancelled) RaiseOperatorState();
         return response;
     }
 

@@ -31,7 +31,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         set => SetField(ref _sequenceRename, value);
     }
     public string SequenceOperationTarget => IsSequenceEmpty
-        ? $"No steps yet. The first step goes into {(InsertionPosition == "End of Setup" ? "Setup" : "its matching phase")}."
+        ? $"No steps yet. The first step goes into {(InsertionPosition == "End of Setup" && SelectedRecipe?.Id != AuthoringRecipeIds.Shutdown ? "Setup" : "its matching phase")}."
         : SelectedSequence is { } row ? $"Current sequence step: {row.Label}" : "No selected step";
     public string RemoveSequenceActionTitle => SelectedSequence?.Kind switch
     {

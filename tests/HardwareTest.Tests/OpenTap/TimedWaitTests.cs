@@ -414,17 +414,21 @@ public sealed class TimedWaitTests
     public async Task Time_Guard_that_ran_out_keeps_its_own_verdict_around_a_skipped_wait()
     {
         using var control = new OpenTapRunControlState();
-        var skipped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = WaitPausePolicy.AfterWait };
-        var running = RunPlanAsync(Plan(Guard(wait)), (context, value) =>
+        var plan = Plan(Guard(wait, seconds: 2));
+        // The engine raises this on the thread of the step, and the guard ends that thread when its time is up.
+        plan.BreakOffered += (_, offered) =>
+        {
+            if (offered.TestStepRun.TestStepName == "Soak") _ = TapThread.Current.AbortToken.Register(() => expired.TrySetResult());
+        };
+        var running = RunPlanAsync(plan, (context, value) =>
         {
             if (value.InteractionRequest is null || value.IsInteractionUpdate) return;
             context.Pause();
             SkipAll(context, value);
-            _ = skipped.TrySetResult();
         }, control: control);
-        await skipped.Task.WaitAsync(TimeSpan.FromSeconds(20));
-        await Task.Delay(TimeSpan.FromSeconds(2)); // The hold after the wait uses up the second that the guard allows.
+        await expired.Task.WaitAsync(TimeSpan.FromSeconds(20)); // The hold after the wait uses up the time that the guard allows.
         control.Resume(transportOnly: true);
         var run = await running;
         Assert.Equal(["Skipped", "Inconclusive"], run.Steps.Select(step => step.Message));

@@ -76,7 +76,7 @@ public sealed partial class AuthoringWorkspaceViewModel
 
     public string WaitPauseHelp => SelectedWait?.Pause switch
     {
-        WaitPausePolicy.AfterWait => "The time still passes. The program then holds until the operator resumes it.",
+        WaitPausePolicy.AfterWait => "If the operator pauses, the time still passes and the program then holds until they resume it. Otherwise it goes on by itself.",
         WaitPausePolicy.FreezeCountdown => "The clock stops while paused, so the wait takes longer than its set time.",
         WaitPausePolicy.Never => "The program goes on as soon as the wait ends.",
         _ => string.Empty,

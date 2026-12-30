@@ -67,6 +67,7 @@ public sealed class AcquireVoltageStep : RuntimeAwareTestStep
 
     public override void Run()
     {
+        WaitIfPaused();
         if (Instrument is null)
         {
             UpgradeVerdict(Verdict.Error);
@@ -135,6 +136,7 @@ public sealed class MeanGteStep : RuntimeAwareTestStep
 
     public override void Run()
     {
+        WaitIfPaused();
         if (Instrument is null)
         {
             UpgradeVerdict(Verdict.Error);

@@ -49,6 +49,7 @@
                   Margin="0,0,8,0"
                   MinWidth="120"
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  ToolTip.Tip="{Binding Interaction.PauseWaitLabel}"
                   AutomationProperties.Name="{Binding Interaction.PauseWaitLabel}" />
           <Button x:Name="SkipWaitButton"
                   Content="Skip wait"

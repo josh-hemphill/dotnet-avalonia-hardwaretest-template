@@ -622,6 +622,57 @@ public sealed class ParallelInteractionTests
         _ = await running.WaitAsync(Limit);
     }
 
+    [Fact]
+    public async Task Offer_that_the_engine_ends_announces_the_request_that_it_covered()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        OperatorInteractionRequest covered = Wait("Oven", 90), offer = Wait("Soak", 60, running: false);
+        control.BeginPendingInteraction(covered);
+        control.BeginPendingInteraction(offer);
+        Assert.Equal(offer.Id, control.PendingInteraction?.Id);
+        var waiting = Task.Run(() => control.WaitForInteractionResponse(offer.Id));
+        var announced = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        control.OperatorStateChanged += () => announced.Enqueue(control.PendingInteraction?.Id);
+        Assert.True(control.EndWait(offer.Id));
+        Assert.True((await waiting.WaitAsync(Limit)).Cancelled);
+        Assert.Equal([covered.Id], announced);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Measurement_that_starts_during_a_wait_leaves_the_meter_alone_until_the_hold_ends(bool mean, bool stop)
+    {
+        using var control = new OpenTapRunControlState();
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        using ManualResetEventSlim shown = new(), starting = new();
+        var meter = new CountingMeter();
+        var soak = Wait("Soak", 60);
+        var late = new LateParent { Name = "Late", Before = () => { _ = shown.Wait(Limit); starting.Set(); } };
+        late.ChildTestSteps.Add(mean ? new MeanGteStep { Name = "Mean", Instrument = meter, SampleCount = 2 }
+            : new AcquireVoltageStep { Name = "Acquire", Instrument = meter, SampleCount = 2, IntervalMs = 0 });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = RunBranches(context, new AskStep { Name = "Soak", Request = soak }, late, value =>
+        {
+            if (value.InteractionRequest?.Id == soak.Id) shown.Set();
+        }, timeout.Token);
+        await Until(() => starting.IsSet);
+        await Task.Delay(300);
+        Assert.Equal((0, 0), (meter.Configured, meter.Read));
+        control.Pause();
+        Assert.True(control.TryResume(OperatorInteractionResponse.Skip(soak.Id), transportOnly: false));
+        await Task.Delay(300);
+        Assert.Equal((0, 0, true), (meter.Configured, meter.Read, control.IsPaused));
+        if (stop) control.Abort();
+        else control.Resume(transportOnly: true);
+        _ = await running.WaitAsync(Limit);
+        Assert.Equal((stop || mean ? 0 : 1, stop ? 0 : 2), (meter.Configured, meter.Read));
+    }
+
     private static Task<OpenTapRunSummary> RunBranches(OpenTapRunContext context, ITestStep one, ITestStep two, Action<OpenTapProgress> report, CancellationToken stop)
     {
         var parallel = (ITestStep)TypeData.GetTypeData("OpenTap.Plugins.BasicSteps.ParallelStep").CreateInstance();
@@ -637,6 +688,30 @@ public sealed class ParallelInteractionTests
     {
         using var limit = new CancellationTokenSource(Limit);
         while (!condition()) await Task.Delay(10, limit.Token);
+    }
+
+    [AllowAnyChild]
+    public sealed class LateParent : TestStep
+    {
+        internal Action Before { get; init; } = () => { };
+
+        public override void Run()
+        {
+            Before();
+            _ = RunChildSteps();
+        }
+    }
+
+    public sealed class CountingMeter : HardwareDmm
+    {
+        internal int Configured { get; private set; }
+        internal int Read { get; private set; }
+
+        public override string QueryIdn() => "Meter";
+        public override void ConfigureDcVolts() => Configured++;
+        public override double ReadVoltage() => ++Read;
+        public override void OutputOff() { }
+        public override void Reset() { }
     }
 
     public sealed class AskStep : RuntimeAwareTestStep

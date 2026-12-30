@@ -400,7 +400,16 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
         vm.InsertionPosition = vm.InsertionPositions.Single(position => position == "End of Setup");
         Assert.True(vm.CanInsertRecipe, vm.SelectedRecipePrerequisites);
-        if (!otherSteps) Assert.Equal("No steps yet. The first step goes into Setup.", vm.SequenceOperationTarget);
+        if (!otherSteps)
+        {
+            Assert.Equal("No steps yet. The first step goes into Setup.", vm.SequenceOperationTarget);
+            // Safe Shutdown has a phase of its own, whatever insertion point is chosen.
+            vm.SelectedRecipeId = AuthoringRecipeIds.Shutdown;
+            Assert.True(vm.CanInsertRecipe, vm.SelectedRecipePrerequisites);
+            Assert.Equal("No steps yet. The first step goes into its matching phase.", vm.SequenceOperationTarget);
+            vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
+        }
+
         var prepared = AuthoringWorkspaceViewModel.EvaluateRecipeAvailability(new(Guid.NewGuid(), AuthoringDocumentSnapshot.Capture(vm.SelectedProgram!),
             vm.SelectedSequence?.NodeId, AuthoringRecipeIds.Wait, vm.InsertionPosition, "", true)).Prepared!;
         vm.InsertSelectedRecipe();
@@ -504,7 +513,7 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         Assert.Equal($"'Timed Wait': {AuthoringWaits.DurationRequirement} Saved input: '2000'.", issue.Message);
         Assert.Equal(nameof(vm.WaitDurationSeconds), vm.NavigateEditingIssue(issue)!.Field);
         Assert.Contains("operator can end it early", vm.WaitSkipHelp, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("holds until the operator resumes", vm.WaitPauseHelp, StringComparison.Ordinal);
+        Assert.Contains("If the operator pauses, the time still passes", vm.WaitPauseHelp, StringComparison.Ordinal);
         vm.WaitDurationSeconds = "45.5";
         Assert.Empty(vm.WaitDurationError);
         Assert.Equal(new TimedWaitDraft("Timed Wait", "Chamber settling", 45.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait), Selected(vm));
