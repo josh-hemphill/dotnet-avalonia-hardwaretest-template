@@ -9,6 +9,15 @@ let audit,
 const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
 const day = (at) => (at ? new Date(at).toLocaleDateString() : "");
 const suiteName = () => audit?.data.suites.find((s) => s.project === projectId)?.name ?? project.name;
+// Row labels are for people. Keep them out of saved names and backup paths.
+function suiteTitle(suites, index) {
+    const s = suites[index];
+    return C.sameNameIds(suites, s) ? s.name + " · row " + (index + 1) + " [" + s.id + "]" : s.name;
+}
+function currentSuiteTitle() {
+    const index = audit?.data.suites.findIndex((s) => s.project === projectId) ?? -1;
+    return index < 0 ? project.name : suiteTitle(audit.data.suites, index);
+}
 
 async function readCollection(id, optional = false, { allowDamaged = false, cache = audit } = {}) {
     // One snapshot, so another tab can never save half way through the reading.
@@ -299,16 +308,17 @@ function suiteTable(suites) {
 }
 function auditList(suites) {
     const questions = auditTab === "questions";
-    const items = suites.flatMap((s) =>
-        (s.stats ? (questions ? s.stats.open : s.stats.findings) : []).map((x) => ({ s, ...x })),
-    );
+    const items = suites.flatMap((s, index) => {
+        const title = suiteTitle(suites, index);
+        return (s.stats ? (questions ? s.stats.open : s.stats.findings) : []).map((x) => ({ s, title, ...x }));
+    });
     if (!items.length)
         return `<div class="empty"><h2>${questions ? "No open questions" : "No findings recorded"}</h2><p>${questions ? "Questions raised by reviewers or agents appear here until someone records a decision." : "Open a test and choose Record a finding from its menu."}</p></div>`;
     return `<div class="group">${items
-        .map(({ s, test, question, finding }) =>
+        .map(({ s, title, test, question, finding }) =>
             button(
                 "opensuite",
-                `<span class="mark">${icon(questions ? "block" : "note")}</span><span>${esc(questions ? question.text : finding.text)}<small>${esc(s.name)} / ${esc(test.name)}</small></span><span class="tag">${esc(questions ? question.owner : finding.actor)}</span>${icon("next")}`,
+                `<span class="mark">${icon(questions ? "block" : "note")}</span><span>${esc(questions ? question.text : finding.text)}<small>${esc(title)} / ${esc(test.name)}</small></span><span class="tag">${esc(questions ? question.owner : finding.actor)}</span>${icon("next")}`,
                 "row",
                 s.project + " " + test.id + " " + audit.versions.get(s.project),
             ),
@@ -340,9 +350,10 @@ async function openAll(form) {
 async function confirmLoad(base, chosen, target = null) {
     const backups = chosen.inputs.filter((x) => C.trusted(x.source ?? x));
     if (!backups.length) return load(base, chosen, target);
+    const destination = target === null ? "" : "<p>Suite · " + esc(suiteTitle(base.data.suites, target)) + "</p>";
     modal(
         "Load recorded decisions?",
-        `<p>These files include review decisions made by people. Only load them if you trust who sent them.</p>${backups.map((x) => `<div class="card">${esc(x.file)}</div>`).join("")}`,
+        destination + `<p>These files include review decisions made by people. Only load them if you trust who sent them.</p>${backups.map((x) => `<div class="card">${esc(x.file)}</div>`).join("")}`,
         "Load decisions",
         () => load(base, chosen, target),
     );
@@ -375,15 +386,22 @@ function sharedWorkText(names, setups) {
 // Check the proposed destinations together, before writing any records.
 function confirmMatches(placements, save) {
     const matches = [];
-    for (const { expected, project, file, sourceSuite, inferredSuite, draftSuite, sameNameIds, priorProject, sharedSuites, sharedSetups } of placements) {
+    for (const { expected, destination, project, file, sourceSuite, inferredSuite, draftSuite, sameNameIds, priorProject, sharedSuites, sharedSetups } of placements) {
         const key = C.keyOf(project);
+        const explainMatch = (basis, value, other) => {
+            if (!other) return "";
+            const text = value === destination
+                ? "The " + basis + " and history both match “" + expected + "”. Also check the similar suite “" + other + "”."
+                : "The " + basis + " matches “" + other + "”, but the history continues “" + expected + "”.";
+            return "<small>" + esc(text) + "</small>";
+        };
         matches.push(`<div class="card"><b>Project · ${esc(project.name)}</b>` +
             (key && key !== project.name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
             (sameNameIds ? `<small>Other suites with this name · ${sameNameIds.map(esc).join(", ")}. To change the destination, cancel and load the individual backup from the intended row’s menu. For a collection file, export that backup from a separate copy first.</small>` : "") +
-            (inferredSuite ? `<small>The name matches “${esc(inferredSuite)}”, but the history continues “${esc(expected)}”.</small>` : "") +
-            (draftSuite ? `<small>The draft ID matches “${esc(draftSuite)}”, but the history continues “${esc(expected)}”.</small>` : "") +
+            explainMatch("name", project.name, inferredSuite) +
+            explainMatch("draft ID", key, draftSuite) +
             (sharedSuites ? `<small>Also shares ${esc(sharedWorkText(sharedSuites, sharedSetups))}.</small>` : "") +
             (priorProject ? `<small>This will update “${esc(priorProject)}” with work from a separate copy.</small>` : "") +
             (file ? `<small>File · ${esc(file)}</small>` : "") +
@@ -408,7 +426,7 @@ async function load(base, chosen, target) {
         // is unchanged and therefore absent from the pending writes.
         .map((c) => ({ expected: c.sameNameIds ? c.confirmMatch + " · row " + (c.suite + 1) +
                 " [" + result.next.suites[c.suite].id + "]" : c.confirmMatch,
-            sameNameIds: c.sameNameIds, project: c.project ?? base.projects.get(c.id), file: c.sourceFile,
+            destination: c.confirmMatch, sameNameIds: c.sameNameIds, project: c.project ?? base.projects.get(c.id), file: c.sourceFile,
             sourceSuite: c.sourceSuite, inferredSuite: c.inferredSuite, draftSuite: c.draftSuite, priorProject: c.priorProject, sharedSuites: c.sharedSuites ?? c.related,
             sharedSetups: c.sharedSetups }));
     const save = () => confirmMatches(placements, () => saveImport(base, chosen, result, details));
@@ -500,7 +518,7 @@ function showSavedCollection(data, { cache, saved = true, title = "Collection sa
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
 let offered = [],
     unloaded = [];
-function report({ changes, without, updated, retained }, problems, ignored, bare, carried, kept, versions) {
+function report({ next, changes, without, updated, retained }, problems, ignored, bare, carried, kept, versions) {
     offered = [...kept];
     for (const c of changes)
         if (c.offered)
@@ -537,7 +555,7 @@ function report({ changes, without, updated, retained }, problems, ignored, bare
         rows.length
             ? `<h3>${title}</h3>${rows.map(([name, text, extra = ""]) => `<div class="card"><b>${esc(name)}</b>${text ? "<small>" + esc(text) + "</small>" : ""}${extra}</div>`).join("")}`
             : "";
-    const row = (c) => [c.name, describe(c), c.offered && use(offered.findIndex((x) => x.data === c.offered))];
+    const row = (c) => [suiteTitle(next.suites, c.suite), describe(c), c.offered && use(offered.findIndex((x) => x.data === c.offered))];
     modal(
         "Import results",
         `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}${ignored ? " · " + plural(ignored, "other file") + " ignored" : ""}</p>
@@ -647,8 +665,7 @@ async function addSuites() {
                 const suite = data.suites.find((s) => s.project === id);
                 if (listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name))) {
                     const sameNameIds = C.sameNameIds(data.suites, suite);
-                    const expected = sameNameIds ? suite.name + " · row " + (data.suites.indexOf(suite) + 1) +
-                        " [" + suite.id + "]" : suite.name;
+                    const expected = suiteTitle(data.suites, data.suites.indexOf(suite));
                     placements.push({ expected, sameNameIds, project });
                 }
             }
@@ -681,7 +698,7 @@ async function loose(all) {
 function suiteMenu(index) {
     const s = audit.data.suites[index];
     modal(
-        s.name,
+        suiteTitle(audit.data.suites, index),
         item("suitefile", audit.projects.has(s.project) ? "Load a newer draft or backup" : "Load its draft", index) +
             item("suiterename", "Rename", index) +
             item("suiteremove", "Remove from collection", index),
@@ -692,6 +709,7 @@ const roomFor = (name, old, data, base) =>
     M.size(name) > M.size(old) ? room(data, base.projects, base, [], "Nothing was renamed.") : undefined;
 async function suiteAction(action, index) {
     const s = audit.data.suites[index];
+    const title = suiteTitle(audit.data.suites, index);
     const changed = async (change, records, also) => {
         const { suites } = structuredClone(audit.data);
         change(suites);
@@ -701,14 +719,14 @@ async function suiteAction(action, index) {
     };
     if (action === "suitefile")
         return modal(
-            "Load " + s.name,
+            "Load " + title,
             `<p>Choose an agent draft or a project backup for this suite. Reviews carry over where the draft is unchanged.</p>${chosenFile()}`,
             "Load",
             async (_, form) => confirmLoad(audit, await openAll(form), index),
         );
     if (action === "suiterename")
         return modal(
-            "Rename suite",
+            title === s.name ? "Rename suite" : "Rename " + title,
             input("name", "Suite name", s.name, 'required maxlength="160"'),
             "Rename",
             ({ name }) =>
@@ -721,7 +739,7 @@ async function suiteAction(action, index) {
     const [review] = await ownReviews(audit.data.id, [s]);
     return modal(
         "Remove suite?",
-        `<p><b>${esc(s.name)}</b> leaves this collection.</p>
+        `<p><b>${esc(title)}</b> leaves this collection.</p>
  ${review ? '<label class="tick"><input name="all" type="checkbox">Also delete its draft and review</label><p class="sub">Leave this clear to keep them under Projects. Deletion cannot be undone.</p>' : ""}`,
         "Remove",
         async ({ all }) => {
@@ -963,7 +981,7 @@ async function auditAction(action, arg) {
             }
             install(next.project, audit.versions.get(next.project), audit.projects.get(next.project), fresh());
             act("resume");
-            return toast("Now reviewing " + suiteName());
+            return toast("Now reviewing " + currentSuiteTitle());
         }
         case "suitemenu":
             return suiteMenu(Number(arg));

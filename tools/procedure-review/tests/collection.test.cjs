@@ -8329,6 +8329,27 @@ test("exact names on populated rows do not hide empty alternatives to a manual c
         assert.deepEqual(w.file(), saved);
     }
 });
+test("canonical spellings of a manual review need the same placement check in either order", () => {
+    for (const reverse of [false, true]) for (const key of [null, "core"])
+    for (const name of ["Mètre A", "Me\u0300tre A"]) {
+        const other = name === "Mètre A" ? "Me\u0300tre A" : "Mètre A";
+        const p = signedManual(name), w = world();
+        w.load([manualBackup(p)]);
+        w.col = C.expect(w.col, ["Spare"]);
+        C.renameSuite(w.col.suites[1], other);
+        const id = w.col.suites[1].id;
+        if (reverse) w.col.suites.reverse();
+        const saved = w.file();
+        if (key) M.apply(p, { type: "import", data: draft(key) });
+        M.apply(p, { type: "reopen", id: 1 });
+        const r = C.plan(w.col, w.projects, [manualBackup(p)]);
+        assert.deepEqual(r.problems, []);
+        assert.equal(r.changes[0].suite, reverse ? 1 : 0);
+        assert.equal(r.changes[0].confirmMatch, name);
+        assert.deepEqual(r.changes[0].sameNameIds, [id]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
 test("duplicate row labels include spacing and Unicode variants that look alike", () => {
     const suites = [{ id: "a", name: "Mètre A" }, { id: "b", name: "Me\u0300tre  A" },
         { id: "c", name: "Mètre\tA" }, { id: "d", name: "Mètre B" }];
@@ -8524,6 +8545,7 @@ test("a first draft ID can match a different empty suite from the manual project
 test("manual continuations disclose the listed spelling without conflating ratings or polarity", () => {
     for (const [name, alternative, matches] of [
         ["Meter", "meter", true], ["Power Supply", "power-supply", true], ["Power Supply", "Power [Supply]", true],
+        ["Mètre A", "Me\u0300tre-A", true],
         ["+5 V", "5 V", false], ["1 mV", "1 MV", false], ["CH 1 2", "CH 12", false],
     ]) for (const firstDraft of [false, true]) for (const withdraw of [false, true]) {
         const project = signedManual(name);
@@ -13668,6 +13690,23 @@ test("the workbook marks a response to an earlier request", () => {
     const sheets = C.sheets(w.col, [{ ...w.col.suites[0], project: w.project("psu") }]);
     const evidence = sheets.find((s) => s.name === "Findings and evidence").rows;
     assert.ok(evidence.some((row) => row.includes("Only Kim") && row.includes("Mel")));
+});
+test("the workbook distinguishes canonical labels without changing their saved spelling", () => {
+    const names = ["Mètre A", "Me\u0300tre A", "Mètre  A"];
+    const listed = names.map((name, i) => {
+        const project = signedManual("Template");
+        M.apply(project, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Check " + i });
+        return { id: "row" + i, name, project };
+    });
+    listed.push({ id: "taken", name: "Me\u0300tre A [row0]" });
+    const sheets = C.sheets(C.create("Audit"), listed);
+    const labels = ["Mètre A [row0] (2)", "Me\u0300tre A [row1]", "Mètre  A [row2]"];
+    for (const name of ["Tests", "Findings and evidence", "History"]) {
+        const rows = sheets.find((s) => s.name === name).rows.slice(1);
+        assert.deepEqual([...new Set(rows.map((r) => r[0]))], labels);
+    }
+    assert.deepEqual(sheets[0].rows.slice(-4).map((r) => r[0]), [...labels, listed[3].name]);
+    assert.deepEqual(listed.slice(0, 3).map((s) => s.name), names);
 });
 test("the workbook never gives a suite the longer name that tells another one apart", () => {
     const names = (list) =>

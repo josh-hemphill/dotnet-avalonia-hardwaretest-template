@@ -151,7 +151,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
     const suiteName = (name) => line(name, "a suite name");
     // Compare names as rendered. HTML collapses tabs and repeated spaces.
-    const displayedName = (name) => name.normalize().replace(/[ \t]+/g, " ");
+    const displayedName = (name) => name.toWellFormed().normalize().replace(/[ \t]+/g, " ");
     function sameNameIds(suites, row, name = row.name) {
         const labels = new Set([displayedName(name), displayedName(row.name)]);
         const other = suites.filter((s) => s.id !== row.id && labels.has(displayedName(s.name)));
@@ -3235,13 +3235,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         // This is a warning, not an assignment. An exact
                         // match on a populated row must not mask a similar
                         // spelling on one of the empty alternatives.
-                        const alternatives = emptyBefore.filter((row) => row !== s);
+                        const alternatives = emptyBefore.filter((row) => row !== s)
+                            .map((row) => ({ name: displayedName(row.name), original: row.name }));
+                        const destination = displayedName(s.name);
                         const alternative = (label) => {
-                            const matches = similar(alternatives, [suiteLabel(label)]);
+                            const matches = similar(alternatives, [displayedName(suiteLabel(label))]);
                             // The same label can refer to distinct listings,
                             // including a gap being repaired in this batch.
-                            if (matches.some((row) => row.name === s.name)) change.confirmMatch ??= s.name;
-                            return matches.find((row) => row.name !== s.name)?.name;
+                            if (matches.some((row) => row.name === destination)) change.confirmMatch ??= s.name;
+                            return matches.find((row) => row.name !== destination)?.original;
                         };
                         const projectSuite = alternative(restored.name);
                         if (!inferred || inferred === s.name) inferred = projectSuite;
@@ -4047,15 +4049,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             name: s.name.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, "\ufffd").toWellFormed(),
         }));
         const key = (s) => s.project && keyOf(s.project);
-        const used = new Set(suites.map((s) => s.name));
-        return suites.map((s) => {
-            const same = suites.filter((x) => x !== s && x.name === s.name);
+        const labels = suites.map((s) => displayedName(s.name));
+        const used = new Set(labels);
+        return suites.map((s, i) => {
+            const same = suites.filter((_, j) => i !== j && labels[i] === labels[j]);
             if (!same.length) return s;
             const mark = key(s) && !same.some((x) => key(x) === key(s)) ? key(s) : s.id;
             const base = s.name + " [" + mark + "]";
             let name = base;
-            for (let n = 2; used.has(name); n++) name = base + " (" + n + ")";
-            used.add(name);
+            for (let n = 2; used.has(displayedName(name)); n++) name = base + " (" + n + ")";
+            used.add(displayedName(name));
             return { ...s, name };
         });
     }

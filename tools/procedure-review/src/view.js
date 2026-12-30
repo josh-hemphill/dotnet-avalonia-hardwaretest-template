@@ -165,7 +165,7 @@ function checklist() {
      isExample()
          ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${audit ? "" : button("delete", "Delete example", "", projectId)}</div></div>`
          : ""
- }<div class="between title"><div>${audit ? button("collection", icon("left") + esc(audit.data.name), "link", audit.data.id) : '<div class="caption">Migration checklist</div>'}<h1>${esc(suiteName())}</h1></div>
+ }<div class="between title"><div>${audit ? button("collection", icon("left") + esc(audit.data.name), "link", audit.data.id) : '<div class="caption">Migration checklist</div>'}<h1>${esc(currentSuiteTitle())}</h1></div>
  <div class="actions">${button("import", icon("upload") + "Import agent draft")}${button("add", icon("add") + "Add tests", finished ? "" : "primary")}</div></div>
  ${finished}${
      n
@@ -468,7 +468,7 @@ function reader() {
  ${glyph("open", "left", "Previous test", order[idx - 1]?.id, idx < 1)}${glyph("open", "right", "Next test", order[idx + 1]?.id, idx === order.length - 1)}
  ${themeButton()}${glyph("more", "more", "Test actions")}</div></nav>`;
     main.innerHTML = `<div class="reader">${nav}
- <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([audit && suiteName(), t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
+ <div class="between subject"><div><h1>${esc(t.name)}</h1><small>${esc([audit && currentSuiteTitle(), t.group, t.config].filter(Boolean).join("　/　"))}</small></div></div>
  ${panes(t, n)}
  <div class="context">${explain(t, n)}
  ${t.intent ? "<p><b>Expected behavior</b> · " + esc(t.intent) + "</p>" : ""}
