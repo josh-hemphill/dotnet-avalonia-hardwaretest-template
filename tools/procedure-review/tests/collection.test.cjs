@@ -6039,6 +6039,7 @@ test("display-equivalent names never silently claim a signed project on the stre
                 [[false, true], [false, true], [true, false]]);
             const plan = C.plan(w.col, w.projects, [file(manifest, "rack.json", "collection")]);
             assert.deepEqual(plan.changes.map((c) => c.suite), [2]);
+            assert.equal(plan.changes[0].confirmMatch, undefined);
             const own = M.project(b);
             M.apply(own, { type: "add", names: ["Other"], group: "Old" });
             w.load([manualBackup(own)], reverse ? 0 : 1);

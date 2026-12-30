@@ -3184,10 +3184,6 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 // establishes ownership before checking inferred matches.
                 if (target === null && s && !s.key && !continuesHistory && change.action !== "unchanged") {
                     const expected = input.matchedName ?? s.name;
-                    // Even a single available slot can look identical to
-                    // another row that already holds unrelated work.
-                    if ((!id || input.inferred || input.matchedName || input.entryFile) &&
-                        sameNameIds(next.suites, s, expected)) change.confirmMatch = expected;
                     // Only the original collection can identify a missing
                     // suite by its listing ID. Other files can reuse both
                     // that ID and the name without sharing the same work.
@@ -3215,7 +3211,10 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                         // filename before unpacking. Its outer manifest name
                         // alone does not explain the choice to the reviewer.
                         const byEntry = !restored && input.entryFile && input.listingId !== key && plain(name) !== plain(key);
-                        if (ambiguous || moved || byFilename || byEntry) {
+                        // Even a single available slot can look identical to
+                        // another row that already holds unrelated work.
+                        const namesake = expectedSlot(s) && sameNameIds(next.suites, s, expected);
+                        if (ambiguous || moved || byFilename || byEntry || namesake) {
                             if (source) change.sourceSuite = source;
                             change.confirmMatch = expected;
                         }
