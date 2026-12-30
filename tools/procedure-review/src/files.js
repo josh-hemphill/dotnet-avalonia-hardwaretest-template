@@ -370,10 +370,15 @@ const reviewFiles = (() => {
         }
         return parts.join("");
     }
+    // Compare typed labels and filenames in the same canonical form.
+    // Preserve the spelling in storage and keep IDs and references literal.
+    const canonicalName = (s) => typeof s === "string" ? s.normalize() : s;
+    const hasName = (names, label) => {
+        const key = canonicalName(label);
+        return names.some((name) => canonicalName(name) === key);
+    };
     function plain(s) {
-        // A filename and a typed suite name can encode the same accent
-        // differently. Compare canonical forms without changing saved text.
-        const units = s.normalize()
+        const units = canonicalName(s)
             // Preserve siemens without reading the S in P.S.U as a unit.
             .replace(/(?<!\p{L})([pnuµμk])S(?!\p{L})/gu, "$1siemens")
             // A bare S needs a separate quantity. I2S, 4S and Phase S
@@ -428,7 +433,7 @@ const reviewFiles = (() => {
         // A dictionary key can be a literal suite ID, including the
         // extension. Only interpret other keys as possible filenames.
         if (file && suiteIds?.has(file)) return { label: [file], picks: [file] };
-        const letters = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+        const letters = (s) => canonicalName(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
         if (stems(file).includes(saved(inside))) return { label: [], picks: [] };
         const label = [stem(file, names)];
         const same = [inside, saved(inside)].map(letters).includes(letters(label[0]));
@@ -436,7 +441,7 @@ const reviewFiles = (() => {
     }
     // The suites a list of names could mean. Exact spelling wins over a similar one.
     function similar(suites, names, reference) {
-        const exact = suites.filter((s) => names.includes(s.name) || (reference && reference === s.id));
+        const exact = suites.filter((s) => hasName(names, s.name) || (reference && reference === s.id));
         const wanted = names.map(plain);
         return exact.length ? exact : suites.filter((s) => typeof s.name === "string" && wanted.includes(plain(s.name)));
     }
@@ -444,7 +449,7 @@ const reviewFiles = (() => {
     // is not a match, or a review would land beside the suite it was made for.
     function closest(suites, among, names) {
         const found = similar(among, names);
-        const exact = (s) => names.includes(s.name);
+        const exact = (s) => hasName(names, s.name);
         return found.some(exact) || !suites.some(exact) ? found : [];
     }
     // A long project name can warn of a mix-up with its shorter suite
@@ -873,7 +878,7 @@ const reviewFiles = (() => {
         const pointsTo = (hint, x) => hint && (hint === x.key || x.keys?.has(hint) || hint === x.label || hint === x.entryKey);
         const referenced = (s, x) => s.hints?.some((hint) => pointsTo(hint, x));
         const exact = (s, x) =>
-            x.names.includes(s.name) || (x.reference && s.id === x.reference) || referenced(s, x);
+            hasName(x.names, s.name) || (x.reference && s.id === x.reference) || referenced(s, x);
         const conflict = (among, x) => x.file && apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
         const byId = (s, x) => typeof x.key === "string" && s.id === x.key;
         const byLabel = (s, x) => (x.label || x.entryKey) === s.id;
@@ -1071,6 +1076,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, retryLoose, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches };
+    return { decode, open, retryLoose, canonicalName, hasName, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

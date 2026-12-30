@@ -6019,6 +6019,52 @@ test("a file for a suite that has its draft already does not land in another one
     const twins = { ...loose, suites: [{ id: "s0", name: "Rail A", draft: draft("rails") }, { id: "s1", name: "Rail-A" }], drafts: { "Rail-A": { ...project, name: "Rail A" } } };
     assert.deepEqual(files.open(Buffer.from(JSON.stringify(twins))).data.clashes, [{ file: "Rail-A", filed: "Rail-A", meant: "Rail A" }]);
 });
+test("canonical exact names reserve occupied suites before similar spellings", () => {
+    const project = M.project("Meter");
+    M.apply(project, { type: "import", data: draft("k2") });
+    review(project);
+    for (const label of ["Mètre A", "Me\u0300tre A"]) for (const reverse of [false, true]) {
+        const name = label === "Mètre A" ? "Me\u0300tre A" : "Mètre A";
+        const w = world();
+        w.load([file(draft("k1"))]);
+        w.col = C.expect(w.col, ["Mètre-A"]);
+        w.col.suites[0].name = label;
+        if (reverse) w.col.suites.reverse();
+        const saved = w.file();
+        const backup = { ...M.record(project), name };
+        for (const input of [file(backup, files.saved(name) + ".project.json", "backup"), file(draft("k2"), name + ".json")]) {
+            const plan = C.plan(w.col, w.projects, [input]);
+            assert.deepEqual(plan.changes, []);
+            assert.match(plan.problems[0].message, /already holds something else.*only has a similar name/);
+            assert.deepEqual(w.file(), saved);
+        }
+        for (const entry of [{ backups: [backup] }, { drafts: { [name + ".json"]: draft("k2") } }]) {
+            const suites = saved.suites.map((s) => s.project ? { id: s.id, name: label, draft: draft("k1") } : s);
+            const read = files.open(Buffer.from(JSON.stringify({ ...saved, suites, ...entry }))).data;
+            const similar = read.suites.find((s) => s.name === "Mètre-A");
+            assert.ok(!similar.project && !similar.draft);
+            assert.equal(read.suites.length, 3);
+        }
+    }
+});
+test("canonical accents do not let filenames override a voltage sign", () => {
+    for (const meter of ["Mètre", "Me\u0300tre"]) {
+        const name = meter + " +5 V";
+        const other = (meter === "Mètre" ? "Me\u0300tre" : "Mètre") + " 5 V";
+        const p = M.project(name);
+        M.apply(p, { type: "import", data: draft("k2") });
+        review(p);
+        const w = world(C.expect(C.create("Rack"), [meter + " 5 V"]));
+        const filename = other + ".project.json";
+        const result = C.plan(w.col, w.projects, [file(M.record(p), filename, "backup")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(actions(result), [name + " new"]);
+        const entry = { ...w.file(), backups: { [filename]: M.record(p) } };
+        const read = files.open(Buffer.from(JSON.stringify(entry))).data;
+        assert.equal(read.suites[0].project, undefined);
+        assert.equal(read.suites[1].name, name);
+    }
+});
 test("a review never lands in a similarly named suite when its own is taken", () => {
     const made = world();
     made.load([file(draft("psu"))]);

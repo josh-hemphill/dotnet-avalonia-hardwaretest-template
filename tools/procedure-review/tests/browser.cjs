@@ -703,6 +703,45 @@ async function run(browser, part) {
         console.log("PASS · equivalent suite names keep their identity · " + part);
         return ctx.close();
     }
+    if (part === "accentoccupied") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const incoming = await p.evaluate(async (example) => {
+            const make = (key, name) => {
+                const project = M.project(name);
+                const tests = [{ ...example.tests[0], notes: [] }];
+                M.apply(project, { type: "import", data: { ...example, project: key, tests } });
+                return project;
+            };
+            const data = C.expect(C.create("Rack"), ["Mètre A", "Spare"]);
+            C.renameSuite(data.suites[1], "Mètre-A");
+            Object.assign(data.suites[0], { key: "k1", project: "local" });
+            await store.put("local", 0, M.record(make("k1", "Mètre A")));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            const peer = make("k2", "Me\u0300tre A");
+            M.apply(peer, { type: "review", id: 1, actor: "Lee" });
+            return M.record(peer);
+        }, example);
+        const before = await p.evaluate(() => store.read());
+        for (const backup of [true, false]) {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", backup ? pack(incoming) :
+                { ...pack(incoming.events[0].cmd.data), name: incoming.name + ".json" });
+            await inDialog("Import");
+            if (backup) await inDialog("Load decisions");
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Import results");
+            assert.match(await p.innerText("dialog"), /“Mètre A” already holds something else, and “Mètre-A” only has a similar name/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · an occupied canonical label protects the similar empty suite");
+        return ctx.close();
+    }
     if (part === "twinsetup") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -748,6 +787,8 @@ async function run(browser, part) {
         assert.ok(rows.some((r) => r.includes("Meter [" + ids[0] + "]")));
         const signed = rows.filter((r) => r.includes(">Lee<"));
         assert.ok(signed.length && signed.every((r) => r.includes("Meter [core]")));
+        await p.locator(".suites [data-action=opensuite]").nth(1).click();
+        assert.ok((await p.innerText(".finished")).includes("Next is Meter · row 1 [" + ids[0] + "]"));
         assert.deepEqual(errors, []);
         console.log("PASS · populated suites with identical names disclose the selected row and IDs");
         return ctx.close();
@@ -1110,6 +1151,7 @@ async function run(browser, part) {
         "manualnamesakedraftidforkcopy", "manualnamesakedraftidlooseforkcopy",
         "manualnamesakedraftduplicate", "manualnamesakedraftunicode", "manualnamesakeshadowcase", "manualnamesakedraftshadowcase",
         "manualnamesakeoldshadowcase", "manualnamesakedraftoldshadowcase",
+        "manualnamesakeaccentshadowcase", "manualnamesakespaceshadowcase",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -1127,6 +1169,12 @@ async function run(browser, part) {
                 C.renameSuite(data.suites[0], own.name);
                 C.renameSuite(data.suites[1], "Me\u0300tre A");
             }
+            if (part.endsWith("accentshadowcase")) {
+                own.name = "Me\u0300tre A";
+                C.renameSuite(data.suites[0], "Mètre A");
+                C.renameSuite(data.suites[1], "mètre-a");
+            }
+            if (part.endsWith("spaceshadowcase")) own.name = "Power  Supply";
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
             M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
@@ -1190,7 +1238,8 @@ async function run(browser, part) {
             tests: [{ ...example.tests[0], notes: [] }] } });
         const copy = part === "manualcopy";
         if (part.startsWith("manualnamesake")) {
-            const destination = part.endsWith("shadowcase") ? "Power Supply" : "DC supply";
+            const destination = part.endsWith("accentshadowcase") ? "Mètre A" :
+                part.endsWith("shadowcase") ? "Power Supply" : "DC supply";
             const saved = await p.evaluate(() => store.read());
             const menu = part === "manualnamesakedraftmenu";
             const separate = part.endsWith("copy");
@@ -1221,6 +1270,7 @@ async function run(browser, part) {
                 await inDialog("Load decisions");
                 await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
                 assert.ok((await p.innerText("dialog")).includes(name + " · row 1 [" + ids[0] + "]"));
+                assert.ok((await p.innerText("dialog")).includes(" · row 2 [" + ids[1] + "]"));
                 await close();
                 await p.reload();
                 await p.waitForSelector(".suites");
@@ -1264,10 +1314,11 @@ async function run(browser, part) {
                 await p.waitForFunction(() => !busy);
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 const text = await p.innerText("dialog");
-                const alternative = part.endsWith("case") ? "power-supply" : "Power Supply";
+                const alternative = part.endsWith("accentshadowcase") ? "mètre-a" :
+                    part.endsWith("case") ? "power-supply" : "Power Supply";
                 const basis = idMatch ? "draft ID" : "name";
                 const message = part.endsWith("shadowcase") ?
-                    "The name and history both match “Power Supply”. Also check the similar suite “power-supply”." :
+                    "The name and history both match “" + destination + "”. Also check the similar suite “" + alternative + "”." :
                     "The " + basis + " matches “" + alternative + "”, but the history continues “" + destination + "”";
                 if (part.endsWith("oldshadowcase")) {
                     assert.ok(text.includes("Project · Power Supply"), text);
@@ -6651,6 +6702,9 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftshadowcase");
         await run(browser, "manualnamesakeoldshadowcase");
         await run(browser, "manualnamesakedraftoldshadowcase");
+        await run(browser, "manualnamesakeaccentshadowcase");
+        await run(browser, "manualnamesakespaceshadowcase");
+        await run(browser, "accentoccupied");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");

@@ -157,7 +157,8 @@ function suiteDone() {
     let text, action;
     if (next) {
         const { tests } = audit.projects.get(next.project);
-        text = `Next is ${esc(next.name)}, with ${count(tests)} of ${plural(tests.length, "test")} reviewed.`;
+        const suites = audit.data.suites;
+        text = `Next is ${esc(suiteTitle(suites, suites.indexOf(next)))}, with ${count(tests)} of ${plural(tests.length, "test")} reviewed.`;
         action = button("nextsuite", "Next suite " + icon("right"), waiting ? "" : "primary");
     } else {
         text = audit.progressUnavailable ? "Could not check the other suites. Reopen the overview to check progress." :
@@ -394,7 +395,7 @@ function confirmMatches(placements, save) {
         const key = C.keyOf(project);
         const explainMatch = (basis, value, other) => {
             if (!other) return "";
-            const text = value === destination
+            const text = value && C.displayedName(value) === C.displayedName(destination)
                 ? "The " + basis + " and history both match “" + expected + "”. Also check the similar suite “" + other + "”."
                 : "The " + basis + " matches “" + other + "”, but the history continues “" + expected + "”.";
             return "<small>" + esc(text) + "</small>";
@@ -524,7 +525,7 @@ function showSavedCollection(data, { cache, saved = true, title = "Collection sa
 // and what could not be loaded. Using one draft leaves the rest of the report as it was.
 let offered = [],
     unloaded = [];
-function report({ next, changes, without, updated, retained }, problems, ignored, bare, carried, kept, versions) {
+function report({ next, changes, withoutRows, updated, retained }, problems, ignored, bare, carried, kept, versions) {
     offered = [...kept];
     for (const c of changes)
         if (c.offered)
@@ -583,8 +584,8 @@ function report({ next, changes, without, updated, retained }, problems, ignored
      ],
  )}${offered.length > 1 ? `<div class="actions">${button("usedrafts", "Use all " + offered.length + " drafts from the file")}</div>` : ""}${section(
      "Still without a draft",
-     without.map((name) => [name, ""]),
- )}${without.length ? `<div class="actions">${button("loadsuites", icon("upload") + "Import drafts", "primary")}</div>` : ""}`,
+     withoutRows.map((i) => [suiteTitle(next.suites, i), ""]),
+ )}${withoutRows.length ? `<div class="actions">${button("loadsuites", icon("upload") + "Import drafts", "primary")}</div>` : ""}`,
     );
 }
 async function openCollectionFile(file, data) {

@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches, retryLoose }) {
+function createCollections(M, { canonicalName, hasName, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches, retryLoose }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     // An old collection gains one marker of its own and at most one
@@ -151,7 +151,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
     const suiteName = (name) => line(name, "a suite name");
     // Compare names as rendered. HTML collapses tabs and repeated spaces.
-    const displayedName = (name) => name.toWellFormed().normalize().replace(/[ \t]+/g, " ");
+    const displayedName = (name) => canonicalName(name.toWellFormed()).replace(/[ \t]+/g, " ");
     function sameNameIds(suites, row, name = row.name) {
         const labels = new Set([displayedName(name), displayedName(row.name)]);
         const other = suites.filter((s) => s.id !== row.id && labels.has(displayedName(s.name)));
@@ -177,7 +177,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // has the exact name. A project without a suite becomes one of its own.
         for (const find of [
             (p) => empty().find((s) => keyOf(p) && s.key === keyOf(p)),
-            (p) => called(named().filter((s) => s.name === p.name), [p.name]),
+            (p) => called(named().filter((s) => hasName([p.name], s.name)), [p.name]),
             (p) =>
                 chosen.some(([id, x]) => x !== p && !place.has(id) && plain(x.name) === plain(p.name))
                     ? undefined
@@ -364,7 +364,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!backup || !s.needsDraft || (c.key === s.name && backup.name === s.name)) found.get(s.id).push(c);
         }
         // The exact name inside a file says more than its file name, and that more than a similar one.
-        const rank = (c, s) => (c.own.includes(s.name) ? 3 : c.label.includes(s.name) ? 2 : 1);
+        const rank = (c, s) => (hasName(c.own, s.name) ? 3 : hasName(c.label, s.name) ? 2 : 1);
         // True when a file has to leave this suite to the one it belongs to or that fits it
         // better. When two fit it equally well both leave it, unless both have exactly its name
         // inside. Then either can have it, and their IDs keep the choice the same in any order.
@@ -372,7 +372,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A new listing from another collection needs an exact
             // name. A blank can share the slot with work from a peer.
             const me = byInput.get(from);
-            if (!found.has(s.id)) return s.name !== from.name ||
+            if (!found.has(s.id)) return !hasName([from.name], s.name) ||
                 (brought.has(s.id) && !!me && !me.blank && !incomingBlanks.has(s.id));
             // A missing or unreadable draft keeps its own listing. It cannot take an
             // expected suite by a similar name from a draft that will actually load.
@@ -380,12 +380,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // A bare row and its payload in a second file can agree
                 // exactly even when the local label differs in punctuation.
                 const bare = !from.project && !from.draft && !from.unread && !from.needsDraft && emptySlot(s, projects);
-                return s.name !== from.name && found.get(s.id).some((c) => !bare || !c.own.includes(from.name));
+                return !hasName([from.name], s.name) && found.get(s.id).some((c) => !bare || !hasName(c.own, from.name));
             }
             // An event-free listing can share an exact slot with a
             // download. Allocating a new ID here would add a duplicate
             // before the histories can be compared.
-            const exact = !from.loose && from.name === s.name && !s.key && !s.needsDraft;
+            const exact = !from.loose && hasName([from.name], s.name) && !s.key && !s.needsDraft;
             const mine = rank(me, s);
             return (found.get(s.id) ?? []).some((c) => {
                 if (c.same === me.same) return false;
@@ -393,11 +393,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // still compete with one another when no work arrives.
                 if (!me.blank && c.blank && c.from.kind === "backup" && !c.from.listingId && !c.id) return false;
                 if (me.blank !== c.blank && !from.loose && !c.from.loose && emptySlot(s, projects) &&
-                    !s.needsDraft && me.own.some((name) => c.own.includes(name))) return false;
+                    !s.needsDraft && me.own.some((name) => hasName(c.own, name))) return false;
                 // Check both directions. Either packed row can be the one
                 // whose ID already matches this slot.
                 if (exact && me.blank !== c.blank && !c.from.loose &&
-                    (c.own.includes(s.name) || (me.blank && !c.from.listingId && c.from.kind))) return false;
+                    (hasName(c.own, s.name) || (me.blank && !c.from.listingId && c.from.kind))) return false;
                 const other = rank(c, s);
                 return c.sure || other > mine || (other === mine && (mine < 3 || c.same < me.same));
             });
@@ -2855,7 +2855,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const wrong = apart(similar(placed, label), meant);
                     if (wrong) throw misfiled(wrong);
                     const wanted = [...own, ...(picks ?? label)];
-                    const slot = called(placed.some((row) => wanted.includes(row.name)) ? placed : listed, wanted);
+                    const slot = called(placed.some((row) => hasName(wanted, row.name)) ? placed : listed, wanted);
                     if (slot && touched.has(slot)) continue;
                 }
                 if (ambiguous.has(key)) {
@@ -2932,11 +2932,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     byFilename = !!s && filed.includes(s) && !meant.includes(s);
                     // A suite with a similar name is not the one, when the exact one is taken or
                     // waits for another of these files.
-                    const exact = !s || !wanted.includes(s.name)
-                        ? listed.find((x) => wanted.includes(x.name)) : undefined;
+                    const exact = !s || !hasName(wanted, s.name)
+                        ? listed.find((x) => hasName(wanted, x.name)) : undefined;
                     // A sibling filled by another file in this batch was still
                     // empty at the start. Report the same conflict in either order.
-                    const sibling = exact && (s ?? similar(listed.filter((x) => !current(x) && !wanted.includes(x.name)), wanted)[0]);
+                    const sibling = exact && (s ?? similar(listed.filter((x) => !current(x) && !hasName(wanted, x.name)), wanted)[0]);
                     if (sibling)
                         throw Error(
                             "“" +
@@ -3367,8 +3367,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const ids = sameNameIds(next.suites, row, c.confirmMatch) ?? sameNameIds(col.suites, row, c.confirmMatch);
             if (ids) c.sameNameIds = ids;
         }
-        const without = next.suites.filter((s) => !touched.has(s) && !current(s)).map((s) => s.name);
-        return { next, changes, problems, without };
+        const withoutRows = next.suites.flatMap((s, i) => !touched.has(s) && !current(s) ? [i] : []);
+        return { next, changes, problems, withoutRows, without: withoutRows.map((i) => next.suites[i].name) };
     }
     function record(col, projects) {
         return {
@@ -3494,7 +3494,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const queued = (data.clashes ?? []).map((clash) => ({ file: clash.file, clash })),
             used = new Set(),
             byId = new Map(data.suites.map((s) => [s.id, s])),
-            names = new Set(data.suites.map((s) => s.name));
+            names = new Set(data.suites.map((s) => canonicalName(s.name)));
         // An independent manifest may put the local label on a bare
         // listing and its project on another row. Reserve a unique match
         // even if the project is damaged, so its label waits for acceptance.
@@ -3728,7 +3728,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     next.suites,
                     free.filter((x) => !(x.needsDraft && s.loose && s.project) && open(x) &&
                         (!s.project || !manualHistory(replayed(s.project)) || canOwn(s, x)) &&
-                        (x.name === s.name || !names.has(x.name)) && !leaves(x, s)),
+                        (hasName([s.name], x.name) || !names.has(canonicalName(x.name))) && !leaves(x, s)),
                     [s.name],
                 );
                 // A bare listing can return before its correction. A
@@ -4278,6 +4278,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         stamp,
         details,
         suiteName,
+        displayedName,
         sameNameIds,
         renameSuite,
         expect,

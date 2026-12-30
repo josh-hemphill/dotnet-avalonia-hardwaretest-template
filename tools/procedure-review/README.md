@@ -66,6 +66,8 @@ A draft matches a suite by its project ID, then by name. The matcher usually ign
 
 **Import order.** For distinct project IDs, the order of the files does not matter. If one collection supplies a review and another supplies a single loose draft named for that suite with the same project ID, the app loads the review and then applies the draft. The import report names the draft file. If the draft would restore a previous version, the app offers it for you to choose. For other files that share a project ID, including any ID in a backup, the first file loaded takes precedence and the app reports the conflict. Import the backup first to keep its review history.
 
+Names can encode the same accented letter in different ways. The app treats these as the same spelling when comparing suite names and filenames. It keeps the original text and checks IDs and explicit file references literally.
+
 **Similar names.** The exact name inside a file counts first, then its exact file name. When two files only have a similar name, neither gets the suite and each becomes a suite of its own. The same holds for projects added with **Add suites**, which take the suites with exactly their names first. When two collection files arrive together, a new empty listing in one takes a packed suite from the other by name only if the suite labels match exactly.
 
 **Check matches before saving.** When a project or its saved suite has a different name from the expected suite, check the proposed match before saving. This applies to **Add suites**, imported backups and separate copies that draw on saved work. It includes hand-built projects without sign-offs. Later decisions follow the history you accept, so check the saved suite even when the project name looks right.
