@@ -3211,9 +3211,10 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                         // filename before unpacking. Its outer manifest name
                         // alone does not explain the choice to the reviewer.
                         const byEntry = !restored && input.entryFile && input.listingId !== key && plain(name) !== plain(key);
-                        // Even a single available slot can look identical to
-                        // another row that already holds unrelated work.
-                        const namesake = expectedSlot(s) && sameNameIds(next.suites, s, expected);
+                        // Check a backup or standalone file even with one
+                        // available slot if a filled row looks identical.
+                        // A listed draft repair carries no saved decisions.
+                        const namesake = (restored || !id) && expectedSlot(s) && sameNameIds(next.suites, s, expected);
                         if (ambiguous || moved || byFilename || byEntry || namesake) {
                             if (source) change.sourceSuite = source;
                             change.confirmMatch = expected;
