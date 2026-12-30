@@ -2671,7 +2671,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!reservedIds.has(x.id)) brought.delete(x.id);
             else if (packedWork.has(x.id)) placeholders.add(x.id);
         }
-        return { active, fallback, changing, placeholders };
+        // A packed blank can reserve its place without establishing
+        // ownership. It still counts as an empty alternative when we
+        // ask about a different suite's manual continuation.
+        const blankIds = new Set(blanks.map((x) => x.id).filter((id) => id && !packedWork.has(id)));
+        return { active, fallback, changing, placeholders, blankIds };
     }
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
@@ -2766,11 +2770,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
-        const { active, fallback, changing, placeholders } = blankBackups(inputs, histories, next.suites, current, replayed, loads, pending, brought);
+        const { active, fallback, changing, placeholders, blankIds } = blankBackups(inputs, histories, next.suites, current, replayed, loads, pending, brought);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
+        const placementNames = blankIds?.size ? next.suites.filter((s) => !brought.has(s.id) || blankIds.has(s.id)) : listed;
         // A standalone backup beside a partial manifest has the same
         // evidence as a separately stored entry. Check each packed
         // continuation once, even in a folder with many backups.
@@ -3215,7 +3220,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // The first draft can arrive inside this backup. Only
                     // an ID already held here establishes the destination.
                     if (input.advancesManual || (continuesHistory && !s.key && manualHistory(before))) {
-                        const alternative = (label) => similar(listed, [suiteLabel(label)])
+                        const alternative = (label) => similar(placementNames, [suiteLabel(label)])
                             .find((row) => row !== s && emptySlot(row, projects))?.name;
                         if (!inferred || inferred === s.name) inferred = alternative(restored.name);
                         const draftSuite = key && alternative(key);

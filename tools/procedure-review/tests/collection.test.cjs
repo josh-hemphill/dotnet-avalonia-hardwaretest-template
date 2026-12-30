@@ -8232,6 +8232,40 @@ test("a separate copy checks a manual continuation against the empty suite besid
         assert.deepEqual(w.file(), saved);
     }
 });
+test("a packed blank still counts as an empty alternative for a manual continuation", () => {
+    for (const inline of [false, true]) for (const reverse of [false, true])
+    for (const byId of [false, true]) for (const occupied of [false, true]) {
+        const w = world();
+        const p = signedManual(byId ? "Load meter" : "Meter");
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        w.col = C.expect(w.col, ["Meter"]);
+        const other = M.project("Meter");
+        if (occupied) M.apply(other, { type: "add", names: ["Peer"], group: "Bench" });
+        w.projects.set("peer", other);
+        w.col.suites[1].project = "peer";
+        const saved = w.file();
+        if (byId) {
+            M.apply(p, { type: "import", data: draft("meter") });
+            review(p, 2);
+        } else M.apply(p, { type: "reopen", id: 1 });
+        const body = { ...saved, suites: saved.suites.map(({ id, name }) => ({ id, name })) };
+        if (inline) body.suites[0].project = M.record(p);
+        else body.entries = [M.record(p)];
+        if (reverse) body.suites.reverse();
+        const data = files.open(Buffer.from(JSON.stringify(body)), M.readable).data;
+        const copy = world({ ...C.read(data), id: "other", name: "Audit (copy)" });
+        const r = copy.load([file(C.fill(data, w.col, w.projects).data, "audit.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        const change = r.changes.find((c) => c.name === "Load meter");
+        assert.equal(change.confirmMatch, occupied ? undefined : "Load meter");
+        assert.equal(change.inferredSuite, !occupied && !byId ? "Meter" : undefined);
+        assert.equal(change.draftSuite, !occupied && byId ? "Meter" : undefined);
+        assert.deepEqual(copy.project("Load meter").events, p.events);
+        assert.deepEqual(copy.project("Meter").events, other.events);
+        assert.deepEqual(w.file(), saved);
+    }
+});
 test("a first draft ID can match a different empty suite from the manual project name", () => {
     for (const name of ["Load meter", "Bench"]) {
         const p = signedManual(name);
