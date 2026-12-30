@@ -296,6 +296,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     const sameBlank = (local, incoming) => local && !local.events.length &&
         incoming && !incoming.events.length && local.name === incoming.name;
+    // Importing into an existing blank preserves the local project ID.
+    // A missing linked project is not proof that its history is empty.
+    const emptySlot = (s, projects) => !s.key && (!s.project || projects.get(s.project)?.events.length === 0);
     function claims(suites, projects, chosen, brought, loads, replayed) {
         const names = suites.map((s) => s.name),
             listed = suites.filter((s) => !brought.has(s.id)),
@@ -366,7 +369,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 (brought.has(s.id) && !!me && !me.blank && !incomingBlanks.has(s.id));
             // A missing or unreadable draft keeps its own listing. It cannot take an
             // expected suite by a similar name from a draft that will actually load.
-            if (!me) return s.name !== from.name && !!found.get(s.id)?.length;
+            if (!me) {
+                // A bare row and its payload in a second file can agree
+                // exactly even when the local label differs in punctuation.
+                const bare = !from.project && !from.draft && !from.unread && !from.needsDraft && emptySlot(s, projects);
+                return s.name !== from.name && found.get(s.id).some((c) => !bare || !c.own.includes(from.name));
+            }
             // An event-free listing can share an exact slot with a
             // download. Allocating a new ID here would add a duplicate
             // before the histories can be compared.
@@ -374,6 +382,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const mine = rank(me, s);
             return (found.get(s.id) ?? []).some((c) => {
                 if (c.same === me.same) return false;
+                // Loose templates yield to work during unpacking, but
+                // still compete with one another when no work arrives.
+                if (!me.blank && c.blank && c.from.kind === "backup" && !c.from.listingId && !c.id) return false;
+                if (me.blank !== c.blank && !from.loose && !c.from.loose && emptySlot(s, projects) &&
+                    !s.needsDraft && me.own.some((name) => c.own.includes(name))) return false;
                 // Check both directions. Either packed row can be the one
                 // whose ID already matches this slot.
                 if (exact && me.blank !== c.blank && !c.from.loose &&
@@ -1736,7 +1749,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const separateRows = (x, y) => x.explicit && y.explicit && x.input !== y.input &&
                 x.input.data.id === y.input.data.id && sourceId(x.entry) !== sourceId(y.entry);
             const sameListing = (x, y) => {
-                if (x.entry === x.input && y.entry === y.input && label(x) !== label(y)) {
+                // The same row across snapshots can be renamed. Otherwise
+                // a manifest listing both boards outweighs shared events,
+                // whether the histories are packed or downloaded separately.
+                const sameRow = x.explicit && y.explicit && x.input.data.id === y.input.data.id &&
+                    sourceId(x.entry) === sourceId(y.entry);
+                // A dictionary or array entry may have been assigned a
+                // label by inference. It can still follow a renamed owner
+                // with the same internal project name.
+                const independent = (x.explicit || x.entry === x.input) && (y.explicit || y.entry === y.input);
+                if (!sameRow && label(x) !== label(y) && (independent ||
+                    (x.input !== y.input && x.p.name !== y.p.name))) {
                     const a = boards(label(x)), b = boards(label(y));
                     if (a.some((row, i) => row && b[i] && row !== b[i])) return false;
                 }
@@ -2551,7 +2574,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const downloads = work.filter((x) => !x.listingId);
         const names = suites.map((s) => s.name);
         const templates = new Set(downloads.map(title));
-        const workNames = new Set(work.map(title));
         // The app saves the suite name inside a download. Its normal
         // filename adds no hint, even if the project used a template name.
         const addressed = new Set(downloads.flatMap((x) => {
@@ -2563,7 +2585,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (x.inferred || x.pair || x.deferred || pending.has(x.data)) continue;
             const p = replayed(x.data);
             if (!x.listingId) {
-                if (workNames.has(p.name)) fallback.add(x);
+                // A custom filename, a normalized label or the contents
+                // can address the same slot. Wait for actual placement.
+                fallback.add(x);
                 continue;
             }
             const row = suites.find((s) => s.id === x.id);
@@ -2640,6 +2664,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A readable file can still be refused. Earlier occurrences only
         // delay creating a duplicate row. They never choose its owner.
         const seenProjects = new Map();
+        const bareSlots = new Set();
         function remember(input) {
             for (const key of readableKeys(input, loads, replayed)) {
                 if (!seenProjects.has(key)) seenProjects.set(key, { ids: new Set() });
@@ -2663,7 +2688,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 try {
                     // A file that turns out to be invalid must leave no trace.
                     const candidate = structuredClone(next);
-                    const queued = unpack(candidate, input.data, projects, reserved, ambiguous, replayed, loads, seenProjects);
+                    const { queued, bare } = unpack(candidate, input.data, projects, reserved, ambiguous, replayed, loads, seenProjects);
+                    for (const id of bare) bareSlots.add(id);
                     for (const x of queued) {
                         x.sourceFile ??= input.file;
                         if (!x.id || !x.data || !loads(x)) continue;
@@ -2688,7 +2714,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
-        const expectedSlot = (s) => listed.includes(s) || placeholders.has(s?.id);
+        const expectedSlot = (s) => listed.includes(s) || placeholders.has(s?.id) || bareSlots.has(s?.id);
         const changingNames = [...changing].map((name) => ({ name }));
         const omitted = omittedHistories(submitted, histories, col, listed, loads, replayed, superseded, conflictingLabels);
         function* siblingHistories(input, destination) {
@@ -2719,7 +2745,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 yield [row.name ?? suiteLabel(other.name), other];
             }
         }
-        const { leaves } = claims(next.suites, projects, active, brought, loads, replayed);
+        const contenders = fallback.size ? inputs.filter((x) => !fallback.has(x) || !x.listingId) : active;
+        const { leaves } = claims(next.suites, projects, contenders, brought, loads, replayed);
         for (const input of fallback.size ? active.concat([...fallback]) : active) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
@@ -2738,13 +2765,22 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const own = [name, restored ? restored.name : key].filter(Boolean);
                 let s = input.deferred ? undefined :
                     next.suites.find((x) => (id && x.id === id) || (input.owner && x.project === input.owner));
+                const looseBlank = fallback.has(input) && !input.listingId;
+                if (looseBlank && !s && target === null) {
+                    const { label, picks } = labels(input, listed.map((row) => row.name));
+                    const meant = contentMatches(listed, own);
+                    const wrong = apart(similar(listed, label), meant);
+                    if (wrong) throw misfiled(wrong);
+                    const slot = called(listed, [...own, ...(picks ?? label)]);
+                    if (slot && touched.has(slot)) continue;
+                }
                 if (ambiguous.has(key)) {
                     if (target !== null) s = next.suites[target];
                     if (!held.get(s)?.includes(key)) throw Error(ambiguous.get(key));
                 }
                 s ??=
                     next.suites.find((x) => key && x.key === key) ??
-                    (key ? undefined : next.suites.find((x) => touched.get(x)?.same === same(kind, data))) ??
+                    (key || looseBlank ? undefined : next.suites.find((x) => touched.get(x)?.same === same(kind, data))) ??
                     // A suite can hold several drafts, each with an ID of its own.
                     (restored ? undefined : next.suites.find((x) => held.get(x)?.includes(key)));
                 if (target !== null) {
@@ -2793,7 +2829,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // An event-free project has no identity beyond its
                     // listing. Use the same match and confirmation as an
                     // empty slot, after checking the incoming draft IDs.
-                    const available = (x) => !touched.has(x) && !x.key && !current(x)?.events.length;
+                    const available = (x) => !touched.has(x) && emptySlot(x, projects);
                     const free = listed.filter((x) => (!restored || !x.needsDraft || (x.name === key && x.name === restored.name)) &&
                         (loaded.includes(x) || available(x)) && !leaves(x, input));
                     const meant = similar(free, own),
@@ -3318,6 +3354,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const { name, auditor, summary, edited } = source;
             Object.assign(next, { name, auditor, summary, edited });
         }
+        const bare = [];
         const queued = (data.clashes ?? []).map((clash) => ({ file: clash.file, clash })),
             used = new Set(),
             byId = new Map(data.suites.map((s) => [s.id, s])),
@@ -3460,7 +3497,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const readable = packed && loads({ kind: s.project ? "backup" : "draft", data: packed });
             // An unreadable payload need not reserve a second empty
             // listing when its name already identifies a stored suite.
-            const open = (x) => !x.project || (!key && !x.key) ||
+            const open = (x) => emptySlot(x, projects) || (!key && !x.key) ||
                 (!readable && !(s.exactPlacement && x.name !== s.name && supplied.has(x.key)));
             let known = paired.get(s) ?? free.find((x) => x.id === s.id);
             // A loose entry in a collection may have been assigned its
@@ -3672,10 +3709,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }),
                     ...((rename || onRefusal) && { rename, onRefusal, edited: source.edited }),
                 });
+            // A peer may have delivered the payload first. The bare
+            // listing still establishes an expected slot for confirmation.
+            else if (!s.unread && !s.needsDraft && !s.loose) bare.push(known.id);
             if (s.unread?.length) queued.push({ file: s.name, unread: s.unread, several: s.several });
         }
         if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
-        return queued;
+        return { queued, bare };
     }
     const availableRow = (s) => !s.loose && (looseEntry(s) || (!s.project && !s.draft));
     // Reuse an accepted listing only when the same collection brings

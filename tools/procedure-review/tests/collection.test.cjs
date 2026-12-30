@@ -6356,6 +6356,54 @@ test("an imported draft or signed backup fills a blank slot without losing the s
         }
     }
 });
+test("a loose blank gives way to the actual placement even when file and project labels differ", () => {
+    for (const kind of ["raw", "draft first", "manual first", "manual", "custom"])
+    for (const state of ["expected", "blank", "distinct"]) for (const reverse of [false, true]) {
+        const w = world(), separate = state === "distinct", custom = kind === "custom";
+        const board = custom ? "Board B" : "Board-A";
+        const a = { id: "a", name: "Board A", project: state === "blank" ? M.record(M.project("Template")) : null };
+        w.load([manualCollection("saved", a, ...(separate ? [{ id: "b", name: board }] : []))]);
+        const raw = draft("Board-A");
+        const q = kind === "draft first" ? M.project(board) : signedManual(custom ? "Template" : board);
+        if (kind.endsWith("first")) M.apply(q, { type: "import", data: raw });
+        if (kind === "draft first") review(q);
+        const download = kind === "raw" ? file(raw, "Board-A.json") : manualBackup(q);
+        if (custom) download.file = (separate ? board : a.name) + ".json";
+        const empty = manualBackup(M.project(a.name));
+        const r = w.load(reverse ? [download, empty] : [empty, download]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), separate ? ["a", "b"] : ["a"]);
+        const destination = separate ? board : a.name;
+        const change = r.changes.find((c) => c.name === destination);
+        assert.equal(change.confirmMatch, kind !== "raw" && (!separate || custom) ? destination : undefined);
+        if (separate) assert.deepEqual(w.project(a.name).events, []);
+        if (kind !== "raw") assert.deepEqual(w.project(destination).events, q.events);
+        else assert.equal(C.keyOf(w.project(destination)), raw.project);
+        assert.deepEqual(approvedSuites(w), kind === "raw" ? [] : [destination]);
+    }
+});
+test("packed drafts and keyed backups fill saved blank projects just like standalone files", () => {
+    for (const kind of ["draft", "draft first", "manual first"])
+    for (const collector of [false, true]) for (const differs of [false, true]) {
+        const w = world(), name = differs ? "Board-A" : "Board A";
+        const p = kind === "manual first" ? signedManual(name) : M.project(name);
+        const data = draft("board-a");
+        M.apply(p, { type: "import", data });
+        if (kind === "draft first") review(p);
+        w.load([manualCollection("saved", { id: "a", name: "Board A", project: M.record(M.project("Template")) })]);
+        const original = w.col.suites[0].project;
+        const raw = kind === "draft";
+        const peer = manualCollection("peer", { id: "other", name, ...(raw ? { draft: data } : { project: M.record(p) }) });
+        const collected = C.pack("Collector", [raw ? file(data) : manualBackup(p)]);
+        const r = w.load([collector ? file(collected, "collected.json", "collection") : peer]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r), ["Board A updated"]);
+        assert.deepEqual(w.col.suites.map((s) => [s.id, s.project, s.key]), [["a", original, data.project]]);
+        assert.equal(r.changes[0].confirmMatch, differs && !(raw && collector) ? "Board A" : undefined);
+        if (!raw) assert.deepEqual(w.project("Board A").events, p.events);
+        assert.deepEqual(approvedSuites(w), raw ? [] : ["Board A"]);
+    }
+});
 test("an existing draft owner takes precedence over a blank with the download name", () => {
     for (const reverse of [false, true]) {
         const w = world(), p = M.project("Saved");
@@ -6496,6 +6544,65 @@ test("a fresh collection keeps two listed downloads separate before deciding whi
         assert.deepEqual(w.project(label(a)).events, a.events);
         assert.deepEqual(w.project(label(b)).events, b.events);
         assert.deepEqual(approvedSuites(w), [label(withdraw ? a : b)]);
+    }
+});
+test("loose blanks cannot suppress shared history on two differently spelled board downloads", () => {
+    for (const withdraw of [false, true]) for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Bench"), ["Board A", "Board B"]));
+        const ids = w.col.suites.map((s) => s.id);
+        const signed = signedManual("Board-A");
+        const a = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "On A" });
+        if (withdraw) review(a);
+        const b = { ...structuredClone(a), name: "Board-B" };
+        if (withdraw) M.apply(b, { type: "reopen", id: 1 });
+        else review(b);
+        const batch = [...w.col.suites.map((s) => manualBackup(M.project(s.name))), manualBackup(a), manualBackup(b)];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+        assert.equal(r.changes.length, 2);
+        for (const c of r.changes) {
+            assert.equal(c.confirmMatch, c.name);
+            assert.deepEqual(c.related, [c.name === "Board A" ? b.name : a.name]);
+        }
+        assert.deepEqual(w.project("Board A").events, a.events);
+        assert.deepEqual(w.project("Board B").events, b.events);
+        assert.deepEqual(approvedSuites(w), [withdraw ? "Board A" : "Board B"]);
+    }
+});
+test("a partially filled manifest keeps both boards when a separate review shares their finding", () => {
+    for (const source of ["download", "custom", "earlier peer", "later peer"])
+    for (const normalized of [false, true]) for (const blank of [false, true])
+    for (const decision of ["sign", "withdraw", "A newer", "identical"]) for (const reverse of [false, true]) {
+        const w = world(normalized ? C.expect(C.create("Bench"), ["Board-A", "Board-B"]) : C.create("Bench"));
+        const ids = w.col.suites.map((s) => s.id);
+        const signed = signedManual("Board A");
+        const a = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "On A" });
+        if (decision === "withdraw" || decision === "identical") review(a);
+        const b = { ...structuredClone(a), name: "Board B" };
+        if (decision === "A newer") review(a);
+        if (decision === "sign") review(b);
+        if (decision === "withdraw") M.apply(b, { type: "reopen", id: 1 });
+        const snapshot = manualCollection("snapshot", packedManual("s0", a),
+            { id: "s1", name: b.name, project: blank ? M.record(M.project("Template")) : null });
+        snapshot.data.id = "snapshot";
+        const other = source.endsWith("peer") ? manualCollection("peer", packedManual("p1", b)) : manualBackup(b);
+        if (source.endsWith("peer")) other.data.id = source === "earlier peer" ? "first" : "z";
+        if (source === "custom") other.file = "folder/review.json";
+        const r = w.load(reverse ? [other, snapshot] : [snapshot, other]);
+        assert.deepEqual(r.problems, []);
+        assert.equal(w.col.suites.length, 2);
+        if (normalized) assert.deepEqual(w.col.suites.map((s) => s.id), ids);
+        const [left, right] = normalized ? ["Board-A", "Board-B"] : [a.name, b.name];
+        const change = r.changes.find((c) => c.name === right);
+        assert.equal(change.confirmMatch, right);
+        assert.deepEqual(change.related, [a.name]);
+        assert.deepEqual(w.project(left).events, a.events);
+        assert.deepEqual(w.project(right).events, b.events);
+        assert.deepEqual(approvedSuites(w).sort(), decision === "identical" ? [left, right] :
+            [decision === "sign" ? right : left]);
     }
 });
 test("a renumbered peer and a blank export preserve the listed boards and shared-work prompt", () => {
@@ -14082,6 +14189,17 @@ test("a similar name never decides between two files, whatever their order", () 
     assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Other", "rail_a"], ["Rail A", "rail-a"]]);
     // A suite from the collection file is not free for a loose file with a similar name.
     both([], collection("c", "Rail A"), drafts[1], [["Rail A", "RailAc"], ["rail_a", "rail_a"]]);
+});
+test("an unrelated draft cannot break a tie between two blank templates", () => {
+    for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Audit"), ["Rail A"]));
+        const batch = ["Rail-A", "Rail_A"].map((name) => manualBackup(M.project(name)));
+        batch.push(file(draft("unrelated")));
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(r.without, ["Rail A"]);
+        for (const name of ["Rail-A", "Rail_A"]) assert.equal(w.project(name).name, name);
+    }
 });
 test("any mix of files gives the same collection in every order", () => {
     let seed = 7;

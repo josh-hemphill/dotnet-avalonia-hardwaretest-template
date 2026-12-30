@@ -644,11 +644,13 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["manualunits", "manualemptyname", "manualblanksnapshot", "blankexpected", "blankwithdraw",
-        "blankdraft", "blanktransition"].includes(part)) {
+        "blankdraft", "blanktransition", "blankloose", "blankcollected"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const expected = part === "blankexpected" || part === "blankdraft", withdraw = part === "blankwithdraw";
-        const snapshot = part === "manualblanksnapshot" || expected || withdraw || part === "blanktransition";
+        const loose = part === "blankloose";
+        const expected = part === "blankexpected" || part === "blankdraft" || loose, withdraw = part === "blankwithdraw";
+        const collected = part === "blankcollected";
+        const snapshot = part === "manualblanksnapshot" || expected || withdraw || part === "blanktransition" || collected;
         const empty = part === "manualemptyname" || snapshot;
         const backup = await p.evaluate(async ({ empty, snapshot, expected, withdraw, part, example }) => {
             const name = empty ? "Board A" : "10 mV";
@@ -669,8 +671,8 @@ async function run(browser, part) {
             }
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
-            if (part === "blankdraft" || part === "blanktransition") {
-                const project = part === "blankdraft" ? M.project(name) : q;
+            if (["blankdraft", "blanktransition", "blankloose", "blankcollected"].includes(part)) {
+                const project = part === "blanktransition" ? q : M.project(part === "blankloose" ? "Board-A" : name);
                 if (project === q) sign();
                 const draft = { ...example, project: "board-a", tests: [{ ...example.tests[0], notes: [] }] };
                 M.apply(project, { type: "import", data: draft });
@@ -688,10 +690,27 @@ async function run(browser, part) {
                 const data = C.record(audit.data, audit.projects);
                 data.suites[0].project = M.record(M.project(withdraw ? "Board A" : "Template"));
                 return data;
-            }, withdraw);
-            await p.setInputFiles("[name=file]", [pack(own), { ...pack(backup), name: "Board_A.project.json" }]);
+            }, withdraw || loose);
+            const selected = collected ? [pack(await p.evaluate((data) =>
+                C.pack("Collector", [{ kind: "backup", file: "Board_A.project.json", data }]), backup))] :
+                loose ? [{ ...pack(own.suites[0].project), name: "Board_A.project.json" },
+                { ...pack(backup), name: "Board-A.project.json" }] :
+                [pack(own), { ...pack(backup), name: "Board_A.project.json" }];
+            await p.setInputFiles("[name=file]", selected);
             await inDialog("Import");
             await inDialog("Load decisions");
+            if (loose) {
+                await p.waitForFunction(() => !busy);
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                assert.match(await p.innerText("dialog"), /Project · Board-A[\s\S]*Includes sign-offs[\s\S]*Expected suite · Board A/);
+                await inDialog("Cancel");
+                assert.deepEqual(await p.evaluate(() => store.read()), saved);
+                await click("Import files");
+                await p.setInputFiles("[name=file]", selected.slice().reverse());
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await inDialog("Use these matches");
+            }
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
             assert.match(await p.innerText("dialog"), expected ? /1 new · 0 updated/ : /0 new · 1 updated/);
             await close();
@@ -2475,7 +2494,8 @@ async function run(browser, part) {
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder",
-        "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "batchpacked", "mixedsign", "mixedwithdraw",
+        "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "batchpacked", "batchloose", "mixedsign", "mixedwithdraw",
+        "batchfreshpartial", "batchfreshpeerwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2488,7 +2508,7 @@ async function run(browser, part) {
         const withdraw = part.endsWith("withdraw");
         const plainBoards = part.startsWith("plainboards");
         const fresh = part.startsWith("batchfresh");
-        const expected = part === "batchexpected" || fresh || part === "batchpacked";
+        const expected = part === "batchexpected" || fresh || part === "batchpacked" || part === "batchloose";
         const downloads = part === "batchdownloads" || expected;
         const emptyBoard = part === "batchempty" || part === "batchblank" || plainBoards || downloads;
         const mixed = part.startsWith("mixed");
@@ -2580,11 +2600,26 @@ async function run(browser, part) {
             files = [pack(collection),
                 { ...pack({ ...a.project, name: a.name }), name: "Board_A.project.json" },
                 { ...pack(b.project), name: "Board_B.project.json" }];
+            if (part === "batchfreshpartial" || part === "batchfreshpeerwithdraw") {
+                collection.suites[0].project = { ...a.project, name: a.name };
+                if (withdraw) delete collection.suites[1].project;
+                const peer = { ...collection, id: "zz-peer", suites: [{ ...b, id: "other" }] };
+                files = [pack(collection), withdraw ? { ...pack(peer), name: "peer.json" } : files[2]];
+            }
             if (part === "batchpacked") {
                 const peer = { ...collection, id: "peer", suites: [a, b].map((s, i) => ({
                     ...s, id: "peer" + i, project: { ...s.project, name: s.name },
                 })) };
                 files = [pack(collection), { ...pack(peer), name: "peer.json" }];
+            }
+            if (part === "batchloose") {
+                const blank = collection.suites.map((s) => ({
+                    ...pack({ ...s.project, name: s.name }), name: s.name.replace(" ", "_") + ".project.json",
+                }));
+                files = [...blank, ...[a, b].map((s) => {
+                    const name = s.name.replace(" ", "-");
+                    return { ...pack({ ...s.project, name }), name: name + ".project.json" };
+                })];
             }
         }
         if (plainBoards) {
@@ -2712,8 +2747,12 @@ async function run(browser, part) {
         }
         if (emptyBoard) {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-            assert.match(await p.innerText("dialog"), fresh && withdraw ?
+            assert.match(await p.innerText("dialog"), part === "batchfreshpeerwithdraw" ?
+                /Project · Board B[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/ :
+                fresh && withdraw ?
                 /Project · Board A[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board B”[\s\S]*Expected suite · Board A/ :
+                part === "batchloose" ?
+                /Project · Board-B[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board-A”[\s\S]*Expected suite · Board B/ :
                 /Project · Board B[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
             if (downloads) {
                 await inDialog("Cancel");
@@ -6006,6 +6045,8 @@ async function run(browser, part) {
         await run(browser, "blankwithdraw");
         await run(browser, "blankdraft");
         await run(browser, "blanktransition");
+        await run(browser, "blankloose");
+        await run(browser, "blankcollected");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
@@ -6055,7 +6096,10 @@ async function run(browser, part) {
         await run(browser, "batchexpected");
         await run(browser, "batchfresh");
         await run(browser, "batchfreshwithdraw");
+        await run(browser, "batchfreshpartial");
+        await run(browser, "batchfreshpeerwithdraw");
         await run(browser, "batchpacked");
+        await run(browser, "batchloose");
         await run(browser, "batchblank");
         await run(browser, "mixedsign");
         await run(browser, "mixedwithdraw");
