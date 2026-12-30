@@ -72,42 +72,12 @@ internal sealed partial class ProgressResultListener
         step.Passed = wait.Outcome == TimedWaitResult.Completed;
     }
 
-    /// A group or loop whose only work was waits the operator skipped did nothing, although it
-    /// reports Pass to the engine. Any other step, including a legacy NotSet one, keeps the verdict.
-    private OpenTapRunSummary CompleteSkippedWaits(OpenTapRunSummary summary, Execution[] roots,
-        ILookup<Guid, Execution> children, HashSet<StepResultRecord> latest)
-    {
-        var worked = false;
-        foreach (var root in roots) worked |= Visit(root) == Work.Done;
-        return !worked && summary.Result is RunResult.Passed or RunResult.Unknown
-            ? summary with { Result = RunResult.Skipped, Verdict = ObservationVerdict.Skipped }
-            : summary;
-
-        Work Visit(Execution execution)
-        {
-            var id = execution.StepRun.Id;
-            if (!_completedSteps.TryGetValue(id, out var step)) return Work.Done;
-            var inside = Work.None;
-            foreach (var child in children[id]) inside = (Work)Math.Max((int)inside, (int)Visit(child));
-            if (step.Message == ObservationVerdict.Skipped && inside == Work.None) return Work.Skipped;
-            // Only a group or loop is nothing but its children. Another parent step can do work of its own.
-            if (!OpenTapStepKinds.IsGrouping(execution.Step) || step.Message is not (nameof(Verdict.Pass) or nameof(Verdict.NotSet)))
-                return Work.Done;
-            // A group in which nothing ran, because the station left its steps out, says nothing about the run.
-            if (inside != Work.Skipped) return inside;
-            MarkSkipped(id, step, latest);
-            return Work.Skipped;
-        }
-    }
-
     private void MarkSkipped(Guid id, StepResultRecord step, HashSet<StepResultRecord> latest)
     {
         step.Message = _completedVerdicts[id] = ObservationVerdict.Skipped;
         step.Passed = false;
         if (latest.Contains(step)) Republish(step);
     }
-
-    private enum Work { None, Skipped, Done }
 
     private void Republish(StepResultRecord step)
     {

@@ -48,9 +48,12 @@ internal sealed partial class ProgressResultListener
             ? ObservationVerdict.Skipped : engine;
     }
 
+    /// Only a skipped observation makes the rows decide. Without one, a step keeps the verdict that it reported.
+    private Observations Evidence(Guid id)
+        => _observations.GetValueOrDefault(id) & (_skipDetails.Count > 0 ? ~Observations.None : Observations.SkipWait);
+
     private void ApplyObservations(Guid id, StepResultRecord step, Observations rows)
     {
-        if (_skipDetails.Count == 0) return;
         var engine = _completedVerdicts[id];
         var verdict = ResolveObservationVerdict(engine, rows);
         step.Message = verdict;
@@ -71,9 +74,7 @@ internal sealed partial class ProgressResultListener
         var roots = _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)).ToArray();
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
-        summary = _skipDetails.Count > 0
-            ? CompleteSkippedObservations(summary, roots, children, latest)
-            : CompleteSkippedWaits(summary, roots, children, latest);
+        summary = Qualify(summary, roots, children, latest);
         foreach (var root in roots) SkipEmptyGroups(root, summary.Result == RunResult.Skipped);
         return summary;
 
@@ -92,9 +93,10 @@ internal sealed partial class ProgressResultListener
         }
     }
 
-    private OpenTapRunSummary CompleteSkippedObservations(OpenTapRunSummary summary, Execution[] roots,
+    private OpenTapRunSummary Qualify(OpenTapRunSummary summary, Execution[] roots,
         ILookup<Guid, Execution> children, HashSet<StepResultRecord> latest)
     {
+        var rowsDecide = _skipDetails.Count > 0;
         var rows = Observations.None;
         foreach (var root in roots) rows |= Visit(root);
         if (_skipDetails.Keys.Any(id => !_completedSteps.ContainsKey(id))) rows |= Observations.Error;
@@ -114,22 +116,26 @@ internal sealed partial class ProgressResultListener
         Observations Visit(Execution execution)
         {
             var id = execution.StepRun.Id;
-            if (!_completedSteps.TryGetValue(id, out var step)) return Observations.Pending;
-            var evidence = _observations.GetValueOrDefault(id);
+            if (!_completedSteps.TryGetValue(id, out var step)) return rowsDecide ? Observations.Pending : Observations.Pass;
+            var evidence = Evidence(id);
             foreach (var child in children[id]) evidence |= Visit(child);
-            if (_measurementOutcomes.ContainsKey(id)) evidence |= Observations.Fail;
+            if (rowsDecide && _measurementOutcomes.ContainsKey(id)) evidence |= Observations.Fail;
             // A negative row in another step also blocks a mixed group, even if
             // the publisher or a container reported Pass to the engine.
-            // As in CompleteSkippedWaits, a parent that only skipped a wait can have done work of its own.
-            var ownWork = children.Contains(id) && !OpenTapStepKinds.IsGrouping(execution.Step)
+            // Only a group or loop is nothing but its children. Another parent of a skipped wait can have done work of its own.
+            var container = OpenTapStepKinds.IsGrouping(execution.Step) && step.Message is "Pass" or "NotSet";
+            var ownWork = children.Contains(id) && !container
                 && (evidence & (Observations.Skip | Observations.SkipWait)) == Observations.SkipWait;
             ApplyObservations(id, step, ownWork ? evidence & ~Observations.SkipWait : evidence);
             if (latest.Contains(step) && (evidence.HasFlag(Observations.Skip) || step.Message != _completedVerdicts[id]))
             {
                 Republish(step);
             }
+            // Without a skipped observation, any other step did work, also a legacy NotSet one.
             return evidence | (step.Message switch
             {
+                ObservationVerdict.Skipped => Observations.None,
+                _ when !rowsDecide => container ? Observations.None : Observations.Pass,
                 "Error" => Observations.Error,
                 "Fail" => Observations.Fail,
                 "Cancelled" or "Aborted" => Observations.Cancel,

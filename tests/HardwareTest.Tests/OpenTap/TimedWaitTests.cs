@@ -395,6 +395,42 @@ public sealed class TimedWaitTests
     }
 
     [Fact]
+    public async Task Skipped_wait_does_not_change_how_the_other_steps_are_judged()
+    {
+        static Task<OpenTapRunSummary> Run(WaitSkipPolicy skip)
+        {
+            return RunPlanAsync(Plan(new TimedWaitStep { Name = "Oven", DurationSeconds = 0.1, Skip = skip }, new LenientStep { Name = "Trend" }), SkipAll);
+        }
+
+        var full = await Run(WaitSkipPolicy.Never);
+        var skipped = await Run(WaitSkipPolicy.BeforeStart);
+        Assert.Equal(["Pass", "Pass"], full.Steps.Select(step => step.OutcomeLabel));
+        Assert.Equal(["Skipped", "Pass"], skipped.Steps.Select(step => step.OutcomeLabel));
+        Assert.Equal((full.Result, full.Verdict), (skipped.Result, skipped.Verdict));
+    }
+
+    [Fact]
+    public async Task Time_Guard_that_ran_out_keeps_its_own_verdict_around_a_skipped_wait()
+    {
+        using var control = new OpenTapRunControlState();
+        var skipped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = WaitSkipPolicy.WhileWaiting, Pause = WaitPausePolicy.AfterWait };
+        var running = RunPlanAsync(Plan(Guard(wait)), (context, value) =>
+        {
+            if (value.InteractionRequest is null || value.IsInteractionUpdate) return;
+            context.Pause();
+            SkipAll(context, value);
+            _ = skipped.TrySetResult();
+        }, control: control);
+        await skipped.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await Task.Delay(TimeSpan.FromSeconds(2)); // The hold after the wait uses up the second that the guard allows.
+        control.Resume(transportOnly: true);
+        var run = await running;
+        Assert.Equal(["Skipped", "Inconclusive"], run.Steps.Select(step => step.Message));
+        Assert.Equal(RunResult.Unknown, run.Result);
+    }
+
+    [Fact]
     public async Task Parent_step_keeps_the_result_of_its_own_work_when_its_wait_was_skipped()
     {
         var parent = new WorkingParent { Name = "Vendor check" };
@@ -1192,6 +1228,16 @@ public sealed class TimedWaitTests
         {
             _ = RunChildSteps();
             Results.PublishTable("Evaluated", ["Name", "Verdict", "Value"], new[] { "Leakage" }, new[] { "Pass" }, new[] { 1.5 });
+            UpgradeVerdict(Verdict.Pass);
+        }
+    }
+
+    /// Passes although one of its rows fails.
+    public sealed class LenientStep : TestStep
+    {
+        public override void Run()
+        {
+            Results.PublishTable("Evaluated", ["Name", "Verdict", "Value"], new[] { "Drift" }, new[] { "Fail" }, new[] { 1.5 });
             UpgradeVerdict(Verdict.Pass);
         }
     }

@@ -186,7 +186,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _completedSteps[stepRun.Id] = completed;
         if (_measurementOutcomes.TryGetValue(stepRun.Id, out var outcomeDetail)) completed.OutcomeDetail = outcomeDetail;
         RecordWait(stepRun.Id, completed);
-        ApplyObservations(stepRun.Id, completed, _observations.GetValueOrDefault(stepRun.Id));
+        ApplyObservations(stepRun.Id, completed, Evidence(stepRun.Id));
         verdict = completed.Message!;
         _steps.Add(completed);
         _updateNode(id, stepRun.TestStepName, verdict, verdict, null);
@@ -599,7 +599,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             });
         }
         if (_completedSteps.TryGetValue(stepRunId, out var stepResult))
-            ApplyObservations(stepRunId, stepResult, _observations.GetValueOrDefault(stepRunId));
+            ApplyObservations(stepRunId, stepResult, Evidence(stepRunId));
     }
 
     private void PublishEvents(ResultTable result, Guid stepRunId)
