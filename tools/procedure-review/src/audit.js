@@ -183,8 +183,11 @@ function room(data, projects, base, records, outcome, { checkMatches = false } =
     C.fits(data, projects, outcome, C.maxBytes, base.projects);
     const saving = new Set(records.map((x) => x.id));
     const ids = data.suites.map((s) => s.project).filter((id) => projects.has(id) && !saving.has(id));
+    // An older tab can still restore a missing project during confirmation.
+    // Check the old links too, even when this import assigned a fresh ID.
+    const missing = checkMatches ? base.data.suites.map((s) => s.project).filter((id) => id && !base.projects.has(id)) : [];
     return {
-        ids,
+        ids: ids.concat(missing),
         check(stored) {
             const newer = stored.filter((x) => x.version !== base.versions.get(x.id));
             if (newer.length) {

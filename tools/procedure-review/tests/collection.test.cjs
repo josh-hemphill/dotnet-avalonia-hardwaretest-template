@@ -6405,6 +6405,25 @@ test("a blank download cannot duplicate a freshly packed board under its suite l
         assert.deepEqual(w.project(a.name).events, later.events);
     }
 });
+test("a missing project leaves its suite available without restoring another collection's link", () => {
+    for (const packed of [false, true]) for (const raw of [false, true]) {
+        const w = world(C.expect(C.create("Bench"), ["Board A"]));
+        const [slot] = w.col.suites;
+        slot.project = "gone";
+        const other = structuredClone(w.col);
+        const input = raw ? file(draft("board-a")) : manualBackup(signedManual(slot.name));
+        const peer = manualCollection("saved", { id: "external", name: slot.name,
+            ...(raw ? { draft: input.data } : { project: input.data }) });
+        const r = w.load([packed ? peer : input]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(r.without, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), [slot.id]);
+        assert.notEqual(w.col.suites[0].project, slot.project);
+        assert.ok(w.project(slot.name).events.length);
+        assert.deepEqual(approvedSuites(w), raw ? [] : [slot.name]);
+        assert.equal(C.record(other, w.projects).suites[0].project, undefined);
+    }
+});
 test("packed drafts and keyed backups fill saved blank projects just like standalone files", () => {
     for (const kind of ["draft", "draft first", "manual first"])
     for (const collector of [false, true]) for (const differs of [false, true]) {

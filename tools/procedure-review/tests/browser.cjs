@@ -643,6 +643,53 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "missinglink") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const backup = await p.evaluate(async (example) => {
+            for (const id of ["first", "second"]) {
+                const data = C.expect(C.create(id, "", "", id), ["Board A"]);
+                data.suites[0].project = "gone";
+                await saveCollection(data, [], { version: 0 });
+            }
+            await openCollection("first");
+            const q = M.project("Board A");
+            M.apply(q, { type: "import", data: { ...example, project: "board-a", tests: [{ ...example.tests[0], notes: [] }] } });
+            M.apply(q, { type: "review", id: 1, actor: "Mel" });
+            return M.record(q);
+        }, example);
+        const start = async () => {
+            await p.locator(".actions [data-action=loadsuites]").click();
+            await p.setInputFiles("[name=file]", { ...pack(backup), name: "Board_A.project.json" });
+            await inDialog("Import");
+        };
+        const original = await p.evaluate(() => audit.data.suites[0].id);
+        await start();
+        await inDialog("Load decisions");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        assert.doesNotMatch(await p.innerText("dialog"), /Still without a draft/);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(async () => {
+            const ids = audit.data.suites.map((s) => s.id);
+            const project = audit.projects.get(audit.data.suites[0].project);
+            await openCollection("second");
+            return [ids, project?.events, audit.projects.size];
+        }), [[original], backup.events, 0]);
+        // Simulate a legacy tab restoring the missing ID while the
+        // confirmation is open. The new import must not detach it.
+        await start();
+        await p.evaluate(() => store.put("gone", 0, M.record(M.project("Recovered"))));
+        const saved = await p.evaluate(() => store.read());
+        await inDialog("Load decisions");
+        await p.waitForFunction(() => !busy);
+        assert.match(await p.innerText("dialog"), /Another tab.*Reopen.*Nothing was loaded/);
+        assert.deepEqual(await p.evaluate(() => store.read()), saved);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a missing link is repaired only here and a concurrent recovery stops import");
+        return ctx.close();
+    }
     if (["manualunits", "manualemptyname", "manualblanksnapshot", "blankexpected", "blankwithdraw",
         "blankdraft", "blanktransition", "blankloose", "blankcollected", "blankpacked"].includes(part)) {
         await p.goto(url);
@@ -6070,6 +6117,7 @@ async function run(browser, part) {
         await run(browser, "blankloose");
         await run(browser, "blankcollected");
         await run(browser, "blankpacked");
+        await run(browser, "missinglink");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");

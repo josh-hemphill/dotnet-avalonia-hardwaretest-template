@@ -296,9 +296,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     }
     const sameBlank = (local, incoming) => local && !local.events.length &&
         incoming && !incoming.events.length && local.name === incoming.name;
-    // Importing into an existing blank preserves the local project ID.
-    // A missing linked project is not proof that its history is empty.
-    const emptySlot = (s, projects) => !s.key && (!s.project || projects.get(s.project)?.events.length === 0);
+    // The overview treats a missing link as an unfilled suite. Damaged
+    // records fail during replay, before the collection can be opened.
+    const emptySlot = (s, projects) => !s.key && !projects.get(s.project)?.events.length;
     function claims(suites, projects, chosen, brought, loads, replayed) {
         const names = suites.map((s) => s.name),
             listed = suites.filter((s) => !brought.has(s.id)),
@@ -2918,7 +2918,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             : "“" + s.name + "” holds this draft and " + touched.get(s).sourceFile + ". Import this file again to load it too.",
                     );
                 const before = current(s);
-                const change = { file, kind, id: s?.project ?? null, action: "new", reopened: 0, absent: 0 };
+                // Never recreate a deleted project under its old ID. A
+                // second collection may still reference that missing ID.
+                const change = { file, kind, id: before ? s.project : null, action: "new", reopened: 0, absent: 0 };
                 let continuesHistory = false;
                 let result,
                     drafts = [];
