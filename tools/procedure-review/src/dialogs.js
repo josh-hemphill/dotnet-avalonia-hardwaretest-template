@@ -380,12 +380,21 @@ function importDialog() {
         },
     );
 }
+// Identify same-name downloads without replaying every saved project.
+function projectInfo({ id, data, updated }) {
+    const draft = Array.isArray(data.events) && data.events.find((e) => e?.cmd?.type === "import")?.cmd.data?.project;
+    const info = (typeof draft === "string" ? "Draft ID · " + draft + " · " : "") + "Last saved " + new Date(updated).toLocaleString();
+    return info + " [" + id + "]";
+}
+function projectChoice(x) {
+    return `<label class="tick"><input type="checkbox" name="project" value="${esc(x.id)}"><span>${esc(x.data.name)}<small>${x.id === projectId ? "Open now · " : ""}${esc(projectInfo(x))}</small></span></label>`;
+}
 async function deleteDialog(id) {
     const saved = offline ? { data: project } : await store.read(id);
     if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
     modal(
         "Delete project?",
-        `<p><b>${esc(saved.data.name)}</b></p>
+        `<p><b>${esc(saved.data.name)}</b>${offline ? "" : `<small>${esc(projectInfo(saved))}</small>`}</p>
  <p>This removes its tests, code and review decisions from this browser. It cannot be undone. To keep a copy, cancel and use Export while the project is open.</p>`,
         "Delete project",
         async () => {
@@ -405,10 +414,7 @@ async function cleanDialog() {
     const group = (title, list) =>
         list.length
             ? `<fieldset><label class="tick"><input type="checkbox" data-all>${title} (${list.length})</label>${list
-                  .map(
-                      (x) =>
-                          `<label class="tick"><input type="checkbox" name="project" value="${esc(x.id)}"><span>${esc(x.data.name)}<small>${x.id === projectId ? "Open now · " : ""}Last saved ${esc(new Date(x.updated).toLocaleString())}</small></span></label>`,
-                  )
+                  .map(projectChoice)
                   .join("")}</fieldset>`
             : "";
     modal(
@@ -427,7 +433,8 @@ async function cleanDialog() {
             const kept = chosen.filter(worked);
             modal(
                 "Delete " + plural(chosen.length, "project") + "?",
-                `<p>This cannot be undone.${kept.length ? ` <b>${kept.length} of them ${kept.length === 1 ? "has" : "have"} review work or edits:</b>` : " None of them has review work."}</p>${kept.map((x) => `<div class="card">${esc(x.data.name)}</div>`).join("")}`,
+                `<p>This cannot be undone.${kept.length ? ` <b>${kept.length} of them ${kept.length === 1 ? "has" : "have"} review work or edits:</b>` : " None of them has review work."}</p>` +
+                    chosen.map((x) => `<div class="card">${esc(x.data.name)}<small>${worked(x) ? "With review work or edits · " : ""}${esc(projectInfo(x))}</small></div>`).join(""),
                 "Delete",
                 async () => {
                     await store.save(chosen.map((x) => ({ id: x.id, expected: x.version, data: null })));
@@ -493,6 +500,13 @@ const savedRow = (open, kind, name, id) =>
 async function projectMenu() {
     const all = offline ? [] : await store.read();
     const saved = await loose(all);
+    const seen = new Set(), duplicate = new Set();
+    for (const x of saved) {
+        const name = C.displayedName(x.data.name);
+        if (seen.has(name)) duplicate.add(name);
+        seen.add(name);
+    }
+    const needsId = (x) => duplicate.has(C.displayedName(x.data.name));
     const groups = all.filter((x) => x.kind);
     modal(
         "Projects",
@@ -519,9 +533,9 @@ async function projectMenu() {
                 .sort((a, b) => b.updated.localeCompare(a.updated))
                 .map((x) =>
                     savedRow(
-                        item("switch", x.data.name + " · " + new Date(x.updated).toLocaleString(), x.id),
+                        item("switch", x.data.name + " · " + (needsId(x) ? projectInfo(x) : new Date(x.updated).toLocaleString()), x.id),
                         "",
-                        x.data.name,
+                        needsId(x) ? x.data.name + " [" + x.id + "]" : x.data.name,
                         x.id,
                     ),
                 )

@@ -579,7 +579,11 @@ function report({ next, changes, withoutRows, updated, retained }, problems, ign
  )}${section("Updated", of("updated").map(row))}${section("New", of("new").map(row))}${section(
      "Unchanged, with something to know",
      [
-         ...kept.map((x, index) => [x.file, [revision(x) || source(x), older].filter(Boolean).join(" · "), use(index)]),
+         ...kept.map((x, index) => {
+             const owner = next.suites.findIndex((s) => s.project === x.owner);
+             const title = owner < 0 ? x.file : suiteTitle(next.suites, owner);
+             return [title, [revision(x) || source(x), older].filter(Boolean).join(" · "), use(index)];
+         }),
          ...of("unchanged")
              .filter((c) => c.absent || c.offered || c.revisionFile || c.sourceName !== c.name ||
                  (c.sourceSuite && c.sourceSuite !== c.name))
@@ -643,19 +647,12 @@ function newCollection() {
 }
 async function addSuites() {
     const saved = await loose();
-    // Help distinguish same-name downloads without replaying every saved
-    // project. A damaged history must not prevent choosing another one.
-    const choice = ({ id, data, updated }) => {
-        const draft = Array.isArray(data.events) && data.events.find((e) => e?.cmd?.type === "import")?.cmd.data?.project;
-        const info = (typeof draft === "string" ? "Draft ID · " + draft + " · " : "") + "Last saved " + new Date(updated).toLocaleString();
-        return `<label class="tick"><input name="project" type="checkbox" value="${esc(id)}"><span>${esc(data.name)}<small>${esc(info)} [${esc(id)}]</small></span></label>`;
-    };
     modal(
         "Add suites",
         `<p>List suites whose drafts are still to come.</p>${expected()}
  ${
      saved.length
-         ? `<details><summary>Add saved projects (${saved.length})</summary>${saved.map(choice).join("")}</details>`
+         ? `<details><summary>Add saved projects (${saved.length})</summary>${saved.map(projectChoice).join("")}</details>`
          : ""
  }`,
         "Add suites",
@@ -905,16 +902,24 @@ async function compareStored() {
         return true;
     }
 }
+function workbookRows() {
+    return audit.data.suites.map((s) => ({ id: s.id, name: s.name,
+        project: project && s.project === projectId ? project : audit.projects.get(s.project) }));
+}
+// Identify a single exported suite just as the full workbook does, including
+// when another suite already uses the proposed label with its ID appended.
+function exportTitle() {
+    const index = audit?.data.suites.findIndex((s) => s.project === projectId) ?? -1;
+    return index < 0 ? project.name : C.labelled(workbookRows())[index].name;
+}
 async function downloadWorkbook() {
     await upToDate();
     const col = audit?.data ?? { name: project.name, auditor: "", summary: "" };
-    const suites =
-        audit && !project
-            ? audit.data.suites.map((s) => ({ id: s.id, name: s.name, project: audit.projects.get(s.project) }))
-            : [{ name: suiteName(), project }];
+    const name = project ? exportTitle() : col.name;
+    const suites = project ? [{ name, project }] : workbookRows();
     saveFile(
-        (project ? suiteName() : col.name) + ".review.xlsx",
-        workbook.build(C.sheets(project ? { ...col, name: suiteName() } : col, suites)),
+        name + ".review.xlsx",
+        workbook.build(C.sheets({ ...col, name }, suites)),
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );
 }

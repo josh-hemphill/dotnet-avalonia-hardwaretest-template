@@ -643,7 +643,7 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (part === "unicodebook" || part === "unicodemenus") {
+    if (part === "unicodebook" || part === "unicodemenus" || part === "singleexports") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const labels = ["10 Ω", "10 Ω"];
@@ -653,7 +653,7 @@ async function run(browser, part) {
                 const value = M.project("Template");
                 M.apply(value, { type: "add", names: ["Measure"], group: "Base" });
                 M.apply(value, { type: "flag", id: 1, text: "Range?", owner: "Kim" });
-                M.apply(value, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Clipped" });
+                M.apply(value, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Clipped board " + i });
                 return ["board" + i, value];
             });
             const data = C.attach(C.create("Rack"), new Map(), pair);
@@ -663,7 +663,30 @@ async function run(browser, part) {
             await openCollection(data.id);
             return data.suites.map((s) => s.id);
         }, labels);
-        if (part === "unicodebook") {
+        if (part === "singleexports") {
+            const rack = await p.evaluate(() => audit.data.id);
+            for (const [j, name] of labels.entries()) {
+                await p.reload();
+                await p.waitForSelector(".suites");
+                await p.locator(".suites [data-action=opensuite]").nth(j).click();
+                const title = name + " [" + ids[j] + "]";
+                const get = async (label) => {
+                    await click("Export");
+                    const [download] = await Promise.all([p.waitForEvent("download"), inDialog(label)]);
+                    return fs.readFileSync(await download.path(), "utf8");
+                };
+                const book = await get("Download Excel workbook");
+                assert.ok(book.includes(title));
+                assert.ok(!book.includes(ids[1 - j]));
+                assert.ok(book.includes("Clipped board " + j) && !book.includes("Clipped board " + (1 - j)));
+                const handoff = await get("Download full checklist handoff · Text");
+                assert.equal(handoff.split("\n")[0], title);
+                assert.ok(handoff.includes("Clipped board " + j) && !handoff.includes("Clipped board " + (1 - j)));
+                const backup = JSON.parse(await get("Download project backup · JSON"));
+                assert.equal(backup.name, name);
+                await p.evaluate((id) => openCollection(id), rack);
+            }
+        } else if (part === "unicodebook") {
             for (const reverse of [false, true]) {
                 if (reverse) await p.evaluate(async () => {
                     const data = structuredClone(audit.data);
@@ -704,7 +727,7 @@ async function run(browser, part) {
         console.log("PASS · equivalent suite names keep their identity · " + part);
         return ctx.close();
     }
-    if (part === "spacedtwins" || part === "savedtwins") {
+    if (part === "spacedtwins" || part === "savedtwins" || part === "orphantwins") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const peer = await p.evaluate(async (example) => {
@@ -714,13 +737,35 @@ async function run(browser, part) {
             const tests = [{ ...example.tests[0], notes: [] }];
             M.apply(signed, { type: "import", data: { ...example, project: "peer", tests } });
             M.apply(signed, { type: "review", id: 1, actor: "Lee" });
-            await store.put("peer", 0, M.record(signed));
-            await store.put("manual", 0, M.record(M.project("Power  Supply")));
+            await store.save([{ id: "peer", expected: 0, data: M.record(signed) },
+                { id: "manual", expected: 0, data: M.record(M.project("Power  Supply")) }]);
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             return M.record(signed);
         }, example);
         const before = await p.evaluate(() => store.read());
+        if (part === "orphantwins") {
+            await click("Projects");
+            await p.locator("dialog .saved").first().waitFor();
+            const projects = await p.innerText("dialog");
+            assert.ok(projects.includes("[peer]") && projects.includes("[manual]"), projects);
+            await inDialog("Delete Power Supply [peer]");
+            await p.locator("#dialogTitle", { hasText: "Delete project?" }).waitFor();
+            assert.match(await p.innerText("dialog"), /Draft ID · peer · Last saved .* \[peer\]/);
+            await close();
+            await click("Projects");
+            await inDialog("Clean up");
+            await p.check('[name=project][value="manual"]');
+            assert.ok((await p.innerText("dialog")).includes("[manual]"));
+            await inDialog("Delete selected");
+            const text = await p.innerText("dialog");
+            assert.ok(text.includes("[manual]") && !text.includes("[peer]"), text);
+            await close();
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+            assert.deepEqual(errors, []);
+            console.log("PASS · distinguish saved namesakes before deleting or cleaning up projects");
+            return ctx.close();
+        }
         if (part === "savedtwins") {
             await click("Add suites");
             await p.locator("dialog summary").click();
@@ -1202,6 +1247,7 @@ async function run(browser, part) {
         "manualnamesakedraftidforkcopy", "manualnamesakedraftidlooseforkcopy",
         "manualnamesakedraftduplicate", "manualnamesakedraftunicode", "manualnamesakeshadowcase", "manualnamesakedraftshadowcase",
         "manualnamesakepopulated", "manualnamesakedraftpopulated", "manualnamesakemicro",
+        "manualnamesakepopulatedcopy", "manualnamesakedraftpopulatedcopy",
         "manualnamesakeoldshadowcase", "manualnamesakedraftoldshadowcase",
         "manualnamesakeaccentshadowcase", "manualnamesakespaceshadowcase",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
@@ -1258,8 +1304,9 @@ async function run(browser, part) {
                 data.suites[0].key = "meter-other";
             }
             await store.put("manual", 0, M.record(local));
-            if (part.endsWith("populated")) {
+            if (part.includes("populated")) {
                 C.renameSuite(data.suites[0], draft ? alternative : "Power  Supply", local);
+                input.suites[0].name = data.suites[0].name;
                 const other = M.project(alternative);
                 M.apply(other, { type: "add", names: ["Other"], group: "Old" });
                 data.suites[1].project = "other";
@@ -1277,11 +1324,15 @@ async function run(browser, part) {
                     if (!draft) input.suites[1].needsDraft = true;
                 }
                 if (draft) M.apply(own, { type: "import", data: draft });
-                if (part === "manualnamesakedraftentry" || part.endsWith("draftduplicate") || part.endsWith("unicode") || part.endsWith("populated"))
+                if (part === "manualnamesakedraftentry" || part.endsWith("draftduplicate") || part.endsWith("unicode") || part.includes("populated"))
                     M.apply(own, { type: "reopen", id: 1 });
                 else if (draft) M.apply(own, { type: "review", id: 2, actor: "Lee" });
                 else M.apply(own, { type: "reopen", id: 1 });
                 if (part === "manualnamesakedraftcopy") input.suites.forEach((s, i) => (s.id = "row" + i));
+                if (part === "manualnamesakepopulatedcopy") {
+                    input.suites[0].project = M.record(own);
+                    return input;
+                }
                 if (part === "manualnamesakedraftidblankcopy" || part === "manualnamesakedraftidforkcopy") {
                     input.suites[0].project = M.record(own);
                     return input;
@@ -1412,8 +1463,14 @@ async function run(browser, part) {
                     assert.ok(text.includes("Project · Power Supply"), text);
                     assert.ok(text.includes("Project name kept here · Bench"), text);
                 }
-                assert.ok(text.includes(message), text);
-                assert.ok(text.includes("Expected suite · " + destination), text);
+                if (part.endsWith("populatedcopy")) {
+                    const [owner, peer] = data.suites;
+                    assert.ok(text.includes("Expected suite · " + owner.name + " · row 1 [" + owner.id + "]"), text);
+                    assert.ok(text.includes("Other suites with this name · " + peer.id), text);
+                } else {
+                    assert.ok(text.includes(message), text);
+                    assert.ok(text.includes("Expected suite · " + destination), text);
+                }
                 if (firstDraft) assert.ok(text.includes("Draft ID · " + draftId), text);
                 if (part.endsWith("pair")) assert.match(await p.innerText("dialog"), /File · Power_Supply\.project\.json/);
                 await inDialog(accept ? "Use these matches" : "Cancel");
@@ -1444,15 +1501,17 @@ async function run(browser, part) {
                 assert.deepEqual(await p.evaluate(() => store.read("manual")), original);
             } else if (data.backup) assert.equal(placed.collection, "New rack");
             else assert.equal(placed.owner, "manual");
-            assert.equal(placed.signed, firstDraft && !part.endsWith("entry"));
+            assert.equal(placed.signed, firstDraft && !part.endsWith("entry") && !part.endsWith("populatedcopy"));
             assert.deepEqual(placed.keys, menu ? [null, draftId] : [firstDraft ? draftId : null, null]);
             assert.deepEqual(placed.credit, placed.signed ? [menu ? "Power Supply" : destination] : []);
             assert.deepEqual(placed.events[menu ? 1 : 0], backup.events);
             if (part.endsWith("oldshadowcase"))
                 assert.equal(await p.evaluate(() => audit.projects.get("manual").name), "Bench");
-            if (!menu) assert.deepEqual(placed.events[1], part.endsWith("blankcopy") ? [] : null);
+            if (part.endsWith("populatedcopy")) {
+                assert.deepEqual(placed.events[1], saved.find((x) => x.id === "other").data.events);
+            } else if (!menu) assert.deepEqual(placed.events[1], part.endsWith("blankcopy") ? [] : null);
             assert.deepEqual(errors, []);
-            console.log("PASS · confirm a renamed continuation beside its empty namesake · " + part);
+            console.log("PASS · confirm a manual continuation beside a namesake · " + part);
             return ctx.close();
         }
         const folder = part.startsWith("manualfolder");
@@ -4669,7 +4728,7 @@ async function run(browser, part) {
         console.log("PASS · paired draft choices, workbook, reload and stale-tab protection");
         return ctx.close();
     }
-    if (part === "drafts") {
+    if (part === "drafts" || part === "twindrafts") {
         // A collection file that would take suites back to a draft they held before.
         const names = ["one", "two"];
         const rack = (load, name = "Rack +5") =>
@@ -4680,7 +4739,7 @@ async function run(browser, part) {
                     const data = structuredClone(example);
                     data.project = id;
                     data.tests[0].configuration = load;
-                    return { id, name: "Suite " + id, draft: data };
+                    return { id, name: part === "twindrafts" ? "Meter" : "Suite " + id, draft: data };
                 }),
             });
         const open = async (file, update = true) => {
@@ -4702,7 +4761,7 @@ async function run(browser, part) {
         await open(rack("v2"));
         assert.match(await p.innerText("dialog"), /0 updated · 2 unchanged[^]*held the file’s draft before and has a different one now/);
         assert.deepEqual(await configs(), ["v1", "v1"]);
-        await shot("drafts-offered");
+        if (part === "drafts") await shot("drafts-offered");
         await p.locator("dialog .card", { hasText: "two" }).locator("[data-action=usedrafts]").click();
         await p.locator("dialog", { hasText: "1 updated · 0 unchanged" }).waitFor();
         assert.ok(await p.evaluate(() => dialog.contains(document.activeElement)));
@@ -4710,9 +4769,18 @@ async function run(browser, part) {
         for (const id of names) assert.ok((await p.innerText("dialog")).includes("From “" + id + "” · review.json"));
         // The other suite's draft is still on offer.
         assert.equal(await p.locator("dialog [data-action=usedrafts]").count(), 1);
+        if (part === "twindrafts") {
+            const pending = await p.locator("dialog .card").filter({ has: p.locator("[data-action=usedrafts]") }).innerText();
+            assert.ok(pending.includes("Meter · row 1 [one]"), pending);
+        }
         await p.locator("dialog .card", { hasText: "one" }).locator("[data-action=usedrafts]").click();
         await p.waitForFunction(() => !dialog.querySelector("[data-action=usedrafts]"));
         assert.deepEqual(await configs(), ["v2", "v2"]);
+        if (part === "twindrafts") {
+            assert.deepEqual(errors, []);
+            console.log("PASS · retained drafts identify the remaining suite and row");
+            return ctx.close();
+        }
         await close();
         await open(rack("v1"));
         await inDialog("Use all 2 drafts from the file");
@@ -6807,6 +6875,7 @@ async function run(browser, part) {
         await run(browser, "projectrename");
         await run(browser, "deleteread");
         await run(browser, "drafts");
+        await run(browser, "twindrafts");
         await run(browser, "copyclash");
         await run(browser, "copyinvalid");
         await run(browser, "copyswap");
@@ -6838,6 +6907,8 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftduplicate");
         await run(browser, "manualnamesakepopulated");
         await run(browser, "manualnamesakedraftpopulated");
+        await run(browser, "manualnamesakepopulatedcopy");
+        await run(browser, "manualnamesakedraftpopulatedcopy");
         await run(browser, "manualnamesakemicro");
         await run(browser, "manualnamesakedraftunicode");
         await run(browser, "manualnamesakeshadowcase");
@@ -6849,6 +6920,7 @@ async function run(browser, part) {
         await run(browser, "accentoccupied");
         await run(browser, "spacedtwins");
         await run(browser, "savedtwins");
+        await run(browser, "orphantwins");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
@@ -6871,6 +6943,7 @@ async function run(browser, part) {
         await run(browser, "stalequestion");
         await run(browser, "twinsetup");
         await run(browser, "unicodebook");
+        await run(browser, "singleexports");
         await run(browser, "unicodemenus");
         await run(browser, "wrappedheader");
         await run(browser, "stalecursor");

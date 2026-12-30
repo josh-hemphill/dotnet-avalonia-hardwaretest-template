@@ -8977,6 +8977,26 @@ test("a previous label still identifies a shared history after another rename or
             }
         }
 });
+test("a repeated listing with equivalent spelling keeps custom filenames distinct", () => {
+    for (const [a, b] of [["Power Supply", "Power  Supply"], ["Power Supply", "Power Supply"],
+        ["Mètre A", "Me\u0300tre A"], ["Load 10 µA", "Load 10 μA"]])
+    for (const [local, listed] of [[a, b], [b, a]]) for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Rack"), [local, "Meter"]));
+        const peer = w.file();
+        peer.suites[0].name = listed;
+        peer.edited = new Date(0).toISOString();
+        const signed = signedManual("Template"), withdrawn = structuredClone(signed);
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const inputs = [file(peer, "rack.json", "collection"), file(M.record(signed), local + ".json", "backup"),
+            file(M.record(withdrawn), "Meter.json", "backup")];
+        const plan = C.plan(w.col, w.projects, reverse ? inputs.reverse() : inputs);
+        assert.equal(plan.problems.length, 1);
+        assert.match(plan.problems[0].message, /shares history with “Meter”/);
+        assert.deepEqual(plan.without, [local]);
+        assert.equal(plan.changes[0].confirmMatch, "Meter");
+        assert.deepEqual(plan.changes[0].related, [local]);
+    }
+});
 test("a custom filename does not turn an earlier download into a second board", () => {
     const base = signedManual("Board A"), first = structuredClone(base);
     M.apply(first, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
@@ -12647,6 +12667,57 @@ test("populated namesakes identify the destination before a renamed or first-dra
         assert.equal(result.changes[0].confirmMatch, w.col.suites[index].name);
         assert.deepEqual(result.changes[0].sameNameIds, ["second"]);
         assert.deepEqual(w.file(), before);
+    }
+});
+test("a separate copy confirms a manual update beside a carried populated namesake", () => {
+    for (const loose of [false, true]) for (const firstDraft of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), p = signedManual("Power Supply"), q = M.project("Power  Supply");
+        M.apply(q, { type: "add", names: ["Other"], group: "Old" });
+        const suites = [{ id: "first", name: p.name, project: M.record(p) }, { id: "second", name: q.name, project: M.record(q) }];
+        if (reverse) suites.reverse();
+        w.load([file({ ...w.file(), suites }, "rack.json", "collection")]);
+        const before = w.file(), index = reverse ? 1 : 0;
+        if (firstDraft) M.apply(p, { type: "import", data: draft("new") });
+        M.apply(p, { type: "reopen", id: 1 });
+        const input = { ...before, suites: suites.map(({ id, name }) => ({ id, name })) };
+        if (loose) input.entries = { "update.json": M.record(p) };
+        else input.suites[index].project = M.record(p);
+        const opened = files.open(Buffer.from(JSON.stringify(input)), M.readable);
+        const filled = C.fill(opened.data, w.col, w.projects);
+        const copy = world({ ...C.read(filled.data), id: "copy" });
+        const result = copy.load([file(filled.data, "copy.json", "collection")]);
+        // With no draft ID a loose withdrawal competes with the older
+        // stored backup. Only the withdrawal may reach the copy.
+        if (loose && !firstDraft) {
+            assert.equal(result.problems.length, 1);
+            assert.match(result.problems[0].message, /predates the newer backup/);
+        } else assert.deepEqual(result.problems, []);
+        const update = result.changes.find((c) => c.suite === index);
+        assert.equal(update.confirmMatch, p.name);
+        assert.deepEqual(update.sameNameIds, ["second"]);
+        assert.equal(result.changes.find((c) => c.suite !== index).confirmMatch, undefined);
+        assert.deepEqual(copy.project(p.name).events, p.events);
+        assert.deepEqual(copy.project(q.name).events, q.events);
+        assert.deepEqual(w.file(), before);
+    }
+});
+test("a separate copy respects explicit rows for a one-event template across equivalent spellings", () => {
+    for (const name of ["Load 10 μA", "Load 10 µA"]) for (const both of [false, true]) {
+        const w = world(), p = M.project("Load 10 μA");
+        M.apply(p, { type: "add", names: ["Meter"], group: "Old" });
+        w.load([manualBackup(p)]);
+        const [{ id }] = w.col.suites;
+        M.apply(p, { type: "add", names: ["Current"], group: "Old" });
+        const input = { ...w.file(), suites: [{ id: "new", name, project: { ...M.record(p), name } }] };
+        if (both) input.suites.unshift({ id, name: p.name });
+        const opened = files.open(Buffer.from(JSON.stringify(input)), M.readable);
+        const filled = C.fill(opened.data, w.col, w.projects);
+        assert.deepEqual(filled.carried, both ? [p.name] : []);
+        assert.deepEqual(filled.data.suites.map((s) => s.project.events), both ? [p.events.slice(0, 1), p.events] : [p.events]);
+        const result = w.load([file(opened.data, "rack.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), both ? [id, "new"] : [id]);
+        assert.deepEqual(w.projects.get(w.col.suites.at(-1).project).events, p.events);
     }
 });
 test("a populated manual namesake needs an explicit choice even with equivalent spelling", () => {

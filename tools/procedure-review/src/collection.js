@@ -1728,7 +1728,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                         const matches = similar(expected, picks);
                         // A folder can include another copy of the local
                         // listing. Count distinct labels for comparison.
-                        const names = new Set(matches.map((s) => s.name));
+                        const names = new Set(matches.map((s) => displayedName(s.name)));
                         if (names.size === 1) x.fileBoard = matches[0].name;
                     }
                 }
@@ -2035,7 +2035,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             if (!manualHistory(p) || !sameEvent(p.events[0], q.events[0])) continue;
             if (s.id === row.id) return [s];
             if (manualCopy(s, p, row, q)) continue;
-            if ([s.name, p.name].some((name) => name === row.name || name === q.name)) named.push(s);
+            if ([s.name, p.name].some((name) => sameLabel(name, row.name) || sameLabel(name, q.name))) named.push(s);
             else if (p.events[1] && q.events[1] && sameEvent(p.events[1], q.events[1])) related.push(s);
         }
         return named.length ? named : related;
@@ -2787,6 +2787,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         // A draft in this batch may assign a key before the backup is
         // considered. Ask about the same original slots in either order.
         const emptyBefore = placementNames.filter((s) => emptySlot(s, projects));
+        const manualUpdates = new Set();
         // A standalone backup beside a partial manifest has the same
         // evidence as a separately stored entry. Check each packed
         // continuation once, even in a folder with many backups.
@@ -3240,6 +3241,9 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                     const prior = input.priorManualEvents;
                     if ((!before?.events.length && !s.key && prior && restored && !startsWith(prior, restored.events)) ||
                         (continuesHistory && !s.key && manualHistory(before))) {
+                        // A separate copy has no local rows. Remember the
+                        // continuation until all carried rows are present.
+                        manualUpdates.add(change);
                         // This is a warning, not an assignment. An exact
                         // match on a populated row must not mask a similar
                         // spelling on one of the empty alternatives.
@@ -3375,7 +3379,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             const prior = target === null && c.kind === "backup" && c.action === "updated" &&
                 col.suites.find((s) => s.id === row.id);
             const manual = prior && !prior.key && manualHistory(projects.get(prior.project));
-            if (!manual && !c.confirmMatch) continue;
+            if (!manual && !manualUpdates.has(c) && !c.confirmMatch) continue;
             const ids = sameNameIds(next.suites, row, c.confirmMatch) ??
                 sameNameIds(col.suites, prior || row, c.confirmMatch);
             if (ids) {
@@ -4320,6 +4324,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         trusted,
         bare,
         pack,
+        labelled,
         sheets,
     };
 }
