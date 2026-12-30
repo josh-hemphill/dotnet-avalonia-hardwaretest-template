@@ -4774,10 +4774,10 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile",
-        "reuseddraft", "reusedbackup", "reusedid", "reusedoriginalbackup"].includes(part)) {
+        "reuseddraft", "reusedbackup", "reusedid", "reusedoriginalbackup", "reusedoriginalbackupcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const original = part === "reusedoriginalbackup";
+        const original = part.startsWith("reusedoriginalbackup"), copy = part.endsWith("copy");
         const reused = part.startsWith("reused"), confirm = part === "reusedid" || original;
         const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = reused || part.startsWith("rename");
         const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original }) => {
@@ -4832,11 +4832,25 @@ async function run(browser, part) {
                 return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
             });
         };
-        await click("Import files");
-        await p.setInputFiles("[name=file]", files);
-        await inDialog("Import");
-        if (backup || rename) await inDialog("Load decisions");
-        if (rename) await inDialog("Replace and import");
+        const loadFiles = async () => {
+            if (copy) {
+                const suites = meter.suites.map(({ id, name }) => ({ id, name }));
+                await click("Projects");
+                await inDialog("Open a file");
+                await p.setInputFiles("[name=file]", pack({ ...meter, suites, entries: { [file.name]: data } }));
+                await inDialog("Open");
+                await p.selectOption("[name=into]", "copy");
+                await inDialog("Continue");
+                await inDialog("Load decisions");
+                return;
+            }
+            await click("Import files");
+            await p.setInputFiles("[name=file]", files);
+            await inDialog("Import");
+            if (backup || rename) await inDialog("Load decisions");
+            if (rename) await inDialog("Replace and import");
+        };
+        await loadFiles();
         if (reused) {
             await p.waitForFunction(() => !busy);
             if (confirm) {
@@ -4847,15 +4861,17 @@ async function run(browser, part) {
                 assert.deepEqual(await p.evaluate(() => store.read()), before);
                 assert.deepEqual(await credit(), ["PSU", "Load"]);
                 if (original) {
-                    await click("Import files");
-                    await p.setInputFiles("[name=file]", files.reverse());
-                    await inDialog("Import");
-                    await inDialog("Load decisions");
-                    await inDialog("Replace and import");
+                    files.reverse();
+                    await loadFiles();
                     await inDialog("Use these matches");
                     await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
                     await close();
                     assert.deepEqual(await credit(), ["PSU"]);
+                    if (copy) {
+                        assert.notEqual(await p.evaluate(() => audit.data.id), meter.id);
+                        const after = await p.evaluate(() => store.read());
+                        for (const saved of before) assert.deepEqual(after.find((r) => r.id === saved.id), saved);
+                    }
                 }
             } else {
                 assert.match(await p.innerText("dialog"), /file name fits “PSU” but its contents fit “PSU legacy”/);
@@ -7535,6 +7551,7 @@ async function run(browser, part) {
         await run(browser, "reuseddraft");
         await run(browser, "reusedbackup");
         await run(browser, "reusedoriginalbackup");
+        await run(browser, "reusedoriginalbackupcopy");
         await run(browser, "reusedid");
         await run(browser, "incomingbackupfile");
         await run(browser, "importtitle");

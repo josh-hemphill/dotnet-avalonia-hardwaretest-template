@@ -190,7 +190,9 @@ If **Not loaded** names a custom field that holds several drafts, check whether 
 
 If another suite already owns that project ID, check which suite the draft belongs to. For a duplicate listing, remove only the empty row and load the revision from the populated suite’s menu. For two separate suites, give the new draft its own project ID.
 
-Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.
+Cancel if the suites describe different work. When another board takes an old name, **Confirm suite matches** shows the destination after the rename. Check the proposed match even when opening a separate copy. Canceling leaves the original collection unchanged and creates no copy.
+
+To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu.
 
 </details>
 

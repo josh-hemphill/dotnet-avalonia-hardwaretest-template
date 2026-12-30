@@ -1076,6 +1076,9 @@ function createCollections(M, files) {
     const needsFill = (data) => data.unplaced?.length ||
         data.suites.some((s) => looseEntry(s) || (!s.project && !s.draft && (!s.unread || s.unreadReference)));
     const copyProblems = Symbol("copyProblems");
+    // Only fill can supply this comparison. It stays in memory and
+    // never becomes part of the new collection or a portable record.
+    const copySource = Symbol("copySource");
     // A shared prefix of review events does not make a sibling's
     // filename wrong. Check the project's own listing in both passes.
     // Keep the history check when the name gives no distinct match.
@@ -3152,6 +3155,32 @@ function createCollections(M, files) {
         if (input.alias) aliases.add(input.alias);
         changes.push(change);
     }
+    // A separate copy starts empty, but a supplied backup may update
+    // a review identified by a draft in the original collection.
+    function copiedUpdate(source, change, row) {
+        if (!source || !row.key || change.kind !== "backup" || change.action !== "new") return;
+        const owners = source.suites.filter((s) => s[copiedOwner].draftIds?.includes(row.key));
+        if (owners.length !== 1) return;
+        const [owner] = owners;
+        const before = source.projects.get(owner.project);
+        const after = change.project;
+        // Carried reviews and exact replays introduce no new decisions.
+        if (before.events.length === after.events.length && startsWith(before.events, after.events)) return;
+        return owner;
+    }
+    // Check final names after alias removal. Preserve an accepted manual
+    // binding beside a previously empty slot only while it stays empty.
+    function confirmBackupName(change, row, suites, original, prior, accepted, touchedIds) {
+        if (change.inferredSuite || sameLabel(row.name, change.sourceName)) return;
+        const peers = original.filter((old) => old.id !== prior.id);
+        const matches = contentMatches(suites.concat(peers), [change.sourceName.trim()]);
+        if (matches.includes(row)) return;
+        const other = matches.find((peer) => !accepted || touchedIds.has(peer.id) || !localGap(peer, peers));
+        if (other) {
+            change.confirmMatch ??= row.name;
+            change.inferredSuite = other.name;
+        }
+    }
     // Work out what a set of chosen files would change. Nothing is stored here.
     // `projects` maps a project ID to its current contents. `target` is the index
     // of one suite when the reviewer loads a file for that suite specifically.
@@ -3174,6 +3203,7 @@ function createCollections(M, files) {
             for (const problem of input.data?.[copyProblems] ?? [])
                 problems.push({ ...problem, file: problem.file || input.file });
         const submitted = chosen;
+        const source = chosen.length === 1 ? chosen[0].data?.[copySource] : undefined;
         const { checked, expected, loads, replayed, pending, attempt } = prepareEntries(col, projects, chosen, problems);
         for (const input of chosen)
             if (input.kind === "collection" && loads(input) && Array.isArray(input.data.unreadEntries))
@@ -3354,34 +3384,23 @@ function createCollections(M, files) {
         // Check the original binding and the final rows after alias removal.
         // An incoming first draft or retained project name can identify a
         // history without telling the reviewer which namesake will change.
+        const touchedIds = new Set([...touched.keys()].map((s) => s.id));
         for (const c of changes) {
             const row = next.suites[c.suite];
-            const prior = target === null && c.kind === "backup" && c.action === "updated" &&
-                col.suites.find((s) => s.id === row.id);
-            const before = prior ? projects.get(prior.project) : undefined;
+            const copied = target === null && copiedUpdate(source, c, row);
+            const prior = copied || (target === null && c.kind === "backup" && c.action === "updated" &&
+                col.suites.find((s) => s.id === row.id));
+            const saved = copied ? source.projects : projects;
+            const original = copied ? source.suites : col.suites;
+            const before = prior ? saved.get(prior.project) : undefined;
             const manual = manualHistory(before);
-            // Check the actual rows after renames. The old label may now
-            // belong to another board, and a proposed name alone cannot
-            // tell us whether that board holds a project.
-            if (before?.events.length && (prior.key || manualUpdates.has(c)) &&
-                !c.inferredSuite && !sameLabel(row.name, c.sourceName)) {
-                // A peer's previous name still warns about its downloads.
-                // Exclude the destination's own former name from that test.
-                const peers = col.suites.filter((old) => old.id !== row.id);
-                const matches = contentMatches(next.suites.concat(peers), [c.sourceName.trim()]);
+            if (before?.events.length && (prior.key || manualUpdates.has(c))) {
                 const accepted = prior.key && manual && sameLabel(before.name, c.sourceName);
-                // A manual project's first draft already prompted about
-                // an existing empty alternative. Keep only that binding.
-                const other = matches.find((peer) => peer !== row && !(accepted && !touched.has(peer) &&
-                    peers.some((old) => old.id === peer.id && old.name === peer.name && emptySlot(old, projects))));
-                if (other && !matches.includes(row)) {
-                    c.confirmMatch ??= row.name;
-                    c.inferredSuite = other.name;
-                }
+                confirmBackupName(c, row, next.suites, original, prior, accepted, touchedIds);
             }
             if (!prior?.key && !manual && !manualUpdates.has(c) && !c.confirmMatch) continue;
             const ids = sameNameIds(next.suites, row, c.confirmMatch) ??
-                sameNameIds(col.suites, prior || row, c.confirmMatch);
+                sameNameIds(original, prior || row, c.confirmMatch);
             if (ids) {
                 c.confirmMatch ??= row.name;
                 c.sameNameIds = ids;
@@ -4020,7 +4039,7 @@ function createCollections(M, files) {
             return { id: s.id, name, project: M.record(projects.get(from.project)),
                 [carriedProject]: { ...from[copiedOwner], needsDraft } };
         });
-        return { data: { ...data, suites, [copyProblems]: problems }, carried };
+        return { data: { ...data, suites, [copyProblems]: problems, [copySource]: { suites: resolved, projects } }, carried };
     }
     // True when a file carries approvals that somebody else recorded.
     // Nobody has checked these files yet, so `suites` can be anything.

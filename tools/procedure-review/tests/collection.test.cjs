@@ -557,7 +557,11 @@ test("a separate copy confirms the original suite of a loose signed backup · " 
             assert.deepEqual(result.problems, []);
             const [change] = result.changes;
             const inferred = id !== owner.id && name !== saved;
-            assert.equal(change.confirmMatch, inferred ? name : undefined, JSON.stringify({ id, name, dictionary }));
+            // The saved ID settles placement. A new sign-off named for
+            // the other listed board still needs the reviewer's check.
+            const redirected = kind === "redirected";
+            assert.equal(change.confirmMatch, inferred || redirected ? name : undefined, JSON.stringify({ id, name, dictionary }));
+            if (redirected) assert.equal(change.inferredSuite, original);
             if (inferred) assert.equal(change.sourceSuite, saved);
             assert.deepEqual(approvedSuites(copy), [name]);
             assert.deepEqual(copy.project(name).events, signed.events);
@@ -8752,24 +8756,48 @@ test("the first draft on a manual continuation needs confirmation beside an empt
 });
 test("a bound manual backup checks another board changing its name in the same batch", () => {
     for (const [from, to] of [["Load", "Meter"], ["Meter", "Load"]])
-    for (const filled of [true, false]) for (const reverse of [true, false]) {
+    for (const filled of ["existing", "incoming", "empty"]) for (const reverse of [true, false]) {
         const w = world(), p = signedManual("Meter");
         M.apply(p, { type: "import", data: draft("psu") });
         w.load([manualBackup(p)]);
         w.col.suites[0].name = "Legacy";
         w.col = C.expect(w.col, [from]);
-        if (filled) w.load([file(draft("load"))], 1);
+        if (filled === "existing") w.load([file(draft("load"))], 1);
         const saved = w.file(), rack = w.file();
         rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
         rack.suites = [{ ...rack.suites[1], name: to }];
+        if (filled === "incoming") rack.suites[0].draft = draft("load");
         M.apply(p, { type: "reopen", id: 1 });
         const batch = [manualBackup(p), file(rack, "rack.json", "collection")];
         const r = C.plan(w.col, w.projects, reverse ? batch.reverse() : batch);
         assert.deepEqual(r.problems, []);
         const c = r.changes.find((x) => x.name === "Legacy");
-        const prompt = filled || to === "Meter";
+        const prompt = filled !== "empty" || to === "Meter";
         assert.deepEqual([c.confirmMatch, c.inferredSuite, c.reopened],
             [prompt ? "Legacy" : undefined, prompt ? "Meter" : undefined, 1]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("a separate copy checks an embedded withdrawal after another suite takes the backup name", () => {
+    for (const source of ["dictionary", "array", "inline"]) for (const peer of ["new", "carried", "empty"]) {
+        const w = signedRack();
+        review(w.project("Meter"));
+        const saved = w.file(), rack = w.file();
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites = [{ id: rack.suites[0].id, name: "Load legacy" },
+            { id: peer === "carried" ? rack.suites[1].id : "new", name: "Load" }];
+        if (peer === "new") rack.suites[1].draft = draft("new-load");
+        const withdrawn = { ...meterDownload(w).data, name: "Load" };
+        if (source === "inline") rack.suites[0].project = withdrawn;
+        else rack.entries = source === "array" ? [withdrawn] : { "Load.project.json": withdrawn };
+        const opened = files.open(Buffer.from(JSON.stringify(rack)), M.readable).data;
+        const filled = C.fill(opened, w.col, w.projects);
+        const copy = world({ ...C.read(opened), id: "copy" });
+        const r = copy.load([file(filled.data, "rack.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        const change = r.changes.find((c) => c.name === "Load legacy");
+        assert.deepEqual([change.confirmMatch, change.inferredSuite], ["Load legacy", "Load"], source + peer);
+        assert.deepEqual(approvedSuites(copy), peer === "carried" ? ["Load"] : []);
         assert.deepEqual(w.file(), saved);
     }
 });
