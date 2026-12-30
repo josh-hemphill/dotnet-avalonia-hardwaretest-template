@@ -16,7 +16,7 @@ internal static class AuthoringIssuePresentation
         "MISSING_IDENTITY" => "Add the required DUT identity check",
         "INCOMPLETE_NUMERIC_INPUT" => "Complete a numeric value",
         AuthoringCompileCodes.WaitDuration => "Choose a valid wait time",
-        AuthoringCompileCodes.WaitTotal => "Shorten the waits in this program",
+        AuthoringCompileCodes.WaitTotal => "Bring this program within the time limit",
         "REFERENCE_CRITERION" => "Complete the golden-reference criterion",
         "DUPLICATE_CHANNEL" => "Give each output a unique channel",
         "MISSING_CHANNEL" => "Connect this input to an earlier output",
