@@ -1339,6 +1339,7 @@ async function run(browser, part) {
         "manualnamesakepair", "manualnamesakedraftpair", "manualnamesakecase", "manualnamesakedraftcase",
         "manualnamesakecopy", "manualnamesakedraftcopy", "manualnamesakedraftid",
         "manualnamesakeblankcopy", "manualnamesakedraftidblankcopy",
+        "manualnamesakedraftidfullblankcopy", "manualnamesakedraftidrenameblank",
         "manualnamesakeoldcopy", "manualnamesakedraftidoldcopy",
         "manualnamesakedraftidfresh",
         "manualnamesakedraftidboundoldcopy",
@@ -1410,9 +1411,16 @@ async function run(browser, part) {
                 data.suites[1].project = "other";
                 await store.put("other", 0, M.record(other));
             }
-            if (part.endsWith("blankcopy")) {
+            if (part.endsWith("blankcopy") || part.endsWith("renameblank")) {
+                const name = part.endsWith("renameblank") ? "Other" : alternative;
+                C.renameSuite(data.suites[1], name);
                 data.suites[1].project = "blank";
-                await store.put("blank", 0, M.record(M.project(alternative)));
+                const blank = M.record(M.project(name));
+                await store.put("blank", 0, blank);
+                if (part.endsWith("fullblankcopy") || part.endsWith("renameblank")) {
+                    input.suites[1].project = blank;
+                    input.edited = new Date(Date.parse(data.edited) + 500).toISOString();
+                }
             }
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
@@ -1431,7 +1439,7 @@ async function run(browser, part) {
                     input.suites[0].project = M.record(own);
                     return input;
                 }
-                if (part === "manualnamesakedraftidblankcopy" || part === "manualnamesakedraftidforkcopy") {
+                if (part.includes("draftid") && (part.endsWith("blankcopy") || part.endsWith("renameblank") || part === "manualnamesakedraftidforkcopy")) {
                     input.suites[0].project = M.record(own);
                     return input;
                 }
@@ -1548,6 +1556,7 @@ async function run(browser, part) {
                     await inDialog("Import");
                 }
                 await inDialog("Load decisions");
+                if (part.endsWith("renameblank")) await inDialog("Replace and import");
                 await p.waitForFunction(() => !busy);
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 const text = await p.innerText("dialog");
@@ -1607,7 +1616,7 @@ async function run(browser, part) {
                 assert.equal(await p.evaluate(() => audit.projects.get("manual").name), "Bench");
             if (part.endsWith("populatedcopy")) {
                 assert.deepEqual(placed.events[1], saved.find((x) => x.id === "other").data.events);
-            } else if (!menu) assert.deepEqual(placed.events[1], part.endsWith("blankcopy") ? [] : null);
+            } else if (!menu) assert.deepEqual(placed.events[1], part.endsWith("blankcopy") || part.endsWith("renameblank") ? [] : null);
             assert.deepEqual(errors, []);
             console.log("PASS · confirm a manual continuation beside a namesake · " + part);
             return ctx.close();
@@ -4776,7 +4785,7 @@ async function run(browser, part) {
     if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile",
         "reuseddraft", "reusedbackup", "reusedid", "reusedoriginalbackup", "reusedoriginalbackupcopy",
         "reusedoriginalbackupmanualcopy", "reusedoriginalbackupmanualupdate", "reusedoriginalbackupfullcopy",
-        "reusedoriginalbackupsecondarycopy"].includes(part)) {
+        "reusedoriginalbackupsecondarycopy", "reusedoriginalbackupmanualforkcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const original = part.startsWith("reusedoriginalbackup"), copy = part.endsWith("copy");
@@ -4784,7 +4793,7 @@ async function run(browser, part) {
         const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = reused || part.startsWith("rename");
         const manual = part.includes("manual"), empty = part.endsWith("manualupdate");
         const secondary = part.endsWith("secondarycopy");
-        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original, manual, empty, secondary }) => {
+        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original, manual, empty, secondary, part }) => {
             const rack = C.create("Rack");
             let incoming, meter;
             for (const id of ["PSU", rename ? "Load" : "Meter"]) {
@@ -4805,7 +4814,10 @@ async function run(browser, part) {
                     continue;
                 }
                 M.apply(own, { type: "review", id: 1, actor: "Mel" });
-                await store.put(id, 0, M.record(own));
+                const local = structuredClone(own);
+                if (id === "PSU" && part.endsWith("manualforkcopy"))
+                    M.apply(local, { type: "evidence", id: 1, actor: "Kim", kind: "Finding", text: "Local" });
+                await store.put(id, 0, M.record(local));
                 rack.suites.push({ id, name: id, key: C.keyOf(own), project: id });
                 if (id === "PSU") {
                     if (backup) {
@@ -4833,7 +4845,7 @@ async function run(browser, part) {
                     : [{ ...meter.suites[1], name: "Meter" }];
             }
             return [incoming, meter];
-        }, { example, backup, batch, rename, reused, original, manual, empty, secondary });
+        }, { example, backup, batch, rename, reused, original, manual, empty, secondary, part });
         const label = part === "reusedid" ? "psu" : reused ? "PSU" : "Meter";
         const file = { ...pack(data), name: label + (backup ? ".project.json" : ".json") };
         const files = [file];
@@ -4857,7 +4869,7 @@ async function run(browser, part) {
                 const snapshot = { ...meter, suites };
                 if (manual || secondary || part.endsWith("fullcopy")) suites[0].project = data;
                 else snapshot.entries = { [file.name]: data };
-                if (part.endsWith("fullcopy")) suites[1].project = meter.suites[1].project;
+                if (part.endsWith("fullcopy") || part.endsWith("manualforkcopy")) suites[1].project = meter.suites[1].project;
                 await click("Projects");
                 await inDialog("Open a file");
                 await p.setInputFiles("[name=file]", pack(snapshot));
@@ -7491,6 +7503,8 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftid");
         await run(browser, "manualnamesakeblankcopy");
         await run(browser, "manualnamesakedraftidblankcopy");
+        await run(browser, "manualnamesakedraftidfullblankcopy");
+        await run(browser, "manualnamesakedraftidrenameblank");
         await run(browser, "manualnamesakeoldcopy");
         await run(browser, "manualnamesakedraftidoldcopy");
         await run(browser, "manualnamesakedraftidfresh");
@@ -7587,6 +7601,7 @@ async function run(browser, part) {
         await run(browser, "reusedoriginalbackupmanualupdate");
         await run(browser, "reusedoriginalbackupfullcopy");
         await run(browser, "reusedoriginalbackupsecondarycopy");
+        await run(browser, "reusedoriginalbackupmanualforkcopy");
         await run(browser, "reusedid");
         await run(browser, "incomingbackupfile");
         await run(browser, "importtitle");

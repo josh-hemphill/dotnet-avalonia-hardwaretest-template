@@ -8890,6 +8890,61 @@ test("manual withdrawals show the final destination when a peer takes the origin
         assert.deepEqual(w.file(), before);
     }
 });
+test("a manual fork in a copy checks the new name of a populated peer", () => {
+    for (const complete of [false, true]) for (const first of [false, true]) {
+        const w = world(), p = signedManual("Load");
+        w.load([manualBackup(p), file(draft("meter"))]);
+        review(w.project("meter"));
+        const rack = w.file();
+        M.apply(w.project("Load"), { type: "evidence", kind: "Finding", id: 1, actor: "Kim", text: "Local" });
+        const saved = w.file();
+        if (first) M.apply(p, { type: "import", data: draft("load-id") });
+        M.apply(p, { type: "reopen", id: 1 });
+        rack.suites[0].name = "Load legacy";
+        rack.suites[0].project = M.record(p);
+        rack.suites[1].name = "Load";
+        if (!complete) delete rack.suites[1].project;
+        const data = files.open(Buffer.from(JSON.stringify(rack)), M.readable).data;
+        const copy = world({ ...C.read(data), id: "copy" });
+        const r = copy.load([file(C.fill(data, w.col, w.projects).data, "rack.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        const c = r.changes.find((change) => change.name === "Load legacy");
+        assert.deepEqual([c.confirmMatch, c.inferredSuite], ["Load legacy", "Load"]);
+        assert.deepEqual(copy.project("Load legacy").events, p.events);
+        assert.deepEqual(approvedSuites(copy), ["Load"]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
+test("a first draft checks a packed blank by its final name on update and complete copy", () => {
+    for (const separate of [false, true]) for (const fork of [false, true])
+    for (const original of ["Other", "Meter"]) for (const reverse of [true, false]) {
+        if (fork && !separate) continue;
+        const w = world(), p = signedManual("Load meter");
+        w.load([manualBackup(p)]);
+        w.col = C.expect(w.col, [original]);
+        w.col.suites[1].project = "peer";
+        w.projects.set("peer", M.project(original));
+        const rack = w.file();
+        if (fork) M.apply(w.project("Load meter"), { type: "evidence", kind: "Finding", id: 1, actor: "Kim", text: "Local" });
+        const saved = w.file();
+        M.apply(p, { type: "import", data: draft("meter") });
+        review(p, 2);
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites[0].project = M.record(p);
+        rack.suites[1].name = "Meter";
+        if (reverse) rack.suites.reverse();
+        const data = files.open(Buffer.from(JSON.stringify(rack)), M.readable).data;
+        assert.equal(C.needsFill(data), false);
+        const base = separate ? world({ ...C.read(data), id: "copy" }) : w;
+        const input = separate ? C.fill(data, w.col, w.projects).data : data;
+        const plan = C.plan(base.col, base.projects, [file(input, "rack.json", "collection")]);
+        assert.deepEqual(plan.problems, []);
+        const c = plan.changes.find((change) => change.name === "Load meter");
+        assert.deepEqual([c.confirmMatch, c.draftSuite], ["Load meter", "Meter"]);
+        assert.equal(plan.next.suites[c.suite].key, "meter");
+        assert.deepEqual(w.file(), saved);
+    }
+});
 test("a packed blank still counts as an empty alternative for a manual continuation", () => {
     for (const inline of [false, true]) for (const reverse of [false, true])
     for (const byId of [false, true]) for (const occupied of [false, "manual", "draft"]) {

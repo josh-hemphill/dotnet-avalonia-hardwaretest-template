@@ -2918,6 +2918,25 @@ function createCollections(M, files) {
         change.absent = absent(result, drafts);
         return { before, change, result, continuesHistory };
     }
+    // Compare only empty alternatives, so an exact match on a
+    // populated board cannot hide a similarly named empty one.
+    function checkManualAlternatives(change, row, empty, name, key, inferred, expected) {
+        const alternatives = empty.filter((s) => s !== row);
+        const destination = displayedName(row.name);
+        const alternative = (label) => {
+            const matches = similar(alternatives, [suiteLabel(label)]);
+            if (matches.some((s) => displayedName(s.name) === destination)) change.confirmMatch ??= row.name;
+            return matches.find((s) => displayedName(s.name) !== destination)?.name;
+        };
+        const projectSuite = alternative(name);
+        if (!inferred || inferred === row.name) inferred = projectSuite;
+        const draftSuite = key && alternative(key);
+        if (draftSuite && draftSuite !== inferred) {
+            change.confirmMatch ??= expected ?? row.name;
+            change.draftSuite = draftSuite;
+        }
+        return inferred;
+    }
     // Compare the proposed history with other boards. Mark the change for
     // confirmation or reject it before the batch records any ownership.
     function checkAttribution({ input, s, restored, key, byFilename, draftSuite }, { before, change, continuesHistory }, batch) {
@@ -3055,25 +3074,7 @@ function createCollections(M, files) {
                 // A separate copy has no local rows. Remember the
                 // continuation until all carried rows are present.
                 manualUpdates.add(change);
-                // This is a warning, not an assignment. An exact
-                // match on a populated row must not mask a similar
-                // spelling on one of the empty alternatives.
-                const alternatives = emptyBefore.filter((row) => row !== s);
-                const destination = displayedName(s.name);
-                const alternative = (label) => {
-                    const matches = similar(alternatives, [suiteLabel(label)]);
-                    // The same label can refer to distinct listings,
-                    // including a gap being repaired in this batch.
-                    if (matches.some((row) => displayedName(row.name) === destination)) change.confirmMatch ??= s.name;
-                    return matches.find((row) => displayedName(row.name) !== destination)?.name;
-                };
-                const projectSuite = alternative(restored.name);
-                if (!inferred || inferred === s.name) inferred = projectSuite;
-                const draftSuite = key && alternative(key);
-                if (draftSuite && draftSuite !== inferred) {
-                    change.confirmMatch ??= input.matchedName ?? s.name;
-                    change.draftSuite = draftSuite;
-                }
+                inferred = checkManualAlternatives(change, s, emptyBefore, restored.name, key, inferred, input.matchedName);
             }
             if (inferred && inferred !== s.name) {
                 change.confirmMatch ??= input.matchedName ?? s.name;
@@ -3394,6 +3395,7 @@ function createCollections(M, files) {
         // An incoming first draft or retained project name can identify a
         // history without telling the reviewer which namesake will change.
         const touchedIds = new Set([...touched.keys()].map((s) => s.id));
+        const alternatives = emptyBefore.filter((s) => next.suites.includes(s));
         for (const c of changes) {
             const row = next.suites[c.suite];
             const copied = target === null && copiedUpdate(source, c, row);
@@ -3403,6 +3405,17 @@ function createCollections(M, files) {
             const original = copied ? source.suites : col.suites;
             const before = prior ? saved.get(prior.project) : undefined;
             const manual = manualHistory(before);
+            // A complete copy supplies its own rows, without placement
+            // metadata. Also recheck packed blanks after delayed renames.
+            const unbound = copied && manual && !prior[copiedOwner].draftIds.includes(row.key) &&
+                !startsWith(before.events, c.project.events);
+            if (unbound || manualUpdates.has(c)) {
+                const inferred = checkManualAlternatives(c, row, alternatives, c.sourceName, row.key, c.inferredSuite);
+                if (inferred && inferred !== row.name) {
+                    c.confirmMatch ??= row.name;
+                    c.inferredSuite = inferred;
+                }
+            }
             if (before?.events.length && (copied || prior.key || manualUpdates.has(c))) {
                 const accepted = prior.key && manual && sameLabel(before.name, c.sourceName);
                 confirmBackupName(c, row, next.suites, original, prior, accepted, touchedIds);
@@ -4060,7 +4073,9 @@ function createCollections(M, files) {
         });
         const bindings = new Map();
         for (const s of suites) {
-            const owner = s[copiedOwner] ?? s[inlineOwner];
+            // A fork also needs a comparison. This map is used only
+            // for warnings, never to redirect a review or fill a gap.
+            const owner = s[copiedOwner] ?? s[inlineOwner] ?? s[relatedOwner];
             if (owner) bindings.set(s.id, owner);
         }
         const source = { suites: resolved, projects, bindings };
