@@ -373,7 +373,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const mine = rank(me, s);
             return (found.get(s.id) ?? []).some((c) => {
                 if (c.same === me.same) return false;
-                if (blank && c.from.kind === "backup" && !c.from.listingId && manualHistory(replayed(c.from.data)))
+                if (blank && !c.from.listingId &&
+                    (c.from.kind === "draft" || (c.from.kind === "backup" && replayed(c.from.data)?.events.length)))
                     return false;
                 const other = rank(c, s);
                 return c.sure || other > mine || (other === mine && (mine < 3 || c.same < me.same));
@@ -1622,6 +1623,21 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const expectedNames = expected.map((s) => s.name);
         const references = expected.flatMap((s) => [s.name, s.id]);
         const suiteIds = new Set(expected.map((s) => s.id));
+        // On a fresh import the manifest may be the only evidence
+        // that two downloads are separate boards. Compare names within
+        // each file so a rename between snapshots does not split one.
+        const manifests = chosen.filter((x) => x.kind === "collection" && loads(x))
+            .sort((a, b) => Date.parse(b.data.edited) - Date.parse(a.data.edited));
+        const listings = [col.suites, ...manifests.map((x) => packed(x).filter((s) => !s.loose))]
+            .filter((rows) => rows.length > 1);
+        const matches = new Map();
+        function boards(name) {
+            if (!matches.has(name)) matches.set(name, listings.map((rows) => {
+                const found = similar(rows, [name]);
+                return found.length === 1 ? found[0] : undefined;
+            }));
+            return matches.get(name);
+        }
         for (const candidates of groups.values()) {
             // The suite menu explicitly selects the intended destination.
             if (candidates.length === 1 && !candidates[0].entry.looseFile &&
@@ -1718,6 +1734,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const separateRows = (x, y) => x.explicit && y.explicit && x.input !== y.input &&
                 x.input.data.id === y.input.data.id && sourceId(x.entry) !== sourceId(y.entry);
             const sameListing = (x, y) => {
+                if (x.entry === x.input && y.entry === y.input && label(x) !== label(y)) {
+                    const a = boards(label(x)), b = boards(label(y));
+                    if (a.some((row, i) => row && b[i] && row !== b[i])) return false;
+                }
                 // Independent collections can assign the same ordinal ID
                 // to different boards. A local name distinguishes the two
                 // even if neither board has a history of its own yet.
@@ -1880,8 +1900,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 (s.project.events.length === prior.project.events.length && sourceId(s) < sourceId(prior)))
                 ancestors.set(later.entry, s);
         }
-        const manifests = chosen.filter((x) => x.kind === "collection" && loads(x))
-            .sort((a, b) => Date.parse(b.data.edited) - Date.parse(a.data.edited));
         for (const input of manifests) {
             const canOwn = manualOwnership(input.data, col, projects, replayed);
             for (const s of packed(input)) {
@@ -2473,8 +2491,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             ? listedManual(input, col, projects, attempt, problems, true) : input);
         return { checked: chosen, expected, loads, replayed, pending, attempt };
     }
-    function omittedHistories(submitted, histories, col, loads, replayed, superseded, conflictingLabels) {
-        const { suites } = col;
+    function omittedHistories(submitted, histories, col, suites, loads, replayed, superseded, conflictingLabels) {
         if (!suites.length) return [];
         // Refusing a file (for example, a conflicting filename) must not
         // erase evidence that another board contains its review work.
@@ -2516,30 +2533,35 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         }
         return omitted;
     }
-    function blankBackups(inputs, histories, suites, current, replayed, pending, brought) {
+    function blankBackups(inputs, histories, suites, current, replayed, loads, pending, brought) {
         // A folder may include another snapshot of a blank template.
         // It has no events to compare and must not reserve a slot ahead
         // of the corresponding download, whichever file came first.
-        const manual = histories.filter((x) => manualHistory(replayed(x.data)));
         const fallback = new Set(), changing = new Set();
-        if (!manual.length) return { active: inputs, fallback, changing };
-        const downloads = manual.filter((x) => !x.listingId);
+        const blanks = histories.filter((x) => !replayed(x.data).events.length);
+        if (!blanks.length) return { active: inputs, fallback, changing };
+        // An import can be the first operation or follow a manual
+        // review. In both cases the history outranks an empty template.
+        const work = histories.filter((x) => replayed(x.data).events.length)
+            .concat(inputs.filter((x) => x.kind === "draft" && x.data && loads(x)));
+        if (!work.length) return { active: inputs, fallback, changing };
+        const title = (x) => x.kind === "draft" ? x.data.project : replayed(x.data).name;
+        const downloads = work.filter((x) => !x.listingId);
         const names = suites.map((s) => s.name);
-        const templates = new Set(downloads.map((x) => replayed(x.data).name));
-        const manualNames = new Set(manual.map((x) => replayed(x.data).name));
+        const templates = new Set(downloads.map(title));
+        const workNames = new Set(work.map(title));
         // The app saves the suite name inside a download. Its normal
         // filename adds no hint, even if the project used a template name.
-        const addressed = new Set(downloads.flatMap((x) => [
-            ...contentMatches(suites, [replayed(x.data).name]),
-            ...similar(suites, labels(x, names).picks ?? []),
-        ]));
-        const packedWork = new Set(manual.map((x) => x.id).filter(Boolean));
-        for (const x of histories) {
+        const addressed = new Set(downloads.flatMap((x) => {
+            const { label, picks } = labels(x, names);
+            return [...contentMatches(suites, [title(x)]), ...similar(suites, picks ?? label)];
+        }));
+        const packedWork = new Set(work.map((x) => x.id).filter(Boolean));
+        for (const x of blanks) {
             if (x.inferred || x.pair || x.deferred || pending.has(x.data)) continue;
             const p = replayed(x.data);
-            if (p.events.length) continue;
             if (!x.listingId) {
-                if (manualNames.has(p.name)) fallback.add(x);
+                if (workNames.has(p.name)) fallback.add(x);
                 continue;
             }
             const row = suites.find((s) => s.id === x.id);
@@ -2551,9 +2573,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 changing.add(row.name);
                 // A saved history can still establish ownership on
                 // its own. Let it load before reporting a rename retry.
-                if (!manualHistory(current(row))) continue;
+                if (!current(row)?.events.length) continue;
             }
-            if (packedWork.has(row.id) || addressed.has(row) || manualHistory(current(row)) ||
+            if (packedWork.has(row.id) || addressed.has(row) || current(row)?.events.length ||
                 (sameBlank(current(row), p) && templates.has(p.name)))
                 fallback.add(x);
         }
@@ -2654,12 +2676,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
-        const { active, fallback, changing } = blankBackups(inputs, histories, next.suites, current, replayed, pending, brought);
-        const omitted = omittedHistories(submitted, histories, col, loads, replayed, superseded, conflictingLabels);
+        const { active, fallback, changing } = blankBackups(inputs, histories, next.suites, current, replayed, loads, pending, brought);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
+        const omitted = omittedHistories(submitted, histories, col, listed, loads, replayed, superseded, conflictingLabels);
         function* siblingHistories(input, destination) {
             for (const row of col.suites) {
                 const saved = current(row);
@@ -2750,13 +2772,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // The backup of a suite made by hand has no project ID, so its name finds that suite.
                     const loaded = restored && !key
                         ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
-                    // A unique filename can propose a blank manual suite.
-                    // Confirm the assignment just as for an empty slot.
-                    const matches = manualHistory(restored) && !key && picks?.length ? similar(listed, picks) : [];
-                    const blank = (x) => matches.length === 1 && matches[0] === x &&
-                        !x.key && !current(x).events.length && !touched.has(x);
+                    // An event-free project has no identity beyond its
+                    // listing. Use the same match and confirmation as an
+                    // empty slot, after checking the incoming draft IDs.
+                    const available = (x) => !touched.has(x) && !x.key && !current(x)?.events.length;
                     const free = listed.filter((x) => (!restored || !x.needsDraft || (x.name === key && x.name === restored.name)) &&
-                        (current(x) ? loaded.includes(x) || blank(x) : !touched.has(x)) && !leaves(x, input));
+                        (loaded.includes(x) || available(x)) && !leaves(x, input));
                     const meant = similar(free, own),
                         filed = similar(free, label);
                     const both = meant.filter((x) => filed.includes(x));
@@ -2784,8 +2805,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                                 "” only has a similar name. Load the file from the suite it belongs to, or open it as a separate project.",
                         );
                 }
-                if (!s && !input.listingId && manualHistory(restored) && changing.has(restored.name))
-                    throw Error("A blank snapshot renames the suite “" + restored.name +
+                if (!s && fallback.has(input) && next.suites.some((row) => touched.get(row)?.sourceName === restored.name))
+                    continue;
+                if (!s && !input.listingId && changing.has(restored?.name ?? key))
+                    throw Error("A blank snapshot renames the suite “" + (restored?.name ?? key) +
                         "”. Import the collection first, then load the backup from the intended suite.");
                 // An unassigned file cannot choose between two explicit
                 // listings for the same draft. Keep both names for review.
@@ -2798,6 +2821,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (related)
                     throw Error("The suite for " + related + " shares the project ID " + seenProjects.get(related).shared +
                         " with another listed suite. Load the file from the suite it belongs to.");
+                if (s && fallback.has(input)) {
+                    if (touched.has(s) && input.rename && input.rename !== s.name)
+                        throw Error("Another file updates “" + s.name +
+                            "”. Import the collection separately to review the proposed rename to “" + input.rename + "”.");
+                    if (touched.has(s) || sameBlank(current(s), restored)) continue;
+                }
                 // The same suite in two copies can have been given different drafts.
                 if (target === null && current(s)?.events.length && s.key && s.key !== key && (restored || !held.get(s).includes(key)) &&
                     !earlierManual(current(s), restored))
@@ -2820,12 +2849,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                             conflict.message += " The listed suite “" + s.name + "” is still empty.";
                         throw conflict;
                     }
-                }
-                if (s && fallback.has(input)) {
-                    if (touched.has(s) && input.rename && input.rename !== s.name)
-                        throw Error("Another file updates “" + s.name +
-                            "”. Import the collection separately to review the proposed rename to “" + input.rename + "”.");
-                    if (touched.has(s) || sameBlank(current(s), restored)) continue;
                 }
                 if (s && touched.has(s))
                     throw Error(
@@ -3094,7 +3117,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 s.key = keyOf(result);
                 delete s.needsDraft;
                 held.set(s, imports(result));
-                touched.set(s, { file, kind, key, sourceFile: input.sourceFile ?? file,
+                touched.set(s, { file, kind, key, sourceName: restored?.name ?? key, sourceFile: input.sourceFile ?? file,
                     same: same(kind, data), listingId: input.listingId });
                 if (input.rename && input.edited === next.edited && (!input.nameOwner || input.nameOwner === s.id))
                     renames.set(s, input.rename);

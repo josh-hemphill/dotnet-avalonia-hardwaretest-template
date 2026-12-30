@@ -643,13 +643,14 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (["manualunits", "manualemptyname", "manualblanksnapshot", "blankexpected", "blankwithdraw"].includes(part)) {
+    if (["manualunits", "manualemptyname", "manualblanksnapshot", "blankexpected", "blankwithdraw",
+        "blankdraft", "blanktransition"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const expected = part === "blankexpected", withdraw = part === "blankwithdraw";
-        const snapshot = part === "manualblanksnapshot" || expected || withdraw;
+        const expected = part === "blankexpected" || part === "blankdraft", withdraw = part === "blankwithdraw";
+        const snapshot = part === "manualblanksnapshot" || expected || withdraw || part === "blanktransition";
         const empty = part === "manualemptyname" || snapshot;
-        const backup = await p.evaluate(async ({ empty, snapshot, expected, withdraw }) => {
+        const backup = await p.evaluate(async ({ empty, snapshot, expected, withdraw, part, example }) => {
             const name = empty ? "Board A" : "10 mV";
             const data = C.expect(C.create("Bench"), [name]);
             const q = M.project(name);
@@ -668,10 +669,18 @@ async function run(browser, part) {
             }
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
+            if (part === "blankdraft" || part === "blanktransition") {
+                const project = part === "blankdraft" ? M.project(name) : q;
+                if (project === q) sign();
+                const draft = { ...example, project: "board-a", tests: [{ ...example.tests[0], notes: [] }] };
+                M.apply(project, { type: "import", data: draft });
+                if (project !== q) M.apply(project, { type: "review", id: 1, actor: "Mel" });
+                return M.record(project);
+            }
             if (empty && !withdraw) sign();
             else M.apply(q, { type: "reopen", id: 1 });
             return M.record(q);
-        }, { empty, snapshot, expected, withdraw });
+        }, { empty, snapshot, expected, withdraw, part, example });
         const saved = await p.evaluate(() => store.read());
         await click("Import files");
         if (snapshot) {
@@ -699,7 +708,7 @@ async function run(browser, part) {
             assert.deepEqual(result.events, backup.events);
             assert.deepEqual(result.approved, withdraw ? [] : ["Board A"]);
             assert.deepEqual(errors, []);
-            console.log("PASS · a backup beside its blank snapshot updates the original suite");
+            console.log("PASS · a backup beside its blank snapshot updates the original suite · " + part);
             return ctx.close();
         }
         const label = empty ? "Board_B" : "10_MV";
@@ -2466,7 +2475,7 @@ async function run(browser, part) {
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder",
-        "batchdownloads", "batchexpected", "mixedsign", "mixedwithdraw",
+        "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "mixedsign", "mixedwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2478,7 +2487,8 @@ async function run(browser, part) {
         const stale = part.startsWith("stale");
         const withdraw = part.endsWith("withdraw");
         const plainBoards = part.startsWith("plainboards");
-        const expected = part === "batchexpected";
+        const fresh = part.startsWith("batchfresh");
+        const expected = part === "batchexpected" || fresh;
         const downloads = part === "batchdownloads" || expected;
         const emptyBoard = part === "batchempty" || part === "batchblank" || plainBoards || downloads;
         const mixed = part.startsWith("mixed");
@@ -2493,7 +2503,7 @@ async function run(browser, part) {
         const board = template ? "Template" : "Board B";
         const emptyA = emptyBoard || part.startsWith("mixedempty") || peer || template || missing;
         const fork = part.startsWith("mixedfork");
-        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, downloads, emptyA, fork, board, setup, missing, renamed, previous }) => {
+        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, downloads, emptyA, fork, board, setup, missing, renamed, previous, fresh }) => {
             const local = C.expect(C.create("Original"), ["Board A", previous ? "Template" : board]);
             const t = M.project(setup);
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -2520,6 +2530,7 @@ async function run(browser, part) {
                 if (fork) M.apply(saved, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Unsynced" });
                 await store.put(a.project, 0, M.record(saved));
             }
+            if (fresh) local.suites = [];
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
             if (batch) finding();
@@ -2530,7 +2541,7 @@ async function run(browser, part) {
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: board, project }, ...(batch ? [sibling] : [])] };
         }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || plainBoards || part.startsWith("batch"),
-            emptyBoard, blank: part === "batchblank" || part === "batchdownloads", downloads, emptyA, fork, board, missing, renamed, previous,
+            emptyBoard, blank: part === "batchblank" || part === "batchdownloads", downloads, emptyA, fork, board, missing, renamed, previous, fresh,
             setup: part.includes("own") ? "Board A" : "Template" });
         if (stale) {
             // The decision changes A's version without updating the collection.
@@ -2560,11 +2571,12 @@ async function run(browser, part) {
         let files;
         if (downloads) {
             const [b, a] = incoming.suites;
-            const collection = await p.evaluate(() => {
+            const collection = await p.evaluate((rows) => {
                 const data = C.record(audit.data, audit.projects);
+                if (rows) data.suites = rows.map(({ id, name }) => ({ id, name }));
                 for (const s of data.suites) s.project ??= M.record(M.project("Template"));
                 return data;
-            });
+            }, fresh ? [a, b] : null);
             files = [pack(collection),
                 { ...pack({ ...a.project, name: a.name }), name: "Board_A.project.json" },
                 { ...pack(b.project), name: "Board_B.project.json" }];
@@ -2595,7 +2607,8 @@ async function run(browser, part) {
                 files = withdraw ? [pack(incoming), download] : [download, pack(incoming)];
             }
         }
-        await click("Import files");
+        const importFiles = () => p.locator(".actions [data-action=loadsuites]").click();
+        await importFiles();
         await p.setInputFiles("[name=file]", files ?? pack(incoming));
         await inDialog("Import");
         await inDialog("Load decisions");
@@ -2693,12 +2706,13 @@ async function run(browser, part) {
         }
         if (emptyBoard) {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-            assert.match(await p.innerText("dialog"),
+            assert.match(await p.innerText("dialog"), fresh && withdraw ?
+                /Project · Board A[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board B”[\s\S]*Expected suite · Board A/ :
                 /Project · Board B[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
             if (downloads) {
                 await inDialog("Cancel");
                 assert.deepEqual(await p.evaluate(() => store.read()), saved);
-                await click("Import files");
+                await importFiles();
                 await p.setInputFiles("[name=file]", files);
                 await inDialog("Import");
                 await inDialog("Load decisions");
@@ -2706,7 +2720,7 @@ async function run(browser, part) {
                 await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
                 assert.match(await p.innerText("dialog"), expected ? /2 new · 0 updated/ : /0 new · 2 updated/);
                 await close();
-                assert.deepEqual(await approvals(), ["Board B"]);
+                assert.deepEqual(await approvals(), [withdraw ? "Board A" : "Board B"]);
                 assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.id)),
                     incoming.suites.map((s) => s.id).reverse());
                 if (!expected) assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.project)), ["a", "b"]);
@@ -5984,6 +5998,8 @@ async function run(browser, part) {
         await run(browser, "manualblanksnapshot");
         await run(browser, "blankexpected");
         await run(browser, "blankwithdraw");
+        await run(browser, "blankdraft");
+        await run(browser, "blanktransition");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
@@ -6031,6 +6047,8 @@ async function run(browser, part) {
         await run(browser, "plainboardsfolder");
         await run(browser, "batchdownloads");
         await run(browser, "batchexpected");
+        await run(browser, "batchfresh");
+        await run(browser, "batchfreshwithdraw");
         await run(browser, "batchblank");
         await run(browser, "mixedsign");
         await run(browser, "mixedwithdraw");
