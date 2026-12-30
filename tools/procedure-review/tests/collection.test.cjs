@@ -8165,6 +8165,41 @@ test("a continuing manual history follows its renamed suite ahead of an empty na
         assert.deepEqual(ambiguous.file(), snapshot);
     }
 });
+test("the first draft on a manual continuation needs confirmation beside an empty namesake", () => {
+    for (const key of ["Meter", "meter-draft"]) for (const listed of [false, true])
+    for (const withdraw of [false, true]) for (const entry of [false, true]) {
+        const signed = signedManual("Meter");
+        const before = withdraw ? structuredClone(signed) :
+            M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const w = world();
+        w.load([manualBackup(before)]);
+        w.col.suites[0].name = "Load meter";
+        if (listed) w.col = C.expect(w.col, ["Meter"]);
+        const saved = w.file();
+        M.apply(signed, { type: "import", data: draft(key) });
+        if (withdraw) M.apply(signed, { type: "reopen", id: 1 });
+        else review(signed, 2);
+        const batch = [entry ? looseManual(signed) : manualBackup(signed)];
+        const planned = C.plan(w.col, w.projects, batch);
+        assert.deepEqual(w.file(), saved);
+        assert.deepEqual(planned.problems, []);
+        assert.deepEqual(actions(planned), ["Load meter updated"]);
+        const [change] = planned.changes;
+        assert.equal(change.confirmMatch, listed || entry ? "Load meter" : undefined);
+        assert.equal(change.inferredSuite, listed ? "Meter" : undefined);
+        const r = w.load(batch);
+        assert.deepEqual(r.without, listed ? ["Meter"] : []);
+        assert.deepEqual(w.project("Load meter").events, signed.events);
+        assert.equal(w.col.suites[0].key, key);
+        // A later continuation uses the ID already accepted here.
+        if (withdraw) review(signed);
+        else M.apply(signed, { type: "reopen", id: 2 });
+        const later = w.load([manualBackup(signed)]);
+        assert.deepEqual(actions(later), ["Load meter updated"]);
+        assert.equal(later.changes[0].confirmMatch, undefined);
+        assert.equal(later.changes[0].inferredSuite, undefined);
+    }
+});
 test("a continuing manual review leaves the original name free for a separate draft", () => {
     const signed = signedManual("Meter");
     const before = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });

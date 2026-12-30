@@ -3205,7 +3205,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // A standalone continuation can also point at an
                     // empty namesake of the renamed manual project.
                     let inferred = input.inferredName;
-                    if (!inferred && continuesHistory && !input.origin && !key && manualHistory(before)) {
+                    // The first draft can arrive inside this backup. Only
+                    // an ID already held here establishes the destination.
+                    if (!inferred && continuesHistory && !input.origin && !s.key && manualHistory(before)) {
                         const label = suiteLabel(restored.name);
                         if (listed.some((row) => row !== s && row.name === label && emptySlot(row, projects)))
                             inferred = label;

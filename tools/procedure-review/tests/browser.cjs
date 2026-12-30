@@ -889,11 +889,13 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualnamesake", "manualnamesakeentry", "manualfolder", "manualfolderreverse",
+        "manualnamesakedraft", "manualnamesakedraftentry", "manualnamesakedraftmenu",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const data = await p.evaluate(async (part) => {
+        const firstDraft = part.startsWith("manualnamesakedraft");
+        const data = await p.evaluate(async ({ part, draft }) => {
             const namesake = part.startsWith("manualnamesake");
             const data = C.expect(C.create("Rack"), namesake ? ["DC supply", "Power Supply"] : ["DC supply"]);
             const own = M.project(["manualfolderduplicate", "manualfolderdated"].includes(part) ? "DC supply" : "Power Supply");
@@ -908,8 +910,11 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             if (namesake) {
-                M.apply(own, { type: "reopen", id: 1 });
-                return part === "manualnamesake" ? M.record(own) : { ...input, entries: [M.record(own)] };
+                if (draft) M.apply(own, { type: "import", data: draft });
+                if (part === "manualnamesakedraftentry") M.apply(own, { type: "reopen", id: 1 });
+                else if (draft) M.apply(own, { type: "review", id: 2, actor: "Lee" });
+                else M.apply(own, { type: "reopen", id: 1 });
+                return part.endsWith("entry") ? { ...input, entries: [M.record(own)] } : M.record(own);
             }
             if (part.startsWith("manualfolder")) {
                 M.apply(own, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Meter drifts" });
@@ -924,11 +929,12 @@ async function run(browser, part) {
             input.suites.unshift({ id: "peer", name: own.name, project: M.record(own) });
             if (part === "manualreverse") input.suites.reverse();
             return input;
-        }, part);
+        }, { part, draft: firstDraft && { ...example, project: "meter-draft", tests: [{ ...example.tests[0], notes: [] }] } });
         const copy = part === "manualcopy";
         if (part.startsWith("manualnamesake")) {
             const saved = await p.evaluate(() => store.read());
-            for (const accept of [false, true]) {
+            const menu = part === "manualnamesakedraftmenu";
+            for (const accept of menu ? [false] : [false, true]) {
                 await click("Import files");
                 await p.setInputFiles("[name=file]", pack(data));
                 await inDialog("Import");
@@ -937,15 +943,35 @@ async function run(browser, part) {
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
                 assert.match(await p.innerText("dialog"),
                     /The name matches “Power Supply”, but the history continues “DC supply”[\s\S]*Expected suite · DC supply/);
+                if (firstDraft) assert.match(await p.innerText("dialog"), /Draft ID · meter-draft/);
                 await inDialog(accept ? "Use these matches" : "Cancel");
                 if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), saved);
+            }
+            if (menu) {
+                await click("Actions for Power Supply");
+                await inDialog("Load its draft");
+                await p.setInputFiles("[name=file]", pack(data));
+                await inDialog("Load");
+                await inDialog("Load decisions");
             }
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
             await close();
             await p.reload();
             await p.waitForSelector(".suites");
-            assert.deepEqual(await p.evaluate(() => [audit.data.suites.map((s) => s.project ?? null),
-                audit.projects.get("manual").tests[0].review]), [["manual", null], null]);
+            const placed = await p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((sheet) => sheet.name === "Tests").rows;
+                return { keys: suites.map((s) => s.key ?? null), owner: audit.data.suites[0].project,
+                    signed: !!audit.projects.get("manual").tests[0].review,
+                    credit: rows.filter((row) => row.includes("Lee")).map((row) => row[0]),
+                    events: suites.map((s) => s.project?.events ?? null) };
+            });
+            assert.equal(placed.owner, "manual");
+            assert.equal(placed.signed, firstDraft && !part.endsWith("entry"));
+            assert.deepEqual(placed.keys, menu ? [null, "meter-draft"] : [firstDraft ? "meter-draft" : null, null]);
+            assert.deepEqual(placed.credit, placed.signed ? [menu ? "Power Supply" : "DC supply"] : []);
+            assert.deepEqual(placed.events[menu ? 1 : 0], (data.entries?.[0] ?? data).events);
+            if (!menu) assert.equal(placed.events[1], null);
             assert.deepEqual(errors, []);
             console.log("PASS · confirm a renamed continuation beside its empty namesake · " + part);
             return ctx.close();
@@ -6260,6 +6286,9 @@ async function run(browser, part) {
         await run(browser, "manualowner");
         await run(browser, "manualnamesake");
         await run(browser, "manualnamesakeentry");
+        await run(browser, "manualnamesakedraft");
+        await run(browser, "manualnamesakedraftentry");
+        await run(browser, "manualnamesakedraftmenu");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
