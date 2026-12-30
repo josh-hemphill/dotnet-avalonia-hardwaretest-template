@@ -699,10 +699,14 @@ async function run(browser, part) {
         assert.deepEqual(await p.evaluate(async () => {
             const source = await readCollection("rack");
             const [a, b] = audit.data.suites;
+            const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const tests = C.sheets(audit.data, listed).find((sheet) => sheet.name === "Tests");
             return [audit.data.id !== "rack", a.project !== "a",
                 M.canonical(audit.projects.get(a.project).events) === M.canonical(source.projects.get("a").events),
-                !!audit.projects.get(a.project).tests[0]?.review, !!audit.projects.get(b.project).tests[0].review];
-        }), [true, true, true, part === "stalelistingcopy", true]);
+                !!audit.projects.get(a.project).tests[0]?.review, !!audit.projects.get(b.project).tests[0].review,
+                tests.rows.filter((row) => row.includes("Mel")).map((row) => row[0])];
+        }), [true, true, true, part === "stalelistingcopy", true,
+            part === "stalelistingcopy" ? ["Board A", "Board B"] : ["Board B"]]);
         assert.deepEqual(errors, []);
         console.log("PASS · partial copy rechecks source versions before saving · " + part);
         return ctx.close();
