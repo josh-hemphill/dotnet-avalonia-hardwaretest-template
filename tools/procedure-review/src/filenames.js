@@ -25,12 +25,26 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
         const leaf = file.split("/").at(-1);
         return kind === "backup" ? outer(downloadName(leaf), data.name, names) : { label: [stem(leaf, names)] };
     }
-    // Use the same names when reserving slots and applying files. An
-    // incoming packed suite can reveal a conflict, but must not steal
-    // an existing name match (for example Rail-A and Rail_A).
+    // An unassigned download competes for local slots first. A packed
+    // suite must not steal an existing name match (Rail-A and Rail_A).
+    function unassignedConflict(input, listed, listings, own, free) {
+        const { label } = labels(input, listed.map((s) => s.name));
+        if (free) {
+            const conflict = apart(similar(free, label), contentMatches(free, own));
+            if (conflict) return conflict;
+        }
+        const local = similar(listed, label);
+        if (local.length) {
+            const conflict = apart(local, contentMatches(listed, own));
+            return conflict ?? apart(local, contentMatches(listings, own));
+        }
+        if (listings.length <= listed.length) return;
+        const full = labels(input, listings.map((s) => s.name));
+        return apart(similar(listings, full.label), contentMatches(listings, own));
+    }
+    // Use the same checks when reserving slots and applying files.
     function filenameConflict(input, { listed, listings, incoming, proposed }, own, owner, free) {
         if (input.name !== undefined) return;
-        let { label } = labels(input, listed.map((s) => s.name));
         // A secondary ID can rule out a file, never place it. Compare
         // against every uniquely claimed ID before a loose backup can
         // reserve one of the incoming suites' drafts.
@@ -40,39 +54,31 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
             const claim = incoming?.get(key);
             if (claim && (!owner || (key !== keys[0] && claim.id !== owner.id))) owners.add(claim);
         }
-        // Test the available slots as well as the original listings.
-        // A taken namesake must not mask a conflict between free rows.
-        if (free && !owners.size) {
-            const conflict = apart(similar(free, label), contentMatches(free, own));
-            if (conflict) return conflict;
-        }
-        let filed = similar(listed, label);
-        const local = filed.length && !owners.size && apart(filed, contentMatches(listed, own));
-        if (local) return local;
-        // Keep a vacated name as a warning for other rows. It cannot
-        // excuse a file for the former owner if another row claims it.
-        // A pending rename depends on its packed project loading. A
-        // competing loose file must pass against both possible names.
-        const pending = owner && proposed?.get(owner.id);
+        if (!owners.size) return unassignedConflict(input, listed, listings, own, free);
+
+        // With known ownership the filename can only warn. Resolve it
+        // once against the whole batch, so an exact incoming label wins
+        // over a similar local label or a shorter filename stem.
+        const { label } = labels(input, listings.map((s) => s.name));
+        if (!label.length) return;
         const intended = [...owners];
-        const vacated = (s) => s.id && (pending?.id === s.id || intended.some((row) =>
-            row.id === s.id && row.name !== s.name));
-        if (owners.size) filed = filed.filter((s) => !vacated(s));
-        if (!filed.length && (listings.length > listed.length || proposed?.size)) {
-            label = labels(input, listings.map((s) => s.name)).label;
-            filed = similar(owners.size ? listings.filter((s) => !vacated(s)) : listings, label);
-        }
+        const pending = intended.map((s) => proposed?.get(s.id)).filter(Boolean);
+        // A former name must still warn about files for other boards.
+        // A pending rename depends on its packed project loading, so
+        // neither name alone excuses a conflict with a different board.
+        const candidates = listings.filter((s) => !s.id || !intended.some((row) =>
+            row.id === s.id && (row.name !== s.name || proposed?.has(s.id))));
+        const filed = similar(candidates, label);
         if (!filed.length) return;
-        // An exact match with the incoming owner belongs to duplicate
-        // handling even when the local list has a similar name.
-        if (!owners.size) return apart(filed, contentMatches(listings, own));
-        if (pending) intended.push(pending);
-        const conflict = intended.filter((s) => !hasName(label, s.name) && !hasName([filed[0].name], s.name))
+        // Exact agreement with the incoming owner is a duplicate, not
+        // a mismatch, even when an older listing used the same name.
+        const conflict = intended.concat(pending)
+            .filter((s) => !hasName(label, s.name) && !hasName([filed[0].name], s.name))
             .map((s) => apart(filed, [s])).find(Boolean);
         // An agent can name a draft after its stable ID even when the
         // suite has been renamed. Confirm that owner in the batch.
         if (conflict && owner?.project && input.kind === "draft" &&
-            owner.key === input.data.project && label[0] === input.data.project && !pending)
+            owner.key === input.data.project && label[0] === input.data.project && !pending.length)
             conflict.confirm = true;
         return conflict;
     }

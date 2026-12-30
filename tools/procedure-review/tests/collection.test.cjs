@@ -6154,16 +6154,71 @@ test("a pending rename cannot excuse a loose file that prevents that rename", ()
         assert.deepEqual(w.file().suites[0].project.events, rack.suites[0].project.events);
     }
 });
-test("a draft ID ending in .draft stays intact when a packed listing identifies the filename", () => {
+for (const shorter of [false, true])
+test("a draft ID ending in .draft stays intact when a packed listing identifies the filename · shorter peer " + shorter, () => {
     const w = world();
     w.load([file(draft("psu.draft"))]);
     w.col.suites[0].name = "PSU legacy";
+    if (shorter) w.col = C.expect(w.col, ["PSU"]);
     review(w.project("PSU legacy"));
     const rack = { ...w.file(), suites: [{ id: "new", name: "PSU.draft", draft: draft("new") }] };
     const r = w.load([file(draft("psu.draft", (d) => d.tests[0].configuration = "new load"), "psu.draft.json"),
         file(rack, "rack.json", "collection")]);
     assert.deepEqual(r.problems, []);
     assert.deepEqual([r.changes[0].confirmMatch, r.changes[0].draftSuite], ["PSU legacy", "PSU.draft"]);
+});
+for (const kind of ["draft", "backup"])
+test("an exact incoming label outranks a similar saved owner · " + kind, () => {
+    for (const mode of ["rename", "new", "reuse"]) for (const reverse of [false, true]) {
+        const w = world();
+        const original = mode === "reuse" ? "Power Supply" : "Power-Supply";
+        w.load([file(draft("psu")), file(draft("load"))]);
+        w.col.suites[0].name = original;
+        review(w.project(original));
+        const rack = w.file(), events = rack.suites[0].project.events;
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites = mode === "rename" ? [{ ...rack.suites[1], name: "Power Supply" }]
+            : [{ id: "new", name: "Power Supply", draft: draft("psu-new") }];
+        if (mode === "reuse") rack.suites.unshift({ id: w.col.suites[0].id, name: "Power-Supply" });
+        const withdrawn = structuredClone(w.project(original));
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const loose = kind === "backup"
+            ? file({ ...M.record(withdrawn), name: "Template" }, "Power Supply.project.json", kind)
+            : file(draft("psu", (d) => d.tests[0].configuration = "new load"), "Power Supply.json");
+        const batch = [loose, file(rack, "rack.json", "collection")];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems.map((x) => x.file), [loose.file]);
+        assert.match(r.problems[0].message, /file name fits “Power Supply” but its contents fit “Power-Supply”/);
+        assert.deepEqual(w.project("Power-Supply").events, events);
+        assert.equal(w.col.suites.find((s) => s.name === "Power Supply").key, mode === "rename" ? "load" : "psu-new");
+        assert.deepEqual(w.load([loose], 0).problems, []);
+        assert.equal(w.project("Power-Supply").tests[0].review, null);
+    }
+});
+for (const kind of ["draft", "backup"]) for (const rename of [false, true])
+test("a packed sign-off protects an empty row when another takes the filename · " + kind + " · rename " + rename, () => {
+    for (const reverse of [false, true]) {
+        const name = rename ? "PSU legacy" : "Power-Supply";
+        const w = world(C.expect(C.create("Rack"), [rename ? "Power Supply" : name]));
+        const signed = world();
+        signed.load([file(draft("psu"))]);
+        review(signed.project("psu"));
+        const project = { ...M.record(signed.project("psu")), name };
+        const rack = w.file();
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites = [{ id: rack.suites[0].id, name, project },
+            { id: "new", name: "Power Supply", draft: draft("psu-new") }];
+        const peer = M.project("Template");
+        for (const project of ["old-psu", "psu"]) M.apply(peer, { type: "import", data: draft(project) });
+        const loose = kind === "backup" ? file(M.record(peer), "Power Supply.project.json", kind)
+            : file(draft("psu", (d) => d.tests[0].configuration = "new load"), "Power Supply.json");
+        const batch = [loose, file(rack, "rack.json", "collection")];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems.map((x) => x.file), [loose.file]);
+        assert.ok(r.problems[0].message.includes("file name fits “Power Supply” but its contents fit “" + name + "”"));
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [[name, "psu"], ["Power Supply", "psu-new"]]);
+        assert.deepEqual(w.project(name).events, project.events);
+    }
 });
 for (const kind of ["draft", "backup", "secondary draft ID"])
 test("an incoming signed suite identifies a misfiled download by draft ID · " + kind, () => {

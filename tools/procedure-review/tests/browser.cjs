@@ -4592,6 +4592,76 @@ async function run(browser, part) {
         console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
         return ctx.close();
     }
+    if (["exactdraft", "exactbackup", "pendingdraft", "pendingbackup"].includes(part)) {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const pending = part.startsWith("pending"), backup = part.endsWith("backup");
+        const name = pending ? "PSU legacy" : "Power-Supply";
+        const [loose, rack] = await p.evaluate(async ({ example, name, pending, backup }) => {
+            const local = C.expect(C.create("Rack"), [pending ? "Power Supply" : name]);
+            const own = M.project(name);
+            const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
+            M.apply(own, { type: "import", data: draft });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            if (!pending) {
+                await store.put("p", 0, M.record(own));
+                Object.assign(local.suites[0], { project: "p", key: "psu" });
+            }
+            await saveCollection(local, [], { version: 0 });
+            await openCollection(local.id);
+            const rack = C.record(audit.data, audit.projects);
+            rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+            rack.suites = [{ id: "new", name: "Power Supply", draft: { ...draft, project: "psu-new" } }];
+            if (pending) rack.suites.unshift({ id: local.suites[0].id, name, project: M.record(own) });
+            if (!backup) {
+                const changed = structuredClone(draft);
+                changed.tests[0].configuration = "new load";
+                return [changed, rack];
+            }
+            if (!pending) {
+                M.apply(own, { type: "reopen", id: 1 });
+                return [{ ...M.record(own), name: "Template" }, rack];
+            }
+            const peer = M.project("Template");
+            for (const project of ["old-psu", "psu"]) M.apply(peer, { type: "import", data: { ...draft, project } });
+            return [M.record(peer), rack];
+        }, { example, name, pending, backup });
+        const file = { ...pack(loose), name: backup ? "Power Supply.project.json" : "Power Supply.json" };
+        await click("Import files");
+        await p.setInputFiles("[name=file]", [file, { ...pack(rack), name: "Rack.collection.json" }]);
+        await inDialog("Import");
+        if (backup || pending) await inDialog("Load decisions");
+        await p.waitForFunction(() => !busy);
+        if (pending && await p.innerText("#dialogTitle") === "Replace saved details?") await inDialog("Replace and import");
+        await p.waitForFunction(() => !busy);
+        const report = await p.innerText("dialog");
+        assert.ok(report.includes("file name fits “Power Supply” but its contents fit “" + name + "”"), report);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.name, s.key])),
+            [[name, "psu"], ["Power Supply", "psu-new"]]);
+        await click("Export");
+        const [download] = await Promise.all([p.waitForEvent("download"), click("Download Excel workbook")]);
+        const sheets = fs.readFileSync(await download.path(), "utf8").match(/<sheetData>.*?<\/sheetData>/gs);
+        const signed = sheets[1].match(/<row\b[^>]*>.*?<\/row>/gs).filter((r) => r.includes(">Mel<"));
+        assert.equal(signed.length, 1);
+        assert.ok(signed[0].includes(">" + name + "<"), signed[0]);
+        if (!pending) {
+            await p.reload();
+            await click("Actions for " + name);
+            await inDialog("Load a newer draft or backup");
+            await p.setInputFiles("[name=file]", file);
+            await inDialog("Load");
+            if (backup) await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            await close();
+            assert.equal(await p.evaluate(() => audit.projects.get(audit.data.suites[0].project).tests[0].review), null);
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · exact batch name protects signed workbook row · " + part);
+        return ctx.close();
+    }
     if (["incomingdraftfile", "incomingbackupfile", "secondarybackupfile"].includes(part)) {
         const secondary = part === "secondarybackupfile", backup = part !== "incomingdraftfile";
         await p.goto(url);
@@ -7421,6 +7491,7 @@ async function run(browser, part) {
         await run(browser, "renamebackupfile");
         await run(browser, "draftidfile");
         await run(browser, "incomingdraftfile");
+        for (const part of ["exactdraft", "exactbackup", "pendingdraft", "pendingbackup"]) await run(browser, part);
         await run(browser, "secondarybackupfile");
         await run(browser, "reuseddraft");
         await run(browser, "reusedbackup");
