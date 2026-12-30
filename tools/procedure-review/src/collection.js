@@ -314,7 +314,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const { label, picks } = labels(x, names);
             return [{ ...claim, own: [x.name, backup ? x.data.name : key].filter(Boolean), label: picks ?? label, filed: label }];
         });
-        const byInput = new Map(), readableIds = new Set();
+        const byInput = new Map(), readableIds = new Set(), incomingBlanks = new Set();
         const holders = new Map();
         for (const s of suites) {
             if (s.key) holders.set(s.key, s);
@@ -324,6 +324,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             let sure = suites.find((s) => c.id && s.id === c.id) ?? holders.get(c.key);
             // The backup cannot be applied if even one of its drafts belongs elsewhere.
             const backup = replayed(c.from.kind === "backup" ? c.from.data : c.from.project);
+            c.blank = backup?.events.length === 0;
             // Include loose entries and other files before resolving
             // destinations. A damaged listing cannot use their draft IDs.
             const ids = backup ? imports(backup) : [c.key];
@@ -358,29 +359,30 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // better. When two fit it equally well both leave it, unless both have exactly its name
         // inside. Then either can have it, and their IDs keep the choice the same in any order.
         const leaves = (s, from) => {
-            // A suite added by another collection in this batch was not an expected
-            // name. Only an exact match to an empty listing can use it.
+            // A new listing from another collection needs an exact
+            // name. A blank can share the slot with work from a peer.
             const me = byInput.get(from);
-            if (!found.has(s.id)) return s.name !== from.name || (brought.has(s.id) && !!me);
+            if (!found.has(s.id)) return s.name !== from.name ||
+                (brought.has(s.id) && !!me && !me.blank && !incomingBlanks.has(s.id));
             // A missing or unreadable draft keeps its own listing. It cannot take an
             // expected suite by a similar name from a draft that will actually load.
             if (!me) return s.name !== from.name && !!found.get(s.id)?.length;
             // An event-free listing can share an exact slot with a
             // download. Allocating a new ID here would add a duplicate
             // before the histories can be compared.
-            const blank = from.project && !from.loose && from.name === s.name &&
-                !s.key && !s.needsDraft && replayed(from.project)?.events.length === 0;
+            const exact = !from.loose && from.name === s.name && !s.key && !s.needsDraft;
             const mine = rank(me, s);
             return (found.get(s.id) ?? []).some((c) => {
                 if (c.same === me.same) return false;
-                if (blank && !c.from.listingId &&
-                    (c.from.kind === "draft" || (c.from.kind === "backup" && replayed(c.from.data)?.events.length)))
-                    return false;
+                // Check both directions. Either packed row can be the one
+                // whose ID already matches this slot.
+                if (exact && me.blank !== c.blank && !c.from.loose &&
+                    (c.own.includes(s.name) || (me.blank && !c.from.listingId && c.from.kind))) return false;
                 const other = rank(c, s);
                 return c.sure || other > mine || (other === mine && (mine < 3 || c.same < me.same));
             });
         };
-        return { leaves, readableIds };
+        return { leaves, readableIds, incomingBlanks };
     }
     // Restore as copy deliberately creates independent work. A matching
     // name and history can explain a relationship, not choose a destination.
@@ -2537,14 +2539,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // A folder may include another snapshot of a blank template.
         // It has no events to compare and must not reserve a slot ahead
         // of the corresponding download, whichever file came first.
-        const fallback = new Set(), changing = new Set();
+        const fallback = new Set(), changing = new Set(), placeholders = new Set();
         const blanks = histories.filter((x) => !replayed(x.data).events.length);
-        if (!blanks.length) return { active: inputs, fallback, changing };
+        if (!blanks.length) return { active: inputs, fallback, changing, placeholders };
         // An import can be the first operation or follow a manual
         // review. In both cases the history outranks an empty template.
         const work = histories.filter((x) => replayed(x.data).events.length)
             .concat(inputs.filter((x) => x.kind === "draft" && x.data && loads(x)));
-        if (!work.length) return { active: inputs, fallback, changing };
+        if (!work.length) return { active: inputs, fallback, changing, placeholders };
         const title = (x) => x.kind === "draft" ? x.data.project : replayed(x.data).name;
         const downloads = work.filter((x) => !x.listingId);
         const names = suites.map((s) => s.name);
@@ -2584,8 +2586,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // or belongs elsewhere, and never release a nonblank reservation.
         const active = fallback.size ? inputs.filter((x) => !fallback.has(x)) : inputs;
         const reservedIds = new Set(active.map((x) => x.id));
-        for (const x of fallback) if (x.id && !reservedIds.has(x.id)) brought.delete(x.id);
-        return { active, fallback, changing };
+        for (const x of fallback) if (x.id) {
+            if (!reservedIds.has(x.id)) brought.delete(x.id);
+            else if (packedWork.has(x.id)) placeholders.add(x.id);
+        }
+        return { active, fallback, changing, placeholders };
     }
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
@@ -2663,6 +2668,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         x.sourceFile ??= input.file;
                         if (!x.id || !x.data || !loads(x)) continue;
                         if (!x.deferred && !next.suites.some((s) => s.id === x.id)) brought.add(x.id);
+                        if (x.origin && !x.inferred && !x.pair && !x.deferred && !pending.has(x.data) &&
+                            replayed(x.data)?.events.length === 0) reserved.incomingBlanks.add(x.id);
                         if (x.listingId) remember(x);
                     }
                     inputs.push(...queued);
@@ -2676,11 +2683,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
-        const { active, fallback, changing } = blankBackups(inputs, histories, next.suites, current, replayed, loads, pending, brought);
+        const { active, fallback, changing, placeholders } = blankBackups(inputs, histories, next.suites, current, replayed, loads, pending, brought);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
+        const expectedSlot = (s) => listed.includes(s) || placeholders.has(s?.id);
+        const changingNames = [...changing].map((name) => ({ name }));
         const omitted = omittedHistories(submitted, histories, col, listed, loads, replayed, superseded, conflictingLabels);
         function* siblingHistories(input, destination) {
             for (const row of col.suites) {
@@ -2689,7 +2698,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             }
             // A fresh restore has no local assignments to confirm. Existing
             // listings, even empty ones, can conflict with incoming siblings.
-            if (!listed.includes(destination)) return;
+            if (!expectedSlot(destination)) return;
             for (const row of omitted) {
                 if (row.id === destination.id) continue;
                 const label = row.name === destination.name ? row.filed : row.name;
@@ -2764,6 +2773,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         if (wrong) throw misfiled(wrong);
                     }
                 }
+                // Check the project and its filename against both sides
+                // of a proposed rename before placing a download by name.
+                // A saved owner or an explicit suite choice takes priority.
+                if (changing.size && !input.listingId && target === null && !current(s)?.events.length) {
+                    const { label } = labels(input, [...changing]);
+                    const match = similar(changingNames, [...own, ...label])[0];
+                    if (match) throw Error("A blank snapshot renames the suite “" + match.name +
+                        "”. Import the collection first, then load the backup from the intended suite.");
+                }
                 // An expected suite without a project takes the first file with its name.
                 // Names that differ only in punctuation can still belong to different drafts.
                 if (!s) {
@@ -2807,9 +2825,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 if (!s && fallback.has(input) && next.suites.some((row) => touched.get(row)?.sourceName === restored.name))
                     continue;
-                if (!s && !input.listingId && changing.has(restored?.name ?? key))
-                    throw Error("A blank snapshot renames the suite “" + (restored?.name ?? key) +
-                        "”. Import the collection first, then load the backup from the intended suite.");
                 // An unassigned file cannot choose between two explicit
                 // listings for the same draft. Keep both names for review.
                 const incoming = restored ? imports(restored) : [key];
@@ -3096,7 +3111,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         // Matching names and reused IDs do not establish
                         // ownership of work on an existing empty destination.
                         // A new suite brought in by the file has no local match to confirm.
-                        if (related.length && incomingWork && target === null && listed.includes(s) &&
+                        if (related.length && incomingWork && target === null && expectedSlot(s) &&
                             !s.key && change.action !== "unchanged")
                             change.confirmMatch ??= input.matchedName ?? s.name;
                     }

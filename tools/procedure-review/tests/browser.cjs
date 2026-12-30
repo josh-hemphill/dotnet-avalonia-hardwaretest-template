@@ -2475,7 +2475,7 @@ async function run(browser, part) {
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder",
-        "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "mixedsign", "mixedwithdraw",
+        "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "batchpacked", "mixedsign", "mixedwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2488,7 +2488,7 @@ async function run(browser, part) {
         const withdraw = part.endsWith("withdraw");
         const plainBoards = part.startsWith("plainboards");
         const fresh = part.startsWith("batchfresh");
-        const expected = part === "batchexpected" || fresh;
+        const expected = part === "batchexpected" || fresh || part === "batchpacked";
         const downloads = part === "batchdownloads" || expected;
         const emptyBoard = part === "batchempty" || part === "batchblank" || plainBoards || downloads;
         const mixed = part.startsWith("mixed");
@@ -2580,6 +2580,12 @@ async function run(browser, part) {
             files = [pack(collection),
                 { ...pack({ ...a.project, name: a.name }), name: "Board_A.project.json" },
                 { ...pack(b.project), name: "Board_B.project.json" }];
+            if (part === "batchpacked") {
+                const peer = { ...collection, id: "peer", suites: [a, b].map((s, i) => ({
+                    ...s, id: "peer" + i, project: { ...s.project, name: s.name },
+                })) };
+                files = [pack(collection), { ...pack(peer), name: "peer.json" }];
+            }
         }
         if (plainBoards) {
             const [b, a] = incoming.suites;
@@ -6049,6 +6055,7 @@ async function run(browser, part) {
         await run(browser, "batchexpected");
         await run(browser, "batchfresh");
         await run(browser, "batchfreshwithdraw");
+        await run(browser, "batchpacked");
         await run(browser, "batchblank");
         await run(browser, "mixedsign");
         await run(browser, "mixedwithdraw");

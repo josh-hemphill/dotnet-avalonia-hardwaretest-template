@@ -6498,6 +6498,65 @@ test("a fresh collection keeps two listed downloads separate before deciding whi
         assert.deepEqual(approvedSuites(w), [label(withdraw ? a : b)]);
     }
 });
+test("a renumbered peer and a blank export preserve the listed boards and shared-work prompt", () => {
+    for (const state of ["empty", "stored", "fresh"]) for (const reverse of [false, true])
+    for (const peerBlank of [false, true]) {
+        const w = world(), signed = signedManual("Board B");
+        const a = M.replay({ ...M.record(signed), name: "Board A", events: signed.events.slice(0, -1) });
+        M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "On A" });
+        const b = { ...structuredClone(a), name: "Board B" };
+        review(b);
+        const rows = (peer, blank) => [a, b].map((p, i) => ({
+            id: (peer ? "peer" : "own") + i, name: p.name,
+            project: M.record(blank ? M.project("Template") : p),
+        }));
+        if (state !== "fresh") w.load([manualCollection("saved", ...rows(false, true).map((s) =>
+            state === "stored" ? s : { ...s, project: null }))]);
+        const saved = w.col.suites.map((s) => s.project);
+        const batch = [file({ ...w.file(), suites: rows(false, !peerBlank) }, "own.json", "collection"),
+            manualCollection("peer", ...rows(true, peerBlank))];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.equal(w.col.suites.length, 2);
+        if (state !== "fresh") assert.deepEqual(w.col.suites.map((s) => s.id), ["own0", "own1"]);
+        if (state === "stored") assert.deepEqual(w.col.suites.map((s) => s.project), saved);
+        assert.equal(r.changes.length, 2);
+        for (const change of r.changes) {
+            assert.equal(change.confirmMatch, change.name);
+            assert.deepEqual(change.related, [change.name === a.name ? b.name : a.name]);
+        }
+        assert.deepEqual(approvedSuites(w), ["Board B"]);
+    }
+});
+test("a blank peer cannot add a second board beside a packed withdrawal", () => {
+    for (const reverse of [false, true]) {
+        const w = world(), p = signedManual("Board A");
+        w.load([manualCollection("local", packedManual("a", p))]);
+        const blank = manualCollection("peer", packedManual("other", M.project(p.name)));
+        M.apply(p, { type: "reopen", id: 1 });
+        const own = file({ ...w.file(), suites: [packedManual("a", p)] }, "new.json", "collection");
+        const r = w.load(reverse ? [own, blank] : [blank, own]);
+        assert.deepEqual(actions(r), ["Board A updated"]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ["a"]);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+test("a custom filename cannot bypass a rename beside a blank template", () => {
+    for (const stored of [false, true]) for (const title of ["Template", "Bench"])
+    for (const name of ["Board A", "Board-A", "Earlier"]) for (const reverse of [false, true]) {
+        const w = world(), project = M.record(M.project("Template"));
+        w.load([manualCollection("saved", { id: "a", name: "Earlier", project: stored ? project : null })]);
+        const snapshot = { ...w.file(), edited: "2099-01-01T00:00:00.000Z", suites: [{ id: "a", name: "Board A", project }] };
+        const batch = [file(snapshot, "snapshot.json", "collection"), file(M.record(signedManual(title)), name + ".json", "backup")];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /renames.*Import the collection first.*intended suite/);
+        assert.deepEqual(w.col.suites.map((s) => [s.id, s.name]), [["a", "Board A"]]);
+        assert.deepEqual(w.project("Board A").events, []);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
 test("a blank snapshot keeps the shared-history and differing-label prompts on the original suites", () => {
     const signed = signedManual("Board B");
     const a = M.replay({ ...M.record(signed), name: "Board A", events: signed.events.slice(0, -1) });
