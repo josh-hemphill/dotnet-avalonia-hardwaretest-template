@@ -1339,7 +1339,7 @@ async function run(browser, part) {
         "manualnamesakepair", "manualnamesakedraftpair", "manualnamesakecase", "manualnamesakedraftcase",
         "manualnamesakecopy", "manualnamesakedraftcopy", "manualnamesakedraftid",
         "manualnamesakeblankcopy", "manualnamesakedraftidblankcopy",
-        "manualnamesakedraftidfullblankcopy", "manualnamesakedraftidrenameblank",
+        "manualnamesakedraftidfullblankcopy", "manualnamesakedraftidrenameblank", "manualnamesakerenameblank",
         "manualnamesakeoldcopy", "manualnamesakedraftidoldcopy",
         "manualnamesakedraftidfresh",
         "manualnamesakedraftidboundoldcopy",
@@ -1412,7 +1412,8 @@ async function run(browser, part) {
                 await store.put("other", 0, M.record(other));
             }
             if (part.endsWith("blankcopy") || part.endsWith("renameblank")) {
-                const name = part.endsWith("renameblank") ? "Other" : alternative;
+                const name = part === "manualnamesakerenameblank" ? "Power-Supply" :
+                    part.endsWith("renameblank") ? "Other" : alternative;
                 C.renameSuite(data.suites[1], name);
                 data.suites[1].project = "blank";
                 const blank = M.record(M.project(name));
@@ -1439,7 +1440,8 @@ async function run(browser, part) {
                     input.suites[0].project = M.record(own);
                     return input;
                 }
-                if (part.includes("draftid") && (part.endsWith("blankcopy") || part.endsWith("renameblank") || part === "manualnamesakedraftidforkcopy")) {
+                if (part.endsWith("renameblank") || part === "manualnamesakedraftidforkcopy" ||
+                    (part.includes("draftid") && part.endsWith("blankcopy"))) {
                     input.suites[0].project = M.record(own);
                     return input;
                 }
@@ -7505,6 +7507,7 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftidblankcopy");
         await run(browser, "manualnamesakedraftidfullblankcopy");
         await run(browser, "manualnamesakedraftidrenameblank");
+        await run(browser, "manualnamesakerenameblank");
         await run(browser, "manualnamesakeoldcopy");
         await run(browser, "manualnamesakedraftidoldcopy");
         await run(browser, "manualnamesakedraftidfresh");

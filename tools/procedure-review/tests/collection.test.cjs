@@ -8945,6 +8945,32 @@ test("a first draft checks a packed blank by its final name on update and comple
         assert.deepEqual(w.file(), saved);
     }
 });
+test("a packed blank that still matches after a rename shows the final spelling", () => {
+    for (const [from, to] of [["Power-Supply", "Power Supply"], ["Power Supply", "power-supply"],
+        ["Power-Supply", "Other"]]) for (const reverse of [true, false]) for (const first of [false, true]) {
+        const w = world(), p = signedManual("Power Supply");
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        w.col = C.expect(w.col, [from]);
+        w.col.suites[1].project = "peer";
+        w.projects.set("peer", M.project(from));
+        const saved = w.file(), rack = w.file();
+        if (first) M.apply(p, { type: "import", data: draft("power-supply") });
+        M.apply(p, { type: "reopen", id: 1 });
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites[0].project = M.record(p);
+        rack.suites[1].name = to;
+        if (reverse) rack.suites.reverse();
+        const data = files.open(Buffer.from(JSON.stringify(rack)), M.readable).data;
+        const plan = C.plan(w.col, w.projects, [file(data, "rack.json", "collection")]);
+        assert.deepEqual(plan.problems, []);
+        const c = plan.changes.find((change) => change.name === "Load meter");
+        assert.deepEqual([c.confirmMatch, c.inferredSuite, c.reopened], ["Load meter", to === "Other" ? from : to, 1]);
+        assert.equal(c.draftSuite, undefined);
+        assert.equal(plan.next.suites[1].name, to);
+        assert.deepEqual(w.file(), saved);
+    }
+});
 test("a packed blank still counts as an empty alternative for a manual continuation", () => {
     for (const inline of [false, true]) for (const reverse of [false, true])
     for (const byId of [false, true]) for (const occupied of [false, "manual", "draft"]) {

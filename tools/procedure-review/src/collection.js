@@ -3374,7 +3374,9 @@ function createCollections(M, files) {
             problems.push({ file: entry.looseFile,
                 message: "The matching backup could not be loaded. Import this draft separately after checking the review." });
         // Finish matching against the original names before applying accepted edits.
+        const previousLabels = new Set();
         for (const [s, name] of renames) {
+            if (s.name !== name) previousLabels.add(s.name);
             renameSuite(s, name, current(s));
             delete s.pendingName;
         }
@@ -3410,10 +3412,15 @@ function createCollections(M, files) {
             const unbound = copied && manual && !prior[copiedOwner].draftIds.includes(row.key) &&
                 !startsWith(before.events, c.project.events);
             if (unbound || manualUpdates.has(c)) {
-                const inferred = checkManualAlternatives(c, row, alternatives, c.sourceName, row.key, c.inferredSuite);
+                // A packed blank can still match after its spelling
+                // changes. Prefer its final label, keeping the earlier
+                // warning if the original name no longer matches at all.
+                const retained = previousLabels.has(c.inferredSuite) ? undefined : c.inferredSuite;
+                const inferred = checkManualAlternatives(c, row, alternatives, c.sourceName, row.key, retained);
                 if (inferred && inferred !== row.name) {
                     c.confirmMatch ??= row.name;
                     c.inferredSuite = inferred;
+                    if (c.draftSuite === inferred) delete c.draftSuite;
                 }
             }
             if (before?.events.length && (copied || prior.key || manualUpdates.has(c))) {
