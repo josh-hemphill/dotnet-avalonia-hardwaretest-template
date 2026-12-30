@@ -88,7 +88,32 @@ public static partial class SpectrumEnvelopeEvaluator
             && ValidKnots(saved.Knots) && ValidBands(saved.Bands, saved.Knots)
             && expected.Bands.Zip(saved.Bands).All(pair => pair.Second is { } band && Near(pair.First.StartHz, band.StartHz)
                 && Near(pair.First.EndHz, band.EndHz) && Near(pair.First.MaximumGapHz, band.MaximumGapHz)
-                && pair.First == band with { StartHz = pair.First.StartHz, EndHz = pair.First.EndHz, MaximumGapHz = pair.First.MaximumGapHz });
+                && pair.First == band with { StartHz = pair.First.StartHz, EndHz = pair.First.EndHz, MaximumGapHz = pair.First.MaximumGapHz })
+            && (expected.Mode != SpectrumFrequencyBinding.Proportional || SamePositionOrder(expected, saved));
+    }
+
+    // Rounding can move a position, but cannot split a shared position or collapse two
+    // distinct ones. Both lists are ordered, so visit each knot only once across all edges.
+    private static bool SamePositionOrder(SpectrumResolvedFrequency expected, SpectrumResolvedFrequency saved)
+    {
+        var knot = 0;
+        bool SameEdge(double edge, double recorded)
+        {
+            while (expected.Knots[knot].Hz < edge) knot++;
+            return expected.Knots[knot].Hz == edge
+                ? saved.Knots[knot].Hz == recorded
+                : saved.Knots[knot - 1].Hz < recorded && recorded < saved.Knots[knot].Hz;
+        }
+
+        for (var i = 0; i < expected.Bands.Length; i++)
+        {
+            var band = expected.Bands[i];
+            var prior = saved.Bands[i];
+            if (!SameEdge(band.StartHz, prior.StartHz) || !SameEdge(band.EndHz, prior.EndHz)) return false;
+            if (i > 0 && (expected.Bands[i - 1].EndHz == band.StartHz) != (saved.Bands[i - 1].EndHz == prior.StartHz))
+                return false;
+        }
+        return true;
     }
 
     private static double UnitScale(string? unit) => unit switch

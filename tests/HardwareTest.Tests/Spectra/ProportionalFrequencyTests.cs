@@ -189,8 +189,39 @@ public sealed class ProportionalFrequencyTests
 
         Read(geometry);
         // Each is as close to the exact position as the earlier rounding.
+        _ = Assert.Throws<InvalidDataException>(() => Read(geometry with { Bands = [geometry.Bands[0] with { EndHz = geometry.Knots[1].Hz }] }));
         _ = Assert.Throws<InvalidDataException>(() => Read(geometry with { Bands = [geometry.Bands[0] with { EndHz = Math.BitIncrement(600d) }] }));
         _ = Assert.Throws<InvalidDataException>(() => Read(geometry with { Knots = [geometry.Knots[0], geometry.Knots[1] with { Hz = 600 }, geometry.Knots[2]] }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Earlier_rounding_must_preserve_whether_two_bands_touch(bool touching)
+    {
+        var profile = Profile with
+        {
+            Bands = [new("Lower", 196, 198, 1, 2), new("Upper", touching ? 198 : Math.BitIncrement(198), 200, 1, 2)],
+        };
+        var samples = Capture(600, 6);
+        var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(300) };
+        var result = SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields);
+        var geometry = result.ResolvedFrequency!;
+        void Read(double start)
+        {
+            var saved = geometry with { Bands = [geometry.Bands[0], geometry.Bands[1] with { StartHz = start }] };
+            RunExecutionScopes.RequireConsistentEvidence(new()
+            {
+                Samples = [.. samples],
+                SessionFields = fields,
+                SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)],
+                SpectrumEnvelopeResults = [result with { ResolvedFrequency = saved }],
+            });
+        }
+
+        Read(geometry.Bands[1].StartHz);
+        var end = geometry.Bands[0].EndHz;
+        _ = Assert.Throws<InvalidDataException>(() => Read(touching ? Math.BitIncrement(end) : end));
     }
 
     [Fact]
