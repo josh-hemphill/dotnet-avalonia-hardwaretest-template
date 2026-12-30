@@ -441,6 +441,7 @@ public static class BenchReferenceEvaluator
             throw new InvalidOperationException("Measurement contains a nonfinite sample.");
         if (matching.Any(sample => sample.Unit is null || !string.Equals(sample.Unit, rule.Unit, StringComparison.Ordinal)))
             throw new InvalidOperationException("Measurement units are missing, mixed or incompatible with the reference rule.");
+        // Not SeriesStatistics.Mean, which can differ in the last digit: a saved comparison is calculated again when its run is opened, and must be equal.
         var scale = matching.Max(sample => Math.Abs(sample.Value));
         var mean = scale == 0 ? 0 : matching.Sum(sample => sample.Value / scale) / matching.Length * scale;
         if (!double.IsFinite(mean)) throw new InvalidOperationException("Measurement mean overflowed.");

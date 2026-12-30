@@ -31,7 +31,7 @@ public sealed class AuthoringEnvironmentBuildWindowTests
             compiledSidecarHash: AuthoringDocumentStore.ComputeHash(Path.Combine(fixture.WorkspaceRoot, "sample.program.json"))));
         var blocked = MockDmmDraftFixture.Create("blocked") with
         {
-            Measure = [new MetricNode(new MetricDraft("Unsupported deployment", "result", "scalar", "V", new LimitSpec(null, null, 0), null, new ExpressionAlgorithm([], "std(input)")))]
+            Measure = [new MetricNode(new MetricDraft("Unsupported deployment", "result", "scalar", "V", new LimitSpec(null, null, 0), null, new ExpressionAlgorithm([], "abs(input)")))]
         };
         store.Save(AuthoringDocumentDto.FromDraft(blocked, 7));
         File.WriteAllText(store.GetDocumentPath("blocked-corrupt"), "{");

@@ -7,6 +7,18 @@
         "requested": "[9.35.0, )",
         "resolved": "9.35.0",
         "contentHash": "StPb1oAhEzSLKKTUXUtKwS+R8IYOYecRZvZjUpMVZEpllOgAPDlWvq62yd52w6k5chyW6UTQm3+FTP2COtPjfg=="
+      },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
+        }
+      },
+      "Parlot": {
+        "type": "CentralTransitive",
+        "requested": "[1.5.9, )",
+        "resolved": "1.5.9",
+        "contentHash": "Vro4ZKVZLBoPdCftyMUlzhlRpegI3N6TlT0zpyn79a42mH214VDqzkAdV70vu578W6NKS84hBA9H6j81cz0dLg=="
       }
     },
     "net10.0/linux-x64": {},

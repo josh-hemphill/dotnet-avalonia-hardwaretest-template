@@ -1,3 +1,6 @@
+using System.Globalization;
+using HardwareTest.FormulaEngine;
+
 namespace HardwareTest.OpenTap.Plugins.Basic;
 
 /// Series-wide in-band modes (Phase M). Not a DisplayRole.
@@ -9,14 +12,21 @@ public static class SeriesComplianceModes
 
     public static IEnumerable<string> Choices { get; } = [None, AllSamples, Dwell];
 
+    public const string InBandPercentMetric = "series.inband.pct";
+    public const string ExcursionMetric = "series.excursion.max";
+    public const string OutOfBandMetric = "series.outband.ms";
+
+    /// Results that summarize a series. They are not samples of it.
+    public static IReadOnlyList<string> SummaryMetrics { get; } = [InBandPercentMetric, ExcursionMetric, OutOfBandMetric];
+
     /// True when the mode evaluates samples against limits.
     public static bool IsEnabled(string? mode)
         => string.Equals(mode, AllSamples, StringComparison.OrdinalIgnoreCase)
            || string.Equals(mode, Dwell, StringComparison.OrdinalIgnoreCase);
 
-    /// Inclusive band check; missing bound is ignored.
+    /// Inclusive band check; missing bound is ignored. A sample that is not a finite number is outside any bound.
     public static bool IsOutOfBand(double value, double? limitLow, double? limitHigh)
-        => (limitLow is { } lo && value < lo) || (limitHigh is { } hi && value > hi);
+        => !SeriesStatistics.IsInBand(value, limitLow, limitHigh);
 
     /// Updates contiguous out-of-band dwell. True when this sample should Fail the step.
     public static bool ShouldFailSample(
@@ -44,6 +54,12 @@ public static class SeriesComplianceModes
             return false;
         }
 
+        // No sample can meet a bound that is not a number, so it is not just out-of-band time.
+        if (double.IsNaN(limitLow ?? 0) || double.IsNaN(limitHigh ?? 0))
+        {
+            return true;
+        }
+
         if (string.Equals(mode, AllSamples, StringComparison.OrdinalIgnoreCase) && outOfBand)
         {
             return true;
@@ -51,33 +67,28 @@ public static class SeriesComplianceModes
 
         return string.Equals(mode, Dwell, StringComparison.OrdinalIgnoreCase)
                && dwellLimitMs is { } dwellLimit
-               && dwellMs > dwellLimit;
+               && !(dwellMs <= dwellLimit); // A limit that is not a number fails.
     }
 
-    /// Parses comma-separated scripted voltages; empty/invalid tokens are skipped.
-    public static IReadOnlyList<double> ParseScriptedValues(string? raw)
+    /// True when the text has an entry that cannot be read as a number. A step that judges limits must fail then.
+    public static bool HasInvalidEntry(string? raw) => Entries(raw).Any(entry => !double.TryParse(entry, NumberStyles.Float, CultureInfo.InvariantCulture, out _));
+
+    /// One trailing comma is allowed; an empty entry anywhere else is a missing number.
+    private static string[] Entries(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return [];
-        }
-
-        var values = new List<double>();
-        foreach (var part in raw.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (double.TryParse(part, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v))
-            {
-                values.Add(v);
-            }
-        }
-
-        return values;
+        var entries = (raw ?? string.Empty).Split(',', StringSplitOptions.TrimEntries);
+        return entries[^1].Length == 0 ? entries[..^1] : entries;
     }
 
-    /// Worst distance outside the band (0 when in band or no limits).
+    /// Parses comma-separated scripted voltages. An entry that is not a number keeps its place as a missing number (NaN), so no later check decides without it.
+    public static IReadOnlyList<double> ParseScriptedValues(string? raw) =>
+        [.. Entries(raw).Select(entry => double.TryParse(entry, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : double.NaN)];
+
+    /// Worst distance outside the band (0 when in band or no limits). A sample that is not a finite number has no distance, so the result is none either.
     public static double MaxExcursion(IReadOnlyList<double> values, double? limitLow, double? limitHigh)
     {
         var max = 0.0;
+        if ((limitLow is not null || limitHigh is not null) && !values.All(double.IsFinite)) return double.NaN;
         foreach (var value in values)
         {
             if (limitLow is { } lo && value < lo)
@@ -102,8 +113,7 @@ public static class SeriesComplianceModes
             return 100;
         }
 
-        var inBand = values.Count(v => !IsOutOfBand(v, limitLow, limitHigh));
-        return 100.0 * inBand / values.Count;
+        return SeriesStatistics.InBandPercent(values, limitLow, limitHigh);
     }
 
     /// Longest contiguous out-of-band run in milliseconds (interval * count).

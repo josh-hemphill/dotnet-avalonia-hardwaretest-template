@@ -17,6 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\HardwareTest.FormulaEngine\HardwareTest.FormulaEngine.csproj" />
     <ProjectReference Include="..\HardwareTest.MachinePolicy\HardwareTest.MachinePolicy.csproj" />
     <PackageReference Include="IviFoundation.Visa" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />

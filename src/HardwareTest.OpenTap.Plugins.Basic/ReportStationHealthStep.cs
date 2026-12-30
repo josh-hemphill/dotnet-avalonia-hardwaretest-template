@@ -1,3 +1,4 @@
+using HardwareTest.FormulaEngine;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Basic;
@@ -38,7 +39,7 @@ public sealed class ReportStationHealthStep : RuntimeAwareTestStep
     [Display(
         "Mock cal path",
         Order: 7,
-        Description: "Optional JSON { offsetVolts, ageHours, resultSource } overlay.")]
+        Description: "Optional JSON { offsetVolts, ageHours, resultSource } overlay. The step fails when it judges and cannot read this file.")]
     public string MockCalPath { get; set; } = string.Empty;
 
     [Display("Fail when out of band", Order: 8)]
@@ -47,11 +48,12 @@ public sealed class ReportStationHealthStep : RuntimeAwareTestStep
     public override void Run()
     {
         WaitIfPaused();
-        ApplyMockFileIfPresent();
-
-        var source = NormalizeResultSource(ResultSource);
-        PublishScalar(OffsetMetric, OffsetVolts, "V", OffsetLimitLow, OffsetLimitHigh, source);
-        PublishScalar(AgeMetric, AgeHours, "h", double.NaN, MaxAgeHours, source);
+        var calibration = ReadMockFile();
+        // The settings stay as they are: a value from this file must not stand in for one that the next file leaves out.
+        var (offset, age) = (calibration?.OffsetVolts ?? OffsetVolts, calibration?.AgeHours ?? AgeHours);
+        var source = NormalizeResultSource(calibration?.ResultSource ?? ResultSource);
+        PublishScalar(OffsetMetric, offset, "V", OffsetLimitLow, OffsetLimitHigh, source);
+        PublishScalar(AgeMetric, age, "h", double.NaN, MaxAgeHours, source);
 
         if (!FailWhenOutOfBand)
         {
@@ -59,16 +61,23 @@ public sealed class ReportStationHealthStep : RuntimeAwareTestStep
             return;
         }
 
-        if (OffsetVolts < OffsetLimitLow || OffsetVolts > OffsetLimitHigh)
+        if (calibration is null)
         {
-            Log.Error("{0}={1} outside [{2},{3}]", OffsetMetric, OffsetVolts, OffsetLimitLow, OffsetLimitHigh);
+            Log.Error("The mock cal file could not be read, so the station values are unknown.");
             UpgradeVerdict(Verdict.Fail);
             return;
         }
 
-        if (AgeHours > MaxAgeHours)
+        if (!SeriesStatistics.IsInBand(offset, OffsetLimitLow, OffsetLimitHigh))
         {
-            Log.Error("{0}={1} > LimitHigh={2}", AgeMetric, AgeHours, MaxAgeHours);
+            Log.Error("{0}={1} outside [{2},{3}]", OffsetMetric, offset, OffsetLimitLow, OffsetLimitHigh);
+            UpgradeVerdict(Verdict.Fail);
+            return;
+        }
+
+        if (!SeriesStatistics.IsInBand(age, null, MaxAgeHours))
+        {
+            Log.Error("{0}={1} is not within LimitHigh={2}", AgeMetric, age, MaxAgeHours);
             UpgradeVerdict(Verdict.Fail);
             return;
         }
@@ -95,36 +104,26 @@ public sealed class ReportStationHealthStep : RuntimeAwareTestStep
             resultSource);
     }
 
-    private void ApplyMockFileIfPresent()
+    /// What the configured file holds, or null when it cannot be read as a whole. No configured file means that the step's own values apply.
+    private (double? OffsetVolts, double? AgeHours, string? ResultSource)? ReadMockFile()
     {
-        if (string.IsNullOrWhiteSpace(MockCalPath) || !File.Exists(MockCalPath))
+        if (string.IsNullOrWhiteSpace(MockCalPath))
         {
-            return;
+            return (null, null, null);
         }
 
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(MockCalPath));
             var root = doc.RootElement;
-            if (root.TryGetProperty("offsetVolts", out var offset))
-            {
-                OffsetVolts = offset.GetDouble();
-            }
-
-            if (root.TryGetProperty("ageHours", out var age))
-            {
-                AgeHours = age.GetDouble();
-            }
-
-            if (root.TryGetProperty("resultSource", out var source)
-                && source.ValueKind == System.Text.Json.JsonValueKind.String)
-            {
-                ResultSource = source.GetString() ?? ResultSource;
-            }
+            return (root.TryGetProperty("offsetVolts", out var offset) ? offset.GetDouble() : null,
+                root.TryGetProperty("ageHours", out var age) ? age.GetDouble() : null,
+                root.TryGetProperty("resultSource", out var source) && source.ValueKind == System.Text.Json.JsonValueKind.String ? source.GetString() : null);
         }
         catch (Exception ex)
         {
             Log.Warning("Could not read mock cal at {0}: {1}", MockCalPath, ex.Message);
+            return null;
         }
     }
 

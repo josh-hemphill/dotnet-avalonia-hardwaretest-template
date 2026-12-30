@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Globalization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
 using HardwareTest.MachinePolicy;
@@ -379,8 +380,12 @@ public static class AuthoringCli
     {
         var draft = AuthoringSourceWorkspaceLoader.Load(workspaceRoot);
         if (draft.Files.IsReadOnly) throw new AuthoringWorkspaceException("Formula evaluation requires supported authoring sources and manifest schemas; future source bytes are preserved.");
-        var datasets = RunDatasetCatalog.List(draft.Files);
         var failed = false;
+        var datasets = RunDatasetCatalog.List(draft.Files, problem =>
+        {
+            error.WriteLine(problem);
+            failed = true;
+        });
         foreach (var dataset in datasets)
         {
             var scope = dataset.Identity?.IsDiagnosticSelection == true ? " · Diagnostic selection · preview only" : string.Empty;
@@ -397,8 +402,10 @@ public static class AuthoringCli
                 var results = FormulaDatasetEval.EvaluateProgram(program, dataset.Run);
                 foreach (var sample in results)
                 {
-                    output.WriteLine(
-                        $"ok {program.PlanId} {dataset.Path} {sample.EffectiveMetricKey}={sample.Value}{scope}");
+                    var repeat = sample.IterationIndex is { } iteration ? $" (repeat {iteration})" : string.Empty;
+                    var decision = sample.RowVerdict is null ? " · no verdict" : string.Empty;
+                    output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"ok {program.PlanId} {dataset.Path} {sample.EffectiveMetricKey}={sample.Value}{repeat}{scope}{decision}"));
                 }
             }
             catch (AuthoringWorkspaceException ex)

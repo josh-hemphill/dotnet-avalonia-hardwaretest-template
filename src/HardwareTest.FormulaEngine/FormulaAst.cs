@@ -1,7 +1,32 @@
-namespace HardwareTest.Authoring;
+namespace HardwareTest.FormulaEngine;
 
-/// MATLAB-flavored subset AST. Not MATLAB Runtime.
-public sealed record FormulaAst(FormulaExpr Root);
+/// MATLAB-flavored subset. Not MATLAB Runtime. Definitions are named values, in order; Root is the result.
+public sealed record FormulaAst(FormulaExpr Root)
+{
+    public IReadOnlyList<FormulaDefinition> Definitions { get; init; } = [];
+
+    /// Channels the whole formula reads, including untaken branches. Named values are not channels.
+    public IReadOnlyList<string> Channels
+        => Definitions.SelectMany(definition => FormulaExprWalk.Identifiers(definition.Value))
+            .Concat(FormulaExprWalk.Identifiers(Root))
+            .Where(name => !Defines(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    public bool ContainsFilter
+        => Definitions.Any(definition => FormulaExprWalk.ContainsFilter(definition.Value)) || FormulaExprWalk.ContainsFilter(Root);
+
+    public bool Defines(string name)
+        => Definitions.Any(definition => string.Equals(definition.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// A named value hides a channel of the same name, so the formula would not read what its author sees.
+    /// Null when no name does that; otherwise what is wrong.
+    public string? HiddenChannelIssue(Func<string, bool> isChannel)
+        => Definitions.FirstOrDefault(definition => isChannel(definition.Name)) is { } hidden
+            ? $"'{hidden.Name}' names a value in this formula and is also a channel. Choose another name for the value" : null;
+}
+
+public sealed record FormulaDefinition(string Name, FormulaExpr Value);
 
 public abstract record FormulaExpr;
 
@@ -25,7 +50,7 @@ public sealed record FilterCallExpr(
 
 public static class FormulaExprWalk
 {
-    /// Channel identifiers referenced by the AST (not function names).
+    /// Identifiers in one expression (not function names). Use FormulaAst.Channels for a whole formula.
     public static IReadOnlyList<string> Identifiers(FormulaExpr expr)
     {
         var names = new List<string>();

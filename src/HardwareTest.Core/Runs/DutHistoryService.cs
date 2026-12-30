@@ -1,4 +1,5 @@
 using System.Globalization;
+using HardwareTest.FormulaEngine;
 
 namespace HardwareTest.Core.Runs;
 
@@ -191,7 +192,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
             var severity = DutHistorySeverity.Normal;
             if (priorMeans.TryGetValue(channel, out var priors) && priors.Count > 0)
             {
-                priorMean = priors.Average();
+                priorMean = SeriesStatistics.Mean(priors);
                 if (Math.Abs(priorMean.Value) > 1e-12)
                 {
                     percentDelta = (mean - priorMean.Value) / Math.Abs(priorMean.Value) * 100.0;
@@ -249,7 +250,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
         => samples
             .Where(s => !s.IsSkipped && double.IsFinite(s.Value) && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
             .GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Average(s => s.Value), StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => SeriesStatistics.Mean([.. g.Select(s => s.Value)]), StringComparer.OrdinalIgnoreCase);
 
     private readonly record struct HistoryPolicy(bool? Enabled, double? WatchPercent, double? AlertPercent);
 

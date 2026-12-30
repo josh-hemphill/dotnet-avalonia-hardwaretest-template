@@ -48,7 +48,8 @@ public static class RunDatasetCatalog
         : string.Empty;
 
     /// Lists `{recordingsDirectory}/**/run.json` excluding worker failures. Missing folders are empty.
-    public static IReadOnlyList<RunDataset> List(AuthoringWorkspace workspace)
+    /// A file that cannot be read is left out; pass <paramref name="unreadable"/> to report the reason instead of ignoring it.
+    public static IReadOnlyList<RunDataset> List(AuthoringWorkspace workspace, Action<string>? unreadable = null)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         var root = ResolveRecordingsRoot(workspace);
@@ -69,7 +70,7 @@ public static class RunDatasetCatalog
             }
             catch (Exception ex) when (ex is AuthoringWorkspaceException or JsonException or IOException)
             {
-                continue;
+                unreadable?.Invoke(ex.Message);
             }
         }
 
@@ -101,6 +102,7 @@ public static class RunDatasetCatalog
         try
         {
             status = DocumentSchemaGate.ReadHeader(Encoding.UTF8.GetBytes(raw), SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, fullPath);
+            RequireSampleValues(raw);
             run = JsonSerializer.Deserialize(raw, AppJsonContext.Default.TestRunRecord);
             if (run is not null) RunExecutionScopes.RequireConsistentEvidence(run);
         }
@@ -118,6 +120,8 @@ public static class RunDatasetCatalog
             throw new AuthoringWorkspaceException($"Invalid run.json at {fullPath}: samples must be an array without null entries.");
         if (run.Events is null || run.Events.Any(mark => mark is null))
             throw new AuthoringWorkspaceException($"Invalid run.json at {fullPath}: events must be an array without null entries.");
+        if (run.Steps is null || run.Steps.Any(step => step is null))
+            throw new AuthoringWorkspaceException($"Invalid run.json at {fullPath}: steps must be an array without null entries.");
         if (run.ReferenceRules is null || run.ReferenceUses is null || run.ReferenceEvaluations is null
             || run.ReferenceRules.Any(rule => rule is null)
             || run.ReferenceUses.Any(use => use is null || use.Rule is null || use.ReferenceValue is null || use.Context is null)
@@ -133,6 +137,15 @@ public static class RunDatasetCatalog
             RecordingSnapshot = new(raw, status.StoredVersion, status.IsReadOnly),
             Identity = new(run.RunId, run.DutSerial, run.StartedAt, run.Samples.Count) { IsDiagnosticSelection = run.IsDiagnosticSelection }
         };
+    }
+
+    /// A sample without a value would otherwise be read as a measured zero.
+    private static void RequireSampleValues(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (document.RootElement.TryGetProperty("samples", out var samples) && samples.ValueKind == JsonValueKind.Array
+            && samples.EnumerateArray().Any(sample => sample.ValueKind == JsonValueKind.Object && !sample.TryGetProperty("value", out _)))
+            throw new InvalidDataException("a sample has no value.");
     }
 
     public static string ResolveRecordingsRoot(AuthoringWorkspace workspace)

@@ -10,12 +10,14 @@ namespace HardwareTest.OpenTap.Host;
 internal sealed class PlanExecutionAdmission
 {
     private readonly TestPlan? _loadedPlan;
+    private readonly IReadOnlyList<PlanContractFinding> _expressionErrors;
     private long _loadedGeneration = -1;
 
     private PlanExecutionAdmission(string programId, string? planPath, string? planSha256,
         string? sidecarSha256, ProgramSidecar? sidecar, ProgramRequirements requirements,
-        bool trustedBuiltIn, TestPlan? loadedPlan)
+        bool trustedBuiltIn, TestPlan? loadedPlan, IReadOnlyList<PlanContractFinding>? expressionErrors = null)
     {
+        _expressionErrors = expressionErrors ?? [];
         ProgramId = programId;
         PlanPath = planPath;
         PlanSha256 = planSha256;
@@ -48,9 +50,13 @@ internal sealed class PlanExecutionAdmission
         ArgumentNullException.ThrowIfNull(loadedPlan);
         var programId = Path.GetFileNameWithoutExtension(planPath);
         var family = string.IsNullOrWhiteSpace(sidecar?.DutFamily) ? "generic" : sidecar.DutFamily.Trim();
+        var expressions = new List<PlanContractFinding>();
+        using (var planFile = new MemoryStream(planBytes.ToArray(), writable: false))
+            PlanExpressionChecks.Analyze(planFile, loadedPlan, sidecar, executing: true, expressions);
         return new(programId, Path.GetFullPath(planPath), BenchProgramHandoff.Hash(planBytes),
             sidecarBytes is null ? null : BenchProgramHandoff.Hash(sidecarBytes), sidecar,
-            ProgramRequirements.FromSidecar(sidecar, family), trustedBuiltIn: false, loadedPlan);
+            ProgramRequirements.FromSidecar(sidecar, family), trustedBuiltIn: false, loadedPlan,
+            expressions.Where(finding => finding.Severity == PlanContractSeverity.Error).ToArray());
     }
 
     internal static (byte[] Plan, byte[]? Sidecar) ReadArtifactPair(string planPath)
@@ -153,8 +159,8 @@ internal sealed class PlanExecutionAdmission
             throw new InvalidOperationException("The loaded plan was edited or replaced after artifact approval; reload its exact approved bytes.");
 
         RequireIdentity(identity);
-        var findings = PlanContractValidator.ValidateExecution(plan, Sidecar);
-        if (findings.Count > 0)
+        var findings = PlanContractValidator.ValidateExecution(plan, Sidecar).Concat(_expressionErrors).ToArray();
+        if (findings.Length > 0)
         {
             throw new InvalidOperationException("Physical plan admission failed: "
                 + string.Join("; ", findings.Select(finding => $"{finding.Code}: {finding.Message}")));

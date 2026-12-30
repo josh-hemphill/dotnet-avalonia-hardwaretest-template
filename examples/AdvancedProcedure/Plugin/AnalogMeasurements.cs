@@ -1,3 +1,4 @@
+using HardwareTest.FormulaEngine;
 using OpenTap;
 
 namespace HardwareTest.Examples.AdvancedProcedure;
@@ -161,7 +162,7 @@ public sealed class ClampAndSensorStep : FixtureMeasurementStep
             evidence.Evaluate("reclampTime", disturbance < 0 ? 0 : (reclamp - disturbance) * dt, "ms", coordinate);
             evidence.Evaluate("pulseWidth", (end - onset) * dt, "ms", coordinate);
             evidence.Evaluate("peakCurrent", data.Max(), "A", coordinate);
-            var external = data[reclamp..end].Average();
+            var external = SeriesStatistics.Mean(data[reclamp..end]);
             evidence.Evaluate("sensorDelta", sensor - external, "A", coordinate);
             evidence.EvaluateOptional("responseDelay", (onset * dt) - commandStart, "ms", coordinate);
             evidence.EvaluateOptional("externalCurrent", external, "A", coordinate);
@@ -231,7 +232,7 @@ public sealed class ReciprocalAcStep : FixtureMeasurementStep
                 }
 
                 evidence.Evaluate("equalization", measured[0] - measured[1], "dB", coord);
-                var current = measured.Average();
+                var current = SeriesStatistics.Mean(measured);
                 if (i == 0)
                 {
                     first = current;
@@ -255,7 +256,7 @@ internal static class Waveforms
     public static double[] Sine(double amplitude, int samples, int cycles, double phase = 0)
         => [.. Enumerable.Range(0, samples).Select(n => amplitude * Math.Sin((2 * Math.PI * cycles * n / samples) + phase))];
 
-    public static double Rms(double[] samples) => Math.Sqrt(samples.Average(value => value * value));
+    public static double Rms(double[] samples) => SeriesStatistics.RootMeanSquare(samples);
 
     public static double SpectralMagnitude(double[] samples, int bin)
     {

@@ -88,6 +88,11 @@ public static class PlanContractValidator
         public const string ReferenceRules = "REFERENCE_RULES";
         public const string ReferenceGuard = "REFERENCE_RUNTIME_GUARD";
         public const string StationSerialBinding = "STATION_SERIAL_BINDING";
+        public const string ExpressionOnLimit = "EXPRESSION_ON_LIMIT";
+        public const string ExpressionOnEnabled = "EXPRESSION_ON_ENABLED";
+        public const string ExpressionOnSetting = "EXPRESSION_ON_SETTING";
+        public const string SidecarExpressionOnEnabled = "SIDECAR_EXPRESSION_ON_ENABLED";
+        public const string ExpressionsNotLoaded = "EXPRESSIONS_NOT_LOADED";
     }
 
     private static readonly HashSet<string> ExecutionBlockingCodes = new(StringComparer.Ordinal)
@@ -252,6 +257,7 @@ public static class PlanContractValidator
                 }
             }
             var plan = TestPlan.Load(tapPlanPath);
+            using (var planFile = File.OpenRead(tapPlanPath)) PlanExpressionChecks.Analyze(planFile, plan, sidecar, executing: false, findings);
             if (options.ValidateNativeInventory) LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
             if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, context, findings);
             AnalyzePlan(plan, includeCleanup, sidecar, findings, context, planId, options.ValidateNativeInventory);

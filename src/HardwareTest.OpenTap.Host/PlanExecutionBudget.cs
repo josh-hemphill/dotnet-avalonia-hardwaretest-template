@@ -151,6 +151,7 @@ internal static class PlanExecutionBudget
             PublishTimedSampleStep timed => Rows(string.IsNullOrWhiteSpace(timed.EventLabel) || timed.ElapsedMs is null ? 1 : 2),
             ReportStationHealthStep => Rows(2),
             ChannelAverageStep => Rows(2),
+            FormulaCheckStep => Rows(1),
             OperatorPromptStep or OperatorInputStep or PublishBandScalarStep or PhysicalInterventionStep => Rows(1),
             IRegisteredDeviceTransportStep registered => Registered(registered),
             IRegisteredDeviceStep registered => registered is IExecutionResourceCost declaredRegistered

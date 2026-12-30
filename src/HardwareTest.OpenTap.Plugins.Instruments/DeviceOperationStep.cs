@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Xml.Serialization;
 using HardwareTest.Core.Runs;
+using HardwareTest.FormulaEngine;
 using InstrumentComponents.Drivers.Catalog;
 using OpenTap;
 
@@ -125,7 +126,10 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
         var markerUnitMismatch = isMarkerY && hasLimits
             && reply is CatalogReply.Numeric { Value.Status: InstrumentComponents.Drivers.MeasurementStatus.Valid } marker
             && Symbol(marker.Value.Unit) != expectedMarkerUnit;
-        var failed = markerUnitMismatch || IsOutsideLimits(ScalarValue(reply));
+        var scalar = ScalarValue(reply);
+        var failed = markerUnitMismatch || (hasLimits && !(scalar is { } value && SeriesStatistics.IsInBand(value, LimitLow, LimitHigh)));
+        if (hasLimits && scalar is null)
+            Log.Error("{0} does not return one value, so its limits cannot be checked. Clear the limits or choose a measurement.", Operation);
         if (markerUnitMismatch)
             Log.Warning("Marker Y unit does not match the {0} limits. The reading was retained without applying those bounds.", expectedMarkerUnit);
         if (publication.Disposition != InstrumentComponents.OpenTap.CatalogPublicationDisposition.LegacyProjectionRequired)
@@ -172,8 +176,6 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
         }
         UpgradeVerdict(failed ? Verdict.Fail : Verdict.Pass);
     }
-
-    private bool IsOutsideLimits(double? scalar) => scalar is { } value && (value < LimitLow || value > LimitHigh);
 
     private static double? ScalarValue(CatalogReply reply) => reply switch
     {

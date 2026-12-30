@@ -10,7 +10,8 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
     public void Dispose() => AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
 
     [Theory]
-    [InlineData("std(input)", FormulaDeploymentStatusKind.PreviewOnly, "None")]
+    [InlineData("abs(input)", FormulaDeploymentStatusKind.CannotCalculate, "None")]
+    [InlineData("mean(filter([1],[1],input))", FormulaDeploymentStatusKind.CannotCalculate, "None")]
     [InlineData("mean(input)", FormulaDeploymentStatusKind.MissingRequirements, "Channel Average")]
     [InlineData("mean(", FormulaDeploymentStatusKind.InvalidExpression, "None")]
     public void Classification_reports_supported_target_and_actual_requirements(string source, FormulaDeploymentStatusKind kind, string target)
@@ -19,7 +20,14 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
         Assert.Equal(kind, status.Kind);
         Assert.Equal(target, status.Target);
         if (kind == FormulaDeploymentStatusKind.MissingRequirements) Assert.Contains(AuthoringCompileCodes.MissingLimits, status.Message);
-        if (kind == FormulaDeploymentStatusKind.PreviewOnly) Assert.Contains("No equivalent", status.Message);
+        if (kind != FormulaDeploymentStatusKind.CannotCalculate) return;
+        // Not even the preview has a value, so the status must not promise one.
+        Assert.Equal("Cannot be calculated", status.Label);
+        var reason = source.Contains("filter", StringComparison.Ordinal) ? "give the filter a formula of its own" : "must be one value";
+        Assert.Contains(reason, status.Message, StringComparison.Ordinal);
+        var preview = MetricPreviewBuilder.From(Metric(source));
+        Assert.Empty(preview.CannedSamples);
+        Assert.Contains(reason, preview.Note, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -45,7 +53,7 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
     public void Untimed_input_reports_same_requirement_in_status_preview_and_compiler()
     {
         var metric = Metric("filter([1],[1],input)");
-        var input = Metric("std(input)") with { ChannelKey = "input", Limits = new LimitSpec(0, 1, null), Source = new AlgorithmSource(AuthoringFunctionIds.BasicPublishBandScalar, [], new Dictionary<string, string>()) };
+        var input = Metric("abs(input)") with { ChannelKey = "input", Limits = new LimitSpec(0, 1, null), Source = new AlgorithmSource(AuthoringFunctionIds.BasicPublishBandScalar, [], new Dictionary<string, string>()) };
         var draft = MockDmmDraftFixture.Create("untimed") with { Measure = [new MetricNode(input), new MetricNode(metric)] };
         var status = FormulaDeploymentClassifier.Classify(metric, draft);
         var preview = MetricPreviewBuilder.From(metric, [input, metric]);
@@ -57,7 +65,7 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
     }
 
     [Fact]
-    public void Exploration_std_source_reopens_unchanged_and_saved_build_excludes_it_from_artifact_and_receipt_map()
+    public void Exploration_source_reopens_unchanged_and_saved_build_excludes_it_from_artifact_and_receipt_map()
     {
         var (workspace, draft, store) = SavedFormula(explore: true);
         var node = Assert.IsType<MetricNode>(draft.Measure.Last());
@@ -65,7 +73,7 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
         SaveSource(workspace, draft, store);
         var before = File.ReadAllBytes(store.GetDocumentPath(draft.PlanId));
         var reopened = store.Load(draft.PlanId).Document!.ToDraft();
-        Assert.Equal("std(input)", ((ExpressionAlgorithm)((MetricNode)reopened.Measure.Last()).Metric.Source).Source);
+        Assert.Equal("abs(input)", ((ExpressionAlgorithm)((MetricNode)reopened.Measure.Last()).Metric.Source).Source);
         Assert.Equal(FormulaDeploymentIntent.Explore, reopened.AuthoringState.FormulaIntent[node.NodeId]);
         Assert.Equal("abc", reopened.AuthoringState.IncompleteNumericText[AuthoringDocumentState.FieldKey(node.NodeId, "Threshold")]);
         var request = AuthoringBuildService.CaptureSaved(workspace, new PackOptions { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true });
@@ -81,7 +89,7 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
         using var reader = new StreamReader(plan.Open());
         var xml = reader.ReadToEnd();
         Assert.DoesNotContain(node.NodeId.ToString(), xml, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Exploration std", xml);
+        Assert.DoesNotContain("Exploration abs", xml);
     }
 
     [Fact]
@@ -96,7 +104,7 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
     [Fact]
     public void Supported_exploration_mean_keeps_deployable_capability_and_explicit_exclusion()
     {
-        var input = new MetricNode(Metric("std(input)") with { ChannelKey = "input", Source = new MeasureSource("", AuthoringFunctionIds.BasicAcquireVoltage, new Dictionary<string, string>()) });
+        var input = new MetricNode(Metric("abs(input)") with { ChannelKey = "input", Source = new MeasureSource("", AuthoringFunctionIds.BasicAcquireVoltage, new Dictionary<string, string>()) });
         var formula = new MetricNode(Metric("mean(input)") with { Limits = new LimitSpec(null, null, 0) });
         var draft = MockDmmDraftFixture.Create("mean-exploration") with { Measure = [input, formula] };
         draft.AuthoringState.FormulaIntent[formula.NodeId] = FormulaDeploymentIntent.Explore;
@@ -108,7 +116,7 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
     [Fact]
     public void Exploration_only_projection_has_no_deployment_measure_and_retains_source_identity()
     {
-        var node = new MetricNode(Metric("std(input)"));
+        var node = new MetricNode(Metric("abs(input)"));
         var draft = MockDmmDraftFixture.Create("exploration-only") with { Measure = [node] };
         draft.AuthoringState.FormulaIntent[node.NodeId] = FormulaDeploymentIntent.Explore;
         var original = AuthoringDocumentSnapshot.Capture(draft);
@@ -123,7 +131,7 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
         var workspace = AuthoringWorkspaceLoader.Load(root);
         var path = Path.Combine(root, "sample.TapPlan");
         var draft = new PlanCompiler().Load(path);
-        var node = new MetricNode(Metric("std(input)"));
+        var node = new MetricNode(Metric("abs(input)"));
         draft = draft with { Measure = [.. draft.Measure, node] };
         draft.AuthoringState.FormulaIntent[node.NodeId] = explore ? FormulaDeploymentIntent.Explore : FormulaDeploymentIntent.Deploy;
         var store = new AuthoringDocumentStore(root);
@@ -181,5 +189,5 @@ public sealed class FormulaDeploymentStatusTests : IDisposable
         Assert.Contains("MISSING_CHANNEL", error.Message);
     }
 
-    private static MetricDraft Metric(string source) => new("Exploration std", "formula.result", "scalar", "V", null, null, new ExpressionAlgorithm(["input"], source));
+    private static MetricDraft Metric(string source) => new("Exploration abs", "formula.result", "scalar", "V", null, null, new ExpressionAlgorithm(["input"], source));
 }

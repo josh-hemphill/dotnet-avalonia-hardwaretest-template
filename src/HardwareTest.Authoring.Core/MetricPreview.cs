@@ -1,4 +1,5 @@
 using HardwareTest.Core.Runs;
+using HardwareTest.FormulaEngine;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 
@@ -82,7 +83,9 @@ public static partial class MetricPreviewBuilder
             return filterPreview;
         }
 
-        var series = Synthesize(metric, kind, siblings, recorded);
+        if (metric.Source is ExpressionAlgorithm formula) return PreviewFormula(formula, metric, kind, siblings, recorded);
+
+        var series = Synthesize(metric, kind, recorded);
         var last = series.Values.Count == 0 ? 0 : series.Values[^1];
         var note = recorded is null ? null : "Recording samples (not Execute).";
         return new MetricPreview(
@@ -111,7 +114,7 @@ public static partial class MetricPreviewBuilder
             AlgorithmSource { AlgorithmId: AuthoringFunctionIds.BasicChannelAverage } a
                 => a.InputChannelKeys.FirstOrDefault() ?? a.Settings.GetValueOrDefault("InputChannel"),
             ExpressionAlgorithm e when FormulaParser.TryParse(e.Source, out var ast, out _)
-                && ast!.Root is CallExpr { Name: "mean", Args: [IdentExpr ident] } => ident.Name,
+                && FormulaLowerer.RecipeFor(ast!, metric.Limits) == FormulaRecipe.ChannelAverage => FormulaLowerer.MeanChannel(ast!),
             _ => null,
         };
         if (channel is null) return false;
@@ -144,7 +147,7 @@ public static partial class MetricPreviewBuilder
                 {
                     var sibling = siblings?.FirstOrDefault(m => string.Equals(m.ChannelKey, channel, StringComparison.OrdinalIgnoreCase));
                     values = sibling is null ? SynthesizeCanned(metric.Limits, kind)
-                        : Synthesize(sibling, PresentationRoles.TryMapRole(sibling.DisplayRole), null, null).Values;
+                        : Synthesize(sibling, PresentationRoles.TryMapRole(sibling.DisplayRole), null).Values;
                 }
             }
             var result = ChannelAverageEvaluator.Evaluate(values, metric.Limits!.Threshold!.Value);
@@ -165,15 +168,8 @@ public static partial class MetricPreviewBuilder
     private static PreviewSeries Synthesize(
         MetricDraft metric,
         PresentationTileKind? kind,
-        IReadOnlyList<MetricDraft>? siblings,
         IReadOnlyDictionary<string, IReadOnlyList<StoredSample>>? recorded)
     {
-        if (metric.Source is ExpressionAlgorithm expr)
-        {
-            var values = EvaluateFormula(expr, metric, siblings, recorded);
-            return new PreviewSeries(values, []);
-        }
-
         if (recorded is not null
             && TryGetSeries(recorded, metric.ChannelKey, out var recordedSamples)
             && recordedSamples.Count > 0)
@@ -194,50 +190,44 @@ public static partial class MetricPreviewBuilder
     private static PreviewSeries FromStored(IReadOnlyList<StoredSample> samples)
         => new(samples.Select(sample => sample.Value).ToArray(), samples.Select(sample => sample.ElapsedMs).ToArray());
 
-    private static IReadOnlyList<double> EvaluateFormula(
+    /// Value and verdict from the bench's own calculator. A refusal shows its reason instead of a value.
+    private static MetricPreview PreviewFormula(
         ExpressionAlgorithm expr,
         MetricDraft metric,
+        PresentationTileKind? kind,
         IReadOnlyList<MetricDraft>? siblings,
         IReadOnlyDictionary<string, IReadOnlyList<StoredSample>>? recorded)
     {
+        // As on the bench, the lower limit shown is the one that decides: the stricter of the limit and the threshold.
+        var (low, high) = AuthoringCriteria.FormulaLimits(metric.Limits);
+        MetricPreview Tile(IReadOnlyList<double> values, string? note, bool? passed)
+        {
+            return new(metric.ChannelKey, metric.DisplayRole, kind, metric.YUnit, values.Count == 0 ? 0 : values[0], values, [],
+                low, high, metric.Limits?.Threshold, note, passed);
+        }
+
         try
         {
             var ast = FormulaParser.Parse(expr.Source);
-            if (recorded is not null)
-            {
-                return [FormulaEvaluator.Evaluate(ast, recorded)];
-            }
-
-            var keys = FormulaExprWalk.Identifiers(ast.Root)
-                .Concat(expr.InputChannelKeys)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            var series = new Dictionary<string, IReadOnlyList<StoredSample>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var key in keys)
-            {
-                var sibling = siblings?.FirstOrDefault(s =>
-                    string.Equals(s.ChannelKey, key, StringComparison.OrdinalIgnoreCase));
-                IReadOnlyList<double> values;
-                if (sibling is null || sibling.Source is ExpressionAlgorithm)
-                {
-                    var nominal = Nominal(metric.Limits);
-                    values = [nominal * 0.95, nominal, nominal * 1.02, nominal];
-                }
-                else
-                {
-                    values = Synthesize(sibling, PresentationRoles.TryMapRole(sibling.DisplayRole), null, null).Values;
-                }
-
-                series[key] = values
-                    .Select((value, i) => new StoredSample { Channel = key, MetricKey = key, Value = value, ElapsedMs = i })
-                    .ToArray();
-            }
-
-            return [FormulaEvaluator.Evaluate(ast, series)];
+            var result = FormulaEvaluator.Calculate(ast, recorded ?? ast.Channels.ToDictionary(channel => channel, Example, StringComparer.OrdinalIgnoreCase));
+            // Exploration has no limits, so it has a value but no verdict.
+            var issue = FormulaCriterion.LimitIssue(result.IsCondition ? FormulaKind.Condition : FormulaKind.Number, low, high);
+            var exploring = low is null && high is null;
+            return Tile([result.Value], issue is not null && !exploring ? issue : recorded is null ? null : "Recording samples (not Execute).",
+                issue is null ? FormulaCriterion.Passes(result, low, high) : null);
         }
-        catch (AuthoringWorkspaceException)
+        catch (AuthoringWorkspaceException ex)
         {
-            return [];
+            return Tile([], ex.Message, null);
+        }
+
+        IReadOnlyList<StoredSample> Example(string channel)
+        {
+            var sibling = siblings?.FirstOrDefault(s => string.Equals(s.ChannelKey, channel, StringComparison.OrdinalIgnoreCase));
+            var values = sibling is null or { Source: ExpressionAlgorithm }
+                ? SynthesizeCanned(metric.Limits, kind)
+                : Synthesize(sibling, PresentationRoles.TryMapRole(sibling.DisplayRole), null).Values;
+            return [.. values.Select((value, index) => new StoredSample { Channel = channel, MetricKey = channel, Value = value, ElapsedMs = index })];
         }
     }
 
@@ -245,24 +235,7 @@ public static partial class MetricPreviewBuilder
         IReadOnlyDictionary<string, IReadOnlyList<StoredSample>> series,
         string key,
         out IReadOnlyList<StoredSample> samples)
-    {
-        if (series.TryGetValue(key, out samples!))
-        {
-            return true;
-        }
-
-        foreach (var (name, value) in series)
-        {
-            if (string.Equals(name, key, StringComparison.OrdinalIgnoreCase))
-            {
-                samples = value;
-                return true;
-            }
-        }
-
-        samples = [];
-        return false;
-    }
+        => FormulaEvaluator.TryGetSeries(series, key, out samples);
 
     private static bool TryPreviewFilterFormula(
         ExpressionAlgorithm expr,
@@ -278,7 +251,7 @@ public static partial class MetricPreviewBuilder
         try
         {
             var ast = FormulaParser.Parse(expr.Source);
-            if (ast.Root is not FilterCallExpr)
+            if (FormulaLowerer.RecipeFor(ast, metric.Limits) != FormulaRecipe.TransferFunction)
             {
                 return false;
             }
@@ -344,7 +317,7 @@ public static partial class MetricPreviewBuilder
                     string.Equals(s.ChannelKey, tf.InputChannelKey, StringComparison.OrdinalIgnoreCase));
                 var canned = sibling is null
                     ? SynthesizeCanned(metric.Limits, kind)
-                    : Synthesize(sibling, PresentationRoles.TryMapRole(sibling.DisplayRole), null, null).Values;
+                    : Synthesize(sibling, PresentationRoles.TryMapRole(sibling.DisplayRole), null).Values;
                 applied = TransferFunctionEval.ApplyWithSynthesizedClock(tf, canned, metric.ChannelKey);
                 note = null;
             }

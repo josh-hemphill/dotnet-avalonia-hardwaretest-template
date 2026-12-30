@@ -42,7 +42,7 @@ public sealed class BitSweepAcquireStep : RuntimeAwareTestStep
     [Display(
         "Scripted values",
         Order: 10,
-        Description: "Optional comma-separated voltages (demo/CI). Empty = read the instrument.")]
+        Description: "Optional comma-separated voltages (demo/CI). Empty = read the instrument. An entry that is not a number is a missing reading.")]
     public string ScriptedValues { get; set; } = string.Empty;
 
     [Display("Publish summaries", Order: 11, Description: "Off by default so a timeseries mixin on this step does not relabel Scalar summaries.")]
@@ -61,6 +61,11 @@ public sealed class BitSweepAcquireStep : RuntimeAwareTestStep
         var values = new List<double>(count);
         var failed = false;
         var dwellMs = 0.0;
+        if (ScriptIssue() is { } issue)
+        {
+            Log.Error("{0}", issue);
+            failed = true;
+        }
 
         Instrument?.ConfigureDcVolts();
 
@@ -136,6 +141,13 @@ public sealed class BitSweepAcquireStep : RuntimeAwareTestStep
 
         UpgradeVerdict(failed ? Verdict.Fail : Verdict.Pass);
     }
+
+    /// Null when the scripted values can be judged, or nothing is judged; otherwise what is wrong.
+    public string? ScriptIssue()
+        => FailWhenOutOfBand && SeriesComplianceModes.IsEnabled(SeriesCompliance)
+            && (LimitLow is not null || LimitHigh is not null) && SeriesComplianceModes.HasInvalidEntry(ScriptedValues)
+            ? $"Scripted values '{ScriptedValues}' cannot be checked. Enter numbers separated by commas, or leave it empty to read the instrument."
+            : null;
 }
 
 /// Publishes series.inband.pct / series.excursion.max / series.outband.ms for a scripted series.
@@ -165,6 +177,13 @@ public sealed class PublishSeriesComplianceStep : RuntimeAwareTestStep
         BasicExecutionLimits.ValidateInterval(IntervalMs, nameof(IntervalMs));
         WaitIfPaused();
         var values = SeriesComplianceModes.ParseScriptedValues(Values);
+        if (FailWhenOutOfBand && (LimitLow is not null || LimitHigh is not null) && (values.Count == 0 || SeriesComplianceModes.HasInvalidEntry(Values)))
+        {
+            Log.Error("Values '{0}' cannot be checked against the limits. Enter one or more numbers separated by commas.", Values);
+            UpgradeVerdict(Verdict.Fail);
+            return;
+        }
+
         Publish(Results, values, LimitLow, LimitHigh, IntervalMs);
         var inBand = Math.Abs(SeriesComplianceModes.InBandPercent(values, LimitLow, LimitHigh) - 100) < 1e-9;
         if (FailWhenOutOfBand && !inBand)
@@ -189,7 +208,7 @@ public sealed class PublishSeriesComplianceStep : RuntimeAwareTestStep
         results.Publish(
             "Scalar",
             ["Name", "Value", "Unit", "LimitLow", "LimitHigh"],
-            "series.inband.pct",
+            SeriesComplianceModes.InBandPercentMetric,
             inBand,
             "%",
             100.0,
@@ -197,7 +216,7 @@ public sealed class PublishSeriesComplianceStep : RuntimeAwareTestStep
         results.Publish(
             "Scalar",
             ["Name", "Value", "Unit", "LimitLow", "LimitHigh"],
-            "series.excursion.max",
+            SeriesComplianceModes.ExcursionMetric,
             excursion,
             string.Empty,
             double.NaN,
@@ -205,7 +224,7 @@ public sealed class PublishSeriesComplianceStep : RuntimeAwareTestStep
         results.Publish(
             "Scalar",
             ["Name", "Value", "Unit", "LimitLow", "LimitHigh"],
-            "series.outband.ms",
+            SeriesComplianceModes.OutOfBandMetric,
             outMs,
             "ms",
             double.NaN,

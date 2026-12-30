@@ -131,7 +131,7 @@ public sealed class AuthoringActionableFindingsTests
         Assert.True(fixture.Control<TextBox>("Formula expression").Focus());
         _ = typeof(MainWindow).GetMethod("OnOpenFindingProgram", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(fixture.Window, [new Button { DataContext = issue }, new Avalonia.Interactivity.RoutedEventArgs()]);
-        if (edit) vm.FormulaSource = "std(VDC)";
+        if (edit) vm.FormulaSource = "abs(VDC)";
         else vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => row.NodeId == otherNode));
         AuthoringUiFixture.Drain();
         Assert.True(fixture.Control<TextBox>("Formula expression").IsFocused);
