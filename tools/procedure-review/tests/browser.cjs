@@ -1640,6 +1640,15 @@ async function run(browser, part) {
                     await inDialog("Use these matches");
                     await p.waitForFunction(() => !busy);
                 }
+                if (part === "listedcopy") {
+                    assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                    assert.match(await p.innerText("dialog"),
+                        /Also shares review history with “Meter \(copy\)”[\s\S]*Expected suite · Meter\b/);
+                    assert.match(await p.innerText("dialog"),
+                        /Also shares review history with “Meter”[\s\S]*Expected suite · Meter \(copy\)/);
+                    await inDialog("Use these matches");
+                    await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                }
                 if (part === "partialdamage" || part === "partialsource") assert.match(await p.innerText("dialog"), /Not loaded\s+First/);
                 else if (part === "partialbatch") assert.match(await p.innerText("dialog"), /Not loaded[\s\S]*Several histories/);
                 else if (part === "partialspare") {
