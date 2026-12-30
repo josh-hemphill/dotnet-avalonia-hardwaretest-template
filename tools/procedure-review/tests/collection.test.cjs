@@ -6303,6 +6303,33 @@ test("a blank snapshot cannot reserve the suite named inside a manual download",
         assert.deepEqual(approvedSuites(w), ["Board A"]);
     }
 });
+test("a blank snapshot keeps the shared-history and differing-label prompts on the original suites", () => {
+    const signed = signedManual("Board B");
+    const a = M.replay({ ...M.record(signed), name: "Board A", events: signed.events.slice(0, -1) });
+    M.apply(a, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Shared finding" });
+    const b = { ...structuredClone(a), name: "Board B" };
+    review(b);
+    for (const mode of ["both", "one", "similar"]) for (const reverse of [true, false]) {
+        const w = world(), similar = mode === "similar";
+        const names = similar ? ["Board A"] : ["Board A", "Board B"];
+        w.load([manualCollection("saved", ...names.map((name, i) => ({
+            id: "s" + i, name, project: M.record(M.project(similar ? name : "Template")),
+        })))]);
+        const before = structuredClone(w.col.suites);
+        const batch = [file(w.file(), "snapshot.json", "collection")];
+        if (mode === "both") batch.push(manualBackup(a));
+        batch.push(similar ? { ...manualBackup({ ...b, name: "Board-A" }), file: "Board A.json" } : manualBackup(b));
+        const r = w.load(reverse ? batch.reverse() : batch);
+        const board = similar ? "Board A" : "Board B";
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.project), before.map((s) => s.project));
+        const change = r.changes.find((c) => c.name === board);
+        assert.equal(change.action, "updated");
+        assert.equal(change.confirmMatch, mode === "one" ? undefined : board);
+        assert.deepEqual(change.related, mode === "both" ? ["Board A"] : undefined);
+        assert.deepEqual(approvedSuites(w), [board]);
+    }
+});
 test("a dated project filename explains a name mismatch on a suite with no history", () => {
     const w = world(C.expect(C.create("Bench"), ["PSU"])), p = signedManual("PSU");
     const batch = [{ ...manualBackup(p), file: "PSU 2026-12-01.project.json" }];
