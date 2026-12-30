@@ -136,9 +136,11 @@ public sealed class SkippedObservationUiTests
     }
 
     [Theory]
-    [InlineData(true, "Pass")]
-    [InlineData(false, "Skipped")]
-    public void A_group_of_skipped_waits_does_not_hold_up_the_program_around_it(bool wait, string program)
+    [InlineData(true, true, "Pass")]
+    [InlineData(true, false, "Pass")]
+    [InlineData(false, true, "Skipped")]
+    [InlineData(false, false, "Skipped")]
+    public void A_group_of_skipped_waits_does_not_hold_up_the_program_around_it(bool wait, bool part, string program)
     {
         var tree = new StepTreeViewModel(() =>
         [
@@ -146,11 +148,15 @@ public sealed class SkippedObservationUiTests
             new() { Name = "Confirm", Id = "confirm", Path = "Confirm", IsStage = true },
         ]);
         tree.RebuildFromHost();
-        tree.ApplyStepResults([
+        StepResultRecord[] warmUp =
+        [
             new() { StepId = "oven", Message = "Skipped", OutcomeDetail = "Not run", TimedWait = wait ? new(600, 0, TimedWaitResult.Skipped) : null },
             new() { StepId = "group", Message = "Skipped" },
-        ], selectionOnly: true);
-        tree.ApplyStepResults([new() { StepId = "confirm", Message = "Pass", Passed = true }], selectionOnly: true);
+        ];
+        // A step without a verdict leaves the whole run without one, so the steps decide for the program.
+        StepResultRecord confirm = new() { StepId = "confirm", Message = "NotSet", Passed = true };
+        if (part) tree.ApplyStepResults(warmUp, selectionOnly: true);
+        tree.ApplyStepResults(part ? [confirm] : [.. warmUp, confirm], selectionOnly: part);
         Assert.Equal("Skipped", tree.FullHierarchy[0].ChipText);
         Assert.Equal(program, Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
     }
@@ -169,7 +175,7 @@ public sealed class SkippedObservationUiTests
     public void Only_a_skipped_measurement_asks_for_a_reading_from_the_other_steps(string expected, params string[] runs)
     {
         string[] names = ["oven", "confirm", "empty", "erase"];
-        OpenTapStepNode Node(string name)
+        static OpenTapStepNode Node(string name)
         {
             return new() { Name = name, Id = name, Path = "group/" + name };
         }
