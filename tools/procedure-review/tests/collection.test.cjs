@@ -7859,6 +7859,30 @@ test("a renamed continuation survives an earlier download · " + (restored ? "nu
         assert.deepEqual(approvedSuites(w), []);
     }
 });
+test("numbered downloads use the suite label even when the stored project has a different name", () => {
+    const base = signedManual("Template"), early = { ...structuredClone(base), name: "Board A" };
+    M.apply(early, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
+    const latest = structuredClone(early);
+    M.apply(latest, { type: "reopen", id: 1 });
+    for (const rename of [true, false]) for (const duplicate of [true, false])
+    for (const reverse of [true, false]) for (const conflict of [true, false]) {
+        const w = world();
+        w.load([manualCollection("saved", { id: "a", name: rename ? "Template" : "Board A", project: M.record(base) })]);
+        if (rename) C.renameSuite(w.col.suites[0], "Board A", w.project("Template"));
+        const second = { ...manualBackup(duplicate ? latest : early),
+            file: conflict ? "Board_B.project (1).json" : "Board_A.project (1).json" };
+        const inputs = [manualBackup(latest), second];
+        const r = w.load(reverse ? inputs.reverse() : inputs);
+        assert.deepEqual(actions(r), conflict ? [] : ["Board A updated"]);
+        if (conflict) assert.ok(r.problems.some((x) => /more review history with “Board_B”/.test(x.message)));
+        else {
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, duplicate ? /identical/ : /predates/);
+        }
+        assert.deepEqual(w.project("Board A").events, conflict ? base.events : latest.events);
+        assert.deepEqual(approvedSuites(w), conflict ? ["Board A"] : []);
+    }
+});
 test("the generated filename of a spaced suite tracks its current and previous name", () => {
     const base = signedManual("Template"), first = structuredClone(base);
     M.apply(first, { type: "evidence", id: 1, actor: "Lee", kind: "Finding", text: "Power Supply only" });

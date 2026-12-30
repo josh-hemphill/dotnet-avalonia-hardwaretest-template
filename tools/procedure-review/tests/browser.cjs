@@ -644,7 +644,7 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualfolder", "manualfolderreverse",
-        "manualfolderduplicate", "manualfolderdated"].includes(part)) {
+        "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
@@ -664,6 +664,7 @@ async function run(browser, part) {
                 M.apply(own, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Meter drifts" });
                 const early = structuredClone(M.record(own));
                 M.apply(own, { type: "reopen", id: 1 });
+                if (part === "manualfolderrenamed") early.name = "DC supply";
                 return [early, { ...M.record(own), name: "DC supply" }];
             }
             if (part === "manualcopy") input.entries = [structuredClone(M.record(own))];
@@ -678,7 +679,8 @@ async function run(browser, part) {
         if (folder) {
             const files = data.map((project) => ({ ...pack(project), name: project.name.replaceAll(" ", "_") + ".project.json" }));
             if (part === "manualfolderdated") files[0].name = "DC supply 2026-10-01.json";
-            if (part === "manualfolderduplicate") files[0] = { ...files[1], name: "DC_supply.project (1).json" };
+            if (part === "manualfolderrenamed") files[0].name = "DC_supply.project (1).json";
+            if (part.endsWith("duplicate")) files[0] = { ...files[1], name: "DC_supply.project (1).json" };
             await click("Import files");
             await p.setInputFiles("[name=file]", part === "manualfolderreverse" ? files.reverse() : files);
             await inDialog("Import");
@@ -708,7 +710,7 @@ async function run(browser, part) {
                 suites.filter((s) => !s.project).map((s) => s.name), rows.filter((row) => row.includes("Mel")).length];
         }), copy ? [["Power Supply"], ["DC supply"], 0] : [["DC supply"], [], 0]);
         if (!copy) assert.match(result, /1 review reopened/);
-        if (part !== "manualowner") assert.match(result, part === "manualfolderduplicate" ? /identical/ : /predates/);
+        if (part !== "manualowner") assert.match(result, part.endsWith("duplicate") ? /identical/ : /predates/);
         if (folder) {
             assert.doesNotMatch(result, /shares more/);
             assert.deepEqual(await p.evaluate(async () => (await store.read("manual")).data.events), data[1].events);
@@ -5798,6 +5800,8 @@ async function run(browser, part) {
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
+        await run(browser, "manualfolderrenamed");
+        await run(browser, "manualfolderrenamedduplicate");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");

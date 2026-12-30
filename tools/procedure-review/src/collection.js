@@ -1626,13 +1626,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 if (!filed.length) continue;
                 if (!x.explicit) {
-                    // Browsers number repeat downloads. Ignore that suffix
-                    // only for a known project's generated filename.
+                    // Compare browser-numbered project downloads by their
+                    // original filename. The app saves the current suite
+                    // label even when the stored project has an older name.
                     const leaf = file.split("/").at(-1);
-                    const original = leaf.replace(/ \(\d+\)(?=\.json$)/i, "");
-                    const numbered = original !== leaf && projects.get(x.stored?.project)?.name === x.p.name &&
-                        !outer(original, x.p.name, expectedNames).label.length;
-                    if (!numbered) x.filed = picks?.[0];
+                    const original = leaf.replace(/(\.project) \(\d+\)(?=\.json$)/i, "$1");
+                    x.filed = original === leaf ? picks?.[0] : outer(original, x.p.name, expectedNames).picks[0];
                 }
                 const stored = x.entry.looseFile ? listed?.owner ?? destination(x, true) : x.stored;
                 const related = candidates.filter((y) => y !== x && y.explicit && !y.entry.looseFile &&
