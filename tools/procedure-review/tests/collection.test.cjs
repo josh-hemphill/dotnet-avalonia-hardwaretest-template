@@ -8266,6 +8266,36 @@ test("a packed blank still counts as an empty alternative for a manual continuat
         assert.deepEqual(w.file(), saved);
     }
 });
+test("a copy checks the final loose continuation after replacing an embedded ancestor", () => {
+    for (const byId of [false, true]) for (const needsDraft of [false, true])
+    for (const mode of ["sign", "withdraw", "unchanged"]) {
+        const w = world();
+        const p = signedManual(byId ? "Load meter" : "Meter");
+        w.load([manualBackup(p)]);
+        w.col.suites[0].name = "Load meter";
+        const alternative = byId ? "Power Supply" : "Meter";
+        w.col = C.expect(w.col, [alternative]);
+        const saved = w.file();
+        const body = w.file();
+        if (needsDraft) body.suites[1].needsDraft = true;
+        if (mode !== "unchanged") M.apply(p, { type: "import", data: draft("power-supply") });
+        if (mode === "sign") review(p, 2);
+        if (mode === "withdraw") M.apply(p, { type: "reopen", id: 1 });
+        body.entries = [M.record(p)];
+        const data = files.open(Buffer.from(JSON.stringify(body)), M.readable).data;
+        const copy = world({ ...C.read(data), id: "other", name: "Audit (copy)" });
+        const r = copy.load([file(C.fill(data, w.col, w.projects).data, "audit.json", "collection")]);
+        assert.deepEqual(actions(r), ["Load meter new"]);
+        const confirm = mode !== "unchanged";
+        const [change] = r.changes;
+        assert.equal(change.confirmMatch, confirm ? "Load meter" : undefined);
+        assert.equal(change.inferredSuite, confirm && !byId ? alternative : undefined);
+        assert.equal(change.draftSuite, confirm && byId ? alternative : undefined);
+        assert.deepEqual(copy.project("Load meter").events, p.events);
+        assert.deepEqual(r.without, [alternative]);
+        assert.deepEqual(w.file(), saved);
+    }
+});
 test("a first draft ID can match a different empty suite from the manual project name", () => {
     for (const name of ["Load meter", "Bench"]) {
         const p = signedManual(name);

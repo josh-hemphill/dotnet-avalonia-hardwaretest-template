@@ -893,6 +893,7 @@ async function run(browser, part) {
         "manualnamesakepair", "manualnamesakedraftpair", "manualnamesakecase", "manualnamesakedraftcase",
         "manualnamesakecopy", "manualnamesakedraftcopy", "manualnamesakedraftid",
         "manualnamesakeblankcopy", "manualnamesakedraftidblankcopy",
+        "manualnamesakeoldcopy", "manualnamesakedraftidoldcopy",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -918,6 +919,10 @@ async function run(browser, part) {
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             if (namesake) {
+                if (part.endsWith("oldcopy")) {
+                    input.suites[0].project = structuredClone(M.record(own));
+                    if (!draft) input.suites[1].needsDraft = true;
+                }
                 if (draft) M.apply(own, { type: "import", data: draft });
                 if (part === "manualnamesakedraftentry") M.apply(own, { type: "reopen", id: 1 });
                 else if (draft) M.apply(own, { type: "review", id: 2, actor: "Lee" });
@@ -6346,6 +6351,8 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftid");
         await run(browser, "manualnamesakeblankcopy");
         await run(browser, "manualnamesakedraftidblankcopy");
+        await run(browser, "manualnamesakeoldcopy");
+        await run(browser, "manualnamesakedraftidoldcopy");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");

@@ -733,11 +733,6 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const continuesManual = (s, p, row, q) => manualHistory(p) && manualHistory(q) &&
         !manualCopy(s, p, row, q) &&
         (startsWith(q.events, p.events) || startsWith(p.events, q.events));
-    // Once a common prefix is established, keep the result of comparing
-    // the histories. The new copy has no local events to compare against.
-    const manualCopyOwner = (s, p, q) => ({
-        ...s[copiedOwner], advancesManual: !s.key && q.events.length > p.events.length,
-    });
     const looseEntry = (s) => s.looseFile !== undefined || s.looseBackup;
     const originalListingId = Symbol("originalListingId");
     const sourceId = (s) => s.loose ? "" : s[originalListingId] ?? s.id;
@@ -1256,7 +1251,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const key = packedKey(entry);
             if (key && imports(local).includes(key)) return stored[copiedOwner];
             const incoming = replayed(entry.project);
-            if (continuesManual(stored, local, entry, incoming)) return manualCopyOwner(stored, local, incoming);
+            if (continuesManual(stored, local, entry, incoming)) return stored[copiedOwner];
         };
         const destination = (s, canOwn) => {
             const key = packedKey(s);
@@ -3219,7 +3214,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     let inferred = input.inferredName;
                     // The first draft can arrive inside this backup. Only
                     // an ID already held here establishes the destination.
-                    if (input.advancesManual || (continuesHistory && !s.key && manualHistory(before))) {
+                    // A loose entry may have replaced an embedded ancestor
+                    // since fill(). Compare the actual backup to be saved.
+                    const copied = input.copiedManualEvents;
+                    if ((copied && restored && !startsWith(copied, restored.events)) ||
+                        (continuesHistory && !s.key && manualHistory(before))) {
                         const alternative = (label) => similar(placementNames, [suiteLabel(label)])
                             .find((row) => row !== s && emptySlot(row, projects))?.name;
                         if (!inferred || inferred === s.name) inferred = alternative(restored.name);
@@ -3804,7 +3803,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     inferred: (s.looseFile !== undefined || !!s[resolvedLoose]) && (!s.referenced || !!s.project),
                     entryFile: s.looseFile ?? s[copiedFile],
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
-                    advancesManual: (s[copiedOwner] ?? s[inlineOwner])?.advancesManual,
+                    copiedManualEvents: (s[copiedOwner] ?? s[inlineOwner])?.manualEvents,
                     alias,
                     name: s.name,
                     sourceFile: s[historySource]?.file,
@@ -3887,7 +3886,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         data = separateManualIds(data, col, projects);
         const mapped = mapListings(data, col, projects).map((row, i) => {
             const { id, name } = col.suites[i];
-            return { ...row, [copiedOwner]: { id, name, collection: col.id, projectName: projects.get(row.project)?.name } };
+            const project = projects.get(row.project);
+            const manualEvents = !row.key && manualHistory(project) ? project.events : undefined;
+            return { ...row, [copiedOwner]: { id, name, collection: col.id, projectName: project?.name, manualEvents } };
         });
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.
@@ -3928,7 +3929,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const saved = projects.get(s.project);
             if (continuesManual(s, saved, row, p)) {
                 provided.add(s.id);
-                inlineOwners.set(row.id, manualCopyOwner(s, saved, p));
+                inlineOwners.set(row.id, s[copiedOwner]);
             }
         }
         const held = resolved.filter((s) => !provided.has(s.id) && projects.has(s.project));
