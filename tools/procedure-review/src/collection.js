@@ -1948,7 +1948,12 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         Date.parse(input.data.edited) <= Date.parse(later.input.data.edited))) continue;
                     if (listing && !rejected.has(later.entry) && !consumed.has(later.entry)) {
                         const project = later.entry === later.input ? later.input.data : later.entry.project;
-                        replacements.set(s, { ...s, project, [historySource]: later.input.file });
+                        // Moving an inferred entry to its listed ancestor
+                        // can cross board labels even when both projects
+                        // still carry the same internal name.
+                        const inferred = !later.explicit && later.entry !== later.input && !later.entry.loose;
+                        const source = { file: later.input.file, inferredName: inferred ? later.entry.name : undefined };
+                        replacements.set(s, { ...s, project, [historySource]: source });
                         consumed.add(later.entry);
                         continue;
                     }
@@ -3148,6 +3153,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         }
                     }
                 }
+                if (target === null && s && input.inferredName && input.inferredName !== s.name &&
+                    change.action !== "unchanged") {
+                    change.confirmMatch ??= input.matchedName ?? s.name;
+                    change.inferredSuite = input.inferredName;
+                }
                 if (restored && !before?.events.length) {
                     const related = [...copySources(listed, projects, restored), ...(relatives.get(restored) ?? [])];
                     // Portable exports do not carry local matches. A
@@ -3720,7 +3730,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     copiedFrom: s[carriedProject] ?? s[copiedOwner],
                     alias,
                     name: s.name,
-                    sourceFile: s[historySource],
+                    sourceFile: s[historySource]?.file,
+                    inferredName: s[historySource]?.inferredName,
                     ...(source.id === next.id && {
                         nameOwner: known.id,
                         pair: s[matchedListing] ?? (resolved && { listing: s.id, key, loose: true,

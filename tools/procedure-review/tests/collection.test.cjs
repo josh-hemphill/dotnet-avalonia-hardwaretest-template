@@ -6666,6 +6666,31 @@ test("a loose entry inside one manifest keeps its own board's decisions beside a
             [decision === "sign" ? right : left]);
     }
 });
+test("confirm a continuation when the inferred board and the inline owner share a project name", () => {
+    for (const key of ["", "Board_B.project.json", "review.json"])
+    for (const mode of ["new", "open", "copy", "saved"])
+    for (const decision of ["sign", "withdraw"]) for (const reverse of [false, true]) {
+        const [a, b] = sharedBoards(decision);
+        const inline = { id: "a", name: a.name, project: { ...M.record(a), name: b.name } };
+        const rows = [inline, { id: "b", name: b.name }];
+        const data = { ...world().file(), suites: reverse ? rows.reverse() : rows,
+            entries: key ? { [key]: M.record(b) } : [M.record(b)] };
+        const input = { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "bench.json" };
+        const w = world(mode === "open" || mode === "copy" ? C.read(input.data) : C.create("Bench"));
+        if (mode === "copy") {
+            input.data = C.fill(input.data, w.col, w.projects).data;
+            w.col.id = "copy";
+        }
+        if (mode === "saved") w.load([manualCollection("saved", inline)]);
+        const r = w.load([input]);
+        assert.deepEqual(r.without, [b.name]);
+        assert.equal(r.changes.length, 1);
+        assert.equal(r.changes[0].confirmMatch, a.name);
+        assert.equal(r.changes[0].inferredSuite, b.name);
+        assert.deepEqual(w.project(a.name).events, b.events);
+        assert.deepEqual(approvedSuites(w), decision === "sign" ? [a.name] : []);
+    }
+});
 test("a partially filled manifest keeps both boards when a separate review shares their finding", () => {
     for (const source of ["download", "custom", "earlier peer", "later peer"])
     for (const normalized of [false, true]) for (const blank of [false, true])

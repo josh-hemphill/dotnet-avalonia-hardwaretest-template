@@ -2574,6 +2574,7 @@ async function run(browser, part) {
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder",
         "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "batchpacked", "batchloose", "mixedsign", "mixedwithdraw",
         "batchfreshpartial", "batchfreshpeerwithdraw", "batchfreshentry", "batchfreshentrywithdraw",
+        "batchfreshentryalias", "batchfreshentryaliaswithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2586,6 +2587,7 @@ async function run(browser, part) {
         const withdraw = part.endsWith("withdraw");
         const plainBoards = part.startsWith("plainboards");
         const fresh = part.startsWith("batchfresh");
+        const alias = part.startsWith("batchfreshentryalias");
         const expected = part === "batchexpected" || fresh || part === "batchpacked" || part === "batchloose";
         const downloads = part === "batchdownloads" || expected;
         const emptyBoard = part === "batchempty" || part === "batchblank" || plainBoards || downloads;
@@ -2679,7 +2681,7 @@ async function run(browser, part) {
                 { ...pack({ ...a.project, name: a.name }), name: "Board_A.project.json" },
                 { ...pack(b.project), name: "Board_B.project.json" }];
             if (part.startsWith("batchfreshentry")) {
-                collection.suites[0].project = { ...a.project, name: a.name };
+                collection.suites[0].project = { ...a.project, name: alias ? b.name : a.name };
                 delete collection.suites[1].project;
                 collection.entries = withdraw ? { "Board_B.project.json": b.project } : [b.project];
                 files = [pack(collection)];
@@ -2831,7 +2833,9 @@ async function run(browser, part) {
         }
         if (emptyBoard) {
             assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-            assert.match(await p.innerText("dialog"), part === "batchfreshpeerwithdraw" || part === "batchfreshentrywithdraw" ?
+            assert.match(await p.innerText("dialog"), alias ?
+                /Project · Board B[\s\S]*The name matches “Board B”, but the history continues “Board A”[\s\S]*Expected suite · Board A/ :
+                part === "batchfreshpeerwithdraw" || part === "batchfreshentrywithdraw" ?
                 /Project · Board B[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/ :
                 fresh && withdraw ?
                 /Project · Board A[\s\S]*Includes sign-offs[\s\S]*Also shares review history with “Board B”[\s\S]*Expected suite · Board A/ :
@@ -2847,9 +2851,12 @@ async function run(browser, part) {
                 await inDialog("Load decisions");
                 await inDialog("Use these matches");
                 await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-                assert.match(await p.innerText("dialog"), expected ? /2 new · 0 updated/ : /0 new · 2 updated/);
+                assert.match(await p.innerText("dialog"), alias ? /1 new · 0 updated[\s\S]*Still without a draft\s+Board B/ :
+                    expected ? /2 new · 0 updated/ : /0 new · 2 updated/);
                 await close();
-                assert.deepEqual(await approvals(), [withdraw ? "Board A" : "Board B"]);
+                assert.deepEqual(await approvals(), alias ? (withdraw ? [] : ["Board A"]) : [withdraw ? "Board A" : "Board B"]);
+                if (alias) assert.deepEqual(await p.evaluate(() => audit.projects.get(audit.data.suites[0].project).events),
+                    incoming.suites[0].project.events);
                 assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.id)),
                     incoming.suites.map((s) => s.id).reverse());
                 if (!expected) assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.project)), ["a", "b"]);
@@ -6186,6 +6193,8 @@ async function run(browser, part) {
         await run(browser, "batchfreshpeerwithdraw");
         await run(browser, "batchfreshentry");
         await run(browser, "batchfreshentrywithdraw");
+        await run(browser, "batchfreshentryalias");
+        await run(browser, "batchfreshentryaliaswithdraw");
         await run(browser, "batchpacked");
         await run(browser, "batchloose");
         await run(browser, "batchblank");
