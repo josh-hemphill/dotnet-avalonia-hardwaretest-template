@@ -6666,6 +6666,34 @@ test("a loose entry inside one manifest keeps its own board's decisions beside a
             [decision === "sign" ? right : left]);
     }
 });
+test("a separate copy checks both saved owners before merging reviews from a common template", () => {
+    for (const key of ["", "Board_B.project.json"]) for (const renumber of [false, true])
+    for (const decision of ["sign", "withdraw", "A newer", "identical"]) for (const reverse of [false, true]) {
+        const [a, b] = sharedBoards(decision);
+        const base = decision === "A newer" ? b : a;
+        const saved = world(), project = M.record({ ...base, name: "Template" });
+        saved.load([manualCollection("saved", ...[a, b].map((p, i) => ({ id: "s" + i, name: p.name, project })))]);
+        const original = saved.file();
+        const rows = original.suites.map(({ id, name }, i) => ({ id: renumber ? "new" + i : id, name }));
+        rows[0].project = M.record({ ...a, name: "Template" });
+        const data = { ...original, suites: reverse ? rows.reverse() : rows,
+            entries: key ? { [key]: M.record(b) } : [M.record(b)] };
+        const input = { ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "bench.json" };
+        const w = world({ ...C.read(input.data), id: "copy" });
+        input.data = C.fill(input.data, saved.col, saved.projects).data;
+        const r = w.load([input]);
+        assert.deepEqual(saved.file(), original);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), rows.map((s) => s.id));
+        assert.deepEqual(w.project(a.name).events, a.events);
+        assert.deepEqual(w.project(b.name).events, b.events);
+        const change = r.changes.find((c) => c.name === b.name);
+        assert.equal(change.confirmMatch, b.name);
+        assert.deepEqual(change.related, [a.name]);
+        assert.deepEqual(approvedSuites(w).sort(), decision === "identical" ? [a.name, b.name] :
+            [decision === "sign" ? b.name : a.name]);
+    }
+});
 test("confirm a continuation when the inferred board and the inline owner share a project name", () => {
     for (const key of ["", "Board_B.project.json", "review.json"])
     for (const mode of ["new", "open", "copy", "saved"])

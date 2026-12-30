@@ -2574,7 +2574,7 @@ async function run(browser, part) {
         "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder",
         "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "batchpacked", "batchloose", "mixedsign", "mixedwithdraw",
         "batchfreshpartial", "batchfreshpeerwithdraw", "batchfreshentry", "batchfreshentrywithdraw",
-        "batchfreshentryalias", "batchfreshentryaliaswithdraw",
+        "batchfreshentryalias", "batchfreshentryaliaswithdraw", "batchfreshentrycopy",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2603,7 +2603,8 @@ async function run(browser, part) {
         const board = template ? "Template" : "Board B";
         const emptyA = emptyBoard || part.startsWith("mixedempty") || peer || template || missing;
         const fork = part.startsWith("mixedfork");
-        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, downloads, emptyA, fork, board, setup, missing, renamed, previous, fresh }) => {
+        const copying = part === "batchfreshentrycopy";
+        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, downloads, emptyA, fork, board, setup, missing, renamed, previous, fresh, copying }) => {
             const local = C.expect(C.create("Original"), ["Board A", previous ? "Template" : board]);
             const t = M.project(setup);
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
@@ -2630,10 +2631,16 @@ async function run(browser, part) {
                 if (fork) M.apply(saved, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Unsynced" });
                 await store.put(a.project, 0, M.record(saved));
             }
-            if (fresh) local.suites = [];
+            if (copying) {
+                finding();
+                for (const s of local.suites) {
+                    s.project = s.id;
+                    await store.put(s.id, 0, M.record(t));
+                }
+            } else if (fresh) local.suites = [];
             await saveCollection(local, [], { version: 0 });
             await openCollection(local.id);
-            if (batch) finding();
+            if (batch && !copying) finding();
             const sibling = { id: a.id, name: a.name, project: structuredClone(M.record(t)) };
             if (withdraw) M.apply(t, { type: "reopen", id: 1 });
             else sign();
@@ -2641,7 +2648,7 @@ async function run(browser, part) {
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
                 suites: [{ id: b.id, name: board, project }, ...(batch ? [sibling] : [])] };
         }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || plainBoards || part.startsWith("batch"),
-            emptyBoard, blank: part === "batchblank" || part === "batchdownloads", downloads, emptyA, fork, board, missing, renamed, previous, fresh,
+            emptyBoard, blank: part === "batchblank" || part === "batchdownloads", downloads, emptyA, fork, board, missing, renamed, previous, fresh, copying,
             setup: part.includes("own") ? "Board A" : "Template" });
         if (stale) {
             // The decision changes A's version without updating the collection.
@@ -2681,7 +2688,7 @@ async function run(browser, part) {
                 { ...pack({ ...a.project, name: a.name }), name: "Board_A.project.json" },
                 { ...pack(b.project), name: "Board_B.project.json" }];
             if (part.startsWith("batchfreshentry")) {
-                collection.suites[0].project = { ...a.project, name: alias ? b.name : a.name };
+                collection.suites[0].project = copying ? a.project : { ...a.project, name: alias ? b.name : a.name };
                 delete collection.suites[1].project;
                 collection.entries = withdraw ? { "Board_B.project.json": b.project } : [b.project];
                 files = [pack(collection)];
@@ -2735,6 +2742,35 @@ async function run(browser, part) {
             }
         }
         const importFiles = () => p.locator(".actions [data-action=loadsuites]").click();
+        if (copying) {
+            const openCopy = async () => {
+                await click("Projects");
+                await inDialog("Open a file");
+                await p.setInputFiles("[name=file]", files);
+                await inDialog("Open");
+                await p.selectOption("[name=into]", "copy");
+                await inDialog("Continue");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+            };
+            await openCopy();
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            assert.match(await p.innerText("dialog"),
+                /Project · Board B[\s\S]*Also shares review history with “Board A”[\s\S]*Expected suite · Board B/);
+            await inDialog("Cancel");
+            assert.deepEqual(await p.evaluate(() => store.read()), saved);
+            await openCopy();
+            await inDialog("Use these matches");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            await close();
+            assert.deepEqual(await approvals(), ["Board B"]);
+            assert.notEqual(await p.evaluate(() => audit.data.id), incoming.id);
+            assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => audit.projects.get(s.project).events)),
+                incoming.suites.map((s) => s.project.events).reverse());
+            assert.deepEqual(errors, []);
+            console.log("PASS · separate copy preserves both saved template owners · " + part);
+            return ctx.close();
+        }
         await importFiles();
         await p.setInputFiles("[name=file]", files ?? pack(incoming));
         await inDialog("Import");

@@ -716,6 +716,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // identifies its destination. Keep that identity for confirmation
     // without treating the incoming backup as a local fallback.
     const copiedOwner = Symbol("copiedOwner");
+    const inlineOwner = Symbol("inlineOwner");
     // Keep the filename for confirmation without matching the resolved copy again.
     const copiedFile = Symbol("copiedFile");
     const fallbackId = Symbol("fallbackId");
@@ -1756,8 +1757,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 const copy = extra.entry[copiedOwner];
                 const owner = copy ?? extra.stored;
                 const original = copy ? copy.projectName : projects.get(owner?.project)?.name;
-                return owner?.name === extra.p.name && original === row.p.name &&
-                    (!!copy || extra.stored === row.stored);
+                const sameOwner = copy ? copy.id === row.entry[inlineOwner] : extra.stored === row.stored;
+                return sameOwner && owner?.name === extra.p.name && original === row.p.name;
             };
             const sameListing = (x, y) => {
                 // The same row across snapshots can be renamed. Otherwise
@@ -3841,16 +3842,23 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (project && imports(project).some((k) => keys.has(k))) provided.add(s.id);
         }
         const available = manualOwnership(data, { ...col, suites: resolved }, projects, replayed);
+        // Match against the saved collection before making an independent
+        // copy. Two different owners can both have the same template name.
+        const inlineOwners = new Map();
         for (const { row, p } of supplied) {
             const candidates = manualOwners(resolved.filter((s) => available(row, s)), projects, row, p);
             if (candidates.length !== 1) continue;
             const [s] = candidates;
-            if (continuesManual(s, projects.get(s.project), row, p)) provided.add(s.id);
+            if (continuesManual(s, projects.get(s.project), row, p)) {
+                provided.add(s.id);
+                inlineOwners.set(row.id, s[copiedOwner].id);
+            }
         }
         const held = resolved.filter((s) => !provided.has(s.id) && projects.has(s.project));
         const carried = [], copied = new Set();
         const listings = protectNames(data.suites, invalid, { ...col, suites: resolved }, projects);
         const suites = listings.flatMap((s) => {
+            if (inlineOwners.has(s.id)) return { ...s, [inlineOwner]: inlineOwners.get(s.id) };
             // A refused assignment leaves an empty unread list to hold
             // back the name. Actual unreadable fields must stay visible.
             if (s.project || s.draft || s.loose || s.unread?.length) return s;
