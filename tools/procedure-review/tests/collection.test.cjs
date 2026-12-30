@@ -1291,7 +1291,7 @@ test("a manual copy with a reused suite ID checks before reopening the original 
     }
 });
 for (const kind of ["draft", "dictionary", "backup", "continuation"])
-test("a manual suite checks its first foreign draft unless history continues · " + kind, () => {
+test("a manual suite checks its first foreign draft even when history continues · " + kind, () => {
     for (const signed of [true, false]) for (const foreign of [true, false]) {
         const local = signedManual("Power rails");
         const own = signed ? local : M.replay({ ...M.record(local), events: local.events.slice(0, -1) });
@@ -1312,9 +1312,8 @@ test("a manual suite checks its first foreign draft unless history continues · 
         const input = { ...files.open(Buffer.from(JSON.stringify(data))), file: "peer.json" };
         const result = w.load([input]);
         assert.deepEqual(result.problems, []);
-        const confirm = foreign && kind !== "continuation";
-        assert.equal(result.changes[0].confirmMatch, confirm ? "Power rails" : undefined);
-        if (confirm) assert.equal(result.changes[0].sourceSuite, slot.name);
+        assert.equal(result.changes[0].confirmMatch, foreign ? "Power rails" : undefined);
+        if (foreign) assert.equal(result.changes[0].sourceSuite, slot.name);
         assert.equal(w.col.suites[0].key, "thermal");
         assert.equal(w.project("Power rails").tests.length, 1 + raw.tests.length);
         assert.deepEqual(approvedSuites(w), signed ? ["Power rails"] : []);
@@ -2880,6 +2879,32 @@ test("a separate collection with one renamed board confirms new manual work on t
         assert.equal(plan("copy", "Board E").confirmMatch, "Board D");
         w.col.suites[0].name = "Board F";
         assert.equal(plan().confirmMatch, "Board F");
+    }
+});
+for (const action of ["sign", "withdraw", "finding"])
+test("confirm a renamed peer before a draft establishes a lasting match · " + action, () => {
+    for (const name of ["Board D", "Template"]) {
+        const w = world(), signed = signedManual(name);
+        const q = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const input = (id, label) => file({ ...w.file(), id, suites: [
+            { id: "d", name: label, project: M.record(q) },
+        ] }, id + ".json", "collection");
+        w.load([input(w.col.id, "Board D")]);
+        const saved = w.file();
+        const peer = () => input("peer", "Board C");
+        M.apply(q, { type: "import", data: draft("board") });
+        const first = C.plan(w.col, w.projects, [peer()]);
+        assert.equal(first.changes[0].confirmMatch, "Board D");
+        assert.equal(first.changes[0].sourceSuite, "Board C");
+        assert.deepEqual(w.file(), saved);
+        assert.equal(w.load([peer()]).changes[0].confirmMatch, "Board D");
+        w.col = structuredClone(w.col);
+        if (action === "sign") review(q);
+        if (action === "withdraw") M.apply(q, { type: "reopen", id: 1 });
+        if (action === "finding") M.apply(q, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Check" });
+        const next = w.load([peer()]);
+        assert.equal(next.changes[0].confirmMatch, undefined);
+        assert.deepEqual(w.project("Board D").events, q.events);
     }
 });
 for (const action of ["sign", "withdraw", "finding"])
@@ -7680,6 +7705,53 @@ test("a previous label still identifies a shared history after another rename or
                 assert.deepEqual(approvedSuites(w), []);
             }
         }
+});
+test("a custom filename does not turn an earlier download into a second board", () => {
+    const base = signedManual("Board A"), first = structuredClone(base);
+    M.apply(first, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
+    const last = structuredClone(first);
+    M.apply(last, { type: "reopen", id: 1 });
+    for (const file of ["Monday/review.json", "Board A 2026-10-01.json"])
+    for (const local of [base, first]) for (const packed of [false, true]) for (const reverse of [false, true]) {
+        const w = world();
+        w.load([manualBackup(local)]);
+        const row = w.col.suites[0];
+        const early = { ...manualBackup(first), file };
+        const late = packed ? manualCollection(w.col.id, { id: row.id, name: row.name, project: M.record(last) }) :
+            manualBackup(last);
+        const r = w.load(reverse ? [late, early] : [early, late]);
+        assert.deepEqual(actions(r), ["Board A updated"]);
+        assert.equal(r.changes[0].confirmMatch, undefined);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /predates/);
+        assert.deepEqual(w.project(row.name).events, last.events);
+        assert.deepEqual(approvedSuites(w), []);
+    }
+});
+for (const action of ["sign", "withdraw", "finding"])
+test("two downloads of a manual update apply once to the saved board · " + action, () => {
+    const signed = signedManual("Board A");
+    const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    const q = structuredClone(base);
+    if (action === "sign") review(q);
+    if (action === "withdraw") M.apply(q, { type: "reopen", id: 1 });
+    if (action === "finding") M.apply(q, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
+    for (const reverse of [false, true]) for (const conflict of [false, true]) {
+        const w = world();
+        w.load([manualBackup(base)]);
+        const second = { ...manualBackup(q), file: conflict ? "Board_B.project.json" : "Board_A.project (1).json" };
+        const pair = [manualBackup(q), second];
+        const r = w.load(reverse ? pair.reverse() : pair);
+        assert.deepEqual(actions(r), conflict ? [] : ["Board A updated"]);
+        if (conflict) assert.ok(r.problems.some((x) => /more review history with “Board_B”/.test(x.message)));
+        else {
+            assert.equal(r.problems.length, 1);
+            assert.match(r.problems[0].message, /identical/);
+            assert.equal(r.changes[0].confirmMatch, undefined);
+        }
+        assert.deepEqual(w.project("Board A").events, conflict ? base.events : q.events);
+        assert.equal(approvedSuites(w).includes("Board A"), action === (conflict ? "withdraw" : "sign"));
+    }
 });
 for (const mode of ["previous label", "current label", "peer rename", "collection", "duplicate", "three downloads", "custom filename"])
 test("an older download cannot block the same board's withdrawal after a rename · " + mode, () => {

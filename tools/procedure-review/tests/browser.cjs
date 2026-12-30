@@ -643,12 +643,13 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualfolder", "manualfolderreverse"].includes(part)) {
+    if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualfolder", "manualfolderreverse",
+        "manualfolderduplicate", "manualfolderdated"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
             const data = C.expect(C.create("Rack"), ["DC supply"]);
-            const own = M.project("Power Supply");
+            const own = M.project(["manualfolderduplicate", "manualfolderdated"].includes(part) ? "DC supply" : "Power Supply");
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
             M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
@@ -676,6 +677,8 @@ async function run(browser, part) {
         const folder = part.startsWith("manualfolder");
         if (folder) {
             const files = data.map((project) => ({ ...pack(project), name: project.name.replaceAll(" ", "_") + ".project.json" }));
+            if (part === "manualfolderdated") files[0].name = "DC supply 2026-10-01.json";
+            if (part === "manualfolderduplicate") files[0] = { ...files[1], name: "DC_supply.project (1).json" };
             await click("Import files");
             await p.setInputFiles("[name=file]", part === "manualfolderreverse" ? files.reverse() : files);
             await inDialog("Import");
@@ -705,7 +708,7 @@ async function run(browser, part) {
                 suites.filter((s) => !s.project).map((s) => s.name), rows.filter((row) => row.includes("Mel")).length];
         }), copy ? [["Power Supply"], ["DC supply"], 0] : [["DC supply"], [], 0]);
         if (!copy) assert.match(result, /1 review reopened/);
-        if (part !== "manualowner") assert.match(result, /predates/);
+        if (part !== "manualowner") assert.match(result, part === "manualfolderduplicate" ? /identical/ : /predates/);
         if (folder) {
             assert.doesNotMatch(result, /shares more/);
             assert.deepEqual(await p.evaluate(async () => (await store.read("manual")).data.events), data[1].events);
@@ -840,10 +843,10 @@ async function run(browser, part) {
         console.log("PASS · import preserves a renamed signed suite · " + part);
         return ctx.close();
     }
-    if (["firstdraft", "firstbackup", "copyid"].includes(part)) {
+    if (["firstdraft", "firstbackup", "copyid", "firstpeer"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const incoming = await p.evaluate(async ({ example, backup, copy }) => {
+        const incoming = await p.evaluate(async ({ example, backup, copy, renamed }) => {
             const local = M.project("Power rails");
             M.apply(local, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -863,12 +866,18 @@ async function run(browser, part) {
                 ] };
             }
             const draft = { ...example, project: "thermal" };
+            if (renamed) {
+                M.apply(local, { type: "import", data: draft });
+                return { ...C.record(C.create("Peer"), new Map()), suites: [
+                    { id: data.suites[0].id, name: "Load meter", project: M.record(local) },
+                ] };
+            }
             const peer = M.project("Thermal limits");
             M.apply(peer, { type: "import", data: draft });
             return { ...C.record(C.create("Peer"), new Map()), suites: [
                 { id: data.suites[0].id, name: peer.name, ...(backup ? { project: M.record(peer) } : { draft }) },
             ] };
-        }, { example, backup: part === "firstbackup", copy: part === "copyid" });
+        }, { example, backup: part === "firstbackup", copy: part === "copyid", renamed: part === "firstpeer" });
         const stored = () => p.evaluate(() => store.read());
         const before = await stored();
         const load = async () => {
@@ -884,7 +893,8 @@ async function run(browser, part) {
             const text = await p.innerText("dialog");
             for (const label of part === "copyid"
                 ? ["Project · Power rails (copy) (copy)", "Expected suite · Power rails", "update “Power rails” with work from a separate copy"]
-                : ["Saved suite · Thermal limits", "Expected suite · Power rails", "Draft ID · thermal"])
+                : [part === "firstpeer" ? "Saved suite · Load meter" : "Saved suite · Thermal limits",
+                    "Expected suite · Power rails", "Draft ID · thermal"])
                 assert.ok(text.includes(label), text);
             assert.deepEqual(await stored(), before);
             await inDialog(accept ? "Use these matches" : "Cancel");
@@ -900,8 +910,26 @@ async function run(browser, part) {
             return [suites[0].key, !!suites[1].project, rows.length - 1,
                 rows.filter((r) => r.includes("Mel")).map((r) => r[0])];
         }), part === "copyid" ? [null, false, 1, []] : ["thermal", false, example.tests.length + 1, ["Power rails"]]);
+        if (part === "firstpeer") {
+            incoming.suites[0].project = await p.evaluate((record) => {
+                const q = M.replay(record);
+                M.apply(q, { type: "reopen", id: 1 });
+                return M.record(q);
+            }, incoming.suites[0].project);
+        }
         await load();
         assert.equal(await p.innerText("#dialogTitle"), "Import results");
+        if (part === "firstpeer") {
+            assert.match(await p.innerText("dialog"), /1 updated/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
+            }), []);
+        }
         assert.deepEqual(errors, []);
         console.log("PASS · confirm incoming work in a signed manual project · " + part);
         return ctx.close();
@@ -5752,6 +5780,8 @@ async function run(browser, part) {
         await run(browser, "manualowner");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
+        await run(browser, "manualfolderdated");
+        await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
         await run(browser, "manualcopy");
@@ -5967,6 +5997,7 @@ async function run(browser, part) {
         await run(browser, "flagkey");
         await run(browser, "editfields");
         await run(browser, "firstdraft");
+        await run(browser, "firstpeer");
         await run(browser, "firstbackup");
         await run(browser, "copyid");
         await run(browser, "blankmatch");

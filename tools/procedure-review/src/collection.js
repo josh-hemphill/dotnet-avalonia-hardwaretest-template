@@ -1566,8 +1566,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 (!y.named.length && owner && owner === y.stored && x.entry.name === owner.name && label(y) === x.p.name));
             const names = [label(y), ...knownNames(owner)];
             const file = x.entry === x.input ? x.input.file : x.entry.looseFile;
-            const generated = /\.project\.json$/i.test(file);
-            const differentFile = x.filed && !namedTogether && (sameName || generated || !names.includes(x.p.name)) &&
+            // A standalone backup may be saved under a date or a note.
+            // Generated download names and collection keys carry labels.
+            const generated = /\.project(?: \(\d+\))?\.json$/i.test(file);
+            const differentFile = x.filed && !namedTogether &&
+                (generated || (x.entry.looseFile && sameName) || !names.includes(x.p.name)) &&
                 !names.some((name) => plain(name) === plain(x.filed));
             const differentProject = !x.explicit && y.explicit && y.named.length && sameName &&
                 !namedTogether && !names.includes(x.p.name) && projects.get(owner.project)?.name !== x.p.name;
@@ -1764,6 +1767,18 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         : "The review is identical to one in " + duplicate.input.file + " under a different name. Kept the listed suite.");
                 } else if (multipleListings(x))
                     refuse(x, "Several listed suites share this history. Load the backup from the intended suite.");
+            }
+            // Two downloads of one update are not independent witnesses
+            // against each other. Keep the unambiguous filename first and
+            // check the other's label before treating it as a duplicate.
+            const downloads = [];
+            for (const x of group.filter((x) => x.input === x.entry && !rejected.has(x.entry) &&
+                (x.named.length || x.stored)).sort((a, b) => Number(!!a.filed) - Number(!!b.filed))) {
+                const duplicate = downloads.find((y) => x.p.name === y.p.name && sameListing(x, y) &&
+                    x.p.events.length === y.p.events.length && startsWith(x.p.events, y.p.events));
+                if (!duplicate) downloads.push(x);
+                else if (supersede(x, duplicate))
+                    refuse(x, "Same suite as " + duplicate.input.file + ". The backups are identical.");
             }
             const unique = group.filter((x) => !rejected.has(x.entry));
             for (const x of unique) {
@@ -2855,8 +2870,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                     const direct = originalListing && restored.name === s.name && name === s.name;
                     // A separate collection can retain the suite ID while
-                    // its owner renames the board. Check the first new
-                    // review work even if there is no second board here.
+                    // its owner renames the board. The first update records
+                    // the pairing, even if it only adds a draft. Ask first.
                     const origin = manualOrigin(s, input.foreignCollection ?? next.id, input.origin);
                     const source = origin?.name ? origin : (input.foreignCollection && input.origin === s.id && s.manualSource);
                     const accepted = source && source.collection === (input.foreignCollection ?? next.id) &&
@@ -2867,8 +2882,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // A renamed copy can retain the ID at its source or
                     // regain it locally when a peer renumbers its rows.
                     const renamedCopy = input.foreignCollection && (listing === s.id || input.listingId === s.id) && name &&
-                        name.trim() !== s.name && !accepted && (change.reopened ||
-                            restored.events.slice(n).some(({ cmd }) => cmd.type !== "import"));
+                        name.trim() !== s.name && !accepted;
                     if ((shared.size && !direct) || moved || renamedCopy) {
                         change.confirmMatch = s.name;
                         change.sourceSuite = name;
