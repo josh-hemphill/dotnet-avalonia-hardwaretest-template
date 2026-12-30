@@ -6281,24 +6281,31 @@ test("standalone filenames distinguish listed boards sharing a template and a fi
     const signed = signedManual("Template");
     const first = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
     M.apply(first, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
-    for (const board of ["Board B", "Board-A"]) for (const blank of [false, true])
+    for (const board of ["Board B", "Board-A"]) for (const blank of [false, "template", "named"])
     for (const action of ["sign", "finding", "duplicate"])
-    for (const reverse of [false, true]) {
+    for (const snapshot of ["none", "first", "last"]) for (const reverse of [false, true]) {
         const w = world();
         w.load([manualCollection("local", ...["Board A", board].map((name, i) => ({
-            id: "s" + i, name, ...(blank ? { project: M.record(M.project("Template")) } : {}),
+            id: "s" + i, name, ...(blank ? { project: M.record(M.project(blank === "named" ? name : "Template")) } : {}),
         })))]);
         const last = structuredClone(first);
         if (action === "sign") review(last);
         if (action === "finding") M.apply(last, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "B" });
         const a = { ...manualBackup(first), file: "Board A.json" };
         const b = { ...manualBackup(last), file: board + ".json" };
-        const result = w.load(reverse ? [b, a] : [a, b]);
+        const batch = reverse ? [b, a] : [a, b];
+        const own = file(w.file(), "local.json", "collection");
+        if (snapshot === "first") batch.unshift(own);
+        if (snapshot === "last") batch.push(own);
+        const result = w.load(batch);
         const keepA = action === "duplicate" && !reverse;
         const [kept, other] = keepA ? ["Board A", board] : [board, "Board A"];
-        assert.deepEqual(actions(result), [kept + (blank ? " updated" : " new")]);
-        assert.equal(result.changes[0].confirmMatch, kept);
-        assert.deepEqual(result.changes[0].related, [other]);
+        const expected = [kept + (blank ? " updated" : " new")];
+        if (blank === "named" && snapshot !== "none") expected.push(other + " unchanged");
+        assert.deepEqual(actions(result).sort(), expected.sort());
+        const change = result.changes.find((c) => c.name === kept);
+        assert.equal(change.confirmMatch, kept);
+        assert.deepEqual(change.related, [other]);
         assert.equal(result.problems.length, 1);
         assert.equal(result.problems[0].file, other + ".json");
         assert.match(result.problems[0].message, /shares history with .*intended suite/);
@@ -7939,12 +7946,13 @@ test("a renamed continuation survives an earlier download · " + (restored ? "nu
     M.apply(earlier, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
     const latest = structuredClone(earlier);
     M.apply(latest, { type: "reopen", id: 1 });
-    for (const reverse of [false, true]) for (const equal of [false, true]) {
+    for (const reverse of [false, true]) for (const equal of [false, true])
+    for (const suffix of restored ? [" (1)", "(1)", " (4) (1)"] : [""]) {
         const w = world();
         const label = restored ? "Load meter" : "DMM";
         const row = { id: "s1", name: label, project: M.record(base) };
         w.load([manualCollection("local", row)]);
-        const before = { ...manualBackup(equal ? base : earlier), file: restored ? "DMM.project (1).json" : "DMM.project.json" };
+        const before = { ...manualBackup(equal ? base : earlier), file: "DMM.project" + suffix + ".json" };
         const after = restored ? { ...manualBackup({ ...latest, name: label }), file: "Load_meter.project.json" } :
             manualCollection("separate", { ...row, name: "Load meter", project: M.record(latest) });
         const r = w.load(reverse ? [after, before] : [before, after]);

@@ -931,7 +931,9 @@ async function auditAction(action, arg) {
         case "recoverproject": {
             const s = audit.data.suites[Number(arg)];
             const p = audit.projects.get(s.project);
-            return saveFile((Number(arg) + 1) + "-" + s.name + ".project.json",
+            // Keep the recovery index separate from the suite label so
+            // reimport reads it like a browser-numbered project backup.
+            return saveFile(s.name + ".project (" + (Number(arg) + 1) + ").json",
                 JSON.stringify(M.record(p)), "application/json", false);
         }
         case "collectionfile": {

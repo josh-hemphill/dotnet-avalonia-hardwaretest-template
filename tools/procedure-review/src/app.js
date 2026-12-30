@@ -323,7 +323,7 @@ async function download(backup) {
 function saveFile(name, content, type, close = true) {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([content], { type }));
-    const [, base, ending] = name.match(/^(.*?)((?:\.\w+){2})$/s);
+    const [, base, ending] = name.match(/^(.*?)(\.\w+(?: \(\d+\))?\.\w+)$/s);
     link.download = reviewFiles.saved(base) + ending;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);

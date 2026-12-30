@@ -284,7 +284,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const same = (kind, data) => packedKey({ [kind === "backup" ? "project" : "draft"]: data }) ?? "\0" + data.name;
     // Browsers append a repeat count before the final extension.
     // Strip it only from the app's project download suffix.
-    const downloadName = (file) => file.replace(/(\.project) \(\d+\)(?=\.json$)/i, "$1");
+    const downloadName = (file) => file.replace(/(\.project)(?: ?\(\d+\))+(?=\.json$)/i, "$1");
     // Keep the relative path for reports. Only file inputs have paths. A key
     // inside a collection, such as "/CS low", is already a suite label.
     function labels({ file, kind, data, name }, names) {
@@ -1645,7 +1645,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         outer(original, x.p.name, expectedNames).picks[0] : picks?.[0];
                     if (x.filed && x.entry === x.input) {
                         const matches = similar(expected, [x.filed]);
-                        if (matches.length === 1) x.fileBoard = matches[0].name;
+                        // A folder can include another copy of the local
+                        // listing. Count distinct labels for comparison.
+                        const names = new Set(matches.map((s) => s.name));
+                        if (names.size === 1) x.fileBoard = matches[0].name;
                     }
                 }
                 const stored = x.entry.looseFile ? listed?.owner ?? destination(x, true) : x.stored;
@@ -2586,6 +2589,24 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
+        // A folder may include our own snapshot of a blank template.
+        // It has no events to compare and must not reserve a slot ahead
+        // of the corresponding download, whichever file came first.
+        const downloads = histories.filter((x) => !x.listingId && manualHistory(replayed(x.data)));
+        const names = col.suites.map((s) => s.name);
+        const templates = new Set(downloads.map((x) => replayed(x.data).name));
+        const addressed = new Set(downloads.flatMap((x) => similar(col.suites, labels(x, names).picks ?? [])));
+        const redundant = new Set();
+        if (downloads.length) for (const x of histories) {
+            if (!x.origin || x.foreignCollection || x.id !== x.origin || x.inferred ||
+                x.rename || x.pair || x.deferred || pending.has(x.data)) continue;
+            const p = replayed(x.data);
+            if (p.events.length) continue;
+            const row = col.suites.find((s) => s.id === x.id && s.name === x.name);
+            const local = current(row);
+            if (local && !local.events.length && local.name === p.name &&
+                (templates.has(p.name) || addressed.has(row))) redundant.add(x);
+        }
         const omitted = omittedHistories(submitted, histories, col, loads, replayed, superseded, conflictingLabels);
         const aliases = new Set();
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
@@ -2619,8 +2640,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 yield [row.name ?? suiteLabel(other.name), other];
             }
         }
-        const { leaves } = claims(next.suites, projects, inputs, brought, loads, replayed);
-        for (const input of inputs) {
+        const active = redundant.size ? inputs.filter((x) => !redundant.has(x)) : inputs;
+        const { leaves } = claims(next.suites, projects, active, brought, loads, replayed);
+        for (const input of active) {
             const { file, kind, data, id, name, unread, several, near, clash } = input;
             try {
                 if (input.problem) throw Error(input.problem);
@@ -2917,8 +2939,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                         (!source.project || source.project === restored.name);
                     // Normalized names can find a match, but only the
                     // original listing can rename it without this prompt.
+                    // A loose project's temporary ID supplies no suite
+                    // label of its own after accepting its project name.
                     const moved = listing && (listing !== s.id || input.foreignCollection) &&
-                        name && name.trim() !== s.name && !accepted;
+                        name && name.trim() !== s.name && !accepted &&
+                        (input.origin || plain(name) !== plain(s.name));
                     if ((shared.size && !direct) || moved) {
                         change.confirmMatch = s.name;
                         change.sourceSuite = name;
@@ -3025,8 +3050,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Remember the peer's original listing locally, never the
                 // temporary ID allocated to resolve a collision.
                 change.name = renames.get(s) ?? s.name;
-                if (input.origin && manualHistory(restored))
-                    rememberManualListing(next, s, input, restored.name, result.name, change);
+                if (input.origin && manualHistory(restored)) {
+                    // For a carried review the user confirmed the original
+                    // source, not the new ID assigned by the copy.
+                    const from = input.copiedFrom;
+                    const confirmed = from && change.confirmMatch && change.sourceSuite === from.name;
+                    rememberManualListing(next, s, confirmed ?
+                        { origin: from.id, name: from.name, foreignCollection: from.collection } : input,
+                        restored.name, result.name, change);
+                }
                 if (input.foreignCollection && name && name !== change.name) change.sourceSuite ??= name;
                 change.sourceName = restored ? restored.name : key;
                 change.sourceFile = input.sourceFile ?? file;
@@ -3612,7 +3644,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         data = separateManualIds(data, col, projects);
         const mapped = mapListings(data, col, projects).map((row, i) => {
             const { id, name } = col.suites[i];
-            return { ...row, [copiedOwner]: { id, name } };
+            return { ...row, [copiedOwner]: { id, name, collection: col.id } };
         });
         // Resolve loose entries while the stored owners are still known.
         // The empty copy cannot reconstruct this mapping from filenames.

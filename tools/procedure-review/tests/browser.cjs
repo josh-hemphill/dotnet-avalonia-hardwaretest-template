@@ -2385,7 +2385,7 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["originalsign", "originalwithdraw", "originaltie", "stalesign", "stalewithdraw",
-        "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "mixedsign", "mixedwithdraw",
+        "batchsign", "batchwithdraw", "batchempty", "batchblank", "plainboards", "plainboardsfolder", "mixedsign", "mixedwithdraw",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2396,7 +2396,7 @@ async function run(browser, part) {
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
         const withdraw = part.endsWith("withdraw");
-        const plainBoards = part === "plainboards";
+        const plainBoards = part.startsWith("plainboards");
         const emptyBoard = part === "batchempty" || part === "batchblank" || plainBoards;
         const mixed = part.startsWith("mixed");
         const peer = part.startsWith("mixedpeer");
@@ -2476,6 +2476,7 @@ async function run(browser, part) {
             const [b, a] = incoming.suites;
             files = [{ ...pack(a.project), name: "Board A.json" },
                 { ...pack({ ...b.project, name: "Template" }), name: "Board B.json" }];
+            if (part === "plainboardsfolder") files.unshift(pack(await p.evaluate(() => C.record(audit.data, audit.projects))));
         }
         if (mixed) {
             const sibling = incoming.suites.pop();
@@ -2580,7 +2581,7 @@ async function run(browser, part) {
             assert.deepEqual(await approvals(), ["Board B"]);
             await click("Actions for Board A");
             await inDialog("Load its draft");
-            await p.setInputFiles("[name=file]", files[0]);
+            await p.setInputFiles("[name=file]", files.find((file) => file.name === "Board A.json"));
             await inDialog("Load");
             await inDialog("Load decisions");
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
@@ -4902,10 +4903,11 @@ async function run(browser, part) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const snapshot = await p.evaluate(async (example) => {
-            const entries = ["Left", "Right", "Third"].map((name) => [name, M.project(name)]);
+            const entries = ["Left", "Right", "Third", "DC supply"].map((name) => [name, M.project(name)]);
             const data = C.attach(C.create("Recovery", "", "", "recover"), new Map(), entries);
             for (const [id, item] of entries) {
-                M.apply(item, { type: "import", data: { ...example, project: id === "Third" ? "other" : "meter" } });
+                if (id === "DC supply") M.apply(item, { type: "add", names: ["Meter"], group: "Own" });
+                else M.apply(item, { type: "import", data: { ...example, project: id === "Third" ? "other" : "meter" } });
                 M.apply(item, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: id });
                 await store.put(id, 0, M.record(item));
             }
@@ -4935,6 +4937,13 @@ async function run(browser, part) {
                 const backup = JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
                 assert.deepEqual(backup, s.project);
                 assert.equal(await p.evaluate((b) => M.replay(b).name, backup), s.name);
+                if (s.name === "DC supply") {
+                    assert.equal(dl.suggestedFilename(), "DC_supply.project (4).json");
+                    assert.deepEqual(await p.evaluate(({ data, file }) => {
+                        const plan = C.plan(audit.data, audit.projects, [{ data, file, kind: "backup" }]);
+                        return [plan.problems, plan.changes.map((c) => c.action)];
+                    }, { data: backup, file: dl.suggestedFilename() }), [[], ["unchanged"]]);
+                }
             }
             await close();
         }
@@ -5898,6 +5907,7 @@ async function run(browser, part) {
         await run(browser, "batchwithdraw");
         await run(browser, "batchempty");
         await run(browser, "plainboards");
+        await run(browser, "plainboardsfolder");
         await run(browser, "batchblank");
         await run(browser, "mixedsign");
         await run(browser, "mixedwithdraw");
