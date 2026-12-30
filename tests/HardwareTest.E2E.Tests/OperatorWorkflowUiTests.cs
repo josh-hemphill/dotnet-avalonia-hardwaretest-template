@@ -214,6 +214,8 @@ public sealed class OperatorWorkflowUiTests
         Assert.True(control.IsEffectivelyEnabled);
         control.BringIntoView();
         Dispatcher.UIThread.RunJobs();
+        AvaloniaHeadlessPlatform.ForceRenderTimerTick(1); // Hit testing follows the rendered frame, not the latest layout.
+        Dispatcher.UIThread.RunJobs();
         Assert.True(control.Bounds.Width > 0 && control.Bounds.Height > 0);
         var owner = TopLevel.GetTopLevel(control);
         Assert.NotNull(owner);
