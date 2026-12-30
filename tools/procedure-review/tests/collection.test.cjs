@@ -6063,6 +6063,24 @@ test("a returning file cannot borrow a suite name from a simultaneous collection
         assert.equal(w.col.suites[1].key, "Meter");
     }
 });
+for (const kind of ["draft", "backup"])
+test("a skipped file leaves an expected slot free in a mixed batch · " + kind, () => {
+    for (const valid of [false, true]) for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Rack"), ["PSU"]));
+        const signed = world();
+        signed.load([file(draft("PSU"))]);
+        review(signed.project("PSU"));
+        const incoming = kind === "backup" ? file(M.record(signed.project("PSU")), "Meter.project.json", kind) :
+            file(draft("PSU"), "Meter.json");
+        const batch = [file({ ...w.file(), suites: [{ id: "m", name: "Meter", draft: draft("Meter") }] },
+            "rack.json", "collection"), incoming];
+        if (valid) batch.push(file(draft("supply"), "PSU.json"));
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems.map((x) => x.file), [incoming.file]);
+        assert.match(r.problems[0].message, /file name fits “Meter” but its contents fit “PSU”/);
+        assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["PSU", valid ? "supply" : null], ["Meter", "Meter"]]);
+    }
+});
 test("a draft download counter can also be the number of a listed suite", () => {
     const w = world();
     w.load([file(draft("PSU")), file(draft("PSU-1"))]);

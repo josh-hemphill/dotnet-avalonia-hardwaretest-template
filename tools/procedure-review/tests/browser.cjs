@@ -4588,17 +4588,21 @@ async function run(browser, part) {
         console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
         return ctx.close();
     }
-    if (part === "helddraft" || part === "heldbackup") {
+    if (["helddraft", "heldbackup", "batchdraft", "batchbackup"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const backup = part === "heldbackup";
-        const data = await p.evaluate(async ({ example, backup }) => {
+        const backup = part.endsWith("backup"), batch = part.startsWith("batch");
+        const [data, meter] = await p.evaluate(async ({ example, backup, batch }) => {
             const rack = C.create("Rack");
-            let incoming;
+            let incoming, meter;
             for (const id of ["PSU", "Meter"]) {
                 const own = M.project(id);
                 const draft = { ...example, project: id, tests: [{ ...example.tests[0], notes: [] }] };
                 M.apply(own, { type: "import", data: draft });
+                if (batch && id === "Meter") {
+                    meter = { ...C.record(rack, new Map()), suites: [{ id, name: id, draft }] };
+                    continue;
+                }
                 M.apply(own, { type: "review", id: 1, actor: "Mel" });
                 await store.put(id, 0, M.record(own));
                 rack.suites.push({ id, name: id, key: id, project: id });
@@ -4614,9 +4618,14 @@ async function run(browser, part) {
             }
             await saveCollection(rack, [], { version: 0 });
             await openCollection(rack.id);
-            return incoming;
-        }, { example, backup });
+            return [incoming, meter];
+        }, { example, backup, batch });
         const file = { ...pack(data), name: backup ? "Meter.project.json" : "Meter.json" };
+        const files = [file];
+        if (batch) {
+            files.push({ ...pack(meter), name: "Rack.collection.json" });
+            if (backup) files.reverse();
+        }
         const before = await p.evaluate(() => store.read());
         const credit = async () => {
             await p.reload();
@@ -4628,21 +4637,24 @@ async function run(browser, part) {
             });
         };
         await click("Import files");
-        await p.setInputFiles("[name=file]", file);
+        await p.setInputFiles("[name=file]", files);
         await inDialog("Import");
         if (backup) await inDialog("Load decisions");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         assert.match(await p.innerText("dialog"), /file name fits “Meter” but its contents fit “PSU”/);
         await close();
-        assert.deepEqual(await p.evaluate(() => store.read()), before);
-        assert.deepEqual(await credit(), ["PSU", "Meter"]);
+        const saved = await p.evaluate(() => store.read());
+        if (batch) assert.deepEqual(saved.find((x) => x.id === "PSU"), before.find((x) => x.id === "PSU"));
+        else assert.deepEqual(saved, before);
+        assert.deepEqual(await credit(), batch ? ["PSU"] : ["PSU", "Meter"]);
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => s.key)), ["PSU", "Meter"]);
         for (const cancel of [true, false]) {
             await click("Actions for PSU");
             await inDialog("Load a newer draft or backup");
             await p.setInputFiles("[name=file]", file);
             if (cancel) {
                 await inDialog("Cancel");
-                assert.deepEqual(await p.evaluate(() => store.read()), before);
+                assert.deepEqual(await p.evaluate(() => store.read()), saved);
                 continue;
             }
             await inDialog("Load");
@@ -4650,7 +4662,7 @@ async function run(browser, part) {
             await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
             await close();
         }
-        assert.deepEqual(await credit(), ["Meter"]);
+        assert.deepEqual(await credit(), batch ? [] : ["Meter"]);
         assert.deepEqual(errors, []);
         console.log("PASS · require a deliberate retry for a misfiled revision · " + part);
         return ctx.close();
@@ -7279,6 +7291,8 @@ async function run(browser, part) {
         await run(browser, "deletesign");
         await run(browser, "helddraft");
         await run(browser, "heldbackup");
+        await run(browser, "batchdraft");
+        await run(browser, "batchbackup");
         await run(browser, "importtitle");
         await run(browser, "staleoverview");
         await run(browser, "stalesuite");
