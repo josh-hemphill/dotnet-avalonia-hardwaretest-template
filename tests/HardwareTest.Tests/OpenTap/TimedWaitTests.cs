@@ -565,13 +565,19 @@ public sealed class TimedWaitTests
         using var control = new OpenTapRunControlState(time);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishedFirst = false; // Noted by the event itself, because the test can continue much later.
         var next = 0;
         var wait = new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = skip, Pause = WaitPausePolicy.AfterWait };
         var watch = new AbortWatch { Name = "Watch", Aborted = () => expired.TrySetResult() };
         watch.ChildTestSteps.Add(wait);
         var running = RunPlanAsync(Plan(Guard(watch, seconds: 2), new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
         {
-            if (value.Verdict is "Pass" or "Skipped") _ = finished.TrySetResult();
+            if (value.Verdict is "Pass" or "Skipped" && !finished.Task.IsCompleted)
+            {
+                finishedFirst = !expired.Task.IsCompleted;
+                _ = finished.TrySetResult();
+            }
+
             if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
             context.Pause();
             if (skipped) context.Resume(OperatorInteractionResponse.Skip(request.Id));
@@ -582,9 +588,8 @@ public sealed class TimedWaitTests
             time.Advance(600);
         }
 
-        await finished.Task.WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.False(expired.Task.IsCompleted);
-        await expired.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await Task.WhenAll(finished.Task, expired.Task).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.True(finishedFirst);
         Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(300)));
         Assert.Equal((0, true), (next, control.IsPaused));
         control.Resume(transportOnly: true);
@@ -618,10 +623,14 @@ public sealed class TimedWaitTests
     }
 
     /// The Run board adds up the steps by itself, so an empty group must not be the one that passed.
+    /// What happened in another part of the program makes no difference to the group.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Empty_group_beside_a_skipped_wait_does_not_pass_on_the_Run_board(bool measured)
+    [InlineData(false, null, RunResult.Skipped)]
+    [InlineData(false, "skipped", RunResult.Skipped)]
+    [InlineData(false, "measured", RunResult.Passed)]
+    [InlineData(true, null, RunResult.Passed)]
+    [InlineData(true, "skipped", RunResult.Passed)]
+    public async Task Empty_group_beside_a_skipped_wait_does_not_pass_on_the_Run_board(bool measured, string? elsewhere, RunResult result)
     {
         var inner = new TestGroupStep { Name = "Later" };
         inner.ChildTestSteps.Add(new TestGroupStep { Name = "Empty" });
@@ -630,9 +639,15 @@ public sealed class TimedWaitTests
         outer.ChildTestSteps.Add(Skippable("Soak"));
         if (measured) outer.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Measure" });
         var shown = new ConcurrentDictionary<string, string>();
-        var run = await RunPlanAsync(Plan(outer), SkipAll, update: (_, name, status, _) => shown[name!] = status);
+        ITestStep[] steps = elsewhere switch
+        {
+            "skipped" => [outer, new NotApplicableStep { Name = "Option" }],
+            "measured" => [outer, new PublishBandScalarStep { Name = "Rail" }],
+            _ => [outer],
+        };
+        var run = await RunPlanAsync(Plan(steps), SkipAll, update: (_, name, status, _) => shown[name!] = status);
         var expected = measured ? "Pass" : "Skipped";
-        Assert.Equal(measured ? RunResult.Passed : RunResult.Skipped, run.Result);
+        Assert.Equal(result, run.Result);
         Assert.Equal(("Skipped", expected, expected, expected), (shown["Soak"], shown["Empty"], shown["Later"], shown["Soaks"]));
         Assert.Equal((expected, expected, expected), (Label("Empty"), Label("Later"), Label("Soaks")));
         RunExecutionScopes.RequireConsistentEvidence(new() { Result = run.Result, Steps = run.Steps, Samples = run.Samples });

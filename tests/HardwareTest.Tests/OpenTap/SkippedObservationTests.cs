@@ -165,6 +165,7 @@ public sealed class SkippedObservationTests
         using var temp = new TempDataDirectory();
         var summary = await Execute(temp, new(), new HardwareTest.OpenTap.Plugins.Basic.TestGroupStep { Name = "Left out" }, Skip());
         Assert.Equal(RunResult.Skipped, summary.Result);
+        Assert.All(summary.Steps, step => Assert.Equal(("Skipped", false), (step.OutcomeLabel, step.Passed)));
     }
 
     [Theory]

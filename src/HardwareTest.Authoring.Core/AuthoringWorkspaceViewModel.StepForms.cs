@@ -38,7 +38,7 @@ public sealed partial class AuthoringWorkspaceViewModel
                 .Where(pair => pair.Key.StartsWith($"{id:D}/", StringComparison.Ordinal))
                 .Select(pair => pair.Key[(pair.Key.IndexOf('/') + 1)..])
                 .Select(name => name == nameof(WaitDurationSeconds)
-                    ? $"Wait time: {AuthoringWaits.DurationRequirement} Your text is saved."
+                    ? $"Wait time: {AuthoringWaits.DurationRequirement} Your entry is kept in this draft."
                     : $"{name}: Enter a valid finite number; incomplete text is saved.")
                 .ToList();
             if (HasMetricPresentation && SelectedMetric is { } metric)

@@ -499,7 +499,7 @@ public sealed class AuthoringTimedWaitTests : IDisposable
         Assert.Equal("2000", vm.WaitDurationSeconds);
         Assert.NotEmpty(vm.WaitDurationError);
         Assert.Equal(30, Selected(vm).DurationSeconds);
-        Assert.Equal($"Wait time: {AuthoringWaits.DurationRequirement} Your text is saved.", vm.SelectedStepErrors);
+        Assert.Equal($"Wait time: {AuthoringWaits.DurationRequirement} Your entry is kept in this draft.", vm.SelectedStepErrors);
         var issue = Assert.Single(vm.EditingIssues, item => item.NodeId == vm.SelectedSequence.NodeId);
         Assert.Equal($"'Timed Wait': {AuthoringWaits.DurationRequirement} Saved input: '2000'.", issue.Message);
         Assert.Equal(nameof(vm.WaitDurationSeconds), vm.NavigateEditingIssue(issue)!.Field);

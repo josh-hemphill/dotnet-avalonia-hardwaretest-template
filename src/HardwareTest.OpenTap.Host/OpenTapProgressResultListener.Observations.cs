@@ -67,12 +67,36 @@ internal sealed partial class ProgressResultListener
     // are merged. Container Pass and legacy NotSet cannot qualify an all-skipped run.
     internal OpenTapRunSummary CompleteObservations(OpenTapRunSummary summary)
     {
-        if (_skipDetails.Count == 0) return CompleteSkippedWaits(summary);
+        if (_skipDetails.Count == 0 && _waits.Values.All(wait => wait.Outcome != TimedWaitResult.Skipped)) return summary;
+        var roots = _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)).ToArray();
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
-        var rows = Observations.None;
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
-        foreach (var root in _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)))
-            rows |= Visit(root);
+        summary = _skipDetails.Count > 0
+            ? CompleteSkippedObservations(summary, roots, children, latest)
+            : CompleteSkippedWaits(summary, roots, children, latest);
+        foreach (var root in roots) SkipEmptyGroups(root, summary.Result == RunResult.Skipped);
+        return summary;
+
+        // The Run board adds up the steps by itself. The Pass of an empty group would make a skipped group or run read as passed.
+        void SkipEmptyGroups(Execution execution, bool inSkipped)
+        {
+            var id = execution.StepRun.Id;
+            if (_completedSteps.TryGetValue(id, out var step))
+            {
+                if (inSkipped && OpenTapStepKinds.IsGrouping(execution.Step) && step.Message is "Pass" or "NotSet")
+                    MarkSkipped(id, step, latest);
+                inSkipped |= step.Message == ObservationVerdict.Skipped;
+            }
+
+            foreach (var child in children[id]) SkipEmptyGroups(child, inSkipped);
+        }
+    }
+
+    private OpenTapRunSummary CompleteSkippedObservations(OpenTapRunSummary summary, Execution[] roots,
+        ILookup<Guid, Execution> children, HashSet<StepResultRecord> latest)
+    {
+        var rows = Observations.None;
+        foreach (var root in roots) rows |= Visit(root);
         if (_skipDetails.Keys.Any(id => !_completedSteps.ContainsKey(id))) rows |= Observations.Error;
 
         if (summary.Result is RunResult.Error or RunResult.Cancelled or RunResult.Failed) return summary;
