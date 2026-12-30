@@ -1,3 +1,5 @@
+using System.Globalization;
+using HardwareTest.FormulaEngine;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Basic;
@@ -148,7 +150,7 @@ public sealed class MeanGteStep : RuntimeAwareTestStep
             values.Add(Instrument.ReadVoltage());
         }
 
-        var mean = values.Average();
+        var mean = SeriesStatistics.MeanOfPlainSum(values);
         Results.Publish("Analyze", ["Mean", "Threshold"], mean, Threshold);
         Results.Publish(
             "Scalar",
@@ -157,13 +159,15 @@ public sealed class MeanGteStep : RuntimeAwareTestStep
             mean,
             string.Empty,
             Threshold);
-        if (mean >= Threshold)
+        if (SeriesStatistics.IsInBand(mean, Threshold, null))
         {
             UpgradeVerdict(Verdict.Pass);
         }
         else
         {
-            Log.Error("mean={0} < threshold={1}", mean, Threshold);
+            Log.Error("{0}", double.IsFinite(mean) && !double.IsNaN(Threshold)
+                ? string.Create(CultureInfo.InvariantCulture, $"mean={mean} < threshold={Threshold}")
+                : string.Create(CultureInfo.InvariantCulture, $"mean={mean} cannot be compared with threshold={Threshold}: the readings must be finite and the threshold must be a number"));
             UpgradeVerdict(Verdict.Fail);
         }
     }
@@ -373,16 +377,9 @@ public sealed class PublishBandScalarStep : RuntimeAwareTestStep
             return;
         }
 
-        if (LimitLow is { } lo && Value < lo)
+        if (!SeriesStatistics.IsInBand(Value, LimitLow, LimitHigh))
         {
-            Log.Error("{0}={1} < LimitLow={2}", MetricName, Value, lo);
-            UpgradeVerdict(Verdict.Fail);
-            return;
-        }
-
-        if (LimitHigh is { } hi && Value > hi)
-        {
-            Log.Error("{0}={1} > LimitHigh={2}", MetricName, Value, hi);
+            Log.Error("{0}={1} outside [{2},{3}]", MetricName, Value, LimitLow, LimitHigh);
             UpgradeVerdict(Verdict.Fail);
             return;
         }

@@ -103,7 +103,7 @@
                   <TextBlock Grid.Row="1" x:Name="LimitHighLabel" Text="Limit high" MaxWidth="110" VerticalAlignment="Center" IsVisible="{Binding ShowBandLimits}" TextWrapping="Wrap"/>
                   <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding LimitHigh}" IsVisible="{Binding ShowBandLimits}" AutomationProperties.Name="Limit high" AutomationProperties.LabeledBy="{Binding #LimitHighLabel}"/>
                   <TextBlock Grid.Row="2" x:Name="ThresholdLabel" Text="Threshold" MaxWidth="110" VerticalAlignment="Center" IsVisible="{Binding ShowThreshold}" TextWrapping="Wrap"/>
-                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="ThresholdBox" Text="{Binding Threshold}" IsVisible="{Binding ShowThreshold}" AutomationProperties.Name="Threshold" AutomationProperties.LabeledBy="{Binding #ThresholdLabel}"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="ThresholdBox" Text="{Binding Threshold}" ToolTip.Tip="Lower limit. The value must be at or above it. When Limit low or Limit high is also set, the value must meet those too." IsVisible="{Binding ShowThreshold}" AutomationProperties.Name="Threshold" AutomationProperties.LabeledBy="{Binding #ThresholdLabel}"/>
                 </Grid>
               </StackPanel>
             </Border>
@@ -219,7 +219,7 @@
             <TextBlock FontWeight="SemiBold" Text="Formula" TextWrapping="Wrap"/>
             <TextBlock Opacity="0.8" TextWrapping="Wrap" Text="{Binding FormulaHelp}"/>
             <TextBlock x:Name="FormulaLabel" Text="Expression" TextWrapping="Wrap"/>
-            <TextBox x:Name="FormulaBox" PlaceholderText="mean(VDC)" Text="{Binding FormulaSource}" TextChanged="OnFormulaCaretChanged" KeyUp="OnFormulaCaretChanged" PointerReleased="OnFormulaCaretChanged" GotFocus="OnFormulaCaretChanged" AutomationProperties.Name="Formula expression" AutomationProperties.LabeledBy="{Binding #FormulaLabel}" ToolTip.Tip="MATLAB-flavored subset. Unknown names fail closed. fft/plot/eval are never offered."/>
+            <TextBox x:Name="FormulaBox" AcceptsReturn="True" TextWrapping="Wrap" PlaceholderText="max(VDC) - min(VDC)" Text="{Binding FormulaSource}" TextChanged="OnFormulaCaretChanged" KeyUp="OnFormulaCaretChanged" PointerReleased="OnFormulaCaretChanged" GotFocus="OnFormulaCaretChanged" AutomationProperties.Name="Formula expression" AutomationProperties.LabeledBy="{Binding #FormulaLabel}" ToolTip.Tip="MATLAB-flavored subset. Unknown names are refused. One line per named value; the last line is the result."/>
             <ItemsControl ItemsSource="{Binding FormulaPrefixCompletions}" IsVisible="{Binding HasFormulaPrefixCompletions}" AutomationProperties.Name="Formula completions">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -232,21 +232,8 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <TextBlock Text="Deployable checks" FontWeight="SemiBold" IsVisible="{Binding ShowCatalogFormulaCompletions}"/>
-            <ItemsControl ItemsSource="{Binding DeployableFormulaCompletions}" IsVisible="{Binding ShowCatalogFormulaCompletions}" AutomationProperties.Name="Deployable checks">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                  <WrapPanel/>
-                </ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <Button Margin="0,0,6,6" Content="{Binding Name}" Tag="{Binding InsertText}" ToolTip.Tip="{Binding Description}" Click="OnFormulaChip" AutomationProperties.Name="{Binding Name}" Classes="authoringAction"/>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <TextBlock Text="Exploration functions" FontWeight="SemiBold" IsVisible="{Binding ShowCatalogFormulaCompletions}"/>
-            <ItemsControl ItemsSource="{Binding ExplorationFormulaCompletions}" IsVisible="{Binding ShowCatalogFormulaCompletions}" AutomationProperties.Name="Exploration functions">
+            <TextBlock Text="Functions" FontWeight="SemiBold" IsVisible="{Binding ShowCatalogFormulaCompletions}"/>
+            <ItemsControl ItemsSource="{Binding FormulaFunctionCompletions}" IsVisible="{Binding ShowCatalogFormulaCompletions}" AutomationProperties.Name="Functions">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                   <WrapPanel/>

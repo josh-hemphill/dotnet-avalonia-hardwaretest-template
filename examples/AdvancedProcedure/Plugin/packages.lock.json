@@ -237,6 +237,7 @@
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
@@ -256,12 +257,19 @@
           "System.CommandLine": "[2.0.12, )"
         }
       },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
+        }
+      },
       "hardwaretest.machinepolicy": {
         "type": "Project"
       },
       "hardwaretest.opentap.plugins.basic": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "OpenTAP": "[9.35.0, )"
         }
       },
@@ -398,6 +406,12 @@
         "requested": "[10.0.12, )",
         "resolved": "10.0.12",
         "contentHash": "9/qymSh7hVDMGTGwrLz8MRp5zRyXy9adGDOs4HwRdnLil3oZGYuWeZjbmHgCQ9BL1qBroVfgUK3U/nb61617Cw=="
+      },
+      "Parlot": {
+        "type": "CentralTransitive",
+        "requested": "[1.5.9, )",
+        "resolved": "1.5.9",
+        "contentHash": "Vro4ZKVZLBoPdCftyMUlzhlRpegI3N6TlT0zpyn79a42mH214VDqzkAdV70vu578W6NKS84hBA9H6j81cz0dLg=="
       },
       "PCSC": {
         "type": "CentralTransitive",

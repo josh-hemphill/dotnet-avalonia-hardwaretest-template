@@ -81,6 +81,33 @@ public sealed class AuthoringMeasureInspectorTests
         Assert.Empty(vm.SelectedProgram!.AuthoringState.IncompleteNumericText);
     }
 
+    /// A threshold is only a lower limit, so a mean that may be too high needs the other fields as well.
+    [Fact]
+    public void A_mean_offers_a_threshold_or_limits()
+    {
+        var vm = OpenEmpty();
+        vm.CreateDemoProgram("mean-limits");
+        vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Acquire);
+        vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Formula);
+        vm.FormulaSource = "mean(VDC)";
+        vm.LimitLow = vm.LimitHigh = vm.Threshold = "";
+        Assert.True(vm.ShowThreshold);
+        Assert.True(vm.ShowBandLimits);
+        Assert.Contains("lower limit", vm.FormulaDeploymentRequirements, StringComparison.Ordinal);
+
+        vm.LimitHigh = "5";
+        Assert.False(vm.ShowThreshold);
+        Assert.True(vm.ShowBandLimits);
+        Assert.Contains("Formula Check", vm.FormulaLoweringTarget, StringComparison.Ordinal);
+        Assert.Equal(new LimitSpec(null, 5, null), vm.SelectedMetric!.Limits);
+
+        vm.LimitHigh = "";
+        vm.Threshold = "2";
+        Assert.True(vm.ShowThreshold);
+        Assert.True(vm.ShowBandLimits);
+        Assert.Contains("Channel Average", vm.FormulaLoweringTarget, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Acquire_inspector_edits_sample_count_and_function_id()
     {

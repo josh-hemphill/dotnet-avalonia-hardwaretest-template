@@ -19,7 +19,7 @@ Typed SCPI lives in **InstrumentComponents.OpenTap** ([user guide](https://josh-
 | --- | --- |
 | `.TapPlan` | [`plans/opentap/`](../plans/opentap/) (copied to `Programs/`). Product plans: library instruments/steps. In-repo sample/board-demo stay Basic for CI. |
 | `{planId}.program.json` | Session/DUT/Typst only. Copy [`template.program.json`](../plans/opentap/template.program.json); keep `"$schema": "./program.schema.json"`. |
-| Dependencies | Product pack: OpenTAP + HardwareTest Basic + Mixins + **InstrumentComponents.OpenTap** + **Expressions** when used. This template `package.xml` keeps three live deps (OpenTAP, Basic, Mixins) so CI can load sample/board-demo. |
+| Dependencies | Product pack: OpenTAP + HardwareTest Basic + Mixins + **InstrumentComponents.OpenTap** + **Expressions** when used ([not for limits](#opentap-expressions-optional)). This template `package.xml` keeps three live deps (OpenTAP, Basic, Mixins) so CI can load sample/board-demo. |
 | Presentation | Mixin on function leaves: unique `ChannelKey`; `scalar`/`passband` + `LimitLow`/`LimitHigh`/`Threshold`. New mixin default `DisplayRole` is `scalar`. |
 
 ### Authoring checklist
@@ -82,7 +82,22 @@ Built-in **sample** / **board-demo** / **sweep-demo** stay factories (Basic DMM)
 
 ### OpenTAP Expressions (optional)
 
-Do not reimplement evaluation in Avalonia. If the plan uses expression steps, install **Expressions** in Editor and on the bench and declare `<PackageDependency Package="Expressions" Version="^1.5.0" />` on the **program** pack (`^1.5.0` is OpenTAP’s example, not a CI pin). Sample/board-demo/fixtures stay numeric. Run Selected: expressions that read disabled siblings may see NotExecuted/Invalidated. Station overrides may edit expression **strings** when they are writable primitives.
+**Do not use expressions for test logic.** When an expression on a setting fails (a misspelled name, `1/0`, text that is not a number), OpenTAP keeps the setting's stored value and the plan can still pass. When the Expressions package is not installed, OpenTAP drops every expression on load without an error. Put pass/fail logic in a [Formula Check](getting-started.md#formula--one-value-one-decision) step, which fails when it cannot calculate.
+
+Plan validation checks the plan, and every plan that a **Test Plan Reference** step loads, and reports:
+
+| Code | Meaning | Physical run |
+| --- | --- | --- |
+| `EXPRESSION_ON_LIMIT` (error) | An expression sets a limit, threshold or tolerance, a `MaximumError…` setting, `FailWhenOutOfBand`, `SeriesCompliance`, `MaxAgeHours`, `RefuseOtherPublishers` or `Formula`, directly or through a group or plan parameter | Refused |
+| `EXPRESSIONS_NOT_LOADED` (warning) | The plan has expressions but the package is not loaded, so none would run | Refused |
+| `EXPRESSION_ON_ENABLED` | An expression sets `Enabled`, directly or through a parameter, so it can skip a check. Warning by default; error when the program sets `expressionOnEnabled` to `block` | Allowed, or refused with `block` |
+| `EXPRESSION_ON_SETTING` (warning) | An expression sets anything else. Review it: the check recognizes limits by setting name, so a custom step's `MaxRipple`, the text in a device operation's `Arguments`, or a `Value` that a later limit judges only gets this warning | Allowed |
+
+Whether an expression may switch steps on and off depends on the program. Some programs choose the checks for a product variant that way. Where every check must run, add `"expressionOnEnabled": "block"` to its `.program.json` file.
+
+The Authoring editor cannot save expressions, so it refuses to overwrite a plan that has them (`EXPRESSIONS_NOT_KEPT`) and leaves the file unchanged. Only an imported plan that Authoring keeps as its original XML keeps its expressions.
+
+Do not reimplement expression evaluation in Avalonia. If the plan uses expression steps, install **Expressions** in Editor and on the bench and declare `<PackageDependency Package="Expressions" Version="^1.5.0" />` on the **program** pack (`^1.5.0` is OpenTAP’s example, not a CI pin). Sample/board-demo/fixtures stay numeric. Run Selected: expressions that read disabled siblings may see NotExecuted/Invalidated. Station overrides may edit expression **strings** when they are writable primitives.
 
 ## Plugins
 
@@ -112,7 +127,7 @@ tap package install path/to/HardwareTest\ Mixins*.TapPackage
 tap package install path/to/InstrumentComponents.OpenTap*.TapPackage
 ```
 
-HardwareTest `package.xml` files list only the plugin DLL (no `HardwareTest.Core`). The VISA adapter is bench-only. Default HardwareTest builds keep `CreateOpenTapPackage=false` so CI does not run `tap package create`. The bench injects `IVisaBroker` as the library pack's SCPI session (`OpenTapDevices.Provider` / `RegisteredDevices.Connector`); the pack does not open a vendor VISA resource manager. See the [OpenTAP pack guide](https://josh-hemphill.github.io/instrument-components/csharp/opentap/).
+HardwareTest `package.xml` files list the plugin DLL (no `HardwareTest.Core`); Basic also lists `HardwareTest.FormulaEngine.dll` and `Parlot.dll`, which its analysis steps need. Formula Check needs a Basic package built from the same source as Authoring, so deploy them together. The VISA adapter is bench-only. Default HardwareTest builds keep `CreateOpenTapPackage=false` so CI does not run `tap package create`. The bench injects `IVisaBroker` as the library pack's SCPI session (`OpenTapDevices.Provider` / `RegisteredDevices.Connector`); the pack does not open a vendor VISA resource manager. See the [OpenTAP pack guide](https://josh-hemphill.github.io/instrument-components/csharp/opentap/).
 
 ## Station bindings (Instruments)
 
@@ -177,7 +192,7 @@ Keep technician prompts separate from engineer overrides:
 - **Station overrides (Engineer/Debug only):** Run board **Station overrides** panel for limits/channels/`Enabled`. **Apply & save** → `TrySetParameter` + `PlanParameterOverrides`. Re-applied on program load / before run. Does not rewrite the TapPlan.
 - Prompt-schema properties on interaction steps (Message, field ids/labels) are not station overrides; only `Enabled` is overridable there.
 - Prefer `EnumerateParameters` / `TrySetParameter` for new product code. `TrySetAcquireSettings` / `TrySetMeanGteThreshold` remain sample-only adapters.
-- OpenTAP **Expressions** strings are station-overridable when they are writable primitives. Do not add a formula UI in Avalonia.
+- OpenTAP **Expressions** strings are station-overridable when they are writable primitives. An expression on a limit is refused before a physical run.
 
 Field editors (`InteractionFieldViewModel`) are shared widgets; override and prompt collections stay separate.
 
@@ -229,7 +244,8 @@ Publish tables `Sample` (Channel, Index, Value, optional LimitLow/LimitHigh, **E
 | Hi → Low return | Derived: `return.high.at.ms`, `return.low.at.ms`, or excursion | `scalar` / `passband` | Timing + amplitude limits | Raw series only for Focus |
 | Envelope / return bounds | Derived: `envelope.error` / `overshoot` / `undershoot` | `passband` | Spec envelope | Raw series for Focus |
 | Series stays in band | `Sample` + `LimitLow`/`LimitHigh` + `ElapsedMs`; Scalar `series.inband.pct` | acquire = `timeseries`; summary = `passband` | Every sample in band (`SeriesCompliance=allSamples`) | Event marks when bits/GPIB config change |
-| Formula (`mean(x)` + threshold) | Lowered `VDC.mean` scalar | `scalar` | Threshold | Preview/eval against `recordings/` |
+| Average of a channel | Formula `mean(x)` → Channel Average | `scalar` | Threshold | Preview/eval against `recordings/` |
+| Any other calculated value or condition | [Formula](getting-started.md#formula--one-value-one-decision) → Formula Check | `scalar` / `passband` | Limits for a number; none for a condition | Same calculator in preview, `--eval-formulas` and on the bench |
 | Discrete transfer function | Filtered series `VDC.filt` | `timeseries` | Shape-only unless a derived scalar has limits | Sibling analyze; needs uniform `elapsedMs` |
 | Station health / daily cal | `cal.dc.offset` + `cal.age.hours` | `scalar` (unique ChannelKeys; no single mixin) | Age `LimitHigh` = max hours | Catalog `station-health`; DUT `requireStationHealth` warn\|block. Do not skip via Enabled |
 

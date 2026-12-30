@@ -43,6 +43,32 @@ public sealed class ChannelAverageRuntimeTests
         Assert.Equal(ChannelAverageEvaluator.Evaluate(producer.Values, average.Threshold).Average, Assert.Single(results.Values));
     }
 
+    /// Plans saved before this setting existed keep their verdict. Authoring turns it on for every plan that it saves.
+    [Theory]
+    [InlineData(false, Verdict.Pass)]
+    [InlineData(true, Verdict.Fail)]
+    public void A_saved_plan_refuses_a_channel_that_another_step_also_published(bool refuse, Verdict expected)
+    {
+        var (producer, other) = (new SampleProducer { Values = [5, 5] }, new SampleProducer { Values = [5, 5], StartMs = 10 });
+        var average = AverageFor(producer);
+        average.RefuseOtherPublishers = refuse;
+        Assert.Equal(expected, PlanWith(producer, other, average).Execute().Verdict);
+        (producer, other) = (new SampleProducer { Values = [5, 5] }, new SampleProducer { Values = [5, 5], StartMs = 10 });
+        var filter = new ApplyTransferFunctionStep { InputChannel = "VDC", Channel = "filtered", TsSeconds = 0.005, RefuseOtherPublishers = refuse };
+        Assert.Equal(expected, PlanWith(producer, other, filter).Execute().Verdict);
+    }
+
+    [Theory]
+    [InlineData(false, Verdict.Pass)]
+    [InlineData(true, Verdict.Fail)]
+    public void A_filter_joins_timed_samples_but_not_those_of_another_kind_of_step(bool mixed, Verdict expected)
+    {
+        var timed = Enumerable.Range(0, 3).Select(index => new PublishTimedSampleStep { Channel = "VDC", Value = 5, ElapsedMs = index * 5 });
+        var filter = new ApplyTransferFunctionStep { InputChannel = "VDC", Channel = "filtered", TsSeconds = 0.005, RefuseOtherPublishers = true };
+        ITestStep[] steps = [.. timed, .. mixed ? new[] { new SampleProducer { Values = [5], StartMs = 15 } } : [], filter];
+        Assert.Equal(expected, PlanWith(steps).Execute().Verdict);
+    }
+
     [Fact]
     public void Successive_plan_runs_do_not_use_disabled_producer_previous_rows()
     {
@@ -251,6 +277,41 @@ public sealed class ChannelAverageRuntimeTests
         Assert.Equal(5, Assert.Single(results.Values));
     }
 
+    [Theory]
+    [InlineData(double.NaN, 0)]
+    [InlineData(double.PositiveInfinity, 0)]
+    [InlineData(1, double.NaN)]
+    public void Mean_gte_never_passes_a_value_that_is_not_a_finite_number(double reading, double threshold)
+        => Assert.Equal(Verdict.Fail, PlanWith(new MeanGteStep { Instrument = new CountingDmm { Reading = reading }, SampleCount = 3, Threshold = threshold }).Execute().Verdict);
+
+    [Theory]
+    [InlineData(1, 2, "mean=1 < threshold=2")]
+    [InlineData(1, double.PositiveInfinity, "mean=1 < threshold=Infinity")]
+    [InlineData(double.NaN, 0, "mean=NaN cannot be compared with threshold=0: the readings must be finite and the threshold must be a number")]
+    [InlineData(double.NaN, double.NegativeInfinity, "mean=NaN cannot be compared with threshold=-Infinity: the readings must be finite and the threshold must be a number")]
+    [InlineData(1, double.NaN, "mean=1 cannot be compared with threshold=NaN: the readings must be finite and the threshold must be a number")]
+    public void Mean_gte_logs_why_it_failed(double reading, double threshold, string expected)
+        => Assert.Contains(expected, PlanLog.Of(PlanWith(new MeanGteStep { Instrument = new CountingDmm { Reading = reading }, SampleCount = 3, Threshold = threshold })));
+
+    [Fact]
+    public void Channel_average_logs_why_it_failed()
+    {
+        var producer = new SampleProducer { Values = [1, 2] };
+        var average = AverageFor(producer);
+        average.Threshold = 5;
+        Assert.Contains("mean of 'VDC'=1.5 < threshold=5", PlanLog.Of(PlanWith(producer, average)));
+    }
+
+    /// The plain sum of the first two overflows. It has always decided this step, so a mean that avoids the overflow must not turn the result into a pass.
+    [Theory]
+    [InlineData(-1e308, -1e308, Verdict.Fail)]
+    [InlineData(1e308, 1e308, Verdict.Fail)]
+    [InlineData(-1e307, -1e307, Verdict.Pass)]
+    [InlineData(1e307, 1e307, Verdict.Pass)]
+    [InlineData(1e307, 1.1e307, Verdict.Fail)]
+    public void Mean_gte_still_fails_when_the_sum_of_its_readings_overflows(double reading, double threshold, Verdict expected)
+        => Assert.Equal(expected, PlanWith(new MeanGteStep { Instrument = new CountingDmm { Reading = reading }, SampleCount = 2, Threshold = threshold }).Execute().Verdict);
+
     private static ChannelAverageStep AverageFor(ITestStep producer)
         => new() { InputChannel = "VDC", ProducerStepId = producer.Id, Channel = "average", Threshold = 2 };
 
@@ -270,6 +331,7 @@ public sealed class ChannelAverageRuntimeTests
         public double[] Values { get; set; } = [];
         public double[]? LaterValues { get; set; }
         public bool DisableAfterRun { get; set; }
+        public double StartMs { get; set; }
         private int _runs;
 
         public override void Run()
@@ -277,7 +339,7 @@ public sealed class ChannelAverageRuntimeTests
             var values = _runs++ > 0 ? LaterValues ?? Values : Values;
             for (var i = 0; i < values.Length; i++)
             {
-                Results.Publish("Sample", ["Channel", "Value", "ElapsedMs"], "VDC", values[i], i * 5d);
+                Results.Publish("Sample", ["Channel", "Value", "ElapsedMs"], "VDC", values[i], StartMs + (i * 5d));
             }
 
             if (DisableAfterRun)
@@ -315,9 +377,10 @@ public sealed class ChannelAverageRuntimeTests
     private sealed class CountingDmm : HardwareDmm
     {
         public int ReadCount { get; private set; }
+        public double? Reading { get; init; }
         public override string QueryIdn() => "counting";
         public override void ConfigureDcVolts() { }
-        public override double ReadVoltage() => ++ReadCount;
+        public override double ReadVoltage() { ReadCount++; return Reading ?? ReadCount; }
         public override void OutputOff() { }
         public override void Reset() { }
     }

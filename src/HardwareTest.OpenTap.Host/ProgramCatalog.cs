@@ -94,6 +94,8 @@ public sealed class ProgramSidecar
     public double? StationHealthMaxAgeHours { get; set; }
     public string? StationHealthGate { get; set; }
     public string? StationHealthProfileId { get; set; }
+    /// Whether an OpenTAP expression may set `Enabled`, which can skip a check: "warn" (default) or "block".
+    public string? ExpressionOnEnabled { get; set; }
     /// Additional operator acceptance criteria evaluated against explicitly selected bench references.
     public List<BenchReferenceRule>? ReferenceRules { get; set; }
     public string? NativeGpibSimulationScenario { get; set; }

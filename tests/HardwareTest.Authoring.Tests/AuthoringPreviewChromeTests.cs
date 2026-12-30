@@ -48,6 +48,16 @@ public sealed class AuthoringPreviewChromeTests
         Assert.Contains("1.1", chrome.LimitsText, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(2, 4)]
+    [InlineData(4, 2)]
+    public void A_formula_shows_the_lower_limit_that_decides(double threshold, double low)
+    {
+        var preview = MetricPreviewBuilder.From(new MetricDraft("Mean", "rail.mean", PresentationRoles.Passband, "V",
+            new LimitSpec(low, 6, threshold), null, new ExpressionAlgorithm(["VDC"], "mean(VDC)")));
+        Assert.Equal("[4 … 6] V", AuthoringPreviewChromeBuilder.From(preview).LimitsText);
+    }
+
     [Fact]
     public void Timeseries_preview_maps_to_chart_chrome()
     {

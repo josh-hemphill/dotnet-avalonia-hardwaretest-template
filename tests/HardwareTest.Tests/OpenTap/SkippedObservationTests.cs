@@ -312,6 +312,27 @@ public sealed class SkippedObservationTests
         Assert.False(Assert.Single(summary.Steps).Passed);
     }
 
+    /// The reading that was lost stays in the recording, so nothing can judge the others as if they were all.
+    [Theory]
+    [InlineData("Evaluated", "1 volt", "Pass", "999")]
+    [InlineData("Scalar", "1 volt", "Pass", "999")]
+    // An unreadable value is an error, not a measured failure.
+    [InlineData("Evaluated", "1 volt", "Fail", "999")]
+    // Only the placeholder of the skip is unreadable.
+    [InlineData("Evaluated", "1", "Pass", "unknown")]
+    [InlineData("Scalar", "1", "Pass", "unknown")]
+    public async Task A_skip_does_not_hide_an_unreadable_value(string table, string value, string verdict, string placeholder)
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable(table,
+            ["Name", "Value", "Verdict", "SkipReason"], new[] { "1", "2", "3" },
+            new[] { "1", value, placeholder }, new[] { "Pass", verdict, "NA" }, new[] { "", "", "Refurbished" })));
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.Equal(["1", "2", "3"], summary.Samples.Select(row => row.MetricKey));
+        Assert.Equal([1, value == "1" ? 1 : double.NaN, double.NaN], summary.Samples.Select(row => row.Value));
+        Assert.Equal([false, false, true], summary.Samples.Select(row => row.IsSkipped));
+    }
+
     [Theory]
     [InlineData("Pass", RunResult.Passed)]
     [InlineData("Fail", RunResult.Failed)]
@@ -605,7 +626,9 @@ public sealed class SkippedObservationTests
         var reading = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value"],
             new[] { "VDC", "VDC" }, new[] { "1", "bad" }))
         { Name = "Reading" };
-        Assert.Equal(RunResult.Error, (await Execute(temp, new(), Skip(), reading)).Result);
+        var summary = await Execute(temp, new(), Skip(), reading);
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.Equal([1.0, double.NaN], summary.Samples.Where(row => !row.IsSkipped).Select(row => row.Value));
         Assert.Equal(RunResult.Passed, (await Execute(temp, new(), reading)).Result);
     }
 
@@ -717,6 +740,8 @@ public sealed class SkippedObservationTests
         var saved = (await store.LoadAsync(summary.RunId))!;
         Assert.Equal(RunResult.Error, saved.Result);
         Assert.Contains(saved.Samples, row => row.MetricKey == "12.5");
+        if (unreadable is not null)
+            Assert.True(double.IsNaN(Assert.Single(saved.Samples, row => row.MetricKey == "12.6").Value));
         // Without a skip, the step's own result still decides.
         Assert.Equal(RunResult.Passed, (await Execute(temp, new(), new Publisher(results => results.PublishTable("Scalar",
             ["Name", "Value", column], new[] { "12.5" }, new[] { "bad" }, new[] { "Fail" })))).Result);

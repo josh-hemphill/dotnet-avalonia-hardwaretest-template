@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Package Name="HardwareTest Basic" xmlns="http://opentap.io/schemas/package" Version="0.2.0" OS="Windows,Linux,MacOS">
+<Package Name="HardwareTest Basic" xmlns="http://opentap.io/schemas/package" Version="0.3.0" OS="Windows,Linux,MacOS">
   <Description>HardwareTest operator, safety, identity, and demo measure steps. Does not include the VISA broker adapter.</Description>
   <Owner>HardwareTest</Owner>
   <Dependencies>
@@ -9,5 +9,8 @@
     <File Path="HardwareTest.OpenTap.Plugins.Basic.dll">
       <SetAssemblyInfo Attributes="Version" />
     </File>
+    <!-- Shared statistics and formula engine used by the analysis steps. -->
+    <File Path="HardwareTest.FormulaEngine.dll" />
+    <File Path="Parlot.dll" />
   </Files>
 </Package>

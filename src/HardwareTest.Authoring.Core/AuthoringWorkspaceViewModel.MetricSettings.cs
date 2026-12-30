@@ -1,3 +1,4 @@
+using HardwareTest.FormulaEngine;
 using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Authoring;
@@ -23,19 +24,23 @@ public sealed partial class AuthoringWorkspaceViewModel
         => HasMetricPresentation && SelectedMetric is { } metric
            && (AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true
                || ((AuthoringCriteria.UsesUnitAwareSpectrum(metric) || AuthoringCriteria.CollectsScalarSeries(metric)
+                   || AuthoringCriteria.FormulaCheckKind(metric) is not null
                    || metric.Source is MeasureSource { FunctionId: "Device.SpectrumAnalyzerMarkerY" }) && !string.IsNullOrWhiteSpace(Threshold)));
 
     public bool ShowBandLimits
         => HasMetricPresentation && SelectedMetric is { } metric
            && (AuthoringCriteria.Requirements(metric)?.RequiresBand == true
                || metric.Source is MeasureSource { FunctionId: "Device.SpectrumAnalyzerMarkerY" }
-               || ((AuthoringCriteria.UsesUnitAwareSpectrum(metric) || AuthoringCriteria.CollectsScalarSeries(metric))
+               || AuthoringCriteria.TakesNumberLimits(metric)
+               || ((AuthoringCriteria.UsesUnitAwareSpectrum(metric) || AuthoringCriteria.CollectsScalarSeries(metric)
+                       || AuthoringCriteria.FormulaCheckKind(metric) == FormulaKind.Condition)
                    && (!string.IsNullOrWhiteSpace(LimitLow) || !string.IsNullOrWhiteSpace(LimitHigh))));
 
     public bool HasPassDecision => ShowBandLimits || ShowThreshold;
 
     public string FormulaHelp =>
-        "Choose deployment or exploration. Exploration is saved unchanged and excluded from the built plan.";
+        "Calculate one value, or a condition such as max(VDC) < 3.4, from earlier channels. "
+        + "To name a value, put it on its own line: peak = max(VDC). The last line is the result.";
 
     public string FormulaSaveNote => CurrentFormulaSaveOutcome.Message;
 
@@ -367,7 +372,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             var wantAlgorithm = SelectedMetric?.Source is AlgorithmSource;
             var ids = AuthoringFunctionCatalog.All
                 .Where(spec => spec.IsAlgorithm == wantAlgorithm
-                               && spec.Id != AuthoringFunctionIds.BasicApplyTransferFunction)
+                               && !AuthoringFunctionCatalog.HasOwnEditor(spec.Id))
                 .Select(spec => spec.Id)
                 .ToList();
             var current = MetricFunctionId;
@@ -426,7 +431,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             }
 
             if (!AuthoringFunctionCatalog.TryGet(id, out var spec)
-                || spec.Id == AuthoringFunctionIds.BasicApplyTransferFunction
+                || AuthoringFunctionCatalog.HasOwnEditor(spec.Id)
                 || spec.IsAlgorithm != (SelectedMetric?.Source is AlgorithmSource))
             {
                 return;

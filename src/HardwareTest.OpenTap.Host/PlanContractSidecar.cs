@@ -39,6 +39,7 @@ internal static class PlanContractSidecar
         "stationHealthMaxAgeHours",
         "stationHealthGate",
         "stationHealthProfileId",
+        "expressionOnEnabled",
         "referenceRules",
         "spectrumEnvelopes",
         "nativeGpibSimulationScenario",
@@ -133,6 +134,11 @@ internal static class PlanContractSidecar
             findings.Add(Error(PlanContractValidator.Codes.SidecarInvalid, $"Sidecar {planId}.program.json: {spectrumError}"));
         }
         AnalyzeStationHealth(parsed, planId, findings);
+        if (!PlanExpressionChecks.IsKnownRule(parsed.ExpressionOnEnabled))
+        {
+            findings.Add(Error(PlanContractValidator.Codes.SidecarExpressionOnEnabled,
+                $"Sidecar {planId}.program.json expressionOnEnabled '{parsed.ExpressionOnEnabled}' is unknown. Use warn or block."));
+        }
         foreach (var error in BenchReferenceEvaluator.ValidateRules(parsed.ReferenceRules ?? []))
         {
             findings.Add(Error(PlanContractValidator.Codes.ReferenceRules,

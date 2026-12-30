@@ -151,6 +151,10 @@ public static class AuthoringInspectorCopy
             AuthoringFunctionIds.BasicApplyTransferFunction,
             "Apply transfer function",
             "Discrete SISO IIR from numerator/denominator/Ts."),
+        [AuthoringFunctionIds.BasicFormulaCheck] = new(
+            AuthoringFunctionIds.BasicFormulaCheck,
+            "Formula check",
+            "One value or condition calculated from earlier channels."),
         [AuthoringFunctionIds.BasicIdentityCheck] = new(
             AuthoringFunctionIds.BasicIdentityCheck,
             "Identity check",

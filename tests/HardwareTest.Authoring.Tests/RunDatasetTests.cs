@@ -30,6 +30,20 @@ public sealed class RunDatasetTests
         Assert.Equal(2, run.Samples.Count);
     }
 
+    /// The step that recorded the skip shows that the second repeat ran, but it is not another publisher of the channel.
+    [Fact]
+    public void A_skip_proves_its_repeat_but_is_no_result_of_the_channel()
+    {
+        var (step, loop) = (Guid.NewGuid(), Guid.NewGuid());
+        StoredSample Row(Guid producer, int repeat, double value) => new() { ProducerStepId = producer, StepRunId = Guid.NewGuid(), LoopRunId = loop, LoopPath = "Repeat", IterationIndex = repeat, Channel = "VDC", Value = value };
+        var skip = Row(Guid.NewGuid(), 2, double.NaN);
+        (skip.IsScalar, skip.MetricKey, skip.RowVerdict, skip.SkipReason) = (true, "VDC", "N/A", "No fixture");
+        var recording = new RecordingIndex(new TestRunRecord { Samples = [Row(step, 1, 4), skip] });
+        Assert.Equal(4, Assert.Single(recording.Named("VDC")).Value);
+        RunDatasetBinder.RequireOneProducer(recording, "VDC", _ => false, []);
+        Assert.Equal([1, 2], recording.RepeatsOf([step], ["VDC"]).Select(repeat => repeat.Iteration));
+    }
+
     [Fact]
     public void Diagnostic_sample_preview_retains_its_original_scope_and_refuses_inconsistent_evidence()
     {
@@ -168,6 +182,7 @@ public sealed class RunDatasetTests
         {
             Measure =
             [
+                Acquire(),
                 new MetricNode(new MetricDraft(
                     "Formula",
                     "VDC.mean",
@@ -182,6 +197,28 @@ public sealed class RunDatasetTests
         Assert.Contains(AuthoringCompileCodes.MissingLimits, ex.Message, StringComparison.Ordinal);
     }
 
+    /// The Operator always writes these names. Another tool may leave them empty with null.
+    [Fact]
+    public void Names_that_a_recording_leaves_empty_with_null_can_be_read()
+    {
+        var root = AuthoringBuildSnapshotTests.Temp();
+        try
+        {
+            var path = Path.Combine(root, "run.json");
+            var written = new TestRunRecord { PlanId = "sample", Samples = [new StoredSample { Channel = "name", StepPath = "name", MetricKey = "VDC", Value = 3 }] };
+            File.WriteAllText(path, JsonSerializer.Serialize(written, AppJsonContext.Default.TestRunRecord).Replace("\"name\"", "null", StringComparison.Ordinal));
+            var dataset = RunDatasetCatalog.Load(path);
+            var draft = FormulaDraft("sample") with
+            {
+                Measure = [Acquire(), new MetricNode(new MetricDraft("Peak", "peak", PresentationRoles.Scalar, "V", new LimitSpec(null, 5, null), null, new ExpressionAlgorithm(["VDC"], "max(VDC)")))],
+            };
+            // The editor reads a copy that it makes from the text of the file.
+            foreach (var run in new[] { dataset.Run, dataset.RecordingSnapshot!.Restore() })
+                Assert.Equal(3, Assert.Single(FormulaDatasetEval.EvaluateProgram(draft, run)).Value);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void Transfer_function_evals_on_elapsed_recording()
     {
@@ -193,6 +230,7 @@ public sealed class RunDatasetTests
             [],
             [],
             [
+                Acquire(),
                 new MetricNode(new MetricDraft(
                     "Filter",
                     "VDC.filt",
@@ -208,7 +246,7 @@ public sealed class RunDatasetTests
         Assert.Equal(0.5, results[0].Value);
         Assert.Equal(0.5, results[1].Value);
         var preview = MetricPreviewBuilder.From(
-            ((MetricNode)draft.Measure[0]).Metric,
+            ((MetricNode)draft.Measure[1]).Metric,
             null,
             RunDatasetBinder.SeriesByMetric(dataset.Run));
         Assert.Equal(0.5, preview.CannedSamples[0]);
@@ -492,6 +530,40 @@ public sealed class RunDatasetTests
         Assert.Contains("extra", series.Keys);
     }
 
+    /// Every sample has another display name. Each name finds all samples of the channel, and they share one list, so the cost does not grow with names times samples.
+    [Fact]
+    public void Many_display_names_of_one_channel_share_its_samples()
+    {
+        var step = Guid.NewGuid();
+        var samples = Enumerable.Range(0, 5000).Select(index => new StoredSample { Channel = "V", MetricKey = $"V{index}", Value = index, ElapsedMs = index * 5, ProducerStepId = step, StepRunId = step }).ToList();
+        var series = RunDatasetBinder.SeriesByMetric(new TestRunRecord { Samples = samples });
+        Assert.Equal(5001, series.Count);
+        Assert.Equal(samples, series["V"]);
+        Assert.All(series.Values, named => Assert.Same(series["V"], named));
+    }
+
+    /// Two channels with the same thousands of display names. Such a name does not say which channel is meant, so it finds nothing to read.
+    [Fact]
+    public void Names_that_belong_to_the_same_two_channels_share_their_samples()
+    {
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        var samples = Enumerable.Range(0, 4000).Select(index => new StoredSample
+        {
+            Channel = index % 2 == 0 ? "V" : "I", MetricKey = $"M{index / 2}", Value = index, ProducerStepId = index % 2 == 0 ? first : second, StepRunId = index % 2 == 0 ? first : second
+        }).ToList();
+        var run = new TestRunRecord { Samples = samples };
+        var recording = new RecordingIndex(run);
+        Assert.Equal(samples, recording.Named("M0"));
+        Assert.Same(recording.Named("M0"), recording.Named("m1999"));
+        var series = RunDatasetBinder.SeriesByMetric(run);
+        Assert.Equal(samples.Where(sample => sample.Channel == "V"), series["V"]);
+        Assert.Equal(samples.Where(sample => sample.Channel == "I"), series["I"]);
+        Assert.Empty(series["M0"]);
+    }
+
+    private static MetricNode Acquire() => new(new MetricDraft("Acquire", "VDC", PresentationRoles.Timeseries, "V", null, null,
+        new MeasureSource("DMM", AuthoringFunctionIds.BasicAcquireVoltage, new Dictionary<string, string> { ["SampleCount"] = "8", ["IntervalMs"] = "5" })));
+
     private static ProgramDraft FormulaDraft(string planId)
         => new(
             planId,
@@ -499,6 +571,7 @@ public sealed class RunDatasetTests
             [],
             [],
             [
+                Acquire(),
                 new MetricNode(new MetricDraft(
                     "Formula",
                     "VDC.mean",

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Time;
+using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Host;
@@ -323,10 +324,11 @@ internal sealed partial class ProgressResultListener : ResultListener
         var intervalStartCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "IntervalStart") : null;
         var coordinateEndCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CoordinateEnd") : null;
         var maximumCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "Maximum") : null;
+        // An ordinary sample without a Value column is kept as a missing number, so that a check over the recording cannot pass without it.
         if (valueCol is null)
         {
             RequireNoRows(stepRunId, result);
-            return;
+            if (capture) return;
         }
 
         var step = ExecutionStep(stepRunId);
@@ -334,13 +336,13 @@ internal sealed partial class ProgressResultListener : ResultListener
         var workflow = WorkflowObservationTables.HasWorkflowFields(result);
         var markerSeries = workflow && step is Plugins.Instruments.IRegisteredDeviceTransportStep { RequiredOperations: ["SpectrumAnalyzerMarkerY"] };
         var captureBatch = capture && _progress is not null ? new List<MeasurementSampleEvent>(captureBatchSize) : null;
-        for (var i = 0; i < valueCol.Data.Length; i++)
+        for (var i = 0; i < (valueCol?.Data.Length ?? result.Rows); i++)
         {
-            var rawValue = valueCol.Data.GetValue(i);
-            // Converting an empty cell gives zero, which would look like a reading.
-            var value = rawValue is null or DBNull ? double.NaN : Convert.ToDouble(rawValue);
-            // Converting a Boolean or a named state also gives a number, but beside a skip it is no reading.
-            if (rawValue is bool or Enum) _ = _incompleteRows.Add(stepRunId);
+            var rawValue = valueCol?.Data.GetValue(i);
+            // Keep missing numbers in the recording. A malformed cell, Boolean or named state
+            // also makes the evidence incomplete if this run includes a skip.
+            if (!ResultCell.TryNumber(rawValue, out var value) || rawValue is bool or Enum)
+                _ = _incompleteRows.Add(stepRunId);
             var channel = channelCol is null ? "VDC" : Convert.ToString(channelCol.Data.GetValue(i)) ?? "VDC";
             var rawIndex = indexCol is not null && i < indexCol.Data.Length ? indexCol.Data.GetValue(i) : null;
             var index = rawIndex is null or DBNull ? (int?)null : Convert.ToInt32(rawIndex);
@@ -363,6 +365,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 Channel = channel,
                 Timestamp = ts,
                 IsCapture = capture,
+                IsUnnamed = !capture && (channelCol is null || channel.Length == 0),
                 SampleIndex = indexCol is null ? capture ? i : null : index,
                 CaptureId = ReadCaptureText(captureIdCol, i),
                 CaptureCoordinateBasis = ReadCaptureText(basisCol, i),
@@ -527,18 +530,12 @@ internal sealed partial class ProgressResultListener : ResultListener
                     continue;
                 }
             }
+            // An unreadable value is kept as a missing number, so the recording shows that a reading was lost.
             var cell = valueCol is not null && i < valueCol.Data.Length ? valueCol.Data.GetValue(i) : null;
-            double value;
-            try { value = cell is null or DBNull ? double.NaN : Convert.ToDouble(cell); }
-            catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException)
-            {
-                if (evaluated || hasSkips) Observe(stepRunId, Observations.Error);
-                if (!hasSkips) throw; // Retain existing handling of malformed legacy tables.
-                // Keep the row beside its skipped siblings so the record shows what failed.
-                value = double.NaN;
-            }
-            if (!skipped && cell is bool or Enum) _ = _incompleteRows.Add(stepRunId);
-            if (skipped && double.IsInfinity(value)) Observe(stepRunId, Observations.Error);
+            var readable = ResultCell.TryNumber(cell, out var value);
+            if ((!readable && (evaluated || hasSkips)) || (skipped && double.IsInfinity(value)))
+                Observe(stepRunId, Observations.Error);
+            if (!skipped && (!readable || cell is bool or Enum)) _ = _incompleteRows.Add(stepRunId);
             var name = nameCol is null || i >= nameCol.Data.Length
                 ? "Scalar"
                 : Convert.ToString(nameCol.Data.GetValue(i)) ?? "Scalar";
@@ -551,6 +548,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             {
                 Timestamp = ReadTimestamp(timestampCol, i),
                 Value = value,
+                IsScalar = true,
                 StepPath = stepPath,
                 ResultSource = TryReadResultSource(sourceCol, i),
                 IsTrainingMeasurement = step is Plugins.Basic.ReportStationHealthStep,
@@ -738,21 +736,8 @@ internal sealed partial class ProgressResultListener : ResultListener
             return null;
         }
 
-        var raw = column.Data.GetValue(index);
-        if (raw is null or DBNull)
-        {
-            return null;
-        }
-
-        try
-        {
-            var value = Convert.ToDouble(raw);
-            return double.IsFinite(value) ? value : null;
-        }
-        catch
-        {
-            return null;
-        }
+        var value = ResultCell.Number(column.Data.GetValue(index));
+        return double.IsFinite(value) ? value : null;
     }
 
     private static double? ReadCaptureExtent(ResultColumn? column, int index)

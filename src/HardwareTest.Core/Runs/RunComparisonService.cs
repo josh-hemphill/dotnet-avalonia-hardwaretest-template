@@ -1,4 +1,5 @@
 using HardwareTest.Core.Text;
+using HardwareTest.FormulaEngine;
 
 namespace HardwareTest.Core.Runs;
 
@@ -201,7 +202,7 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
             {
                 var units = g.Select(s => string.IsNullOrWhiteSpace(s.Unit) ? null : s.Unit)
                     .Distinct(StringComparer.Ordinal).Take(2).ToArray();
-                return units.Length == 1 ? ((double? Mean, string? Unit))(g.Average(s => s.Value), units[0]) : (null, null);
+                return units.Length == 1 ? ((double? Mean, string? Unit))(SeriesStatistics.Mean([.. g.Select(s => s.Value)]), units[0]) : (null, null);
             }, StringComparer.OrdinalIgnoreCase);
 
     private static RunComparisonReport Empty(string currentRunId, string summary)

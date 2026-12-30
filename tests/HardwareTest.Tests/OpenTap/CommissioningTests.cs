@@ -228,6 +228,7 @@ public sealed class CommissioningTests
         finally { export.Close(); }
         Assert.Null(listener.InstrumentPublicationError);
         Assert.Equal(4, run.Samples.Count);
+        Assert.All(run.Samples, sample => Assert.True(sample.IsScalar));
         Assert.Equal(3, run.Commissioning.Count);
         Assert.Equal(4, run.CommissioningUses.Count);
         var store = new FileRunStore(temp.RunsDirectory);

@@ -18,8 +18,8 @@ public sealed class FormulaCompletionTests
     public void CompletionsFor_filters_prefix_and_never_offers_fft()
     {
         var items = FormulaCatalog.CompletionsFor("me", ["VDC", "fft"]);
-        Assert.Contains(items, item => item.Name == "mean" && item.Packs);
-        Assert.Contains(items, item => item.Name == "median" && !item.Packs);
+        Assert.Contains(items, item => item.Name == "mean" && item.Kind == "function");
+        Assert.Contains(items, item => item.Name == "median" && item.Kind == "function");
         Assert.DoesNotContain(items, item => item.Name == "std");
         Assert.DoesNotContain(items, item => item.Name == "fft");
         Assert.DoesNotContain(FormulaCatalog.Completions(["fft"]), item => item.Name == "fft");

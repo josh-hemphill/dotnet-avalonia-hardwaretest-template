@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using HardwareTest.FormulaEngine;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
@@ -13,7 +15,8 @@ public sealed partial class PlanCompiler
         IReadOnlyDictionary<string, string>? incompleteFields = null, IReadOnlyList<Guid>? scopeNodes = null,
         Action<double>? scalarExample = null, Guid? onlyNodeId = null)
     {
-        var producers = new Dictionary<string, List<ITestStep>>(StringComparer.OrdinalIgnoreCase);
+        // Immutable, so each step can keep what precedes it without a copy.
+        var producers = ImmutableDictionary.Create<string, ImmutableList<ITestStep>>(StringComparer.OrdinalIgnoreCase);
         var validations = new Dictionary<ITestStep, Action>(ReferenceEqualityComparer.Instance);
         var completed = new HashSet<ITestStep>(ReferenceEqualityComparer.Instance);
         foreach (var step in FlattenSectionSteps(steps))
@@ -25,7 +28,7 @@ public sealed partial class PlanCompiler
             if (step is ChannelAverageStep average)
             {
                 output = average.Channel;
-                var preceding = Snapshot(producers);
+                var preceding = producers;
                 validate = () =>
                 {
                     if (completed.Contains(step)) return;
@@ -49,8 +52,36 @@ public sealed partial class PlanCompiler
                     if (bindProducer)
                     {
                         average.ProducerStepId = matches[0].Id;
+                        average.RefuseOtherPublishers = true;
                         average.Unit = OpenTapPresentation.TryReadMixin(step)?.YUnit ?? string.Empty;
                         average.Channel = OpenTapPresentation.TryReadMixin(step)?.ChannelKey ?? average.Channel;
+                    }
+                    _ = completed.Add(step);
+                };
+            }
+            else if (step is FormulaCheckStep check)
+            {
+                output = check.Channel;
+                var preceding = producers;
+                validate = () =>
+                {
+                    if (completed.Contains(step)) return;
+                    RequireCompleteInput(step.Id, incompleteFields);
+                    foreach (var scope in scopeNodes ?? []) RequireCompleteInput(scope, incompleteFields);
+                    RequireKnownScope(safeScope);
+                    var ast = FormulaParser.Parse(check.Formula);
+                    if (FormulaEvaluator.Guard(() => FormulaCriterion.Issue(ast, check.LimitLow, check.LimitHigh)) is { } issue)
+                        throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: '{step.Name}': {issue}.");
+                    FormulaLowerer.RequireDistinctNames(ast, preceding.ContainsKey);
+                    foreach (var input in ast.Channels)
+                    {
+                        RequireSampleInput(preceding, input, filter: false, out var matches);
+                        ValidateDependencies(matches, validations, incompleteFields);
+                    }
+                    if (bindProducer)
+                    {
+                        check.Unit = OpenTapPresentation.TryReadMixin(step)?.YUnit ?? check.Unit;
+                        check.Channel = OpenTapPresentation.TryReadMixin(step)?.ChannelKey ?? check.Channel;
                     }
                     _ = completed.Add(step);
                 };
@@ -58,7 +89,7 @@ public sealed partial class PlanCompiler
             else if (step is ApplyTransferFunctionStep filter)
             {
                 output = filter.Channel;
-                var preceding = Snapshot(producers);
+                var preceding = producers;
                 validate = () =>
                 {
                     if (completed.Contains(step)) return;
@@ -68,6 +99,7 @@ public sealed partial class PlanCompiler
                     RequireSampleInput(preceding, filter.InputChannel, filter: true, out var matches);
                     ValidateDependencies(matches, validations, incompleteFields);
                     RequireFilterGrid(matches, filter);
+                    if (bindProducer) filter.RefuseOtherPublishers = true;
                     _ = completed.Add(step);
                 };
             }
@@ -85,8 +117,7 @@ public sealed partial class PlanCompiler
             var channel = DeclaredChannel(step);
             if (!string.IsNullOrWhiteSpace(channel))
             {
-                if (!producers.TryGetValue(channel, out var list)) producers[channel] = list = [];
-                list.Add(step);
+                producers = producers.SetItem(channel, producers.GetValueOrDefault(channel, []).Add(step));
             }
         }
     }
@@ -106,9 +137,6 @@ public sealed partial class PlanCompiler
         }
     }
 
-    private static Dictionary<string, List<ITestStep>> Snapshot(Dictionary<string, List<ITestStep>> producers)
-        => producers.ToDictionary(pair => pair.Key, pair => pair.Value.ToList(), StringComparer.OrdinalIgnoreCase);
-
     private static void ValidateDependencies(IReadOnlyList<ITestStep> producers, Dictionary<ITestStep, Action> validations,
         IReadOnlyDictionary<string, string>? incompleteFields)
     {
@@ -121,10 +149,14 @@ public sealed partial class PlanCompiler
 
     internal static void RequireCompleteInput(Guid nodeId, IReadOnlyDictionary<string, string>? incompleteFields)
     {
-        var key = incompleteFields?.Keys.Order(StringComparer.Ordinal).FirstOrDefault(key => key.StartsWith($"{nodeId:D}/", StringComparison.Ordinal));
-        if (key is not null)
-            throw new AuthoringWorkspaceException($"BUILD_INCOMPLETE: Deployment field '{key[(key.IndexOf('/') + 1)..]}' on step '{nodeId:D}' contains incomplete numeric text. Repair this field before deploying.");
+        if (IncompleteInput(nodeId, incompleteFields) is { } issue) throw new AuthoringWorkspaceException(issue);
     }
+
+    /// Null when every number on the step is finished; otherwise which field is not.
+    internal static string? IncompleteInput(Guid nodeId, IReadOnlyDictionary<string, string>? incompleteFields)
+        => incompleteFields?.Keys.Order(StringComparer.Ordinal).FirstOrDefault(key => key.StartsWith($"{nodeId:D}/", StringComparison.Ordinal)) is { } key
+            ? $"BUILD_INCOMPLETE: Deployment field '{key[(key.IndexOf('/') + 1)..]}' on step '{nodeId:D}' contains incomplete numeric text. Repair this field before deploying."
+            : null;
 
     private static void RequireKnownScope(bool safeScope)
     {
