@@ -8300,6 +8300,31 @@ test("a copy checks the final loose continuation after replacing an embedded anc
         assert.deepEqual(w.file(), saved);
     }
 });
+test("identical suite names require an explicit choice for the first manual draft", () => {
+    for (const key of ["Meter", "meter-draft"]) for (const withdraw of [false, true])
+    for (const target of [0, 1]) for (const reverse of [false, true]) {
+        const p = signedManual("Meter");
+        const w = world();
+        w.load([manualBackup(p)]);
+        w.col = C.expect(w.col, ["Spare"]);
+        C.renameSuite(w.col.suites[1], "Meter");
+        if (reverse) w.col.suites.reverse();
+        const saved = w.file();
+        M.apply(p, { type: "import", data: draft(key) });
+        if (withdraw) M.apply(p, { type: "reopen", id: 1 });
+        else review(p, 2);
+        const r = w.load([manualBackup(p)]);
+        assert.deepEqual(r.changes, []);
+        assert.match(r.problems[0].message, /More than one suite.*intended suite/);
+        assert.deepEqual(w.file(), saved);
+        const chosen = w.load([manualBackup(p)], target);
+        assert.deepEqual(chosen.problems, []);
+        assert.equal(chosen.changes[0].suite, target);
+        assert.equal(w.col.suites[target].key, key);
+        assert.deepEqual(w.projects.get(w.col.suites[target].project).events, p.events);
+        assert.equal(w.col.suites[1 - target].key, null);
+    }
+});
 test("a sibling draft in the same batch cannot hide a competing manual name by arriving first", () => {
     for (const reverse of [false, true]) for (const firstDraft of [false, true]) {
         const p = signedManual("Meter");

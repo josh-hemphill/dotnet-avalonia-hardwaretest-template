@@ -308,7 +308,7 @@ function auditList(suites) {
                 "opensuite",
                 `<span class="mark">${icon(questions ? "block" : "note")}</span><span>${esc(questions ? question.text : finding.text)}<small>${esc(s.name)} / ${esc(test.name)}</small></span><span class="tag">${esc(questions ? question.owner : finding.actor)}</span>${icon("next")}`,
                 "row",
-                s.project + " " + test.id,
+                s.project + " " + test.id + " " + audit.versions.get(s.project),
             ),
         )
         .join("")}</div>`;
@@ -921,9 +921,22 @@ async function auditAction(action, arg) {
         case "collectionmenu":
             return collectionMenu();
         case "opensuite": {
-            const [id, test] = arg.split(" ");
+            const [id, test, displayedVersion] = arg.split(" ");
+            if (test) {
+                // An overview link holds a local number, valid only for
+                // the snapshot that supplied the question or finding.
+                const shown = Number(displayedVersion);
+                await refreshProgress();
+                if (audit.versions.get(id) !== shown) {
+                    auditPage();
+                    focusHeading();
+                    return toast("This suite changed. Choose an item from the updated list.");
+                }
+                const cursor = store.recall(id) ?? fresh();
+                return install(id, shown, audit.projects.get(id), { ...cursor, id: Number(test), testKey: undefined });
+            }
             await loadProject(id);
-            return navigate(Number(test) || 0);
+            return navigate();
         }
         case "nextsuite": {
             try {

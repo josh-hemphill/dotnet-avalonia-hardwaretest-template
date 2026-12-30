@@ -643,6 +643,56 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
+    if (part === "stalequestion" || part === "stalecursor") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const input = await p.evaluate(async (example) => {
+            const data = C.expect(C.create("Rack", "", "", "rack"), ["Meter"]);
+            const first = example.tests[0];
+            const second = { ...first, id: "other", name: "Other test" };
+            const draft = { ...example, project: "Meter", tests: [first, second] };
+            const initial = M.project("Meter");
+            M.apply(initial, { type: "import", data: draft });
+            data.suites[0].project = "meter";
+            await store.put("meter", 0, M.record(initial));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            const incoming = M.project("Meter");
+            M.apply(incoming, { type: "import", data: { ...draft, tests: [second] } });
+            M.apply(incoming, { type: "import", data: draft });
+            M.apply(incoming, { type: "evidence", kind: "Finding", id: 1, actor: "Mel", text: "Peer finding" });
+            return M.record(incoming);
+        }, example);
+        await click("Open questions · 2");
+        const title = "Check loaded output";
+        const other = await ctx.newPage();
+        await other.goto(url);
+        await other.waitForSelector(".suites");
+        if (part === "stalecursor") {
+            await row(title);
+            await p.waitForSelector(".reader");
+        }
+        await other.evaluate(async (data) => {
+            await load(audit, { inputs: [{ file: "Meter.project.json", kind: "backup", data }], problems: [] });
+        }, input);
+        await other.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        assert.deepEqual(await other.evaluate(() => audit.projects.get("meter").tests.map((t) => t.name)), ["Other test", title]);
+        if (part === "stalecursor") await p.evaluate(() => loadProject("meter"));
+        else {
+            await row(title);
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.evaluate(() => project && selected().name || null), null);
+            assert.match(await p.innerText("#toast"), /changed.*list/i);
+            assert.equal(await p.locator(".reader").count(), 0);
+            await row(title);
+        }
+        await p.waitForSelector(".reader");
+        assert.deepEqual(await p.evaluate(() => [selected().name, selected().id]), [title, 2]);
+        assert.deepEqual(await p.evaluate(async () => (await store.read("meter")).data.events), input.events);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a reordered backup cannot redirect a stale test link · " + part);
+        return ctx.close();
+    }
     if (["staleprojectcopy", "stalelistingcopy", "stalemissingcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -896,6 +946,7 @@ async function run(browser, part) {
         "manualnamesakeoldcopy", "manualnamesakedraftidoldcopy",
         "manualnamesakedraftidfresh",
         "manualnamesakedraftidboundoldcopy",
+        "manualnamesakedraftduplicate",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -905,6 +956,7 @@ async function run(browser, part) {
             const namesake = part.startsWith("manualnamesake");
             const alternative = part.endsWith("case") ? "power-supply" : "Power Supply";
             const data = C.expect(C.create("Rack"), namesake ? ["DC supply", alternative] : ["DC supply"]);
+            if (part.endsWith("draftduplicate")) C.renameSuite(data.suites[0], alternative);
             const own = M.project(["manualfolderduplicate", "manualfolderdated"].includes(part) || part.includes("draftid") ? "DC supply" : "Power Supply");
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -940,7 +992,7 @@ async function run(browser, part) {
                     if (!draft) input.suites[1].needsDraft = true;
                 }
                 if (draft) M.apply(own, { type: "import", data: draft });
-                if (part === "manualnamesakedraftentry") M.apply(own, { type: "reopen", id: 1 });
+                if (part === "manualnamesakedraftentry" || part.endsWith("draftduplicate")) M.apply(own, { type: "reopen", id: 1 });
                 else if (draft) M.apply(own, { type: "review", id: 2, actor: "Lee" });
                 else M.apply(own, { type: "reopen", id: 1 });
                 if (part === "manualnamesakedraftcopy") input.suites.forEach((s, i) => (s.id = "row" + i));
@@ -974,6 +1026,33 @@ async function run(browser, part) {
             const idMatch = part.includes("draftid");
             const backup = data.backup ?? data.entries?.[0] ?? data.suites?.[0].project ?? data;
             const draftId = idMatch ? "power-supply" : "meter-draft";
+            if (part.endsWith("draftduplicate")) {
+                await click("Import files");
+                await p.setInputFiles("[name=file]", pack(data));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                assert.match(await p.innerText("dialog"), /More than one suite.*intended suite/);
+                await close();
+                assert.deepEqual(await p.evaluate(() => store.read()), saved);
+                await p.getByRole("button", { name: "Actions for Power Supply", exact: true }).first().click();
+                await inDialog("Load a newer draft or backup");
+                await p.setInputFiles("[name=file]", pack(data));
+                await inDialog("Load");
+                await inDialog("Load decisions");
+                await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await p.evaluate(() => {
+                    const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                    const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                    return [suites[0].project.events, suites[0].key, !!suites[1].project, rows.some((row) => row.includes("Mel"))];
+                }), [data.events, draftId, false, false]);
+                assert.deepEqual(errors, []);
+                console.log("PASS · identical names require an explicit suite for a manual withdrawal");
+                return ctx.close();
+            }
             const incoming = data.backup ? [{ ...pack(data.input), name: "earlier.json" },
                 { ...pack(backup), name: "DC_supply.project.json" }] : [pack(data)];
             if (part.endsWith("pair")) {
@@ -6374,6 +6453,7 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftidoldcopy");
         await run(browser, "manualnamesakedraftidfresh");
         await run(browser, "manualnamesakedraftidboundoldcopy");
+        await run(browser, "manualnamesakedraftduplicate");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
@@ -6393,6 +6473,8 @@ async function run(browser, part) {
         await run(browser, "blankpacked");
         await run(browser, "missinglink");
         await run(browser, "staleprojectcopy");
+        await run(browser, "stalequestion");
+        await run(browser, "stalecursor");
         await run(browser, "stalelistingcopy");
         await run(browser, "stalemissingcopy");
         await run(browser, "manualfolderduplicate");

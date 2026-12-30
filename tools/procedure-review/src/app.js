@@ -64,6 +64,9 @@ const firstNote = (t) =>
 function navigate(id = 0) {
     if (id && !view.id) view.scroll = window.scrollY;
     view.id = id;
+    // Another tab can adopt a backup that numbers the same draft
+    // tests differently. Keep the draft identity with the local cursor.
+    view.testKey = id ? selected().key : undefined;
     peek = "";
     folds.clear();
     noteIndex = id ? firstNote(selected()) : 0;
@@ -147,7 +150,8 @@ function install(id, v, p, cursor) {
     version = v;
     syncSuite();
     view = cursor || fresh();
-    if (view.id && !project.tests.some((t) => t.id === view.id)) view.id = 0;
+    if (view.id && view.testKey) view.id = project.tests.find((t) => t.key === view.testKey)?.id ?? 0;
+    else if (view.id && !project.tests.some((t) => t.id === view.id)) view.id = 0;
     if (!offline) store.remember("last", id);
     navigate(view.id);
 }

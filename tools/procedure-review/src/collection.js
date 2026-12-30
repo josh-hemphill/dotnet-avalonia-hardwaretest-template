@@ -3224,9 +3224,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     const prior = input.priorManualEvents;
                     if ((!before?.events.length && !s.key && prior && restored && !startsWith(prior, restored.events)) ||
                         (continuesHistory && !s.key && manualHistory(before))) {
-                        const alternative = (label) => similar(placementNames, [suiteLabel(label)])
-                            .find((row) => row !== s && emptyBefore.has(row))?.name;
-                        if (!inferred || inferred === s.name) inferred = alternative(restored.name);
+                        const alternative = (label) => {
+                            const matches = similar(placementNames, [suiteLabel(label)])
+                                .filter((row) => row !== s && emptyBefore.has(row));
+                            // A name-only confirmation cannot distinguish two
+                            // identical labels. The suite menu selects by row.
+                            if (matches.some((row) => row.name === s.name))
+                                throw Error("More than one suite here has this name. Load the backup from the intended suite.");
+                            return matches[0]?.name;
+                        };
+                        const projectSuite = alternative(restored.name);
+                        if (!inferred || inferred === s.name) inferred = projectSuite;
                         const draftSuite = key && alternative(key);
                         if (draftSuite && draftSuite !== inferred) {
                             change.confirmMatch ??= input.matchedName ?? s.name;
