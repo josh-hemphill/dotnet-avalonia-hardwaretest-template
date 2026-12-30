@@ -258,6 +258,16 @@ async function commit(cmd, after = "stay") {
     const omitted = cmd.type === "import" ? C.absent(next, [cmd.data], cmd.data.project) : 0;
     const kept = omitted ? " · " + plural(omitted, "test") + " missing from this draft, kept here" : "";
     if (!changed) {
+        // No write will check the version or destination. A draft may
+        // match this tab while the saved project has moved on.
+        if (!offline) {
+            if (audit) await refreshListed(true);
+            else {
+                const [saved, lists] = await Promise.all([store.read(projectId), store.collections()]);
+                if (saved?.version !== version || lists.some((x) => x.data.suites.some((s) => s.project === projectId)))
+                    throw Error("Another tab changed or moved this project. Reopen it from Projects and try again.");
+            }
+        }
         dialog.close();
         toast("Already up to date. No decisions changed." + kept);
         return;

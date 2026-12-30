@@ -2763,9 +2763,16 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         }
         // A known ID or history identifies the owner, but a standalone
         // file named for a different suite still needs an explicit choice.
-        if (s && target === null && name === undefined) {
+        if (target === null && name === undefined && (s || brought.size)) {
+            // A new packed row must not steal a filename that already
+            // fits an existing listing (for example Rail-A and Rail_A).
             const { label } = labels(input, listed.map((x) => x.name));
-            const wrong = apart(similar(listed, label), [s]);
+            let filed = similar(listed, label);
+            if (!filed.length && brought.size) {
+                const incoming = labels(input, batch.listings.map((x) => x.name));
+                filed = similar(batch.listings, incoming.label);
+            }
+            const wrong = apart(filed, s ? [s] : contentMatches(batch.listings, own));
             if (wrong) throw misfiled(wrong);
         }
         // Check the project and its filename against both sides
@@ -3378,6 +3385,9 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         const contenders = fallback.size ? inputs.filter((x) => !fallback.has(x) || !x.listingId) : active;
         const { leaves } = claims(next.suites, projects, contenders, brought, loads, replayed);
         const batch = {
+            // Incoming listings can expose a misnamed download even when
+            // their own packed drafts reserve them against loose placement.
+            listings: next.suites.slice(),
             col, next, projects, target, current, attempt, listed, held, touched, fallback, brought,
             ambiguous, accounted, changing, changingNames, leaves, seenProjects, pending, renames,
             problems, siblingHistories, expectedSlot, emptyBefore, manualUpdates, relatives, aliases, changes,

@@ -4525,6 +4525,69 @@ async function run(browser, part) {
         console.log("PASS · compare collection details before saving, cancel, accept and keep newer edits");
         return ctx.close();
     }
+    if (["staleoverview", "stalesuite", "stalealone", "stalemember", "staleattach"].includes(part)) {
+        const overview = part === "staleoverview" || part === "stalemember";
+        const original = { ...example, project: "PSU", tests: [{ ...example.tests[0], notes: [], configuration: "Original" }] };
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async ({ original, part, overview }) => {
+            const own = M.project("PSU");
+            M.apply(own, { type: "import", data: original });
+            await store.put("PSU", 0, M.record(own));
+            if (part !== "stalealone" && part !== "staleattach") {
+                const data = C.create("Rack", "Mel", "", "rack");
+                data.suites.push({ id: "s", name: "PSU", key: "PSU", project: "PSU" });
+                await saveCollection(data, [], { version: 0 });
+                await openCollection("rack");
+            }
+            if (!overview) await loadProject("PSU");
+        }, { original, part, overview });
+        const other = await ctx.newPage();
+        await other.goto(url);
+        await other.waitForSelector(overview ? ".suites" : "button.row");
+        await other.evaluate(async ({ original, part }) => {
+            await loadProject("PSU");
+            if (part === "staleattach") {
+                const next = C.attach(C.create("Rack"), new Map(), [["PSU", project]]);
+                return saveCollection(next, [], { version: 0 });
+            }
+            if (part !== "stalemember") {
+                original.tests[0].configuration = "Revised";
+                await commit({ type: "import", data: original });
+            }
+            await commit({ type: "review", id: 1, actor: "Lee" });
+        }, { original, part });
+        await p.bringToFront();
+        const before = await p.evaluate(() => store.read());
+        const load = async () => {
+            await click(overview ? "Import files" : "Import agent draft");
+            await p.setInputFiles("[name=file]", { ...pack(original), name: "PSU.json" });
+            await inDialog(overview ? "Import" : "Import draft");
+            await p.waitForFunction(() => !busy);
+        };
+        await load();
+        assert.match(await p.evaluate(() => document.querySelector("dialog[open] .dialogError")?.innerText ?? ""),
+            /Another tab.*Reopen/);
+        assert.deepEqual(await p.evaluate(() => store.read()), before);
+        await close();
+        if (overview) await p.evaluate(() => openCollection("rack"));
+        else await p.evaluate(() => loadProject("PSU"));
+        await load();
+        if (!overview) await p.locator("dialog").waitFor({ state: "hidden" });
+        if (overview) {
+            assert.match(await p.innerText("dialog"), part === "stalemember" ? /1 unchanged/ : /1 review reopened/);
+            await close();
+        }
+        await p.reload();
+        await p.waitForSelector(overview ? ".suites" : "button.row");
+        assert.deepEqual(await p.evaluate(() => {
+            const current = project ?? audit.projects.get("PSU");
+            return [current.tests[0].config, current.tests[0].review?.actor ?? null];
+        }), ["Original", part === "stalemember" ? "Lee" : null]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
+        return ctx.close();
+    }
     if (part === "helddraft" || part === "heldbackup") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -7217,6 +7280,11 @@ async function run(browser, part) {
         await run(browser, "helddraft");
         await run(browser, "heldbackup");
         await run(browser, "importtitle");
+        await run(browser, "staleoverview");
+        await run(browser, "stalesuite");
+        await run(browser, "stalealone");
+        await run(browser, "stalemember");
+        await run(browser, "staleattach");
         await run(browser, "siblingsign");
         await run(browser, "copymatch");
         await run(browser, "copygap");

@@ -49,6 +49,12 @@ async function openCollection(id, imported) {
     // A failed read must leave the visible collection and its actions
     // together. Only use the incoming projects as a replay cache.
     const latest = await readCollection(id, false, { cache: imported });
+    // An unchanged import skips the write transaction. Check its plan
+    // against the same snapshot we are about to show with the report.
+    if (imported?.expectedVersion !== undefined &&
+        (latest.version !== imported.expectedVersion || latest.versions.size !== imported.versions.size ||
+            [...latest.versions].some(([key, v]) => imported.versions.get(key) !== v)))
+        throw Error("Another tab changed this collection or a suite. Reopen it from Projects and try again.");
     if (audit?.data.id !== id) leaveCollection();
     if (imported) {
         auditTab = "suites";
@@ -537,7 +543,7 @@ async function saveImport(base, { inputs, problems, carried = [], kept = [], cop
             if (!updated.has(label)) retained.add(label);
     }
     return showSavedCollection(result.next, {
-        cache: { projects, versions },
+        cache: { projects, versions, expectedVersion: changed ? undefined : base.version },
         saved: changed,
         title: "Import saved",
         afterOpen: () => report({ ...result, updated: [...updated], retained: [...retained] }, [...shown, ...result.problems],

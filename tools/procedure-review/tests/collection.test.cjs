@@ -6041,6 +6041,36 @@ test("a returning file named for another suite needs an explicit destination · 
     assert.equal(w.project("PSU").tests[id - 1].review, null);
     assert.deepEqual(w.file().suites[1], before[1]);
 });
+for (const kind of ["draft", "backup"])
+test("a returning file cannot borrow a suite name from a simultaneous collection · " + kind, () => {
+    for (const repeat of [false, true]) for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft("PSU"))]);
+        review(w.project("PSU"));
+        const saved = w.file();
+        const withdrawn = structuredClone(w.project("PSU"));
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const incoming = kind === "backup" ? file(M.record(withdrawn), "Meter.project.json", kind) :
+            file(draft("PSU", (d) => d.tests[0].configuration = "new load"), "Meter.json");
+        const suites = repeat ? [...saved.suites] : [];
+        suites.push({ id: "m", name: "Meter", draft: draft("Meter") });
+        const pair = [incoming, file({ ...saved, suites }, "rack.json", "collection")];
+        const r = w.load(reverse ? pair.reverse() : pair);
+        assert.deepEqual(r.problems.map((x) => x.file), [incoming.file]);
+        assert.match(r.problems[0].message, /file name fits “Meter” but its contents fit “PSU”/);
+        assert.deepEqual(w.project("PSU").events, saved.suites[0].project.events);
+        assert.equal(w.col.suites.length, 2);
+        assert.equal(w.col.suites[1].key, "Meter");
+    }
+});
+test("a draft download counter can also be the number of a listed suite", () => {
+    const w = world();
+    w.load([file(draft("PSU")), file(draft("PSU-1"))]);
+    w.col.suites[1].name = "PSU 1";
+    const load = (key) => w.load([file(draft(key), "PSU (1).json")]);
+    assert.match(load("PSU").problems[0].message, /file name fits “PSU 1” but its contents fit “PSU”/);
+    assert.deepEqual(actions(load("PSU-1")), ["PSU 1 unchanged"]);
+});
 test("a file for a suite that has its draft already does not land in another one", () => {
     const w = world(C.expect(C.create("Audit"), ["Power Supply", "Signals"]));
     w.load([file(draft("rails"), "Power Supply.json")]);
