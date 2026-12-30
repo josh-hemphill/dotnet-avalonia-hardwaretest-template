@@ -1558,7 +1558,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const supersede = (x, y) => {
             if (x.p === y.p) return true;
             const sameName = x.p.name === y.p.name;
-            const owner = y.named[0] ?? x.stored;
+            const owner = y.named[0] ?? y.stored ?? x.stored;
             // A separate listed name or the vacated slot of a renamed
             // project can account for an inferred alias in this manifest.
             const namedTogether = x.input === y.input && sameName && (
@@ -1570,9 +1570,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // Generated download names and collection keys carry labels.
             const generated = /\.project(?: \(\d+\))?\.json$/i.test(file);
             const differentFile = x.filed && !namedTogether &&
-                (generated || (x.entry.looseFile && sameName) || !names.includes(x.p.name)) &&
+                (generated || x.entry.looseFile || !names.includes(x.p.name)) &&
                 !names.some((name) => plain(name) === plain(x.filed));
-            const differentProject = !x.explicit && y.explicit && y.named.length && sameName &&
+            const differentProject = !x.explicit && y.explicit && owner && sameName &&
                 !namedTogether && !names.includes(x.p.name) && projects.get(owner.project)?.name !== x.p.name;
             if (differentFile || differentProject) {
                 const other = differentFile ? x.filed : x.p.name;
@@ -1677,6 +1677,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             const reusesId = (x, y) => x.explicit && x.input.data.id !== col.id &&
                 x.input.data.id !== y.input.data.id && y.named.some((s) =>
                     s.id === sourceId(x.entry) && !continuesBoard(x.entry, s, col, projects, replayed));
+            const separateRows = (x, y) => x.explicit && y.explicit && x.input !== y.input &&
+                x.input.data.id === y.input.data.id && sourceId(x.entry) !== sourceId(y.entry);
             const sameListing = (x, y) => {
                 // Independent collections can assign the same ordinal ID
                 // to different boards. A local name distinguishes the two
@@ -1687,14 +1689,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (distinct && (x.input !== y.input || x.p.name !== y.p.name)) return false;
                 // A suite ID is scoped to its collection. Different rows in
                 // two snapshots of that collection are separate boards too.
-                if (x.explicit && y.explicit && x.input.data.id === y.input.data.id &&
-                    sourceId(x.entry) !== sourceId(y.entry) && label(x) !== label(y)) return false;
+                if (separateRows(x, y)) return false;
                 // A one-row manifest from a peer is not proof of a rename.
                 // Check for a link to the locally identified board first.
-                if (x.explicit && y.explicit && x.input.data.id !== y.input.data.id &&
-                    label(x) !== label(y) && (x.named.length || y.named.length)) {
-                    const [known, other] = x.named.length ? [x, y] : [y, x];
-                    if (!known.named.some((s) => knownNames(s).includes(label(other)) ||
+                if (x.explicit && y.explicit && x.input.data.id !== y.input.data.id && label(x) !== label(y)) {
+                    // A renamed suite can still be identified by its saved
+                    // listing even when neither incoming label is current.
+                    const [known, other] = x.named.length || (!y.named.length && x.stored) ? [x, y] : [y, x];
+                    const candidates = known.named.length ? known.named : known.stored ? [known.stored] : [];
+                    if (candidates.length && !candidates.some((s) => knownNames(s).includes(label(other)) ||
                         continuesBoard(other.entry, s, col, projects, replayed))) return false;
                 }
                 if (label(x) !== label(y) && (reusesId(x, y) || reusesId(y, x))) return false;
@@ -1731,6 +1734,17 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     " If these are separate boards, import the files one at a time.";
             };
             for (const x of preferred) {
+                // Separate snapshots can reuse a display name for two IDs.
+                // If both claim one local slot, neither file gets to write
+                // first merely because its filename or ID sorts earlier.
+                if (x.named.length === 1 && listed.some((y) => separateRows(x, y) && label(x) === label(y) &&
+                    (!x.stored || !y.stored || x.stored === y.stored) &&
+                    (x.p.events.length !== y.p.events.length || !startsWith(x.p.events, y.p.events)))) {
+                    refuse(x, "Different suite IDs share the name “" + label(x) +
+                        "”. Compare the reviews and load the backup from the intended suite.");
+                    consumed.add(x.entry);
+                    continue;
+                }
                 if (together.get(x.input).length === 1 && repeated.some((entries) =>
                     entries.some((y) => !copies(x, y)) && !member(entries, x))) {
                     refuse(x, "Several listed suites share this history. Load the backup from the intended suite.");

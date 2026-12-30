@@ -6392,6 +6392,51 @@ test("a filename can distinguish a missing board even with identical template na
         assert.equal(approvedSuites(w).includes(b.name), action === "withdraw");
     }
 });
+for (const action of ["sign", "withdraw"])
+test("a saved listing still identifies a renamed board across snapshots · " + action, () => {
+    const signed = signedManual("Template");
+    const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const mode of ["peer", "incoming rename", "download", "loose", "numbered", "same label"])
+    for (const state of ["saved", "empty", "blank"]) for (const reverse of [false, true]) {
+        const w = world(), same = mode === "same label", template = mode === "loose" || mode === "numbered";
+        const b = { id: "b", name: same || template ? "Template" : "Board B" };
+        if (state !== "empty") b.project = M.record(state === "blank" ? M.project("Template") : base);
+        w.load([input({ ...w.file(), suites: [b] }, "saved.json")]);
+        const row = w.col.suites[0];
+        if (!same && mode !== "incoming rename")
+            C.renameSuite(row, template ? "Board B" : "Bench 2", w.projects.get(row.project));
+        const saved = w.file(), first = { ...structuredClone(base), name: same || template ? "Template" : "Board A" };
+        M.apply(first, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Board A only" });
+        const next = { ...structuredClone(first), name: same || mode === "download" ? first.name : "Board B" };
+        if (action === "sign") review(next);
+        else M.apply(next, { type: "reopen", id: 1 });
+        const name = same ? "Template" : mode === "incoming rename" ? "Bench 2" : "Board B";
+        const original = { ...saved, suites: [{ id: "b", name, project: M.record(next) }] };
+        const batch = [];
+        if (mode === "loose") original.files = { "Board A.json": M.record(first) };
+        else if (mode === "download" || mode === "numbered")
+            batch.push(input(M.record(first), template ? "Board_A.project (1).json" : "Board_A.project.json"));
+        else batch.push(input({ ...saved, id: same ? saved.id : "peer", suites: [
+            { id: "a", name: first.name, project: M.record(first) },
+        ] }, "other.json"));
+        batch.push(input(original, "original.json"));
+        const r = C.plan(w.col, w.projects, reverse ? batch.reverse() : batch);
+        const context = JSON.stringify({ mode, state, reverse, problems: r.problems, changes: actions(r) });
+        const change = r.changes.find((x) => x.name === row.name);
+        assert.deepEqual(w.file(), saved);
+        if (same || state === "saved") {
+            assert.equal(change, undefined, context);
+            assert.ok(r.problems.some((x) => (same ? /Different suite IDs/ : /more review history/).test(x.message)), context);
+            w.load(batch);
+            assert.deepEqual(w.project(row.name)?.events, b.project?.events, context);
+            assert.equal(approvedSuites(w).includes(row.name), state === "saved" && action === "withdraw", context);
+        } else {
+            assert.equal(change?.confirmMatch, row.name, context);
+            assert.deepEqual(change.related, [first.name], context);
+        }
+    }
+});
 test("an earlier download of the same board still yields to its newer collection backup", () => {
     const w = world(), signed = signedManual("Board A");
     const base = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });

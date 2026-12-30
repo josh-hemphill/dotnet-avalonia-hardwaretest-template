@@ -2369,7 +2369,8 @@ async function run(browser, part) {
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
         "mixedpeerdistinctsign", "mixedpeerdistinctwithdraw", "mixedsnapshotsign", "mixedsnapshotwithdraw",
-        "mixedabsentsign", "mixedabsentwithdraw", "mixedabsenttemplatesign", "mixedabsenttemplatewithdraw"].includes(part)) {
+        "mixedabsentsign", "mixedabsentwithdraw", "mixedabsenttemplatesign", "mixedabsenttemplatewithdraw",
+        "mixedrenamedpeer", "mixedrenamedwithdraw", "mixedloosewithdraw", "mixednumbered", "mixedsamewithdraw"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const stale = part.startsWith("stale");
@@ -2379,12 +2380,16 @@ async function run(browser, part) {
         const peer = part.startsWith("mixedpeer");
         const snapshot = part.startsWith("mixedsnapshot");
         const absent = part.startsWith("mixedabsent");
-        const template = part.startsWith("mixedtemplate") || part.startsWith("mixedabsenttemplate");
+        const renamed = part.startsWith("mixedrenamed");
+        const previous = part === "mixedloosewithdraw" || part === "mixednumbered";
+        const same = part === "mixedsamewithdraw";
+        const missing = snapshot || absent || renamed || previous || same;
+        const template = part.startsWith("mixedtemplate") || part.startsWith("mixedabsenttemplate") || same;
         const board = template ? "Template" : "Board B";
-        const emptyA = emptyBoard || part.startsWith("mixedempty") || peer || template || snapshot || absent;
+        const emptyA = emptyBoard || part.startsWith("mixedempty") || peer || template || missing;
         const fork = part.startsWith("mixedfork");
-        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, emptyA, fork, board, setup, missing }) => {
-            const local = C.expect(C.create("Original"), ["Board A", board]);
+        const incoming = await p.evaluate(async ({ withdraw, tie, batch, emptyBoard, blank, emptyA, fork, board, setup, missing, renamed, previous }) => {
+            const local = C.expect(C.create("Original"), ["Board A", previous ? "Template" : board]);
             const t = M.project(setup);
             M.apply(t, { type: "add", names: ["Meter"], group: "Bench" });
             const legacy = { file: "test.py", revision: "v3", text: "read()", from: 1 };
@@ -2394,6 +2399,7 @@ async function run(browser, part) {
             if (withdraw) sign();
             const [a, b] = local.suites;
             if (missing) local.suites.shift();
+            if (renamed || previous) C.renameSuite(b, renamed ? "Bench 2" : board, t);
             if (!emptyBoard || blank) {
                 b.project = "b";
                 await store.put(b.project, 0, M.record(blank ? M.project("Template") : t));
@@ -2414,9 +2420,9 @@ async function run(browser, part) {
             else sign();
             const project = M.record({ ...t, name: batch ? board : withdraw ? "Board A" : "Template" });
             return { ...C.record(C.create("Original"), new Map()), id: local.id, edited: local.edited,
-                suites: [{ id: b.id, name: b.name, project }, ...(batch ? [sibling] : [])] };
+                suites: [{ id: b.id, name: board, project }, ...(batch ? [sibling] : [])] };
         }, { withdraw, tie: part === "originaltie" || stale, batch: mixed || part.startsWith("batch"),
-            emptyBoard, blank: part === "batchblank", emptyA, fork, board, missing: snapshot || absent,
+            emptyBoard, blank: part === "batchblank", emptyA, fork, board, missing, renamed, previous,
             setup: part.includes("own") ? "Board A" : "Template" });
         if (stale) {
             // The decision changes A's version without updating the collection.
@@ -2446,14 +2452,23 @@ async function run(browser, part) {
         let files;
         if (mixed) {
             const sibling = incoming.suites.pop();
-            const project = { ...sibling.project, name: template ? "Template" : sibling.name };
-            if (absent) incoming.suites[0].project.name = project.name;
-            const download = snapshot ? { ...pack({ ...incoming, suites: [{ ...sibling, project }] }), name: "snapshot.json" } :
-                peer ? { ...pack({ ...incoming, id: "peer",
-                suites: [{ ...sibling, id: part.includes("distinct") ? "peer-a" : incoming.suites[0].id, project }] }),
-                name: "peer.json" } : { ...pack(project),
-                name: emptyA || fork ? "Board_A.project.json" : "Board A.project.json" };
-            files = withdraw ? [pack(incoming), download] : [download, pack(incoming)];
+            const project = { ...sibling.project, name: template || previous ? "Template" : sibling.name };
+            if (absent || part === "mixedrenamedwithdraw") incoming.suites[0].project.name = project.name;
+            if (part === "mixedloosewithdraw") files = [pack({ ...incoming, files: { "Board A.json": project } })];
+            else {
+                let download;
+                if (snapshot || same) {
+                    const row = { ...sibling, name: same ? board : sibling.name, project };
+                    download = { ...pack({ ...incoming, suites: [row] }), name: "snapshot.json" };
+                } else if (peer || part === "mixedrenamedpeer") {
+                    const id = part.includes("distinct") || renamed ? "peer-a" : incoming.suites[0].id;
+                    download = { ...pack({ ...incoming, id: "peer", suites: [{ ...sibling, id, project }] }), name: "peer.json" };
+                } else {
+                    const name = previous ? "Board_A.project (1).json" : emptyA || fork ? "Board_A.project.json" : "Board A.project.json";
+                    download = { ...pack(project), name };
+                }
+                files = withdraw ? [pack(incoming), download] : [download, pack(incoming)];
+            }
         }
         await click("Import files");
         await p.setInputFiles("[name=file]", files ?? pack(incoming));
@@ -2477,11 +2492,13 @@ async function run(browser, part) {
             console.log("PASS · a decision in another tab stops a stale match · " + part);
             return ctx.close();
         }
-        if (absent) {
-            assert.match(await p.innerText("dialog"), /more review history with “Board[ _]A”/);
+        if (missing && !snapshot) {
+            assert.match(await p.innerText("dialog"), same ? /Different suite IDs/ :
+                previous ? /more review history with “Template”/ : /more review history with “Board[ _]A”/);
             await close();
-            assert.deepEqual(await p.evaluate(() => store.read()), saved);
-            assert.deepEqual(await approvals(), withdraw ? [board] : []);
+            if (part !== "mixedrenamedpeer") assert.deepEqual(await p.evaluate(() => store.read()), saved);
+            assert.equal(await p.evaluate(async () => (await store.read("b")).data.events.length), withdraw ? 3 : 2);
+            assert.deepEqual(await approvals(), withdraw ? [renamed ? "Bench 2" : board] : []);
             assert.deepEqual(errors, []);
             console.log("PASS · an absent board's download still identifies its finding · " + part);
             return ctx.close();
@@ -5847,6 +5864,11 @@ async function run(browser, part) {
         await run(browser, "mixedabsentwithdraw");
         await run(browser, "mixedabsenttemplatesign");
         await run(browser, "mixedabsenttemplatewithdraw");
+        await run(browser, "mixedrenamedpeer");
+        await run(browser, "mixedrenamedwithdraw");
+        await run(browser, "mixedloosewithdraw");
+        await run(browser, "mixednumbered");
+        await run(browser, "mixedsamewithdraw");
         await run(browser, "backuptie");
         await run(browser, "backupfork");
         await run(browser, "relistedtie");
