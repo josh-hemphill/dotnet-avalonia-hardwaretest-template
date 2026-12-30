@@ -135,6 +135,26 @@ public sealed class SkippedObservationUiTests
         Assert.Equal(text, tree.BreadcrumbDetailText);
     }
 
+    [Theory]
+    [InlineData(true, "Pass")]
+    [InlineData(false, "Skipped")]
+    public void A_group_of_skipped_waits_does_not_hold_up_the_program_around_it(bool wait, string program)
+    {
+        var tree = new StepTreeViewModel(() =>
+        [
+            new() { Name = "Warm up", Id = "group", Path = "Warm up", IsStage = true, Children = [new() { Name = "Oven", Id = "oven", Path = "Warm up/Oven" }] },
+            new() { Name = "Confirm", Id = "confirm", Path = "Confirm", IsStage = true },
+        ]);
+        tree.RebuildFromHost();
+        tree.ApplyStepResults([
+            new() { StepId = "oven", Message = "Skipped", OutcomeDetail = "Not run", TimedWait = wait ? new(600, 0, TimedWaitResult.Skipped) : null },
+            new() { StepId = "group", Message = "Skipped" },
+        ], selectionOnly: true);
+        tree.ApplyStepResults([new() { StepId = "confirm", Message = "Pass", Passed = true }], selectionOnly: true);
+        Assert.Equal("Skipped", tree.FullHierarchy[0].ChipText);
+        Assert.Equal(program, Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
+    }
+
     // "Wait" is a wait that the operator skipped. "Skipped" is a measurement, a group, or an empty group.
     [Theory]
     [InlineData("Pass", "whole: oven=Wait confirm=Pass group=Pass")]

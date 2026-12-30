@@ -385,7 +385,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
             if (request is not null)
                 Apply(request, fallbackMessage: null);
 
-            InteractionValidationError = "The prompt changed. Review the current request before continuing.";
+            InteractionValidationError = ReadoutNote ?? "The prompt changed. Review the current request before continuing.";
             return false;
         }
 

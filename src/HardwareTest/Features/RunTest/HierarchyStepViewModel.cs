@@ -32,8 +32,8 @@ public partial class HierarchyStepViewModel : ReactiveObject
     /// an analysis of readings from elsewhere.
     internal bool Measured { get; set; }
 
-    /// Skipped without a reason for a missing reading: a wait, or a group with nothing but such
-    /// waits. The other steps keep what they say.
+    /// Skipped without a missing reading of its own: a wait, or a group. The steps in a group say
+    /// for themselves whether one is missing.
     internal bool SkippedWait { get; set; }
 
     internal bool LacksReading => ChipText == "Skipped" && !SkippedWait;

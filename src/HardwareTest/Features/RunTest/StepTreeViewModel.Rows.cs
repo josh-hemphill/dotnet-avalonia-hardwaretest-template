@@ -339,7 +339,6 @@ public partial class StepTreeViewModel
                 // The engine lets a group pass beside a skip only for a reading or its analysis.
                 group.Measured = !negative && !skipped && !HierarchyRollup.HasReading(group.Children);
             }
-            group.SkippedWait &= lacking.Count == 0;
             // The engine judges only what ran, and a failure hides the skip. What the steps last
             // did tells whether anything was measured, whichever runs that took.
             var unmeasured = selectionOnly || !recorded
