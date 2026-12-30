@@ -606,7 +606,8 @@ public sealed class OpenTapRunControlState : IDisposable
             _readoutPeriod++;
             _readoutTimestamp = null;
             var covered = _open.FindIndex(request => request.Id == _shownId);
-            if (covered >= 0 && _open[covered] is { Wait: null, Readout: { } reading } request)
+            // A fixed reading has no sequence and nobody takes it again.
+            if (covered >= 0 && _open[covered] is { Wait: null, ReadoutSequence: > 0, Readout: { } reading } request)
                 _open[covered] = request with { Readout = reading with { Value = null } };
         }
 

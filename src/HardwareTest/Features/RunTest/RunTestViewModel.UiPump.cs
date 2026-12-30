@@ -55,7 +55,7 @@ public partial class RunTestViewModel
 
         if ((progress.ClosedInteractionId ?? progress.AnsweredInteractionId) is { } over)
         {
-            PostToUi(() => FinishRequest(over, answered: progress.ClosedInteractionId is null));
+            PostToUi(() => FinishRequest(over, replaced: progress.ClosedInteractionId is null));
             return;
         }
 

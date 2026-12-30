@@ -947,6 +947,42 @@ public sealed class TimedWaitTests
         AssertNoMeasurements(run);
     }
 
+    [Theory]
+    [InlineData(WaitSkipPolicy.WhileWaiting)]
+    [InlineData(WaitSkipPolicy.BeforeStart)]
+    [InlineData(null)]
+    public async Task Client_learns_from_the_frames_alone_that_an_answer_ended_the_last_request(WaitSkipPolicy? skip)
+    {
+        // The Worker accepts the answer, but its reply never reaches this client.
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true });
+        using var control = new OpenTapRunControlState();
+        var closed = new TaskCompletionSource<(bool Awaiting, string? Pending)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = 0;
+        ITestStep first = skip is { } policy
+            ? new TimedWaitStep { Name = "Soak", DurationSeconds = 600, Skip = policy, Pause = WaitPausePolicy.FreezeCountdown }
+            : new ParallelInteractionTests.AskStep { Name = "Door", Request = OperatorInteractionRequest.ConfirmOnly("Close the door") };
+        var running = RunPlanAsync(Plan(first, new QuietStep { Name = "Next", Act = () => next++ }), (context, value) =>
+        {
+            client.ApplyFromProgress(value);
+            if (value.ClosedInteractionId is not null) _ = closed.TrySetResult((client.IsAwaitingOperator, client.PendingInteraction?.Id));
+            if (value.InteractionRequest is not { } request || value.IsInteractionUpdate) return;
+            Assert.Equal(request.Id, client.PendingInteraction?.Id);
+            context.Pause();
+            context.Resume(skip is null ? OperatorInteractionResponse.Continue(request.Id) : OperatorInteractionResponse.Skip(request.Id));
+        }, control: control);
+        Assert.Equal((false, null), await closed.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+        if (skip is not null)
+        {
+            // The skip keeps the pause, and Resume now belongs to the program.
+            Assert.NotSame(running, await Task.WhenAny(running, Task.Delay(300)));
+            Assert.Equal((0, true), (next, control.IsPaused));
+            control.Resume(transportOnly: true);
+        }
+
+        var run = await running;
+        Assert.Equal((1, skip is null ? "Pass" : "Skipped"), (next, run.Steps[0].OutcomeLabel));
+    }
+
     [Fact]
     public async Task Losing_the_worker_during_a_wait_closes_the_card_and_never_passes()
     {

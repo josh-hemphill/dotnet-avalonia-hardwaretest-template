@@ -205,11 +205,12 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         try
         {
             request.Readout?.Validate();
+            request = request with { ReadoutSequence = 0 }; // Only a live reading counts up.
             if (live)
             {
                 ArgumentNullException.ThrowIfNull(read);
                 if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
-                request = request with { ReadoutSequence = 0, Readout = request.Readout with { Value = null } };
+                request = request with { Readout = request.Readout with { Value = null } };
             }
             else if (request.Readout is { RequireInRange: true })
             {
@@ -295,7 +296,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 });
             }
         });
-        Announce(answered: request.Id);
+        Announce(over: request.Id);
         if (!response.Cancelled && notice is not null)
         {
             Control.Token.ThrowIfCancellationRequested();
@@ -311,8 +312,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         // Disposing the registration waits for its callback, so the flag is settled afterwards.
         using (TapThread.Current.AbortToken.Register(() => ended = Control.EndWait(request.Id)))
             response = wait.Running ? CountDown(request, wait) : Control.WaitForInteractionResponse(request.Id);
-        // Nobody answered, so no reply tells the client that this prompt is gone.
-        Announce(closed: response.WaitElapsed || ended ? request.Id : null);
+        // The countdown of a started wait replaces the offer. A stop ends the whole run.
+        Announce(over: response.WaitElapsed || response.Skipped || ended ? request.Id : null, answered: response.Skipped);
         return response;
     }
 
@@ -342,15 +343,20 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     /// Tells the client which request is on screen now, also when one returns after a parallel prompt covered it.
     /// Reading and reporting under one lock keeps the frames of parallel branches in order.
-    private void Announce(string? closed = null, OperatorInteractionRequest? opened = null, string? answered = null)
+    private void Announce(string? over = null, bool answered = true, OperatorInteractionRequest? opened = null)
     {
         lock (_announceSync)
         {
-            if ((closed ?? answered) is not null)
-                _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closed, AnsweredInteractionId = answered });
-            // A step of another branch can already have asked again with the same ID.
-            if (answered is not null && _announcedId == answered) _announcedId = null;
             var shown = Control.PendingInteraction;
+            if (over is not null)
+            {
+                // The reply to an answer can get lost. If no other request takes the place of this one, its card must close.
+                var closes = !answered || shown is null || shown.Id == over;
+                _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closes ? over : null, AnsweredInteractionId = closes ? null : over });
+                // A step of another branch can already have asked again with the same ID.
+                if (_announcedId == over) _announcedId = null;
+            }
+
             // Covered from the start: it has no card yet, but its row must show its state and follow a pause.
             if (opened is not null && shown is not null && shown.Id != opened.Id)
             {

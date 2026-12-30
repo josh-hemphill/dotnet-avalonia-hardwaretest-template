@@ -84,9 +84,9 @@ public sealed class OpenTapProgress
     public string? OperatorPromptMessage { get; init; }
     public OperatorInteractionRequest? InteractionRequest { get; init; }
     public bool IsInteractionUpdate { get; init; }
-    /// The host closed this prompt itself because its timed wait elapsed.
+    /// This prompt is over and its card must close: its timed wait elapsed, or it was answered and no request with another ID is open.
     public string? ClosedInteractionId { get; init; }
-    /// The host accepted an answer to this prompt, which also ended a pause. Sent before the next request,
+    /// The host accepted an answer to this prompt and another request takes its place. Sent before that request,
     /// because the reply to the client can arrive later or get lost.
     public string? AnsweredInteractionId { get; init; }
     public RunResult? Result { get; init; }

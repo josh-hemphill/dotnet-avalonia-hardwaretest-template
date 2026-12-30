@@ -62,17 +62,19 @@ public partial class RunTestViewModel
     }
 
     /// The host's own word that a request is over. For an answer it can come before the reply or instead of it.
-    /// If the host clock finished a timed wait, dismiss its card without touching a manual pause.
-    private void FinishRequest(string requestId, bool answered)
+    /// The end of a timed wait does not touch a manual pause.
+    private void FinishRequest(string requestId, bool replaced)
     {
-        if (answered)
+        EndPause(requestId);
+        if (replaced)
         {
-            EndPause(requestId);
             Interaction.Forget(requestId);
             return;
         }
 
         CompleteOperatorResponse(requestId);
+        // The next request can have the same ID and can already be here.
+        if (_runSession.PendingInteraction?.Id == requestId) RevealWaitingOperatorRequest();
         ReportPauseAfterWait();
         RefreshHero();
     }
@@ -90,11 +92,15 @@ public partial class RunTestViewModel
         if (OpenWaitStatus() is { } waiting) Status = waiting;
         // No progress arrives while a countdown is frozen or covered, so its row follows the pause here.
         var open = _runSession.PendingInteraction;
-        foreach (var (step, request) in Interaction.OpenRequests)
+        if (open is not null && Interaction.OpenRequests.Count > 0)
         {
-            if (open is null || request.Wait is not { Running: true, Pause: WaitPausePolicy.FreezeCountdown }) continue;
-            if (step != open.ProducerStepId && StepTree.FindStepById(step.ToString()) is { } covered && StatusChip.IsTerminal(covered.ChipText)) continue;
-            _ = StepTree.ApplyLiveStep(step.ToString(), null, OpenRowStatus(request), null, null);
+            foreach (var (step, request) in Interaction.OpenRequests)
+            {
+                if (request.Wait is not { Running: true, Pause: WaitPausePolicy.FreezeCountdown }) continue;
+                if (step != open.ProducerStepId && StepTree.FindStepById(step.ToString()) is { } covered && StatusChip.IsTerminal(covered.ChipText)) continue;
+                _ = StepTree.ApplyLiveStep(step.ToString(), null, OpenRowStatus(request), null, null);
+            }
+
             StepTree.RollupParentStatuses();
         }
 
@@ -211,11 +217,13 @@ public partial class RunTestViewModel
             await RunOnUiAsync(() =>
             {
                 _submittingOperatorResponse = false;
+                // Another card can show a request with the same ID.
+                var sameCard = Interaction.SubmittedId == request.Id;
                 if (!acknowledged) Interaction.AnswerRefused();
-                if (!Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id)
+                if (!sameCard || !Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id)
                 {
                     // The program moved on before the reply arrived, for example back to a covered countdown.
-                    if (!acknowledged) return;
+                    if (!acknowledged || Interaction.RequestId == request.Id) return;
                     EndPause(request.Id);
                     Interaction.Forget(request.Id);
                     return;

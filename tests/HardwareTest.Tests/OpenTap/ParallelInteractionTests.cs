@@ -131,6 +131,29 @@ public sealed class ParallelInteractionTests
     }
 
     [Fact]
+    public async Task Fixed_reading_of_a_covered_prompt_returns_with_it()
+    {
+        using var control = new OpenTapRunControlState();
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger, cancelExecuteWithToken: true, clock: null,
+            referenceAcceptancePrepared: false, referenceAcquisition: false, control);
+        using ManualResetEventSlim shown = new();
+        // Nobody takes this reading again, whatever sequence its author gave it.
+        var advice = OperatorInteractionRequest.ConfirmOnly("Check the supply") with { Readout = new("Supply", "V", 4) { LimitLow = 5 }, ReadoutSequence = 7 };
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var running = RunBranches(context, new AskStep { Name = "First", Request = advice },
+            new AskStep { Name = "Second", Request = door, Before = () => _ = shown.Wait(Limit) }, value =>
+            {
+                if (value.InteractionRequest?.Id == advice.Id) shown.Set();
+            }, timeout.Token);
+        await Until(() => control.PendingInteraction?.Id == door.Id);
+        Assert.True(Answer(control, door));
+        Assert.Equal((advice.Id, 4), (control.PendingInteraction?.Id, control.PendingInteraction?.Readout?.Value));
+        Assert.True(Answer(control, advice));
+        Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);
+    }
+
+    [Fact]
     public void Prompt_cannot_use_the_fresh_reading_of_the_one_that_it_covers()
     {
         using var control = new OpenTapRunControlState();
@@ -499,8 +522,8 @@ public sealed class ParallelInteractionTests
         var running = RunBranches(context, early, late, value =>
         {
             worker.ApplyFromProgress(value);
-            if (value.AnsweredInteractionId is { } answered)
-                lock (frames) frames.Add(("Answered", answered, false));
+            if ((value.AnsweredInteractionId ?? value.ClosedInteractionId) is { } over)
+                lock (frames) frames.Add((value.ClosedInteractionId is null ? "Answered" : "Closed", over, false));
             if (value.InteractionRequest is not { } request || value.StatusText is null) return;
             lock (frames) frames.Add((request.Message, value.StatusText, value.IsInteractionUpdate));
             if (request.Id == second.Id) covered.Set();
@@ -523,11 +546,10 @@ public sealed class ParallelInteractionTests
         }
 
         Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);
-        // The client learns that its answer counted before it shows the next card.
-        List<(string, string?, bool)> expected = [(second.Message, "Awaiting operator", false), (first.Message, status, true),
-            ("Answered", second.Id, false), (first.Message, status, false)];
-        if (!countdown) expected.Add(("Answered", first.Id, false));
-        Assert.Equal(expected, frames);
+        // The client learns that its answer counted before it shows the next card. Without a next one the card closes.
+        Assert.Equal([(second.Message, "Awaiting operator", false), (first.Message, status, true),
+            ("Answered", second.Id, false), (first.Message, status, false), ("Closed", first.Id, false)], frames);
+        Assert.Null(worker.PendingInteraction);
     }
 
     [Fact]
@@ -589,11 +611,13 @@ public sealed class ParallelInteractionTests
         var running = RunBranches(context, early, late, value =>
         {
             if (value.InteractionRequest is { } request) shown.Enqueue(request.Message);
+            if (value.ClosedInteractionId is not null) shown.Enqueue("Closed");
         }, timeout.Token);
         await Until(() => !shown.IsEmpty);
         Assert.True(control.TryResume(OperatorInteractionResponse.Cancel(first.Id), transportOnly: false));
-        await Until(() => shown.Count == 2);
-        Assert.Equal([first.Message, second.Message], shown);
+        await Until(() => shown.Count == 3);
+        // Only a closed card can take a new request with the same ID.
+        Assert.Equal([first.Message, "Closed", second.Message], shown);
         Assert.True(Answer(control, second));
         _ = await running.WaitAsync(Limit);
     }

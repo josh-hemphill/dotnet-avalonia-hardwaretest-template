@@ -1685,7 +1685,7 @@ public sealed class RunTestViewModelTests
 
         vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = "earlier-wait" });
         Assert.True(vm.Interaction.IsAwaitingOperator);
-        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = wait.Id });
+        vm.IngestProgress(session.CloseWait(wait));
         Assert.False(vm.Interaction.IsAwaitingOperator);
         Assert.Null(vm.Interaction.WaitRemainingText);
         session.Abort();
@@ -1710,7 +1710,7 @@ public sealed class RunTestViewModelTests
         vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = "covered-wait" });
         Assert.Equal((true, "Waiting — Soak"), (vm.Interaction.IsAwaitingOperator, vm.Status));
 
-        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = open.Id });
+        vm.IngestProgress(session.CloseWait(open));
         Assert.Equal((false, "Paused. Select Resume to continue."), (vm.Interaction.IsAwaitingOperator, vm.Status));
         session.Abort();
     }
@@ -2235,7 +2235,7 @@ public sealed class RunTestViewModelTests
         // Continue ends the pause in the host, so the returned card must not claim that its countdown is frozen.
         Assert.Equal((soak.Id, true, true), (vm.Interaction.RequestId, vm.Interaction.IsAwaitingOperator, vm.Interaction.IsWaitRunning));
         Assert.False(control.IsPaused || vm.Interaction.IsWaitFrozen);
-        vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = soak.Id });
+        vm.IngestProgress(session.CloseWait(soak));
         Assert.False(vm.Interaction.IsAwaitingOperator);
         session.Abort();
     }
@@ -2284,6 +2284,98 @@ public sealed class RunTestViewModelTests
         Assert.Equal((soak.Id, pausedAgain), (vm.Interaction.RequestId, control.IsPaused));
         Assert.Equal(pausedAgain, vm.Interaction.IsWaitFrozen);
         Assert.True(vm.Interaction.IsWaitRunning);
+        session.Abort();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Card_closes_when_the_host_ends_its_request_and_the_reply_is_lost(bool wait, bool replyFirst)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        vm.IsRunning = true;
+        var request = wait ? OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown)
+            : OperatorInteractionRequest.ConfirmOnly("Close the door");
+        session.BeginInteraction(request);
+        vm.RevealWaitingOperatorRequest();
+        control.Pause();
+        void Close()
+        {
+            session.Resume(wait ? OperatorInteractionResponse.Skip(request.Id) : OperatorInteractionResponse.Continue(request.Id));
+            vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = request.Id });
+        }
+
+        session.AcknowledgeOperatorResponse = _ =>
+        {
+            if (!replyFirst) Close();
+            return Task.FromResult(false);
+        };
+        await (wait ? vm.SkipWaitCommand : vm.ContinueOperatorCommand).ExecuteAsync();
+        if (replyFirst)
+        {
+            // Nothing tells yet whether the answer counted.
+            Assert.EndsWith(" was not confirmed. " + (wait ? "Select it again to retry." : "Your entries are retained. Select Continue to retry."), vm.Status);
+            Assert.True(vm.Interaction.IsAwaitingOperator);
+            Close();
+        }
+
+        Assert.Equal((false, false, null), (vm.Interaction.IsAwaitingOperator, vm.Interaction.IsWaitRunning, vm.Interaction.InteractionValidationError));
+        // A skip keeps the pause for the program. An answered prompt has ended it.
+        Assert.Equal(wait, control.IsPaused);
+        if (wait) Assert.Equal("Paused. Select Resume to continue.", vm.Status);
+        session.Abort();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Prompt_that_asks_again_with_the_same_ID_keeps_its_card(bool late)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        List<Action>? held = null;
+        vm.UiScheduler = action => { if (held is null) action(); else held.Add(action); };
+        vm.IsRunning = true;
+        OperatorInteractionRequest first = OperatorInteractionRequest.ConfirmOnly("Open the valve") with { Id = "confirm" },
+            second = OperatorInteractionRequest.ConfirmOnly("Close the door") with { Id = "confirm" };
+        session.BeginInteraction(first);
+        vm.RevealWaitingOperatorRequest();
+        session.AcknowledgeOperatorResponse = async response =>
+        {
+            session.Resume(response);
+            if (late)
+            {
+                // The user interface was busy until the second request had arrived.
+                held = [() => vm.Interaction.Apply(second, null)];
+            }
+
+            vm.IngestProgress(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = first.Id });
+            if (!late) Assert.False(vm.Interaction.IsAwaitingOperator);
+            session.BeginInteraction(second);
+            vm.IngestProgress(new OpenTapProgress { Message = second.Message, StatusText = "Awaiting operator", AwaitingOperator = true, InteractionRequest = second });
+            var waiting = held ?? [];
+            held = null;
+            foreach (var action in waiting) action();
+            for (var tries = 0; !vm.Interaction.IsAwaitingOperator && tries < 200; tries++) await Task.Delay(10);
+            Assert.Equal((true, second.Message), (vm.Interaction.IsAwaitingOperator, vm.Interaction.OperatorPromptMessage));
+            return false;
+        };
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+
+        // The reply belongs to the first request, whose answer counted.
+        Assert.Equal((true, second.Message, null), (vm.Interaction.IsAwaitingOperator, vm.Interaction.OperatorPromptMessage, vm.Interaction.InteractionValidationError));
+        Assert.Equal(second.Id, session.PendingInteraction?.Id);
         session.Abort();
     }
 
