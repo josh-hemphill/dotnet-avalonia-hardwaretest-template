@@ -4525,7 +4525,74 @@ async function run(browser, part) {
         console.log("PASS · compare collection details before saving, cancel, accept and keep newer edits");
         return ctx.close();
     }
-    if (["swapsign", "removesign", "renamesign", "siblingsign"].includes(part)) {
+    if (part === "helddraft" || part === "heldbackup") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const backup = part === "heldbackup";
+        const data = await p.evaluate(async ({ example, backup }) => {
+            const rack = C.create("Rack");
+            let incoming;
+            for (const id of ["PSU", "Meter"]) {
+                const own = M.project(id);
+                const draft = { ...example, project: id, tests: [{ ...example.tests[0], notes: [] }] };
+                M.apply(own, { type: "import", data: draft });
+                M.apply(own, { type: "review", id: 1, actor: "Mel" });
+                await store.put(id, 0, M.record(own));
+                rack.suites.push({ id, name: id, key: id, project: id });
+                if (id === "PSU") {
+                    if (backup) {
+                        M.apply(own, { type: "reopen", id: 1 });
+                        incoming = M.record(own);
+                    } else {
+                        incoming = structuredClone(draft);
+                        incoming.tests[0].configuration = "new load";
+                    }
+                }
+            }
+            await saveCollection(rack, [], { version: 0 });
+            await openCollection(rack.id);
+            return incoming;
+        }, { example, backup });
+        const file = { ...pack(data), name: backup ? "Meter.project.json" : "Meter.json" };
+        const before = await p.evaluate(() => store.read());
+        const credit = async () => {
+            await p.reload();
+            await p.waitForSelector(".suites");
+            return p.evaluate(() => {
+                const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                return rows.filter((r) => r.includes("Mel")).map((r) => r[0]);
+            });
+        };
+        await click("Import files");
+        await p.setInputFiles("[name=file]", file);
+        await inDialog("Import");
+        if (backup) await inDialog("Load decisions");
+        await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+        assert.match(await p.innerText("dialog"), /file name fits “Meter” but its contents fit “PSU”/);
+        await close();
+        assert.deepEqual(await p.evaluate(() => store.read()), before);
+        assert.deepEqual(await credit(), ["PSU", "Meter"]);
+        for (const cancel of [true, false]) {
+            await click("Actions for PSU");
+            await inDialog("Load a newer draft or backup");
+            await p.setInputFiles("[name=file]", file);
+            if (cancel) {
+                await inDialog("Cancel");
+                assert.deepEqual(await p.evaluate(() => store.read()), before);
+                continue;
+            }
+            await inDialog("Load");
+            if (backup) await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            await close();
+        }
+        assert.deepEqual(await credit(), ["Meter"]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · require a deliberate retry for a misfiled revision · " + part);
+        return ctx.close();
+    }
+    if (["swapsign", "removesign", "renamesign", "auditorsign", "deletesign", "siblingsign"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         await p.evaluate(async () => {
@@ -4554,7 +4621,12 @@ async function run(browser, part) {
                 await commit({ type: "review", id: 1, actor: "Mel" });
             }
             const next = structuredClone(audit.data);
+            if (part === "deletesign") {
+                const saved = await storedCollection(next.id);
+                return store.save([{ id: saved.id, expected: saved.version, data: null }]);
+            }
             if (part === "removesign") next.suites.shift();
+            else if (part === "auditorsign") next.auditor = "Other reviewer";
             else if (part === "renamesign") next.name = "Other rack";
             else if (part === "siblingsign") next.suites[1].name = "Spare";
             else [next.suites[0].name, next.suites[1].name] = ["Board B", "Board A"];
@@ -4570,6 +4642,12 @@ async function run(browser, part) {
             assert.match(await p.innerText(".dialogError"), /Another tab.*Reopen/);
             assert.equal(await p.evaluate(() => project.tests[0].review), null);
             await close();
+        }
+        if (part === "deletesign") {
+            assert.equal(await other.evaluate(async () => M.replay((await store.read("left")).data).tests[0].review), null);
+            assert.deepEqual(errors, []);
+            console.log("PASS · deletion in another tab stops a decision · " + part);
+            return ctx.close();
         }
         await other.evaluate(() => openCollection("rack"));
         const [download] = await Promise.all([other.waitForEvent("download"), (async () => {
@@ -7126,6 +7204,10 @@ async function run(browser, part) {
         await run(browser, "swapsign");
         await run(browser, "removesign");
         await run(browser, "renamesign");
+        await run(browser, "auditorsign");
+        await run(browser, "deletesign");
+        await run(browser, "helddraft");
+        await run(browser, "heldbackup");
         await run(browser, "siblingsign");
         await run(browser, "copymatch");
         await run(browser, "copygap");

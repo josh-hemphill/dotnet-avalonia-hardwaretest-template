@@ -2760,11 +2760,13 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             const available = separate ? listed.filter((row) =>
                 row.name === restored.name || !accounted.has(row)) : listed;
             s = backupHolder(available, projects, restored, key);
-            if (s) {
-                const { label } = labels(input, listed.map((x) => x.name));
-                const wrong = apart(similar(listed, label), [s]);
-                if (wrong) throw misfiled(wrong);
-            }
+        }
+        // A known ID or history identifies the owner, but a standalone
+        // file named for a different suite still needs an explicit choice.
+        if (s && target === null && name === undefined) {
+            const { label } = labels(input, listed.map((x) => x.name));
+            const wrong = apart(similar(listed, label), [s]);
+            if (wrong) throw misfiled(wrong);
         }
         // Check the project and its filename against both sides
         // of a proposed rename before placing a download by name.

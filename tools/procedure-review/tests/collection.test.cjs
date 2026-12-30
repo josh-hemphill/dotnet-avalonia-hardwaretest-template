@@ -3275,6 +3275,7 @@ test("title separators match the corresponding draft ID · " + title, () => {
 test("a separated fixture number matches an ID without dropping signal markers or ratings", () => {
     for (const [name, key, matches] of [
         ["Fixture #2", "fixture-2", true], ["Fixture #12", "fixture-2", false],
+        ["Bank 2 #5", "bank-2-5", true], ["Bank 2 #5", "bank-2-to-5", false],
         ["CS#", "CS", false], ["CS#2", "CS2", false], ["Load 5%", "Load 5", false],
     ]) {
         assert.equal(files.plain(name) === files.plain(key), matches, name);
@@ -6012,6 +6013,33 @@ test("a file whose name and contents fit different suites is reported, not guess
     w = expected();
     w.load([file(draft("power-supply"), "rack.json"), file(draft("dmm-2"), "Signals.json")]);
     assert.deepEqual(w.col.suites.map((s) => s.key), ["power-supply", "dmm-2"]);
+});
+for (const kind of ["draft", "backup", "secondary draft"])
+test("a returning file named for another suite needs an explicit destination · " + kind, () => {
+    const w = world();
+    w.load([file(draft("PSU")), file(draft("Meter"))]);
+    const psu = w.project("PSU");
+    const secondary = kind === "secondary draft";
+    if (secondary) M.apply(psu, { type: "import", data: draft("Rail") });
+    const id = secondary ? packet.tests.length + 1 : 1;
+    review(psu, id);
+    const withdrawn = structuredClone(psu);
+    M.apply(withdrawn, { type: "reopen", id });
+    const incoming = kind === "backup" ? file(M.record(withdrawn), "rack/Meter.project.json", "backup") :
+        file(draft(secondary ? "Rail" : "PSU", (d) => d.tests[0].configuration = "new load"), "rack/Meter.json");
+    const before = w.file().suites;
+    for (const reverse of [false, true]) {
+        const pair = [incoming, file(draft("Meter"), "Meter.draft.json")];
+        const r = w.load(reverse ? pair.reverse() : pair);
+        assert.deepEqual(r.problems.map((x) => x.file), [incoming.file]);
+        assert.match(r.problems[0].message, /file name fits “Meter” but its contents fit “PSU”/);
+        assert.deepEqual(w.file().suites, before);
+    }
+    assert.equal(w.load([incoming], 1).problems.length, 1);
+    assert.deepEqual(w.file().suites, before);
+    assert.deepEqual(w.load([incoming], 0).problems, []);
+    assert.equal(w.project("PSU").tests[id - 1].review, null);
+    assert.deepEqual(w.file().suites[1], before[1]);
 });
 test("a file for a suite that has its draft already does not land in another one", () => {
     const w = world(C.expect(C.create("Audit"), ["Power Supply", "Signals"]));
