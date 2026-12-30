@@ -23,7 +23,6 @@
         <TextBlock Text="{Binding Interaction.InteractionValidationError}"
                    Foreground="{DynamicResource OperatorErrorText}"
                    TextWrapping="Wrap"
-
                    AutomationProperties.LiveSetting="Assertive"
                    AutomationProperties.Name="Operator prompt validation"
                    IsVisible="{Binding Interaction.InteractionValidationError, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -133,6 +132,7 @@
                    Text="{Binding Interaction.InteractionTitle}"
                    FontWeight="Bold"
                    FontSize="13"
+                   AutomationProperties.Name="{Binding Interaction.InteractionTitle}"
                    AutomationProperties.LiveSetting="Assertive"
                    TextWrapping="Wrap"
                    VerticalAlignment="Center"
