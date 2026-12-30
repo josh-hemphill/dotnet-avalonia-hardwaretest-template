@@ -62,13 +62,30 @@ node collect.cjs "Rack 4 audit" suites --source SOURCE_FOLDER --out rack4.collec
 
 ### How files match suites
 
-**Routine imports.** Give each suite a stable draft project ID. For example, use `fixture-2` for **Fixture #2** and keep that ID when you regenerate the draft. A space before the number sign matters here. In a signal name like `CS#`, the sign is part of the name. The ID `bank-2-5` matches **Bank 2 #5**. For a range, use a distinct ID such as `bank-2-to-5`. Import the files together and check **Not loaded** and **Still without a draft** before you begin the review. The sections below cover exceptions such as reused IDs, renamed boards, and conflicting copies.
+1. Give each suite a stable draft project ID. For example, keep `fixture-2` for **Fixture #2** when regenerating its draft.
+2. Choose **Import files**. You can import different projects together. To update an existing review from two files, import the backup first, then load the draft from that suite’s menu.
+3. In **Confirm suite matches**, check the saved and expected suites before accepting any decisions. After import, check **Not loaded** and **Still without a draft**.
+
+| What you see | What to do |
+| --- | --- |
+| **Same suite as …** | Check which file loaded first. Import the newer version on its own. If the suite was renamed, check its draft ID before retrying. |
+| The filename and contents point to different suites | Check the draft ID and the project history. From the intended suite’s menu, choose **Load a newer draft or backup**. |
+| Two suites have the same name | Compare the row number and suite ID. Cancel if the match is wrong and load the file directly from the correct row. |
+| Two boards share a template | Compare findings, answers and sign-offs. Open the returned collection as a separate copy if you need to compare the boards side by side. |
+| A suite still needs a draft | Correct any unreadable entry and retry. For a missing file, use **Load its draft** on the intended row. |
+
+<details>
+<summary>Project IDs, filenames, renames and import order</summary>
+
+A space before the number sign matters here. In a signal name like `CS#`, the sign is part of the name. The ID `bank-2-5` matches **Bank 2 #5**. For a range, use a distinct ID such as `bank-2-to-5`.
 
 A draft matches a suite by its project ID, then by name. The matcher usually ignores spacing, hyphens and brackets. Signs, symbols and separate numbers can change the meaning. For example, `CH 1 & 2` and `CH 12` are two suites, and so are `10 mΩ` and `10 MΩ`, or `/CS low` and `CS low`.
 
 **Conflicting names.** If a file name fits one listed suite and the contents fit another, **Import files** reports the mismatch and skips the file. This includes names and proposed renames in a collection imported at the same time. A browser may number repeated downloads. For example, `PSU (1).json` can match a suite named **PSU 1**. Check the contents, then use **Load a newer draft or backup** from the intended suite’s menu.
 
 **Drafts named after their ID.** If you rename a suite to **PSU legacy** and add another suite named **PSU**, the draft ID `psu` still belongs to **PSU legacy**. When a changed draft named `psu.json` repeats that ID exactly, check the destination under **Confirm suite matches**. You can accept the update in the same batch. A file named `Meter.json` with that ID still gets skipped if **Meter** is another listed suite.
+
+If the rename comes with its own project history, loading another file first could prevent the rename. When the old or proposed name also fits another board, import the collection first. Check the resulting suite names and load the revision from the intended row. For backups containing several draft IDs, check all of them. Even an earlier ID can be claimed by another suite in the same import.
 
 A backup first looks for the suite that holds its draft. Otherwise it uses the project name inside the backup. A project ID or a generated file name can lose signs and symbols. If the suite with exactly that name already holds something else, the file never goes to one with a similar name.
 
@@ -77,6 +94,11 @@ A backup first looks for the suite that holds its draft. Otherwise it uses the p
 Names can encode the same accented letter in different ways. The app treats these as the same spelling when comparing suite names and filenames. It also treats the micro sign and Greek mu as equivalent, and tabs, nonbreaking spaces and repeated spaces as a single space. It keeps the original text and checks IDs and explicit file references literally.
 
 **Similar names.** The exact name inside a file counts first, then its exact file name. When two files only have a similar name, neither gets the suite and each becomes a suite of its own. The same holds for projects added with **Add suites**, which take the suites with exactly their names first. When two collection files arrive together, a new empty listing in one takes a packed suite from the other by name only if the suite labels match exactly.
+
+</details>
+
+<details>
+<summary>Confirming matches and choosing between rows</summary>
 
 **Check matches before saving.** When a project or its saved suite has a different name from the expected suite, check the proposed match before saving. This applies to **Add suites**, imported backups and separate copies that draw on saved work. It includes hand-built projects without sign-offs. Later decisions follow the history you accept, so check the saved suite even when the project name looks right.
 
@@ -91,6 +113,11 @@ If a manual backup matches an empty suite by project name or first draft ID but 
 When suites have the same display name, compare the row number and suite ID in the overview, menus and confirmation before accepting a sign-off or withdrawal. This includes names that differ only in repeated spaces or how an accent is encoded. The collection workbook adds a distinct draft or suite ID to those names on every sheet. The saved names stay intact.
 
 To switch rows, cancel and load the individual backup from the intended suite’s menu. If you received a collection file, open it as a separate copy first and export the individual backup. An empty suite with a similar spelling, such as `power-supply` beside `Power Supply`, can also trigger this check.
+
+</details>
+
+<details>
+<summary>Comparing reviews, shared templates and copies</summary>
 
 If two suites start from the same hand-built template, the app compares their review histories when a copy comes back. If another suite shares the entire history of the proposed destination, check the match before accepting new work. This applies even if that other suite has more recent findings or decisions. For example, if someone renamed Board A to Board B in their copy, check which board they actually reviewed. If the proposed match is wrong, cancel and open the file as a separate copy to compare the suites. Rename them to match the originals before exporting again.
 
@@ -124,6 +151,11 @@ If a collection lists two suites with the same project ID, the page keeps both n
 
 If you import several collections together, two different collections can use the same suite ID for different names. The page keeps unrelated listings separate while checking file names and review histories. Two exports of the same project can have different names. If the page reports a duplicate, import the newer backup or draft on its own.
 
+</details>
+
+<details>
+<summary>Troubleshooting older collections and missing entries</summary>
+
 In older collections a suite can refer to a loose draft or backup by its project ID or by the entry key. For example, a suite with `"draft": "psu"` can refer to the draft with project ID `psu` under `entries`. A matching suite ID takes precedence over a name or reference. If two suites refer to different draft IDs in the same backup, the backup can appear as a separate suite. Check its history and keep only the intended reference before importing again.
 
 Use `draft`, `project`, `backup` or `source` for a text reference. The page also recognizes `file`, `entry`, `reference`, `ref`, `draftId`, `projectId`, `draftFile`, `backupFile` and `projectFile`. Text in notes, descriptions and other fields cannot assign a record to a suite. A complete embedded draft or backup still identifies itself by its format in any field. Check the proposed match before accepting a backup with a different project name.
@@ -152,6 +184,11 @@ If another suite already owns that project ID, check which suite the draft belon
 
 Cancel if the suites describe different work. To choose a different destination, open the incoming collection separately. Open the intended project and choose **Export → Download project backup**. Return to the original collection and load that backup from the intended suite’s menu. The dialog shows the expected name before any proposed rename.
 
+</details>
+
+<details>
+<summary>Naming channels, units, pins and voltage ranges</summary>
+
 #### Units and channel numbers
 
 Use `mHz` for millihertz. The shorthand `mhz` matches `MHz`. Keep the exact case of unit symbols in names and IDs, even at the start of a name. The app distinguishes milli from mega for common symbols such as `Ω` (also `Ω`), `V`, `A`, `W`, `H`, `F`, `J`, `bar` and `Wh`. For example, `MW Link` and `mw-link` are different suites, as are `10 mWh` and `10 MWh`. Ordinary titles like `MAP Sensor` and `5 MP Camera` match their lowercase IDs. For other units, spell out the prefix and unit if case alone would distinguish suites.
@@ -171,6 +208,8 @@ Write an active-low signal with a leading slash, as in `VIN- /CS`. Between pin l
 A connecting hyphen (`psu-main`), a suspended hyphen in a paired title (`Over- and under-voltage`, `Pre- & post-test` or `Input- or output-stage`) or a spaced dash between title parts (`PSU - 5 V`) separates words. The app keeps the sign on uppercase pin labels like `INPUT-` and on other unrecognized pairs. A spaced dash between title parts also separates words after a symbol or closing quote, as in `Load 50% - 5 V`. After a comparison or range marker, as in `Trip > - 5 V` or `Sweep 0 V → - 5 V`, the dash belongs to the value. For negative voltages, write `PSU -5 V` or use a minus sign (`−`).
 
 If a name like `Module 3E 2` does not match `module-3e-2`, open the intended suite and load its draft there.
+
+</details>
 
 ## Save and share
 

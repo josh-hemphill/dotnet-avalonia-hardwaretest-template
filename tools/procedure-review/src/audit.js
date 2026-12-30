@@ -325,13 +325,14 @@ function suiteTable(suites) {
         .map(({ name, index, project: id, stats: x }) => {
             const title = suiteTitle(suites, index);
             const identity = title === name ? "" : `<small>Row ${index + 1} [${esc(suites[index].id)}]</small>`;
+            const named = (prefix) => identity ? 'aria-label="' + prefix + esc(title) + '"' : "";
             const state = C.state(x);
             const style = { Complete: "done", "No draft yet": "block", "In progress": "again" }[state] || "";
             const cells = x
                 ? `<td><span class="meter small"><span style="width:${x.tests ? (100 * x.reviewed) / x.tests : 0}%"></span></span>${x.reviewed} of ${x.tests}</td><td>${x.open.length || "–"}</td><td>${x.counts.Recheck || "–"}</td><td>${x.findings.length || "–"}</td><td>${esc(day(x.last))}<small>${esc(x.reviewers.join(", "))}</small></td>`
-                : `<td colspan="5">${button("suitefile", "Load its draft", "link", index)}</td>`;
+                : `<td colspan="5">${button("suitefile", "Load its draft", "link", index, named("Load its draft for "))}</td>`;
             const actions = glyph("suitemenu", "more", "Actions for " + esc(title), index);
-            return `<tr><th scope="row">${x ? button("opensuite", esc(name), "link", id) : esc(name)}${identity}</th><td><span class="tag ${style}">${state}</span></td>${cells}<td>${actions}</td></tr>`;
+            return `<tr><th scope="row">${x ? button("opensuite", esc(name), "link", id, named("")) : esc(name)}${identity}</th><td><span class="tag ${style}">${state}</span></td>${cells}<td>${actions}</td></tr>`;
         })
         .join("")}</tbody></table></div>`;
 }

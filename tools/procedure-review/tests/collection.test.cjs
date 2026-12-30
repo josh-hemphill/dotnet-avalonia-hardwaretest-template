@@ -6105,7 +6105,67 @@ test("both names of a simultaneous suite rename can expose a conflicting downloa
         assert.equal(w.project("PSU").tests[0].review, null);
     }
 });
-for (const kind of ["draft", "backup"])
+for (const kind of ["draft", "backup", "ID-named draft"])
+test("a vacated name cannot excuse a download after another suite claims it · " + kind, () => {
+    for (const bare of [true, false]) for (const add of [true, false]) for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft("psu")), file(draft("load"))]);
+        w.col.suites[0].name = "PSU";
+        review(w.project("PSU"));
+        const rack = w.file(), saved = rack.suites[0].project.events;
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites[0].name = "PSU legacy";
+        if (bare) delete rack.suites[0].project;
+        if (add) rack.suites[1] = { id: "new", name: "PSU", draft: draft("psu-new") };
+        else rack.suites[1].name = "PSU";
+        const withdrawn = structuredClone(w.project("PSU"));
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const loose = kind === "backup"
+            ? file({ ...M.record(withdrawn), name: "Template" }, "PSU.project.json", kind)
+            : file(draft("psu", (d) => d.tests[0].configuration = "new load"), kind === "draft" ? "PSU.json" : "psu.json");
+        const batch = [loose, file(rack, "rack.json", "collection")];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.equal(w.project("PSU legacy").tests.length, withdrawn.tests.length);
+        assert.equal(w.col.suites.find((s) => s.name === "PSU").key, add ? "psu-new" : "load");
+        if (bare && kind === "ID-named draft") {
+            assert.deepEqual(r.problems, []);
+            const c = r.changes.find((c) => c.name === "PSU legacy");
+            assert.deepEqual([c.confirmMatch, c.draftSuite, c.reopened], ["PSU legacy", "PSU", 1]);
+        } else {
+            assert.deepEqual(r.problems.map((x) => x.file), [loose.file]);
+            assert.match(r.problems[0].message, /file name fits “PSU” but its contents fit “PSU legacy”/);
+            assert.deepEqual(w.project("PSU legacy").events, saved);
+        }
+    }
+});
+test("a pending rename cannot excuse a loose file that prevents that rename", () => {
+    for (const reverse of [true, false]) {
+        const w = world();
+        w.load([file(draft("psu")), file(draft("Meter"))]);
+        review(w.project("psu"));
+        const rack = w.file();
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites = [{ ...rack.suites[0], name: "Meter" }];
+        const batch = [file(draft("psu", (d) => d.tests[0].configuration = "new"), "Meter.json"),
+            file(rack, "rack.json", "collection")];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems.map((x) => x.file), ["Meter.json"]);
+        assert.match(r.problems[0].message, /file name fits “Meter” but its contents fit “psu”/);
+        assert.deepEqual(w.file().suites[0].project.events, rack.suites[0].project.events);
+    }
+});
+test("a draft ID ending in .draft stays intact when a packed listing identifies the filename", () => {
+    const w = world();
+    w.load([file(draft("psu.draft"))]);
+    w.col.suites[0].name = "PSU legacy";
+    review(w.project("PSU legacy"));
+    const rack = { ...w.file(), suites: [{ id: "new", name: "PSU.draft", draft: draft("new") }] };
+    const r = w.load([file(draft("psu.draft", (d) => d.tests[0].configuration = "new load"), "psu.draft.json"),
+        file(rack, "rack.json", "collection")]);
+    assert.deepEqual(r.problems, []);
+    assert.deepEqual([r.changes[0].confirmMatch, r.changes[0].draftSuite], ["PSU legacy", "PSU.draft"]);
+});
+for (const kind of ["draft", "backup", "secondary draft ID"])
 test("an incoming signed suite identifies a misfiled download by draft ID · " + kind, () => {
     for (const names of [[], ["Power Supply"], ["Meter"]]) for (const reverse of [false, true]) {
         const w = world(C.expect(C.create("Rack"), names));
@@ -6115,9 +6175,13 @@ test("an incoming signed suite identifies a misfiled download by draft ID · " +
         review(p);
         const suites = [{ id: "p1", name: "Power Supply", project: M.record({ ...p, name: "Power Supply" }) }];
         if (!names.includes("Meter")) suites.push({ id: "m1", name: "Meter", draft: draft("meter") });
-        const withdrawn = structuredClone(p);
+        let withdrawn = structuredClone(p);
         M.apply(withdrawn, { type: "reopen", id: 1 });
-        const incoming = kind === "backup" ? file(M.record({ ...withdrawn, name: "Template" }), "Meter.project.json", kind) :
+        if (kind === "secondary draft ID") {
+            withdrawn = M.project("Template");
+            for (const project of ["old-psu", "psu"]) M.apply(withdrawn, { type: "import", data: draft(project) });
+        }
+        const incoming = kind !== "draft" ? file(M.record({ ...withdrawn, name: "Template" }), "Meter.project.json", "backup") :
             file(draft("psu", (d) => d.tests[0].configuration = "new load"), "Meter.json");
         const batch = [incoming, file({ ...w.file(), suites }, "rack.json", "collection")];
         const result = w.load(reverse ? batch.reverse() : batch);
@@ -6126,6 +6190,37 @@ test("an incoming signed suite identifies a misfiled download by draft ID · " +
         assert.equal(w.col.suites.length, 2);
         assert.deepEqual(w.project("Power Supply").events, p.events);
         assert.equal(w.col.suites.find((s) => s.name === "Meter").key, names.includes("Meter") ? null : "meter");
+    }
+});
+for (const kind of ["draft", "backup"])
+test("a duplicate matching the incoming name is reported even when a local name competes · " + kind, () => {
+    for (const rename of [true, false]) for (const reverse of [false, true]) {
+        const w = world(), source = world();
+        const old = rename ? "Load" : "Rail-A", label = rename ? "Load" : "Rail_A";
+        w.load([file(draft(old))]);
+        review(w.project(old));
+        const updated = w.file();
+        const saved = updated.suites[0].project;
+        updated.edited = new Date(Date.parse(updated.edited) + 500).toISOString();
+        if (rename) updated.suites[0].name = "Meter";
+        else updated.suites = [];
+        updated.suites.push({ id: "new", name: label, draft: draft("load-2") });
+        source.load([file(draft("load-2"))]);
+        review(source.project("load-2"));
+        const loose = kind === "backup"
+            ? file({ ...M.record(source.project("load-2")), name: label }, label + ".project.json", kind)
+            : file(draft("load-2", (d) => d.tests[0].configuration = "new load"), label + ".json");
+        const packed = file(updated, "rack.json", "collection");
+        const result = w.load(reverse ? [loose, packed] : [packed, loose]);
+        assert.equal(result.problems.length, 1);
+        assert.equal(result.problems[0].message, "Same suite as " + (reverse ? loose.file : label) +
+            ". Import the newer " + kind + " on its own.");
+        assert.deepEqual(w.col.suites.map((s) => s.key), [old, "load-2"]);
+        assert.deepEqual(w.file().suites[0].project.events, saved.events);
+        const incoming = w.projects.get(w.col.suites[1].project).tests[0];
+        assert.equal(kind === "backup" ? !!incoming.review : incoming.config === "new load", reverse);
+        assert.deepEqual(w.load([loose], 1).problems, []);
+        assert.deepEqual(w.file().suites[0].project.events, saved.events);
     }
 });
 test("a filename repeating the saved draft ID can be confirmed after a suite rename", () => {

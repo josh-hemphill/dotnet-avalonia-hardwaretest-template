@@ -2,7 +2,11 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches, retryLoose }) {
+function createCollections(M, files) {
+    const { displayedName, hasName, plain, suiteLabel, copyName, similar, closest, stems, saved, outer,
+        apart, contentMatches, retryLoose } = files;
+    const filenameChecks = typeof module !== "undefined" ? require("./filenames.js") : createFilenameChecks;
+    const manualMatches = typeof module !== "undefined" ? require("./manual.js") : compareManualListings;
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     // An old collection gains one marker of its own and at most one
@@ -96,6 +100,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             ? [s.project.events ?? []].flat().filter((e) => e?.cmd?.type === "import").map((e) => e.cmd.data?.project)
             : [s.draft?.project];
     const packedKey = (s) => packedKeys(s)[0];
+    const { downloadName, labels, filenameConflict, filenameListings, misfiled } = filenameChecks(files, packedKeys);
     // Use the same replay check for every reservation in a batch.
     const readableKeys = (input, loads, replayed) => !input.data || !loads(input) ? [] :
         input.kind === "backup" ? imports(replayed(input.data)) : [input.data.project];
@@ -267,91 +272,19 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
     const lost = (before, after) =>
         before.tests.filter((t) => t.review && !M.get(after, t.id).review).length;
 
-    // Work out what a set of chosen files would change. Nothing is stored here.
-    // `projects` maps a project ID to its current contents. `target` is the index
-    // of one suite when the reviewer loads a file for that suite specifically.
-    function misfiled({ filed, meant, referenced, backup, alternatives }, embedded = false) {
-        const detail = alternatives ? "The " + (referenced ? "reference" : "entry") + " is for “" + filed +
-            "” but the backup also matches " + alternatives.map((n) => "“" + n + "”").join(", ") + ". " :
-            referenced ? "The reference is for “" + filed + "” but the backup fits “" + meant + "”. " :
-            "The file name fits “" + filed + "” but its contents fit “" + meant + "”. ";
-        if (backup) return Error(detail + "Project “" + backup + "” may share a template. " +
-            "Compare the reviews. If the backup is inside a collection, save its complete record as a separate JSON file. " +
-            "Load the backup from the intended suite’s menu.");
-        return Error(detail + (embedded ? "Correct the entry name in the collection and import it again." :
-            "Load the file from the suite it belongs to."));
-    }
-    // The files and packed suites that fit each suite, whatever their order. One that the ID
-    // settles only fits its own, unless that suite is `brought`: a file added it because the
-    // listed ones did not fit. The file name counts when the contents fit no suite. One that
-    // cannot be loaded fits nothing, so it never keeps a suite from the others.
-    // A project made by hand has no ID, so its name stands for it.
     const same = (kind, data) => packedKey({ [kind === "backup" ? "project" : "draft"]: data }) ?? "\0" + displayedName(data.name);
     const sameLabel = (a, b) => displayedName(a) === displayedName(b);
-    // Browsers append a repeat count before the final extension.
-    // Strip it only from the app's project download suffix.
-    const downloadName = (file) => file.replace(/(\.project)(?: ?\(\d+\))+(?=\.json$)/i, "$1");
-    // Keep the relative path for reports. Only file inputs have paths. A key
-    // inside a collection, such as "/CS low", is already a suite label.
-    function labels({ file, kind, data, name }, names) {
-        // An unpacked entry already supplies its suite name. Its report
-        // label adds no file name, even when it has a slash or extension.
-        if (name !== undefined) return { label: [] };
-        const leaf = file.split("/").at(-1);
-        return kind === "backup" ? outer(downloadName(leaf), data.name, names) : { label: [stem(leaf, names)] };
-    }
     const sameBlank = (local, incoming) => local && !local.events.length &&
         incoming && !incoming.events.length && local.name === incoming.name;
     // The overview treats a missing link as an unfilled suite. Damaged
     // records fail during replay, before the collection can be opened.
     const emptySlot = (s, projects) => !s.key && !projects.get(s.project)?.events.length;
-    // Use the same names when reserving slots and applying files. An
-    // incoming packed suite can reveal a conflict, but must not steal
-    // an existing name match (for example Rail-A and Rail_A).
-    function filenameConflict(input, { listed, listings, incoming }, own, owner, free) {
-        if (input.name !== undefined) return;
-        const { label } = labels(input, listed.map((s) => s.name));
-        const key = input.kind === "draft" ? input.data.project : packedKey({ project: input.data });
-        const intended = owner ?? incoming?.get(key);
-        // Test the available slots as well as the original listings.
-        // A taken namesake must not mask a conflict between free rows.
-        if (free && !intended) {
-            const conflict = apart(similar(free, label), contentMatches(free, own));
-            if (conflict) return conflict;
-        }
-        let filed = similar(listed, label);
-        const local = filed.length && !intended && apart(filed, contentMatches(listed, own));
-        if (local) return local;
-        if (!filed.length && listings.length > listed.length) {
-            const full = labels(input, listings.map((s) => s.name));
-            filed = similar(listings, full.label);
-        }
-        if (!filed.length) return;
-        const conflict = apart(filed, intended ? [intended] : contentMatches(listings, own));
-        // An agent can name a draft after its stable ID even when the
-        // suite has been renamed. Confirm that owner in the batch.
-        if (conflict && owner?.project && input.kind === "draft" &&
-            owner.key === input.data.project && label[0] === input.data.project)
-            conflict.confirm = true;
-        return conflict;
-    }
-    // Recognize either name during a rename, without making a second
-    // slot available or applying a proposed edit before its file loads.
-    function filenameListings(col, next, inputs) {
-        const listings = next.suites.slice();
-        const names = new Map(listings.map((s) => [s.id, s.name]));
-        for (const s of col.suites)
-            if (names.has(s.id) && names.get(s.id) !== s.name) listings.push(s);
-        for (const input of inputs) {
-            if (input.deferred) listings.push(input.deferred);
-            if (input.replacement?.name) listings.push({ name: input.replacement.name });
-            const id = input.nameOwner ?? input.id;
-            if (input.rename && input.edited === next.edited && names.has(id) && names.get(id) !== input.rename)
-                listings.push({ id, name: input.rename });
-        }
-        return listings;
-    }
-    function claims(suites, projects, chosen, brought, loads, replayed, listings) {
+    // The files and packed suites that fit each suite, whatever their order. One that the ID
+    // settles only fits its own, unless that suite is `brought`: a file added it because the
+    // listed ones did not fit. The file name counts when the contents fit no suite. One that
+    // cannot be loaded fits nothing, so it never keeps a suite from the others.
+    // A project made by hand has no ID, so its name stands for it.
+    function claims(suites, projects, chosen, brought, loads, replayed, context) {
         const names = suites.map((s) => s.name),
             listed = suites.filter((s) => !brought.has(s.id)),
             found = new Map(suites.map((s) => [s.id, []]));
@@ -384,7 +317,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 else if (incoming.get(key)?.id !== row.id) incoming.set(key, null);
             }
         }
-        const filenames = { listed, listings, incoming };
+        const filenames = { listed, incoming, ...context };
         const byInput = new Map(), readableIds = new Set(), incomingBlanks = new Set();
         const holders = new Map();
         for (const s of suites) {
@@ -1755,10 +1688,10 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             }));
             return matches.get(name);
         }
-        for (const candidates of groups.values()) {
+        function checkFilenames(candidates) {
             // The suite menu explicitly selects the intended destination.
             if (candidates.length === 1 && !candidates[0].entry.looseFile &&
-                (target !== null || candidates[0].entry !== candidates[0].input)) continue;
+                (target !== null || candidates[0].entry !== candidates[0].input)) return;
             for (const x of candidates) {
                 x.stored = destination(x);
                 // An empty board has no history for backupHolder to find.
@@ -1817,101 +1750,13 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                     }
                 }
             }
-            const group = candidates.filter((x) => !rejected.has(x.entry));
-            if (group.length < 2) continue;
-            // A loose download of a listed project adds no information.
-            // Never let it erase a separate suite in the same collection.
-            const listed = group.filter((x) => x.explicit);
-            // Independent exports may assign different IDs to one review.
-            // Distinct saved destinations can also establish separate boards
-            // when one or both files are individual project downloads.
-            const together = new Map();
-            for (const y of listed) {
-                if (!together.has(y.input)) together.set(y.input, []);
-                together.get(y.input).push(y);
-            }
-            const repeated = [...together.values()].filter((entries) => entries.length > 1);
-            const multipleListings = (x) => repeated.some((entries) =>
-                entries.filter((y) => !copies(x, y)).length > 1);
-            // A separate export can continue one member of a group. Compare
-            // against that member only, using the file's own IDs and names.
-            const member = (entries, x) => {
-                const exact = entries.find((y) => y.entry.id === x.entry.id);
-                if (exact) return exact;
-                const candidates = entries.filter((y) => !copies(x, y));
-                const named = candidates.filter((y) => sameLabel(y.p.name, x.p.name) || sameLabel(y.entry.name, x.entry.name));
-                if (named.length === 1) return named[0];
-                const linked = (named.length ? named : candidates).filter((y) =>
-                    startsWith(x.p.events, y.p.events) || startsWith(y.p.events, x.p.events));
-                if (linked.length === 1) return linked[0];
-            };
-            const reusesId = (x, y) => x.explicit && x.input.data.id !== col.id &&
-                x.input.data.id !== y.input.data.id && y.named.some((s) =>
-                    s.id === sourceId(x.entry) && !continuesBoard(x.entry, s, col, projects, replayed));
-            const separateRows = (x, y) => x.explicit && y.explicit && x.input !== y.input &&
-                x.input.data.id === y.input.data.id && sourceId(x.entry) !== sourceId(y.entry);
-            // A loose backup can use the renamed suite label while the
-            // inline continuation uses the original project name. Require
-            // evidence of that rename from the saved project, even on copy.
-            const renamedOwner = (extra, row) => {
-                if (extra.input !== row.input || extra.explicit || !row.explicit) return false;
-                const copy = extra.entry[copiedOwner];
-                const owner = copy ?? extra.stored;
-                const original = copy ? copy.projectName : projects.get(owner?.project)?.name;
-                const sameOwner = copy ? copy.id === row.entry[inlineOwner]?.id : extra.stored === row.stored;
-                return sameOwner && owner?.name === extra.p.name && original === row.p.name;
-            };
-            const sameListing = (x, y) => {
-                // The same row across snapshots can be renamed. Otherwise
-                // a manifest listing both boards outweighs shared events,
-                // whether the histories are packed or downloaded separately.
-                const sameRow = x.explicit && y.explicit && x.input.data.id === y.input.data.id &&
-                    sourceId(x.entry) === sourceId(y.entry);
-                // A dictionary or array entry may have been assigned a
-                // label by inference. It can still follow a renamed owner
-                // with the same internal project name.
-                const independent = (x.explicit || x.entry === x.input) && (y.explicit || y.entry === y.input);
-                const different = !sameLabel(label(x), label(y));
-                const sameProject = sameLabel(x.p.name, y.p.name);
-                if (!sameRow && different && (independent || !sameProject) &&
-                    !renamedOwner(x, y) && !renamedOwner(y, x)) {
-                    const a = boards(label(x)), b = boards(label(y));
-                    if (a.some((row, i) => row && b[i] && row !== b[i])) return false;
-                }
-                // Independent collections can assign the same ordinal ID
-                // to different boards. A local name distinguishes the two
-                // even if neither board has a history of its own yet.
-                // The project inside B can still be named A after a copy.
-                // That inferred owner cannot erase A's separate listing.
-                const distinct = different && x.named.length && y.named.length;
-                if (distinct && (x.input !== y.input || !sameProject)) return false;
-                // A suite ID is scoped to its collection. Different rows in
-                // two snapshots of that collection are separate boards too.
-                if (separateRows(x, y)) return false;
-                // A one-row manifest from a peer is not proof of a rename.
-                // Check for a link to the locally identified board first.
-                if (x.explicit && y.explicit && x.input.data.id !== y.input.data.id && different) {
-                    // A renamed suite can still be identified by its saved
-                    // listing even when neither incoming label is current.
-                    const [known, other] = x.named.length || (!y.named.length && x.stored) ? [x, y] : [y, x];
-                    const candidates = known.named.length ? known.named : known.stored ? [known.stored] : [];
-                    if (candidates.length && !candidates.some((s) => knownNames(s).includes(label(other)) ||
-                        continuesBoard(other.entry, s, col, projects, replayed))) return false;
-                }
-                if (different && (reusesId(x, y) || reusesId(y, x))) return false;
-                if (x.stored && y.stored) return x.stored === y.stored;
-                // A differently named download may carry the only copy of
-                // a sibling's findings. Keep it for the placement check.
-                if (!x.explicit || !y.explicit) {
-                    if (distinct) return false;
-                    if (!x.named.length && !y.named.length && !x.stored && !y.stored) return true;
-                    return sameProject || !different || sameLabel(label(x), y.p.name) || sameLabel(label(y), x.p.name);
-                }
-                if (x.entry.id === y.entry.id) return true;
-                if (x.input === y.input) return false;
-                const xs = together.get(x.input), ys = together.get(y.input);
-                return (xs.length === 1 || member(xs, y) === x) && (ys.length === 1 || member(ys, x) === y);
-            };
+        }
+        function reconcile(group) {
+            const { listed, sameListing, separateRows, multipleListings, ambiguousMember } = manualMatches(group, {
+                collectionId: col.id, projects, sourceId, copiedOwner, inlineOwner,
+                continues: (entry, row) => continuesBoard(entry, row, col, projects, replayed),
+                label, sameLabel, knownNames, boards, copies, startsWith,
+            });
             // Pick one explicit owner for identical snapshots before comparing
             // continuations. Prefer a known suite over a more recent alias
             // which may require an explicit destination.
@@ -1942,8 +1787,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                     consumed.add(x.entry);
                     continue;
                 }
-                if (together.get(x.input).length === 1 && repeated.some((entries) =>
-                    entries.some((y) => !copies(x, y)) && !member(entries, x))) {
+                if (ambiguousMember(x)) {
                     refuse(x, "Several listed suites share this history. Load the backup from the intended suite.");
                     consumed.add(x.entry);
                     continue;
@@ -2024,6 +1868,11 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                     for (const y of branches) if (!y.entry[carriedProject]) refuse(y, message);
                 }
             }
+        }
+        for (const candidates of groups.values()) {
+            checkFilenames(candidates);
+            const group = candidates.filter((x) => !rejected.has(x.entry));
+            if (group.length > 1) reconcile(group);
         }
         if (!rejected.size) return chosen;
         problems.push(...rejected.values());
@@ -3296,6 +3145,9 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         if (input.alias) aliases.add(input.alias);
         changes.push(change);
     }
+    // Work out what a set of chosen files would change. Nothing is stored here.
+    // `projects` maps a project ID to its current contents. `target` is the index
+    // of one suite when the reviewer loads a file for that suite specifically.
     function plan(col, projects, chosen, target = null) {
         let next = structuredClone(col);
         // Old collections can have several owners of a draft. The first
@@ -3329,7 +3181,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         // All collection files compete against the same original list. Adding a suite
         // while unpacking one file cannot change who fits an earlier expectation.
         const collections = chosen.filter((x) => x.kind === "collection");
-        const reserved = collections.length && claims(col.suites, projects, chosen, brought, loads, replayed, expected);
+        const reserved = collections.length && claims(col.suites, projects, chosen, brought, loads, replayed, { listings: expected });
         // Read lists of expected names before their drafts. When several collections
         // add names at once, use their saved identities to settle the order, independent
         // of the order in which a browser returned the files. Keep loose files in place.

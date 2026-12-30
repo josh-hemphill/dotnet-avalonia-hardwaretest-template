@@ -16,6 +16,8 @@ function build(dir) {
         "validate.js",
         "src/model.js",
         "src/files.js",
+        "src/filenames.js",
+        "src/manual.js",
         "src/collection.js",
         "src/xlsx.js",
         "src/storage.js",

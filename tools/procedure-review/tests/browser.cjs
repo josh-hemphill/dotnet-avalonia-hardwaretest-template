@@ -951,6 +951,10 @@ async function run(browser, part) {
             return { ...input, id: "peer", suites: [{ ...input.suites[1], project: M.record(own) }] };
         }, example);
         const ids = await p.evaluate(() => audit.data.suites.map((s) => s.id));
+        for (const [i, id] of ids.entries()) {
+            const name = "Meter · row " + (i + 1) + " [" + id + "]";
+            assert.equal(await p.getByRole("button", { name, exact: true }).count(), 1, name);
+        }
         const saved = await p.evaluate(() => store.read());
         for (const accept of [false, true]) {
             await click("Import files");
@@ -4588,11 +4592,11 @@ async function run(browser, part) {
         console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
         return ctx.close();
     }
-    if (part === "incomingdraftfile" || part === "incomingbackupfile") {
-        const backup = part === "incomingbackupfile";
+    if (["incomingdraftfile", "incomingbackupfile", "secondarybackupfile"].includes(part)) {
+        const secondary = part === "secondarybackupfile", backup = part !== "incomingdraftfile";
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const [incoming, rack] = await p.evaluate(async ({ example, backup }) => {
+        const [incoming, rack] = await p.evaluate(async ({ example, backup, secondary }) => {
             const local = C.create("Rack");
             const own = M.project("Power Supply");
             const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
@@ -4600,16 +4604,22 @@ async function run(browser, part) {
             M.apply(own, { type: "review", id: 1, actor: "Mel" });
             const signed = { id: "p1", name: "Power Supply", project: structuredClone(M.record(own)) };
             const packed = { ...C.record(local, new Map()), suites: [signed] };
-            if (backup) packed.suites.push({ id: "m1", name: "Meter", draft: { ...draft, project: "meter" } });
-            await saveCollection(backup ? local : C.expect(local, ["Meter"]), [], { version: 0 });
+            if (backup && !secondary) packed.suites.push({ id: "m1", name: "Meter", draft: { ...draft, project: "meter" } });
+            await saveCollection(backup && !secondary ? local : C.expect(local, ["Meter"]), [], { version: 0 });
             await openCollection(local.id);
+            if (secondary) {
+                const peer = M.project("Template");
+                for (const project of ["old-psu", "psu"])
+                    M.apply(peer, { type: "import", data: { ...draft, project } });
+                return [M.record(peer), packed];
+            }
             if (backup) {
                 M.apply(own, { type: "reopen", id: 1 });
                 return [{ ...M.record(own), name: "Template" }, packed];
             }
             draft.tests[0].configuration = "new load";
             return [draft, packed];
-        }, { example, backup });
+        }, { example, backup, secondary });
         await p.getByRole("button", { name: "Import files", exact: true }).first().click();
         await p.setInputFiles("[name=file]", [
             { ...pack(incoming), name: backup ? "Meter.project.json" : "Meter.json" },
@@ -4627,7 +4637,7 @@ async function run(browser, part) {
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return [suites.length, suites.find((s) => s.name === "Meter").key,
                 rows.filter((r) => r.includes("Mel")).map((r) => r[0])];
-        }), [2, backup ? "meter" : null, ["Power Supply"]]);
+        }), [2, backup && !secondary ? "meter" : null, ["Power Supply"]]);
         assert.deepEqual(errors, []);
         console.log("PASS · a loose file cannot preempt an incoming signed owner · " + part);
         return ctx.close();
@@ -4675,16 +4685,18 @@ async function run(browser, part) {
         console.log("PASS · confirm a regenerated draft named after its saved ID · " + part);
         return ctx.close();
     }
-    if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile"].includes(part)) {
+    if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile",
+        "reuseddraft", "reusedbackup", "reusedid"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = part.startsWith("rename");
-        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename }) => {
+        const reused = part.startsWith("reused"), confirm = part === "reusedid";
+        const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = reused || part.startsWith("rename");
+        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused }) => {
             const rack = C.create("Rack");
             let incoming, meter;
             for (const id of ["PSU", rename ? "Load" : "Meter"]) {
                 const own = M.project(id);
-                const draft = { ...example, project: id, tests: [{ ...example.tests[0], notes: [] }] };
+                const draft = { ...example, project: reused && id === "PSU" ? "psu" : id, tests: [{ ...example.tests[0], notes: [] }] };
                 M.apply(own, { type: "import", data: draft });
                 if (batch && id === "Meter") {
                     meter = { ...C.record(rack, new Map()), suites: [{ id, name: id, draft }] };
@@ -4692,11 +4704,12 @@ async function run(browser, part) {
                 }
                 M.apply(own, { type: "review", id: 1, actor: "Mel" });
                 await store.put(id, 0, M.record(own));
-                rack.suites.push({ id, name: id, key: id, project: id });
+                rack.suites.push({ id, name: id, key: draft.project, project: id });
                 if (id === "PSU") {
                     if (backup) {
                         M.apply(own, { type: "reopen", id: 1 });
                         incoming = M.record(own);
+                        if (reused) incoming.name = "Template";
                     } else {
                         incoming = structuredClone(draft);
                         incoming.tests[0].configuration = "new load";
@@ -4708,11 +4721,13 @@ async function run(browser, part) {
             if (rename) {
                 meter = C.record(audit.data, audit.projects);
                 meter.edited = new Date(Date.parse(meter.edited) + 500).toISOString();
-                meter.suites = [{ ...meter.suites[1], name: "Meter" }];
+                meter.suites = reused ? [{ id: "PSU", name: "PSU legacy" }, { ...meter.suites[1], name: "PSU" }]
+                    : [{ ...meter.suites[1], name: "Meter" }];
             }
             return [incoming, meter];
-        }, { example, backup, batch, rename });
-        const file = { ...pack(data), name: backup ? "Meter.project.json" : "Meter.json" };
+        }, { example, backup, batch, rename, reused });
+        const label = confirm ? "psu" : reused ? "PSU" : "Meter";
+        const file = { ...pack(data), name: label + (backup ? ".project.json" : ".json") };
         const files = [file];
         if (batch || rename) {
             files.push({ ...pack(meter), name: "Rack.collection.json" });
@@ -4733,6 +4748,22 @@ async function run(browser, part) {
         await inDialog("Import");
         if (backup || rename) await inDialog("Load decisions");
         if (rename) await inDialog("Replace and import");
+        if (reused) {
+            await p.waitForFunction(() => !busy);
+            if (confirm) {
+                assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+                assert.match(await p.innerText("dialog"), /draft ID matches “PSU”[^]*Expected suite · PSU legacy/);
+                await inDialog("Cancel");
+                assert.deepEqual(await p.evaluate(() => store.read()), before);
+            } else {
+                assert.match(await p.innerText("dialog"), /file name fits “PSU” but its contents fit “PSU legacy”/);
+                await close();
+                assert.deepEqual(await credit(), ["PSU legacy", "PSU"]);
+            }
+            assert.deepEqual(errors, []);
+            console.log("PASS · a reused name cannot bypass a sign-off check · " + part);
+            return ctx.close();
+        }
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         assert.match(await p.innerText("dialog"), /file name fits “Meter” but its contents fit “PSU”/);
         await close();
@@ -7390,6 +7421,10 @@ async function run(browser, part) {
         await run(browser, "renamebackupfile");
         await run(browser, "draftidfile");
         await run(browser, "incomingdraftfile");
+        await run(browser, "secondarybackupfile");
+        await run(browser, "reuseddraft");
+        await run(browser, "reusedbackup");
+        await run(browser, "reusedid");
         await run(browser, "incomingbackupfile");
         await run(browser, "importtitle");
         await run(browser, "staleoverview");
