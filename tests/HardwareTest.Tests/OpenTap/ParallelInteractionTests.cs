@@ -684,7 +684,7 @@ public sealed class ParallelInteractionTests
         var meter = new CountingMeter();
         var late = new LateParent { Name = "Late", Before = () => { _ = shown.Wait(Limit); starting.Set(); } };
         late.ChildTestSteps.Add(new AcquireVoltageStep { Name = "Acquire", Instrument = meter, SampleCount = 2, IntervalMs = 0 });
-        var started = false;
+        bool started = false, held = false;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var running = RunBranches(context, new TimedWaitStep { Name = "Soak", DurationSeconds = 60, Skip = WaitSkipPolicy.BeforeStart }, late, value =>
         {
@@ -693,11 +693,12 @@ public sealed class ParallelInteractionTests
             Assert.True(starting.Wait(Limit));
             Thread.Sleep(200); // The other step waits for the hold by now.
             started = Answer(control, offer);
-            // This is the thread of the wait, so its countdown cannot open yet.
+            // This is the thread of the wait, so its countdown cannot open yet. Only the hold keeps the gate closed.
+            held = !control.WaitPauseGate(0);
             Thread.Sleep(300);
         }, timeout.Token);
         await time.Counting.WaitAsync(Limit);
-        Assert.True(started);
+        Assert.True(started && held);
         Assert.Equal((0, 0), (meter.Configured, meter.Read));
         time.Advance(60);
         Assert.Equal(RunResult.Passed, (await running.WaitAsync(Limit)).Result);

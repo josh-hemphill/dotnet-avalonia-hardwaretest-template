@@ -181,6 +181,8 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null, Fu
     {
         _ = _coveredFields.Remove(requestId);
         foreach (var step in _openRequests.Where(open => open.Value.Id == requestId).Select(open => open.Key).ToArray()) _ = _openRequests.Remove(step);
+        // The shown prompt may have named the countdown that just ended.
+        RefreshPause();
     }
 
     /// For a new or finished run, which has no covered requests.

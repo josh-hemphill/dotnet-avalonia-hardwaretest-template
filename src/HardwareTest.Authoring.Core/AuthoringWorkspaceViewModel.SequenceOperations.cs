@@ -31,7 +31,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         set => SetField(ref _sequenceRename, value);
     }
     public string SequenceOperationTarget => IsSequenceEmpty
-        ? $"No steps yet. The first step goes into {(InsertionPosition == "End of Setup" && SelectedRecipe?.Id != AuthoringRecipeIds.Shutdown ? "Setup" : "its matching phase")}."
+        ? $"No steps yet. The first step goes into {(InsertionPosition == "End of Setup" && (SelectedRecipe?.Id == AuthoringRecipeIds.Wait || IsSetupOnly(SelectedRecipe?.Id)) ? "Setup" : "its matching phase")}."
         : SelectedSequence is { } row ? $"Current sequence step: {row.Label}" : "No selected step";
     public string RemoveSequenceActionTitle => SelectedSequence?.Kind switch
     {
@@ -60,6 +60,8 @@ public sealed partial class AuthoringWorkspaceViewModel
     private SequenceRow? InsertionTarget
         => ResolveInsertionTarget(SelectedRecipe?.Id, InsertionPosition, SequenceItems, SelectedSequence, IsSequenceEmpty);
 
+    private static bool IsSetupOnly(string? recipeId) => recipeId is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input;
+
     /// The row to insert next to or into. Null appends to the recipe's own phase.
     private static SequenceRow? ResolveInsertionTarget(string? recipeId, string? position, IReadOnlyCollection<SequenceRow> rows,
         SequenceRow? selected, bool empty)
@@ -67,7 +69,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         if (recipeId == AuthoringRecipeIds.Repeat) return selected;
         // The heading stands for the end of its phase, which can be empty.
         if (position == "End of Setup") return rows.FirstOrDefault(row => row is { Section: SequenceSection.Setup, Kind: SequenceRowKind.Header });
-        var setupOnly = recipeId is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input;
+        var setupOnly = IsSetupOnly(recipeId);
         if (empty) return setupOnly ? null : rows.FirstOrDefault(row => row.IsSection);
         // A wait fits both phases, so the end of its section or phase is the end of the selected one.
         if (recipeId == AuthoringRecipeIds.Wait && selected?.Section == SequenceSection.Setup

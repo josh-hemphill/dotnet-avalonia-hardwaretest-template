@@ -2394,6 +2394,33 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Prompt_stops_promising_a_countdown_that_ended_behind_it()
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        using var cancellation = new CancellationTokenSource();
+        control.AttachRun(cancellation);
+        var vm = CreateVm(session, runControl: control);
+        vm.UiScheduler = action => action();
+        vm.Interaction.SettleDelay = _ => Task.CompletedTask;
+        vm.IsRunning = true;
+        var soak = OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: true, WaitPausePolicy.FreezeCountdown) with { ProducerStepId = Guid.NewGuid() };
+        var door = OperatorInteractionRequest.ConfirmOnly("Close the door");
+        session.BeginInteraction(soak);
+        vm.RevealWaitingOperatorRequest();
+        await vm.PauseWaitCommand.ExecuteAsync();
+        session.BeginInteraction(door);
+        vm.IngestProgress(new OpenTapProgress { Message = door.Message, AwaitingOperator = true, InteractionRequest = door });
+        Assert.Equal("A countdown is paused. Your answer also resumes it.", vm.Interaction.PauseNote);
+
+        // A Time Guard around the frozen wait runs out while the operator still reads the prompt. The run stays paused.
+        vm.IngestProgress(session.CloseWait(soak));
+        Assert.Equal((door.Id, true), (vm.Interaction.RequestId, control.IsPaused));
+        Assert.Equal("The run is paused. Your answer also resumes it.", vm.Interaction.PauseNote);
+        session.Abort();
+    }
+
+    [Fact]
     public async Task Answering_a_prompt_brings_back_the_countdown_that_it_covered()
     {
         var session = new FakeOpenTapSession();

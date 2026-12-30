@@ -407,6 +407,20 @@ public sealed class AuthoringTimedWaitTests : IDisposable
             vm.SelectedRecipeId = AuthoringRecipeIds.Shutdown;
             Assert.True(vm.CanInsertRecipe, vm.SelectedRecipePrerequisites);
             Assert.Equal("No steps yet. The first step goes into its matching phase.", vm.SequenceOperationTarget);
+            // Setup is named only for a step that can go there, or the palette would contradict its own line below.
+            foreach (var recipe in new[]
+            {
+                AuthoringRecipeIds.Acquire, AuthoringRecipeIds.MeanGte, AuthoringRecipeIds.BandScalar, AuthoringRecipeIds.SeriesCompliance, AuthoringRecipeIds.Formula,
+                AuthoringRecipeIds.TransferFunction, AuthoringRecipeIds.Repeat, AuthoringRecipeIds.Identity, AuthoringRecipeIds.Prompt, AuthoringRecipeIds.Input,
+            })
+            {
+                vm.SelectedRecipeId = recipe;
+                Assert.Equal(recipe, vm.SelectedRecipe?.Id);
+                var fits = recipe is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input;
+                Assert.Equal((recipe, fits), (recipe, vm.SequenceOperationTarget.Contains("goes into Setup", StringComparison.Ordinal)));
+                Assert.True(fits || !vm.CanInsertRecipe, recipe);
+            }
+
             vm.SelectedRecipeId = AuthoringRecipeIds.Wait;
         }
 

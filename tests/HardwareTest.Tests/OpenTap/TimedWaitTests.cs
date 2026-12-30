@@ -447,6 +447,30 @@ public sealed class TimedWaitTests
     }
 
     [Theory]
+    [InlineData("group", false, RunResult.Skipped)]
+    [InlineData("loop", false, RunResult.Skipped)]
+    [InlineData("group", true, RunResult.Passed)]
+    [InlineData("sequence", false, RunResult.Passed)]
+    public async Task Pass_of_a_group_of_skipped_waits_does_not_judge_the_reading_of_its_parent(string inside, bool judged, RunResult expected)
+    {
+        // The group and the loop of this template pass whatever they hold, and the engine hands that Pass to the parent.
+        // The engine's own sequence passes nothing on, so there the Pass can only be the parent's.
+        var group = inside switch
+        {
+            "group" => new TestGroupStep { Name = "Soaks" },
+            "loop" => new RepeatLoopStep { Name = "Soaks", Count = 2 },
+            _ => EngineStep("SequenceStep"),
+        };
+        group.ChildTestSteps.Add(Skippable("Oven"));
+        ITestStep parent = judged ? new WorkingParent { Name = "Vendor check" } : new RepeatStep { Name = "Vendor check" };
+        parent.ChildTestSteps.Add(group);
+        var run = await RunPlanAsync(Plan(parent, new NotApplicableStep { Name = "Option" }), SkipAll);
+        Assert.Equal(expected, run.Result);
+        // The parent keeps the result of its own work either way. Only the run needs a judged reading.
+        Assert.Equal("Pass", Assert.Single(run.Steps, step => step.StepType == "Vendor check").OutcomeLabel);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Skipped_measurement_elsewhere_does_not_erase_the_work_beside_a_skipped_wait(bool worked)
