@@ -4775,14 +4775,16 @@ async function run(browser, part) {
     }
     if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile",
         "reuseddraft", "reusedbackup", "reusedid", "reusedoriginalbackup", "reusedoriginalbackupcopy",
-        "reusedoriginalbackupmanualcopy", "reusedoriginalbackupmanualupdate", "reusedoriginalbackupfullcopy"].includes(part)) {
+        "reusedoriginalbackupmanualcopy", "reusedoriginalbackupmanualupdate", "reusedoriginalbackupfullcopy",
+        "reusedoriginalbackupsecondarycopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const original = part.startsWith("reusedoriginalbackup"), copy = part.endsWith("copy");
         const reused = part.startsWith("reused"), confirm = part === "reusedid" || original;
         const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = reused || part.startsWith("rename");
         const manual = part.includes("manual"), empty = part.endsWith("manualupdate");
-        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original, manual, empty }) => {
+        const secondary = part.endsWith("secondarycopy");
+        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original, manual, empty, secondary }) => {
             const rack = C.create("Rack");
             let incoming, meter;
             for (const id of ["PSU", rename ? "Load" : "Meter"]) {
@@ -4807,8 +4809,14 @@ async function run(browser, part) {
                 rack.suites.push({ id, name: id, key: C.keyOf(own), project: id });
                 if (id === "PSU") {
                     if (backup) {
-                        M.apply(own, { type: "reopen", id: 1 });
-                        incoming = M.record(own);
+                        const revision = secondary ? M.project(id) : own;
+                        if (secondary) {
+                            M.apply(revision, { type: "import", data: { ...draft, project: "psu-v1" } });
+                            M.apply(revision, { type: "import", data: draft });
+                            M.apply(revision, { type: "review", id: 1, actor: "Mel" });
+                        }
+                        M.apply(revision, { type: "reopen", id: 1 });
+                        incoming = M.record(revision);
                         if (reused && !original) incoming.name = "Template";
                     } else {
                         incoming = structuredClone(draft);
@@ -4825,7 +4833,7 @@ async function run(browser, part) {
                     : [{ ...meter.suites[1], name: "Meter" }];
             }
             return [incoming, meter];
-        }, { example, backup, batch, rename, reused, original, manual, empty });
+        }, { example, backup, batch, rename, reused, original, manual, empty, secondary });
         const label = part === "reusedid" ? "psu" : reused ? "PSU" : "Meter";
         const file = { ...pack(data), name: label + (backup ? ".project.json" : ".json") };
         const files = [file];
@@ -4847,7 +4855,7 @@ async function run(browser, part) {
             if (copy || empty) {
                 const suites = meter.suites.map(({ id, name }) => ({ id, name }));
                 const snapshot = { ...meter, suites };
-                if (manual || part.endsWith("fullcopy")) suites[0].project = data;
+                if (manual || secondary || part.endsWith("fullcopy")) suites[0].project = data;
                 else snapshot.entries = { [file.name]: data };
                 if (part.endsWith("fullcopy")) suites[1].project = meter.suites[1].project;
                 await click("Projects");
@@ -7578,6 +7586,7 @@ async function run(browser, part) {
         await run(browser, "reusedoriginalbackupmanualcopy");
         await run(browser, "reusedoriginalbackupmanualupdate");
         await run(browser, "reusedoriginalbackupfullcopy");
+        await run(browser, "reusedoriginalbackupsecondarycopy");
         await run(browser, "reusedid");
         await run(browser, "incomingbackupfile");
         await run(browser, "importtitle");

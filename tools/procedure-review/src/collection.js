@@ -3160,8 +3160,15 @@ function createCollections(M, files) {
     function copiedUpdate(source, change, row) {
         if (!source || change.kind !== "backup" || change.action !== "new") return;
         const binding = source.bindings.get(row.id);
-        const owners = source.suites.filter((s) => binding ? s[copiedOwner].id === binding.id :
+        let owners = source.suites.filter((s) => binding ? s[copiedOwner].id === binding.id :
             row.key && s[copiedOwner].draftIds?.includes(row.key));
+        // fill() also withholds a carried project when a later draft
+        // supplies it. Check that overlap for warnings only, after
+        // placement, without displacing a known first draft or binding.
+        if (!owners.length && row.key) {
+            const later = new Set(imports(change.project).slice(1));
+            if (later.size) owners = source.suites.filter((s) => s[copiedOwner].draftIds?.some((k) => later.has(k)));
+        }
         if (owners.length !== 1) return;
         const [owner] = owners;
         const before = source.projects.get(owner.project);

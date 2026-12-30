@@ -8801,6 +8801,35 @@ test("a separate copy checks an embedded withdrawal after another suite takes th
         assert.deepEqual(w.file(), saved);
     }
 });
+test("a later draft in a separate copy warns about a reused name without choosing the destination", () => {
+    for (const carried of [false, true]) for (const id of ["old", "new"]) {
+        const w = world();
+        w.load([file(draft("load-v2")), file(draft("meter"))]);
+        w.col.suites[0].name = "Load";
+        review(w.project("Load"));
+        review(w.project("meter"));
+        const before = w.file(), rack = w.file(), p = M.project("Load");
+        M.apply(p, { type: "import", data: draft("load-v1") });
+        M.apply(p, { type: "import", data: draft("load-v2") });
+        review(p);
+        M.apply(p, { type: "reopen", id: 1 });
+        if (id === "new") rack.suites[0].id = "new-suite";
+        rack.suites[0].name = "Load legacy";
+        rack.suites[0].project = M.record(p);
+        rack.suites[1].name = "Load";
+        if (carried) delete rack.suites[1].project;
+        const data = files.open(Buffer.from(JSON.stringify(rack)), M.readable).data;
+        const copy = world({ ...C.read(data), id: "copy" });
+        const result = copy.load([file(C.fill(data, w.col, w.projects).data, "rack.json", "collection")]);
+        assert.deepEqual(result.problems, []);
+        const change = result.changes.find((c) => c.name === "Load legacy");
+        assert.deepEqual([change.confirmMatch, change.inferredSuite], ["Load legacy", "Load"]);
+        assert.equal(copy.col.suites[change.suite].id, rack.suites[0].id);
+        assert.equal(copy.col.suites[change.suite].key, "load-v1");
+        assert.deepEqual(approvedSuites(copy), ["Load"]);
+        assert.deepEqual(w.file(), before);
+    }
+});
 test("a separate copy checks a manual continuation against the empty suite beside it", () => {
     for (const inline of [false, true]) for (const renumber of [false, true])
     for (const mode of ["sign", "withdraw", "unchanged", "bound"]) for (const draftId of [null, "meter-draft"]) {
