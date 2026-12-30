@@ -6105,6 +6105,50 @@ test("both names of a simultaneous suite rename can expose a conflicting downloa
         assert.equal(w.project("PSU").tests[0].review, null);
     }
 });
+for (const kind of ["draft", "backup"])
+test("an incoming signed suite identifies a misfiled download by draft ID · " + kind, () => {
+    for (const names of [[], ["Power Supply"], ["Meter"]]) for (const reverse of [false, true]) {
+        const w = world(C.expect(C.create("Rack"), names));
+        const signed = world();
+        signed.load([file(draft("psu"))]);
+        const p = signed.project("psu");
+        review(p);
+        const suites = [{ id: "p1", name: "Power Supply", project: M.record({ ...p, name: "Power Supply" }) }];
+        if (!names.includes("Meter")) suites.push({ id: "m1", name: "Meter", draft: draft("meter") });
+        const withdrawn = structuredClone(p);
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const incoming = kind === "backup" ? file(M.record({ ...withdrawn, name: "Template" }), "Meter.project.json", kind) :
+            file(draft("psu", (d) => d.tests[0].configuration = "new load"), "Meter.json");
+        const batch = [incoming, file({ ...w.file(), suites }, "rack.json", "collection")];
+        const result = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(result.problems.map((x) => x.file), [incoming.file]);
+        assert.match(result.problems[0].message, /file name fits “Meter” but its contents fit “Power Supply”/);
+        assert.equal(w.col.suites.length, 2);
+        assert.deepEqual(w.project("Power Supply").events, p.events);
+        assert.equal(w.col.suites.find((s) => s.name === "Meter").key, names.includes("Meter") ? null : "meter");
+    }
+});
+test("a filename repeating the saved draft ID can be confirmed after a suite rename", () => {
+    for (const [key, owner, other] of [["psu", "PSU legacy", "PSU"], ["5-V-rail", "+5 V rail", "5 V rail"]])
+    for (const filled of [false, true]) for (const reverse of [false, true]) {
+        const w = world();
+        w.load([file(draft(key))]);
+        const [s] = w.col.suites;
+        C.renameSuite(s, owner, w.projects.get(s.project));
+        w.col = C.expect(w.col, [other]);
+        if (filled) w.load([file(draft("different"), other + ".json")], 1);
+        const before = w.file().suites[1];
+        review(w.project(owner));
+        const update = file(draft(key, (d) => d.tests[0].configuration = "new load"), "rack/" + key + ".json");
+        const batch = [update, file(draft("independent"))];
+        const result = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(result.problems, []);
+        const change = result.changes.find((x) => x.name === owner);
+        assert.deepEqual([change.confirmMatch, change.draftSuite, change.reopened], [owner, other, 1]);
+        assert.deepEqual(w.file().suites[1], before);
+        assert.equal(w.load([update]).changes[0].confirmMatch, undefined);
+    }
+});
 test("a draft download counter can also be the number of a listed suite", () => {
     const w = world();
     w.load([file(draft("PSU")), file(draft("PSU-1"))]);

@@ -308,15 +308,32 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
     // Use the same names when reserving slots and applying files. An
     // incoming packed suite can reveal a conflict, but must not steal
     // an existing name match (for example Rail-A and Rail_A).
-    function filenameConflict(input, listed, listings, own, owner) {
+    function filenameConflict(input, { listed, listings, incoming }, own, owner, free) {
         if (input.name !== undefined) return;
         const { label } = labels(input, listed.map((s) => s.name));
-        let filed = similar(listed, label);
-        if (!filed.length && listings.length > listed.length) {
-            const incoming = labels(input, listings.map((s) => s.name));
-            filed = similar(listings, incoming.label);
+        const key = input.kind === "draft" ? input.data.project : packedKey({ project: input.data });
+        const intended = owner ?? incoming?.get(key);
+        // Test the available slots as well as the original listings.
+        // A taken namesake must not mask a conflict between free rows.
+        if (free && !intended) {
+            const conflict = apart(similar(free, label), contentMatches(free, own));
+            if (conflict) return conflict;
         }
-        if (filed.length) return apart(filed, owner ? [owner] : contentMatches(listings, own));
+        let filed = similar(listed, label);
+        const local = filed.length && !intended && apart(filed, contentMatches(listed, own));
+        if (local) return local;
+        if (!filed.length && listings.length > listed.length) {
+            const full = labels(input, listings.map((s) => s.name));
+            filed = similar(listings, full.label);
+        }
+        if (!filed.length) return;
+        const conflict = apart(filed, intended ? [intended] : contentMatches(listings, own));
+        // An agent can name a draft after its stable ID even when the
+        // suite has been renamed. Confirm that owner in the batch.
+        if (conflict && owner?.project && input.kind === "draft" &&
+            owner.key === input.data.project && label[0] === input.data.project)
+            conflict.confirm = true;
+        return conflict;
     }
     // Recognize either name during a rename, without making a second
     // slot available or applying a proposed edit before its file loads.
@@ -343,15 +360,31 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 return packed(x)
                     .map((s) => ({ s, kind: s?.project ? "backup" : "draft", data: s?.project ?? s?.draft }))
                     .filter((e) => e.data && loads(x) && loads(e))
-                    .map(({ s, kind, data }) => ({ from: s, id: s.id, key: packedKey(s), same: same(kind, data), own: [s.name], label: [] }));
+                    .map(({ s, kind, data }) => ({ from: s, id: s.id, key: packedKey(s), keys: packedKeys(s),
+                        same: same(kind, data), own: [s.name], label: [] }));
             if (!x.data || !loads(x)) return [];
             const backup = x.kind === "backup";
             const key = packedKey({ [backup ? "project" : "draft"]: x.data });
             const claim = { from: x, id: x.id, key, same: same(x.kind, x.data) };
-            if (x.id) return [{ ...claim, own: [x.name], label: [] }];
+            if (x.id) return [{ ...claim, keys: readableKeys(x, loads, replayed), own: [x.name], label: [] }];
             const { label, picks } = labels(x, names);
             return [{ ...claim, own: [x.name, backup ? x.data.name : key].filter(Boolean), label: picks ?? label, standalone: true }];
         });
+        // A packed review can identify a misfiled download before its
+        // row has loaded. Use only unique, readable claims, and only
+        // for conflict checks. A reservation alone cannot place a file.
+        const incoming = new Map(), rows = new Map(suites.map((s) => [s.id, s]));
+        for (const c of all) {
+            if (!c.id) continue;
+            const row = c.from.deferred ?? (c.from.listingId ? rows.get(c.id) : c.from);
+            if (!row?.name) continue;
+            for (const key of c.keys) {
+                if (!key) continue;
+                if (!incoming.has(key)) incoming.set(key, row);
+                else if (incoming.get(key)?.id !== row.id) incoming.set(key, null);
+            }
+        }
+        const filenames = { listed, listings, incoming };
         const byInput = new Map(), readableIds = new Set(), incomingBlanks = new Set();
         const holders = new Map();
         for (const s of suites) {
@@ -378,7 +411,8 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                     continue;
                 }
             }
-            if (c.standalone && filenameConflict(c.from, listed, listings, c.own, sure)) continue;
+            const conflict = c.standalone && filenameConflict(c.from, filenames, c.own, sure);
+            if (conflict && !conflict.confirm) continue;
             byInput.set(c.from, c);
             if (sure) found.get(sure.id).push({ ...c, sure: true });
             if (sure && !brought.has(sure.id)) continue;
@@ -428,7 +462,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 return c.sure || other > mine || (other === mine && (mine < 3 || c.same < me.same));
             });
         };
-        return { leaves, readableIds, incomingBlanks };
+        return { leaves, readableIds, incomingBlanks, filenames };
     }
     // Restore as copy deliberately creates independent work. A matching
     // name and history can explain a relationship, not choose a destination.
@@ -2747,8 +2781,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             // exact match, without making them available to fill.
             const placed = next.suites.filter((row) => !brought.has(row.id) || touched.has(row));
             const { label, picks } = labels(input, placed.map((row) => row.name));
-            const meant = contentMatches(placed, own);
-            const wrong = apart(similar(placed, label), meant);
+            const wrong = filenameConflict(input, { listed: placed, listings: placed }, own);
             if (wrong) throw misfiled(wrong);
             const wanted = [...own, ...(picks ?? label)];
             const slot = called(placed.some((row) => hasName(wanted, row.name)) ? placed : listed, wanted);
@@ -2790,9 +2823,11 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         }
         // A known ID or history identifies the owner, but a standalone
         // file named for a different suite still needs an explicit choice.
-        if (target === null) {
-            const wrong = filenameConflict(input, listed, batch.listings, own, s);
-            if (wrong) throw misfiled(wrong);
+        let draftSuite;
+        if (s && target === null) {
+            const wrong = filenameConflict(input, batch.filenames, own, s);
+            if (wrong?.confirm) draftSuite = wrong.filed;
+            else if (wrong) throw misfiled(wrong);
         }
         // Check the project and its filename against both sides
         // of a proposed rename before placing a download by name.
@@ -2821,8 +2856,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 filed = similar(free, label);
             const both = meant.filter((x) => filed.includes(x));
             // The suite that the contents or the file name fit can also have its draft already.
-            const wrong = apart(filed, contentMatches(free, own)) ??
-                apart(similar(listed, label), contentMatches(listed, own));
+            const wrong = filenameConflict(input, batch.filenames, own, null, free);
             if (wrong) throw misfiled(wrong);
             const wanted = [...own, ...(picks ?? label)];
             s = called(both.length ? both : free, wanted);
@@ -2846,7 +2880,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         }
         if (!s && fallback.has(input) && next.suites.some((row) => touched.get(row)?.sourceName === restored.name))
             return;
-        return { input, s, restored, key, byFilename };
+        return { input, s, restored, key, byFilename, draftSuite };
     }
     // Refuse disputed IDs and conflicting histories before mutating a row.
     // Return false only for an already satisfied blank.
@@ -3027,9 +3061,13 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
     }
     // Compare the proposed history with other boards. Mark the change for
     // confirmation or reject it before the batch records any ownership.
-    function checkAttribution({ input, s, restored, key, byFilename }, { before, change, continuesHistory }, batch) {
+    function checkAttribution({ input, s, restored, key, byFilename, draftSuite }, { before, change, continuesHistory }, batch) {
         const { name, id } = input;
         const { target, next, siblingHistories, expectedSlot, emptyBefore, manualUpdates, listed, projects, relatives } = batch;
+        if (draftSuite && change.action !== "unchanged") {
+            change.confirmMatch = s.name;
+            change.draftSuite = draftSuite;
+        }
         // Restore as copy preserves the entire original history.
         // A reused suite ID cannot authorize switching between
         // independent projects, even when the suite labels agree.
@@ -3403,11 +3441,11 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         }
         const contenders = fallback.size ? inputs.filter((x) => !fallback.has(x) || !x.listingId) : active;
         const listings = filenameListings(col, next, inputs);
-        const { leaves } = claims(next.suites, projects, contenders, brought, loads, replayed, listings);
+        const { leaves, filenames } = claims(next.suites, projects, contenders, brought, loads, replayed, listings);
         const batch = {
             // Incoming listings can expose a misnamed download even when
             // their own packed drafts reserve them against loose placement.
-            listings,
+            filenames,
             col, next, projects, target, current, attempt, listed, held, touched, fallback, brought,
             ambiguous, accounted, changing, changingNames, leaves, seenProjects, pending, renames,
             problems, siblingHistories, expectedSlot, emptyBefore, manualUpdates, relatives, aliases, changes,

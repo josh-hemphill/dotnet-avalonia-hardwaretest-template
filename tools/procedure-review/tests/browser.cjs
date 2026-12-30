@@ -4588,6 +4588,93 @@ async function run(browser, part) {
         console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
         return ctx.close();
     }
+    if (part === "incomingdraftfile" || part === "incomingbackupfile") {
+        const backup = part === "incomingbackupfile";
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const [incoming, rack] = await p.evaluate(async ({ example, backup }) => {
+            const local = C.create("Rack");
+            const own = M.project("Power Supply");
+            const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
+            M.apply(own, { type: "import", data: draft });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            const signed = { id: "p1", name: "Power Supply", project: structuredClone(M.record(own)) };
+            const packed = { ...C.record(local, new Map()), suites: [signed] };
+            if (backup) packed.suites.push({ id: "m1", name: "Meter", draft: { ...draft, project: "meter" } });
+            await saveCollection(backup ? local : C.expect(local, ["Meter"]), [], { version: 0 });
+            await openCollection(local.id);
+            if (backup) {
+                M.apply(own, { type: "reopen", id: 1 });
+                return [{ ...M.record(own), name: "Template" }, packed];
+            }
+            draft.tests[0].configuration = "new load";
+            return [draft, packed];
+        }, { example, backup });
+        await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+        await p.setInputFiles("[name=file]", [
+            { ...pack(incoming), name: backup ? "Meter.project.json" : "Meter.json" },
+            { ...pack(rack), name: "Rack.collection.json" },
+        ]);
+        await inDialog("Import");
+        await inDialog("Load decisions");
+        await p.waitForFunction(() => !busy);
+        assert.match(await p.innerText("dialog"), /file name fits “Meter” but its contents fit “Power Supply”/);
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => {
+            const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+            const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+            return [suites.length, suites.find((s) => s.name === "Meter").key,
+                rows.filter((r) => r.includes("Mel")).map((r) => r[0])];
+        }), [2, backup ? "meter" : null, ["Power Supply"]]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · a loose file cannot preempt an incoming signed owner · " + part);
+        return ctx.close();
+    }
+    if (part === "draftidfile") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const data = await p.evaluate(async (example) => {
+            const rack = C.expect(C.create("Rack"), ["PSU legacy", "PSU"]);
+            const own = M.project("psu");
+            const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
+            M.apply(own, { type: "import", data: draft });
+            M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            await store.put("p", 0, M.record(own));
+            Object.assign(rack.suites[0], { project: "p", key: "psu" });
+            await saveCollection(rack, [], { version: 0 });
+            await openCollection(rack.id);
+            draft.tests[0].configuration = "new load";
+            return draft;
+        }, example);
+        const before = await p.evaluate(() => store.read());
+        for (const cancel of [true, false]) {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", { ...pack(data), name: "psu.json" });
+            await inDialog("Import");
+            await p.waitForFunction(() => !busy);
+            assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
+            assert.match(await p.innerText("dialog"), /draft ID matches “PSU”[^]*Expected suite · PSU legacy/);
+            if (cancel) {
+                await inDialog("Cancel");
+                assert.deepEqual(await p.evaluate(() => store.read()), before);
+            } else {
+                await inDialog("Use these matches");
+                await p.locator("dialog", { hasText: "1 review reopened" }).waitFor();
+                await close();
+            }
+        }
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => {
+            const test = audit.projects.get(s.project)?.tests[0];
+            return [s.name, test?.config ?? null, !!test?.review];
+        })), [["PSU legacy", "new load", false], ["PSU", null, false]]);
+        assert.deepEqual(errors, []);
+        console.log("PASS · confirm a regenerated draft named after its saved ID · " + part);
+        return ctx.close();
+    }
     if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -7301,6 +7388,9 @@ async function run(browser, part) {
         await run(browser, "batchbackup");
         await run(browser, "renamedraftfile");
         await run(browser, "renamebackupfile");
+        await run(browser, "draftidfile");
+        await run(browser, "incomingdraftfile");
+        await run(browser, "incomingbackupfile");
         await run(browser, "importtitle");
         await run(browser, "staleoverview");
         await run(browser, "stalesuite");
