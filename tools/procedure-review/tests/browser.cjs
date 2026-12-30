@@ -4592,7 +4592,7 @@ async function run(browser, part) {
         console.log("PASS · require a deliberate retry for a misfiled revision · " + part);
         return ctx.close();
     }
-    if (["swapsign", "removesign", "renamesign", "auditorsign", "deletesign", "siblingsign"].includes(part)) {
+    if (["swapsign", "removesign", "renamesign", "auditorsign", "deletesign", "siblingsign", "importtitle"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         await p.evaluate(async () => {
@@ -4609,6 +4609,14 @@ async function run(browser, part) {
             await openCollection("rack");
             await loadProject("left");
         });
+        if (part === "importtitle") {
+            await click("Import agent draft");
+            assert.equal(await p.textContent('[name=into] option[value=current]'), "This project · Board A");
+            await close();
+            assert.deepEqual(errors, []);
+            console.log("PASS · a renamed suite is identified in the import dialog · " + part);
+            return ctx.close();
+        }
         const other = await ctx.newPage();
         await other.goto(url);
         await other.waitForFunction(() => projectId === "left");
@@ -7208,6 +7216,7 @@ async function run(browser, part) {
         await run(browser, "deletesign");
         await run(browser, "helddraft");
         await run(browser, "heldbackup");
+        await run(browser, "importtitle");
         await run(browser, "siblingsign");
         await run(browser, "copymatch");
         await run(browser, "copygap");

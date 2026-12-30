@@ -369,7 +369,7 @@ function importDialog() {
     modal(
         "Import agent draft",
         `<p>Adding to this project updates tests with matching project and test IDs. Changed tests and their dependents reopen. Tests absent from the draft stay.</p>
- ${chosenFile()}<label>Open in<select name="into">${option("current", "This project · " + project.name, into)}${option("new", "A new project", into)}</select></label>`,
+ ${chosenFile()}<label>Open in<select name="into">${option("current", "This project · " + currentSuiteTitle(), into)}${option("new", "A new project", into)}</select></label>`,
         "Import draft",
         async ({ file, into }) => {
             const { kind, data } = await readChosen(file);
