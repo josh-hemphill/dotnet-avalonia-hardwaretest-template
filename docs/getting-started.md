@@ -116,7 +116,7 @@ if(load > 1.5, ripple < 0.05, ripple < 0.02)
 | --- | --- |
 | Arithmetic | `+ - * / ^`, `.* ./ .^` (sample by sample), brackets. `a^b^c` means `a^(b^c)` |
 | Comparisons | `< <= > >= == !=`, combined with `&&` (and), `\|\|` (or) |
-| One value from a channel | `mean`, `min`, `max`, `sum`, `std`, `median`, `length`, `inband_pct(x, lo, hi)`, `rise_time(channel, lo, hi)` |
+| One value from a channel | `mean`, `min`, `max`, `sum`, `std`, `median`, `length`, `inband_pct(x, lo, hi)`, `rise_time(channel, lo, hi)`, `rise_samples(x, lo, hi)` |
 | Every sample | `abs`, `sqrt`, `diff` |
 | Choice | `if(condition, a, b)` |
 
@@ -132,6 +132,7 @@ Rules that prevent a wrong pass:
 - `==` compares exactly. For measured values use limits, or `abs(mean(VDC) - 5) < 0.01`.
 - `std` is the sample standard deviation (n − 1) and needs at least two samples.
 - `rise_time` returns the milliseconds between the first time the signal reaches `lo` and the first time it reaches `hi`, interpolated linearly between samples. For samples 0, 4, 10 at 0, 10, 40 ms, `rise_time(x, 2, 7)` crosses at 5 ms and 25 ms and returns 20. `lo` must be below `hi`. It fails when the signal starts at or above `lo`, never reaches `hi`, or has no increasing clock.
+- `rise_samples` counts whole samples instead: from the first one at or above `lo` to the first one at or above `hi`. In the same example it returns 1. It needs no clock and refuses the same incomplete rises. The result is 0 when one step crosses both levels. Formulas written before `rise_time` returned milliseconds need this function to keep their limits.
 
 **Save plan** picks the bench step: `mean(x)` with only a threshold becomes **Channel Average**, a top-level `filter` / `filtfilt` becomes **Apply Transfer Function**, and every other single value or condition becomes **Formula Check**. A formula that cannot become a step is not saved as a check, and the editor shows the reason.
 

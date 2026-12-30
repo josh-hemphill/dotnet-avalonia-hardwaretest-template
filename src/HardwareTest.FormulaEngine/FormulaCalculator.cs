@@ -71,24 +71,15 @@ public static class FormulaCalculator
         private double RiseTime(string channel, FormulaOperand low, FormulaOperand high)
         {
             var (lo, hi) = (low.Single("the rise_time lower level"), high.Single("the rise_time upper level"));
-            if (lo >= hi) throw Fail("rise_time needs lo below hi");
             var (values, clock) = Channels[channel];
             if (clock.Count != values.Count || clock.Any(time => !double.IsFinite(time))
                 || clock.Zip(clock.Skip(1)).Any(pair => pair.Second <= pair.First))
                 throw Fail($"rise_time needs an increasing elapsed-time clock on channel '{channel}'");
-            if (values[0] >= lo) throw Fail($"rise_time: channel '{channel}' already starts at or above {Number(lo)}, so the rise was not captured");
-            var (from, to) = (FirstAt(lo), FirstAt(hi));
+            var (from, to) = FormulaFunctions.Rise("rise_time", $"channel '{channel}'", values, lo, hi);
             // Interpolating keeps a fast edge from being reported as zero. Adding only the parts between the crossings keeps
             // a very large clock, or a long wait before the edge, from rounding a short rise away.
             return from == to ? Milliseconds(to, lo, hi)
                 : Milliseconds(from, lo, values[from]) + (clock[to - 1] - clock[from]) + Milliseconds(to, values[to - 1], hi);
-
-            int FirstAt(double level)
-            {
-                for (var index = 1; index < values.Count; index++)
-                    if (values[index] >= level) return index;
-                throw Fail($"rise_time: channel '{channel}' never reaches {Number(level)}");
-            }
 
             // The time from one level to another on the straight line that ends at this sample.
             double Milliseconds(int sample, double start, double end)
@@ -133,8 +124,6 @@ public static class FormulaCalculator
             CallExpr call => call.Name,
             _ => "the formula",
         };
-
-    private static string Number(double value) => value.ToString("G6", CultureInfo.InvariantCulture);
 
     private static FormulaException Fail(string message) => new(FormulaStage.Evaluate, message);
 }

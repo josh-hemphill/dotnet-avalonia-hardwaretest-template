@@ -79,6 +79,14 @@ public sealed class FormulaPathParityTests
     [InlineData("rise_time(V, 2, 4)", 5d, 5d, null, "0@0 1@10 9@30", "pass 5")]
     [InlineData("rise_time(V, 2, 7)", 0d, null, null, "0@0 4@10 10@10", Refused)]
     [InlineData("rise_time(V, 2, 7)", 0d, null, null, "0@0 4@10 10@5", Refused)]
+    // The same rise in whole samples, which needs no clock.
+    [InlineData("rise_samples(V, 2, 7)", 1d, 1d, null, "0@0 4@10 10@40", "pass 1")]
+    [InlineData("rise_samples(V, 1.5, 3)", 1d, 1d, null, "1 2 4 no-clock", "pass 1")]
+    [InlineData("rise_samples(V, 1.5, 3)", null, 0d, null, "1 2 4", "fail 1")]
+    [InlineData("rise_samples(V, 2, 4)", 1d, null, null, "0 1 9", "fail 0")]
+    [InlineData("rise_samples(V, 1.5, 5)", 0d, null, null, "1 2 4", Refused)]
+    [InlineData("rise_samples(V, 1, 3)", 0d, null, null, "1 2 4", Refused)]
+    [InlineData("rise_samples(V, 7, 2)", 0d, null, null, "0 4 10", Refused)]
     // Input that cannot decide anything.
     [InlineData("min(V)", 0d, null, null, "1 NaN 4", Refused)]
     [InlineData("min(V) != 9", null, null, null, "1 NaN 4", Refused)]

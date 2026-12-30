@@ -52,7 +52,7 @@ internal sealed class PlanExecutionAdmission
         var family = string.IsNullOrWhiteSpace(sidecar?.DutFamily) ? "generic" : sidecar.DutFamily.Trim();
         var expressions = new List<PlanContractFinding>();
         using (var planFile = new MemoryStream(planBytes.ToArray(), writable: false))
-            PlanExpressionChecks.Analyze(planFile, loadedPlan, executing: true, expressions);
+            PlanExpressionChecks.Analyze(planFile, loadedPlan, sidecar, executing: true, expressions);
         return new(programId, Path.GetFullPath(planPath), BenchProgramHandoff.Hash(planBytes),
             sidecarBytes is null ? null : BenchProgramHandoff.Hash(sidecarBytes), sidecar,
             ProgramRequirements.FromSidecar(sidecar, family), trustedBuiltIn: false, loadedPlan,

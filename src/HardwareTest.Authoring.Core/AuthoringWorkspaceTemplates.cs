@@ -20,7 +20,7 @@ public static class AuthoringWorkspaceTemplates
 
     private static AuthoringWorkspaceTemplate Template(WorkspaceTemplateKind kind, string name, string task, bool demo)
     {
-        List<AuthoringPackageDependency> packages = [new() { Package = "OpenTAP", Version = "^9.32.2" }, new() { Package = "HardwareTest Basic", Version = "^0.2.0" }, new() { Package = "HardwareTest Mixins", Version = "^0.1.0" }];
+        List<AuthoringPackageDependency> packages = [new() { Package = "OpenTAP", Version = "^9.32.2" }, new() { Package = "HardwareTest Basic", Version = "^0.3.0" }, new() { Package = "HardwareTest Mixins", Version = "^0.1.0" }];
         if (kind == WorkspaceTemplateKind.HardwareScaffold) packages.Add(new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion });
         return new(kind, name, task, demo, packages,
             kind == WorkspaceTemplateKind.Empty ? ["Manifest and workspace source", "Empty plans directory", "Schemas and ignore conventions"]

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
@@ -29,7 +30,6 @@ public sealed class PlanExpressionChecksTests
     [InlineData("Ripple threshold", OnLimit)]
     [InlineData("Value", OnSetting)]
     [InlineData("Name", OnSetting)]
-    [InlineData("Enabled", OnSetting)]
     public void An_expression_is_an_error_only_where_it_decides_the_verdict(string member, string code)
     {
         using var plan = new ExpressionPlan();
@@ -40,6 +40,35 @@ public sealed class PlanExpressionChecksTests
         Assert.Contains(member, finding.Message, StringComparison.Ordinal);
         Assert.Equal("Group/Band", finding.Path);
         Assert.Equal(plan.Band.Id, finding.Target?.CompiledStepId);
+    }
+
+    /// Some programs choose their checks with an expression, so each program says whether that is allowed. An unknown answer counts as no.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("Warn", true)]
+    [InlineData("block", false)]
+    [InlineData(" Block ", false)]
+    [InlineData("never", false)]
+    public void The_program_decides_whether_an_expression_may_switch_a_step_off(string? rule, bool allowed)
+    {
+        const string OnEnabled = PlanContractValidator.Codes.ExpressionOnEnabled;
+        foreach (var throughGroup in new[] { false, true })
+        {
+            using var plan = new ExpressionPlan((plan, group, band) =>
+            {
+                if (throughGroup) _ = TypeData.GetTypeData(band).GetMember("Enabled").Parameterize(group, band, "Check rail 1");
+            }, rule: rule);
+            plan.Express(throughGroup ? plan.Group.Id : plan.Band.Id, throughGroup ? "Check rail 1" : "Enabled");
+            var findings = plan.Validate();
+            var finding = Assert.Single(findings, item => item.Code is OnLimit or OnSetting or OnEnabled);
+            Assert.Equal((OnEnabled, allowed ? PlanContractSeverity.Warning : PlanContractSeverity.Error), (finding.Code, finding.Severity));
+            Assert.Equal(throughGroup, finding.Message.Contains("'Check rail 1'", StringComparison.Ordinal));
+            Assert.Equal(rule is "never", findings.Any(item => item.Code == PlanContractValidator.Codes.SidecarExpressionOnEnabled && item.Severity == PlanContractSeverity.Error));
+            Assert.DoesNotContain(findings, item => item.Code == PlanContractValidator.Codes.SidecarUnknownProperty);
+            Assert.Equal(allowed, !plan.AdmissionFailure()!.Contains(OnEnabled, StringComparison.Ordinal));
+            Assert.Null(plan.AdmissionFailure(mock: true));
+        }
     }
 
     /// When this fails, a shipped step has a new setting. If it decides pass or fail, the rule in
@@ -162,7 +191,7 @@ public sealed class PlanExpressionChecksTests
         var loaded = TestPlan.Load(plan.Path);
         var paths = OpenTapStepTree.CapturePaths(loaded);
         var found = new List<PlanContractFinding>();
-        using (var file = File.OpenRead(plan.Path)) PlanExpressionChecks.Analyze(file, loaded, executing: false, found);
+        using (var file = File.OpenRead(plan.Path)) PlanExpressionChecks.Analyze(file, loaded, program: null, executing: false, found);
         Assert.Equal(expected, found.Where(item => item.Code == OnLimit).Select(item => paths[item.Target!.CompiledStepId!.Value.ToString()]));
     }
 
@@ -228,7 +257,7 @@ public sealed class PlanExpressionChecksTests
     private static IEnumerable<(string, string?)> Analyze(string path, TestPlan loaded)
     {
         var findings = new List<PlanContractFinding>();
-        using (var file = File.OpenRead(path)) PlanExpressionChecks.Analyze(file, loaded, executing: true, findings);
+        using (var file = File.OpenRead(path)) PlanExpressionChecks.Analyze(file, loaded, program: null, executing: true, findings);
         return findings.Select(finding => (finding.Code, finding.Path));
     }
 
@@ -289,8 +318,11 @@ public sealed class PlanExpressionChecksTests
         public TestGroupStep Group { get; } = new() { Name = "Group" };
         public string Path { get; }
 
-        public ExpressionPlan(Action<TestPlan, TestGroupStep, PublishBandScalarStep>? edit = null, bool shutdown = true)
+        private readonly ProgramSidecar _program;
+
+        public ExpressionPlan(Action<TestPlan, TestGroupStep, PublishBandScalarStep>? edit = null, bool shutdown = true, string? rule = null)
         {
+            _program = new() { ExpressionOnEnabled = rule };
             Path = System.IO.Path.Combine(_root.Path, "expressions.TapPlan");
             var instrument = new MockDmmInstrument { Name = "DMM" };
             var plan = new TestPlan();
@@ -299,7 +331,7 @@ public sealed class PlanExpressionChecksTests
             if (shutdown) plan.ChildTestSteps.Add(new SafeShutdownStep { Name = "Shutdown", Instrument = instrument });
             edit?.Invoke(plan, Group, Band);
             plan.Save(Path);
-            File.WriteAllText(System.IO.Path.ChangeExtension(Path, ".program.json"), "{}");
+            File.WriteAllText(System.IO.Path.ChangeExtension(Path, ".program.json"), JsonSerializer.Serialize(_program, ProgramCatalogJsonContext.Default.ProgramSidecar));
         }
 
         public void Express(Guid? owner, string member)
@@ -316,7 +348,7 @@ public sealed class PlanExpressionChecksTests
         {
             var sidecar = System.IO.Path.ChangeExtension(Path, ".program.json");
             var loaded = TestPlan.Load(Path);
-            var admission = PlanExecutionAdmission.ForFile(Path, File.ReadAllBytes(Path), File.ReadAllBytes(sidecar), new ProgramSidecar(), loaded);
+            var admission = PlanExecutionAdmission.ForFile(Path, File.ReadAllBytes(Path), File.ReadAllBytes(sidecar), _program, loaded);
             admission.BindGeneration(loaded, 1);
             using var station = PhysicalAdmissionFixture.Create(_root.Path, Path, sidecar);
             return Record.Exception(() => admission.ValidateBeforeExecution(loaded, new AppSettings { UseMockVisa = mock },

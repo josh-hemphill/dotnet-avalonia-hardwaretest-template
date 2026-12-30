@@ -90,7 +90,10 @@ Plan validation checks the plan, and every plan that a **Test Plan Reference** s
 | --- | --- | --- |
 | `EXPRESSION_ON_LIMIT` (error) | An expression sets a limit, threshold or tolerance, a `MaximumError…` setting, `FailWhenOutOfBand`, `SeriesCompliance`, `MaxAgeHours`, `RefuseOtherPublishers` or `Formula`, directly or through a group or plan parameter | Refused |
 | `EXPRESSIONS_NOT_LOADED` (warning) | The plan has expressions but the package is not loaded, so none would run | Refused |
-| `EXPRESSION_ON_SETTING` (warning) | An expression sets anything else. Review it: the check recognizes limits by setting name, so a custom step's `MaxRipple`, the text in a device operation's `Arguments`, a `Value` that a later limit judges, or `Enabled` on a check (which can skip it) only gets this warning | Allowed |
+| `EXPRESSION_ON_ENABLED` | An expression sets `Enabled`, directly or through a parameter, so it can skip a check. Warning by default; error when the program sets `expressionOnEnabled` to `block` | Allowed, or refused with `block` |
+| `EXPRESSION_ON_SETTING` (warning) | An expression sets anything else. Review it: the check recognizes limits by setting name, so a custom step's `MaxRipple`, the text in a device operation's `Arguments`, or a `Value` that a later limit judges only gets this warning | Allowed |
+
+Whether an expression may switch steps on and off depends on the program. Some programs choose the checks for a product variant that way. Where every check must run, add `"expressionOnEnabled": "block"` to its `.program.json` file.
 
 The Authoring editor cannot save expressions, so it refuses to overwrite a plan that has them (`EXPRESSIONS_NOT_KEPT`) and leaves the file unchanged. Only an imported plan that Authoring keeps as its original XML keeps its expressions.
 

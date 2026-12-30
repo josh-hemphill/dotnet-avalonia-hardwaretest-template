@@ -204,6 +204,35 @@ public sealed class FormulaEngineTests
         _ = Assert.Throws<FormulaException>(() => FormulaCalculator.Evaluate(FormulaSyntax.Parse("rise_time(V, 0.5, 2)"), channels));
     }
 
+    [Theory]
+    // By hand: 2 is reached at the third sample and 9 at the fourth. Time does not matter.
+    [InlineData("rise_samples(V, 2, 9)", 1)]
+    [InlineData("rise_samples(V, 1, 12)", 4)]
+    // A level counts from the sample that is exactly on it.
+    [InlineData("rise_samples(V, 1, 3)", 1)]
+    // One step crosses both levels.
+    [InlineData("rise_samples(V, 4, 11)", 0)]
+    // It needs no clock, so it also reads a calculated series.
+    [InlineData("rise_samples(-V + 0 * V + 2 * V, 2, 9)", 1)]
+    [InlineData("v2 = V * 2\nrise_samples(v2, 4, 18)", 1)]
+    [InlineData("rise_samples(untimed, 2, 9)", 1)]
+    public void Rise_samples_counts_whole_samples_between_the_levels(string source, double expected)
+    {
+        double[] rise = [0, 1, 3, 11, 2, 12];
+        var channels = new Dictionary<string, FormulaSeries> { ["V"] = new(rise, [5, 7, 10, 110, 111, 112]), ["untimed"] = new(rise, []) };
+        Assert.Equal(expected, FormulaCalculator.Evaluate(FormulaSyntax.Parse(source), channels).Value);
+    }
+
+    [Theory]
+    [InlineData("rise_samples(V, 1, 3)", "rise_samples: the signal already starts at or above 1")]
+    [InlineData("rise_samples(V, 2, 9)", "rise_samples: the signal never reaches 9")]
+    [InlineData("rise_samples(V, 3, 2)", "rise_samples needs lo below hi")]
+    [InlineData("rise_samples(V, 2, 2)", "rise_samples needs lo below hi")]
+    [InlineData("rise_samples(max(V), 1, 3)", "needs the samples of a channel")]
+    [InlineData("rise_samples(V, V, 3)", "one value, not a whole series")]
+    public void Rise_samples_refuses_a_rise_it_did_not_see(string source, string reason)
+        => Assert.Contains(reason, Assert.Throws<FormulaException>(() => Run(source)).Message, StringComparison.Ordinal);
+
     [Fact]
     public void Every_function_accepts_the_arguments_its_help_shows()
     {

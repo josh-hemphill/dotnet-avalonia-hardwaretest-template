@@ -133,7 +133,7 @@ Product-workspace example (this template’s golden `authoring.json` **omits** I
   },
   "dependencies": [
     { "package": "OpenTAP", "version": "^9.32.2" },
-    { "package": "HardwareTest Basic", "version": "^0.2.0" },
+    { "package": "HardwareTest Basic", "version": "^0.3.0" },
     { "package": "HardwareTest Mixins", "version": "^0.1.0" },
     { "package": "InstrumentComponents.OpenTap", "version": "0.4.0-alpha.4" }
   ],

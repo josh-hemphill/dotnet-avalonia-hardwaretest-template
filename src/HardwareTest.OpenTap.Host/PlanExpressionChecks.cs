@@ -15,6 +15,14 @@ public static class PlanExpressionChecks
     private static readonly string[] LimitWords = ["Limit", "Threshold", "Tolerance", "MaximumError"];
     private static readonly string[] DecisionSettings = ["FailWhenOutOfBand", "SeriesCompliance", "Formula", "MaxAgeHours", "RefuseOtherPublishers"];
 
+    /// The program decides whether an expression may switch a step on or off: some programs choose their checks that way, in others it could skip one.
+    internal static bool IsKnownRule(string? expressionOnEnabled) => MayEnable(expressionOnEnabled) || Is(expressionOnEnabled, "block");
+
+    /// A rule that is not known counts as "block".
+    private static bool MayEnable(string? expressionOnEnabled) => string.IsNullOrWhiteSpace(expressionOnEnabled) || Is(expressionOnEnabled, "warn");
+
+    private static bool Is(string? rule, string known) => string.Equals(rule?.Trim(), known, StringComparison.OrdinalIgnoreCase);
+
     /// False for a file that is not XML: OpenTAP cannot load it, so it has no expressions to lose.
     public static bool UsesExpressions(string planPath)
     {
@@ -24,7 +32,7 @@ public static class PlanExpressionChecks
     }
 
     /// A missing package is only a warning while authoring, where the plan does not run.
-    internal static void Analyze(Stream planFile, TestPlan loaded, bool executing, List<PlanContractFinding> findings)
+    internal static void Analyze(Stream planFile, TestPlan loaded, ProgramSidecar? program, bool executing, List<PlanContractFinding> findings)
     {
         var paths = OpenTapStepTree.CapturePaths(loaded);
         var steps = OpenTapStepTree.Flatten(loaded).ToArray();
@@ -47,6 +55,15 @@ public static class PlanExpressionChecks
             {
                 findings.Add(new(PlanContractSeverity.Error, PlanContractValidator.Codes.ExpressionOnLimit,
                     $"'{limit}' decides pass or fail but is set by an OpenTAP expression{(limit == member ? "" : $" on '{member}'")}. If the expression fails, the run silently uses the old value. Enter a fixed limit, or use a Formula Check step.",
+                    path)
+                { Target = target });
+            }
+            else if (fed.Prepend(member).Contains(nameof(ITestStep.Enabled), StringComparer.OrdinalIgnoreCase))
+            {
+                var allowed = MayEnable(program?.ExpressionOnEnabled);
+                findings.Add(new(allowed ? PlanContractSeverity.Warning : PlanContractSeverity.Error, PlanContractValidator.Codes.ExpressionOnEnabled,
+                    $"'Enabled' is set by an OpenTAP expression{(Is(member, "Enabled") ? "" : $" on '{member}'")}, which can skip a check. If the expression fails, the run silently uses the old value. "
+                    + (allowed ? "To refuse this, set expressionOnEnabled to block in the program's .program.json file." : "This program does not allow it (expressionOnEnabled). Remove the expression."),
                     path)
                 { Target = target });
             }

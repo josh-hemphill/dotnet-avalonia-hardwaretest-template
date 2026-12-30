@@ -274,7 +274,7 @@
           "HardwareTest.FormulaEngine": "[0.1.0, )",
           "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
-          "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
+          "HardwareTest.OpenTap.Plugins.Basic": "[0.3.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "OpenTAP": "[9.35.0, )",
           "System.CommandLine": "[2.0.12, )"
@@ -312,7 +312,7 @@
       "hardwaretest.examples.advancedprocedure": {
         "type": "Project",
         "dependencies": {
-          "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
+          "HardwareTest.OpenTap.Plugins.Basic": "[0.3.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "InstrumentComponents.Analysis": "[0.1.0-alpha.2, 0.1.0-alpha.2]",
           "InstrumentComponents.IO": "[0.1.0-alpha.2, 0.1.0-alpha.2]",
@@ -334,7 +334,7 @@
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
           "HardwareTest.MachinePolicy": "[0.1.0, )",
-          "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
+          "HardwareTest.OpenTap.Plugins.Basic": "[0.3.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "MessagePack": "[2.5.303, )",
