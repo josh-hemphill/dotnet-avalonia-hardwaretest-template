@@ -121,6 +121,7 @@ class LocalCiTests(unittest.TestCase):
         )
         self.assertIn("--device=/dev/kvm", up_cmd)
         self.assertIn("127.0.0.1:2223:22", up_cmd)
+        self.assertIn("USER_PORTS=22", up_cmd)
         self.assertIn("127.0.0.1:8008:8006", up_cmd)
         self.assertIn("127.0.0.1:3391:3389/tcp", up_cmd)
         self.assertIn(f"{REPO_ROOT.resolve()}:/data:ro", up_cmd)
