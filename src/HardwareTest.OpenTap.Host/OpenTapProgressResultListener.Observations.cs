@@ -5,7 +5,7 @@ namespace HardwareTest.OpenTap.Host;
 internal sealed partial class ProgressResultListener
 {
     [Flags]
-    private enum Observations { None = 0, Pass = 1, Skip = 2, Fail = 4, Cancel = 8, Error = 16, Pending = 32 }
+    private enum Observations { None = 0, Pass = 1, Skip = 2, Fail = 4, Cancel = 8, Error = 16, Pending = 32, SkipWait = 64, Work = 128 }
 
     // Key by execution, never by name, authored step or "current" step. Result callbacks
     // can arrive on either side of completion, including after the next repeat starts.
@@ -60,19 +60,22 @@ internal sealed partial class ProgressResultListener
         }
     }
 
-    private static string ResolveObservationVerdict(string engine, Observations rows)
+    private string ResolveObservationVerdict(string engine, Observations rows)
     {
+        // A skipped wait measured nothing, so by itself it changes nothing about how the other steps are judged.
+        if (_skipDetails.Count == 0) rows &= Observations.SkipWait | Observations.Work;
         if (engine is "Error" or "Fail" or "Cancelled" or "Aborted") return engine;
         if (rows.HasFlag(Observations.Error)) return "Error";
         if (rows.HasFlag(Observations.Fail)) return "Fail";
         if (rows.HasFlag(Observations.Cancel)) return "Cancelled";
         if (rows.HasFlag(Observations.Pending)) return "Inconclusive";
-        return rows.HasFlag(Observations.Skip) && !rows.HasFlag(Observations.Pass) ? ObservationVerdict.Skipped : engine;
+        var skipped = rows.HasFlag(Observations.Skip) ? !rows.HasFlag(Observations.Pass)
+            : (rows & (Observations.SkipWait | Observations.Work | Observations.Pass)) == Observations.SkipWait;
+        return skipped ? ObservationVerdict.Skipped : engine;
     }
 
     private void ApplyObservations(Guid id, StepResultRecord step, Observations rows)
     {
-        if (_skipDetails.Count == 0) return;
         var engine = _completedVerdicts[id];
         var verdict = ResolveObservationVerdict(engine, rows);
         step.Message = verdict;
@@ -102,10 +105,12 @@ internal sealed partial class ProgressResultListener
     // Called after the engine drains the listener, before preserved selection samples
     // are merged. Container Pass and NotSet cannot qualify an all-skipped run. A completed
     // NotSet step, such as a delay, has nothing to judge and does not hold the run open.
+    // A group or run that only skipped waits did nothing either. Any other step in it is work.
     internal OpenTapRunSummary CompleteObservations(OpenTapRunSummary summary)
     {
-        if (_skipDetails.Count == 0) return summary;
+        if (_skipDetails.Count == 0 && _waits.Values.All(wait => wait.Outcome != TimedWaitResult.Skipped)) return summary;
         SettleRowVerdicts();
+        var roots = _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)).ToArray();
         var children = _executions.Values.ToLookup(entry => entry.StepRun.Parent);
         // A prompt, identity check or shutdown can pass without testing anything. Beside a
         // skip, a step counts as a pass only when it published or judged a reading.
@@ -120,42 +125,59 @@ internal sealed partial class ProgressResultListener
         if (hasReading) measured.UnionWith(_analyses);
         var rows = summary.SpectrumEnvelopeResults.Any(result => result.Verdict == "Pass") ? Observations.Pass : Observations.None;
         var latest = _steps.GroupBy(step => step.StepId).Select(group => group.Last()).ToHashSet();
-        foreach (var root in _executions.Values.Where(entry => !_executions.ContainsKey(entry.StepRun.Parent)))
-            rows |= Visit(root);
+        var empty = new HashSet<Guid>();
+        foreach (var root in roots) rows |= Visit(root);
         if (_skipDetails.Keys.Any(id => !_completedSteps.ContainsKey(id))) rows |= Observations.Error;
 
-        if (summary.Result is RunResult.Error or RunResult.Cancelled or RunResult.Failed) return summary;
-        var overall = ResolveObservationVerdict(summary.Verdict, rows);
-        return overall switch
+        summary = Qualify();
+        foreach (var root in roots) SkipEmptyGroups(root, summary.Result == RunResult.Skipped);
+        return summary;
+
+        OpenTapRunSummary Qualify()
         {
-            "Error" => summary with { Result = RunResult.Error, Verdict = overall, ErrorMessage = "Invalid or incomplete observation evidence. Check verdicts, readings, names and skip reasons." },
-            "Fail" => summary with { Result = RunResult.Failed, Verdict = overall, ErrorMessage = "One or more observations failed." },
-            "Cancelled" => summary with { Result = RunResult.Cancelled, Verdict = overall },
-            "Inconclusive" => summary with { Result = RunResult.Unknown, Verdict = overall },
-            ObservationVerdict.Skipped => summary with { Result = RunResult.Skipped, Verdict = overall },
-            _ => summary,
-        };
+            if (summary.Result is RunResult.Error or RunResult.Cancelled or RunResult.Failed) return summary;
+            var overall = ResolveObservationVerdict(summary.Verdict, rows);
+            return overall switch
+            {
+                "Error" => summary with { Result = RunResult.Error, Verdict = overall, ErrorMessage = "Invalid or incomplete observation evidence. Check verdicts, readings, names and skip reasons." },
+                "Fail" => summary with { Result = RunResult.Failed, Verdict = overall, ErrorMessage = "One or more observations failed." },
+                "Cancelled" => summary with { Result = RunResult.Cancelled, Verdict = overall },
+                "Inconclusive" => summary with { Result = RunResult.Unknown, Verdict = overall },
+                ObservationVerdict.Skipped => summary with { Result = RunResult.Skipped, Verdict = overall },
+                _ => summary,
+            };
+        }
 
         Observations Visit(Execution execution)
         {
             var id = execution.StepRun.Id;
-            if (!_completedSteps.TryGetValue(id, out var step)) return Observations.Pending;
-            var evidence = _observations.GetValueOrDefault(id);
-            foreach (var child in children[id]) evidence |= Visit(child);
-            // A step can take a reading and explain a skip in separate tables.
-            if (_completedVerdicts[id] == "Pass" && !children.Contains(id) && measured.Contains(id)) evidence |= Observations.Pass;
+            if (!_completedSteps.TryGetValue(id, out var step)) return Observations.Pending | Observations.Work;
+            var inside = Observations.None;
+            foreach (var child in children[id]) inside |= Visit(child);
+            var evidence = _observations.GetValueOrDefault(id) | inside;
+            // Only a group or loop is nothing but its children. Another parent of a skipped wait can have done work of its own.
+            var container = OpenTapStepKinds.IsGrouping(execution.Step) && step.Message is "Pass" or "NotSet";
+            if (container && evidence == Observations.None) _ = empty.Add(id);
+            if (!container && children.Contains(id)) evidence |= Observations.Work;
+            // A step can take a reading and explain a skip in separate tables. Its Pass is its own
+            // only if no child passed, because the engine hands a child's Pass to its parent.
+            if (_completedVerdicts[id] == "Pass" && (inside & ~Observations.SkipWait) == 0 && measured.Contains(id)
+                && !children[id].Any(child => _completedVerdicts.GetValueOrDefault(child.StepRun.Id) == "Pass"))
+            {
+                evidence |= Observations.Pass;
+            }
+
             if (_measurementOutcomes.ContainsKey(id)) evidence |= Observations.Fail;
             // A negative row in another step also blocks a mixed group, even if
             // the publisher or a container reported Pass to the engine.
             ApplyObservations(id, step, evidence);
             // A row that the step judged itself counts without a verdict from the engine.
-            if (step.Message == "NotSet" && _observations.GetValueOrDefault(id).HasFlag(Observations.Pass)) step.Message = "Pass";
+            if (_skipDetails.Count > 0 && step.Message == "NotSet" && _observations.GetValueOrDefault(id).HasFlag(Observations.Pass)) step.Message = "Pass";
             if (latest.Contains(step) && (evidence.HasFlag(Observations.Skip) || step.Message != _completedVerdicts[id]))
             {
-                var status = step.Message!;
-                _updateNode(step.StepId, step.StepType, status, status, step.OutcomeDetail);
-                ReportStepProgress($"{step.StepType}: {status}", step.StepType, step.StepId, status, status);
+                Republish(step);
             }
+            if (!container && step.Message != ObservationVerdict.Skipped) evidence |= Observations.Work;
             return evidence | (step.Message switch
             {
                 "Error" => Observations.Error,
@@ -164,6 +186,25 @@ internal sealed partial class ProgressResultListener
                 "Inconclusive" => Observations.Pending,
                 _ => Observations.None,
             });
+        }
+
+        // Without this, the Pass of an empty group would be the only one in a skipped group or run.
+        void SkipEmptyGroups(Execution execution, bool inSkipped)
+        {
+            var id = execution.StepRun.Id;
+            if (_completedSteps.TryGetValue(id, out var step))
+            {
+                if (inSkipped && empty.Contains(id))
+                {
+                    step.Message = ObservationVerdict.Skipped;
+                    step.Passed = false;
+                    if (latest.Contains(step)) Republish(step);
+                }
+
+                inSkipped |= step.Message == ObservationVerdict.Skipped;
+            }
+
+            foreach (var child in children[id]) SkipEmptyGroups(child, inSkipped);
         }
     }
 }

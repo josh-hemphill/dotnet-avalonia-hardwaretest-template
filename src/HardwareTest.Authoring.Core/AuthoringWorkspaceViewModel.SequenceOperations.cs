@@ -6,7 +6,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     private Guid? _renameSourceId;
     private string? _renameSourceLabel;
 
-    public IReadOnlyList<string> InsertionPositions { get; } = ["End of matching phase", "Before selected", "After selected", "End of section", "End of test steps"];
+    public IReadOnlyList<string> InsertionPositions { get; } = ["End of matching phase", "Before selected", "After selected", "End of section", "End of Setup", "End of test steps"];
     public string InsertionPosition
     {
         get;
@@ -30,7 +30,8 @@ public sealed partial class AuthoringWorkspaceViewModel
         get => _sequenceRename;
         set => SetField(ref _sequenceRename, value);
     }
-    public string SequenceOperationTarget => IsSequenceEmpty ? "No steps yet. The first step goes into its matching phase."
+    public string SequenceOperationTarget => IsSequenceEmpty
+        ? $"No steps yet. The first step goes into {(InsertionPosition == "End of Setup" && (SelectedRecipe?.Id == AuthoringRecipeIds.Wait || IsSetupOnly(SelectedRecipe?.Id)) ? "Setup" : "its matching phase")}."
         : SelectedSequence is { } row ? $"Current sequence step: {row.Label}" : "No selected step";
     public string RemoveSequenceActionTitle => SelectedSequence?.Kind switch
     {
@@ -47,23 +48,45 @@ public sealed partial class AuthoringWorkspaceViewModel
         && (draft.Measure.Count == 0 || draft.Measure is [SectionNode { Name: AuthoringMeasureSections.DefaultSectionName, Children.Count: 0 }]);
     public bool HasSequenceContent => HasSelectedPlan && !IsSequenceEmpty;
     public bool EmptyPlanStepHintVisible => IsSequenceEmpty && SelectedSequence?.Kind != SequenceRowKind.Section;
-    public bool CanRenameSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Section
-        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup);
-    public bool CanDuplicateSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section
-        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup);
+    public bool CanRenameSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Section or SequenceRowKind.Wait
+        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup or TimedWaitSetup);
+    public bool CanDuplicateSequence => CanEditSequence && (SelectedSequence?.Kind is SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section or SequenceRowKind.Wait
+        || SelectedSetup is OperatorPromptSetup or OperatorInputSetup or TimedWaitSetup);
     public bool CanMoveSequence => CanEditSequence && SelectedSequence?.Section is SequenceSection.Setup or SequenceSection.Measure;
     public bool CanInsertRecipe => CanEditSequence && SelectedRecipe is not null && RecipePreflight() is null;
     public string SelectedRecipePrerequisites => SelectedRecipe is null ? "Search and choose a step."
         : RecipePreflight() ?? $"Ready to add {SelectedRecipe.Title}.";
 
-    private SequenceRow? InsertionTarget => SelectedRecipe?.Id == AuthoringRecipeIds.Repeat ? SelectedSequence
-        : IsSequenceEmpty ? SelectedRecipe?.Id is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input
-            ? null : SequenceItems.FirstOrDefault(row => row.IsSection)
-        : InsertionPosition is "End of matching phase" or "End of test steps" or "End of Measure" ? null
-        : InsertionPosition == "End of section"
-            ? SelectedRecipe?.Id is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input
-                ? null : EndOfSelectedSection()
-            : SelectedSequence;
+    private SequenceRow? InsertionTarget
+        => ResolveInsertionTarget(SelectedRecipe?.Id, InsertionPosition, SequenceItems, SelectedSequence, IsSequenceEmpty);
+
+    private static bool IsSetupOnly(string? recipeId) => recipeId is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input;
+
+    /// The row to insert next to or into. Null appends to the recipe's own phase.
+    private static SequenceRow? ResolveInsertionTarget(string? recipeId, string? position, IReadOnlyCollection<SequenceRow> rows,
+        SequenceRow? selected, bool empty)
+    {
+        if (recipeId == AuthoringRecipeIds.Repeat) return selected;
+        // The heading stands for the end of its phase, which can be empty.
+        if (position == "End of Setup") return rows.FirstOrDefault(row => row is { Section: SequenceSection.Setup, Kind: SequenceRowKind.Header });
+        var setupOnly = IsSetupOnly(recipeId);
+        if (empty) return setupOnly ? null : rows.FirstOrDefault(row => row.IsSection);
+        // A wait fits both phases, so the end of its section or phase is the end of the selected one.
+        if (recipeId == AuthoringRecipeIds.Wait && selected?.Section == SequenceSection.Setup
+            && position is "End of matching phase" or "End of section")
+        {
+            return rows.LastOrDefault(row => row.Kind == SequenceRowKind.Setup);
+        }
+
+        return position switch
+        {
+            "End of matching phase" or "End of test steps" or "End of Measure" => null,
+            "End of section" when setupOnly || selected is not { Section: SequenceSection.Measure } => null,
+            "End of section" => rows.LastOrDefault(row => row.IsSection && row.IndexPath.Count <= selected.IndexPath.Count
+                && selected.IndexPath.Take(row.IndexPath.Count).SequenceEqual(row.IndexPath)),
+            _ => selected,
+        };
+    }
 
     private string? RecipePreflight()
     {

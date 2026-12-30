@@ -55,6 +55,11 @@
   #text(fill: red)[*NOT CERTIFIED*]
 ]
 
+#if sys.inputs.at("timedWaits", default: "") != "" [
+  == Timed waits
+  #sys.inputs.timedWaits
+]
+
 #if sys.inputs.includeReferenceEvidence == "true" [
   == Bench reference evidence
   #sys.inputs.referenceEvidence

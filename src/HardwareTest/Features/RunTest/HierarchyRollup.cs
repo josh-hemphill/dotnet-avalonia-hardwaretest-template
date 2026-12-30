@@ -114,6 +114,7 @@ public static class HierarchyRollup
 
         // A container can fail or pass independently of its children. Only a completed
         // engine result can supply this override, never a previous derived chip.
+        // A loop can pass although its last round, which the leaves show, skipped everything.
         // A mixed leaf can legitimately say Pass even when it contains a
         // skipped row. The leaf chip alone cannot identify those groups.
         chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupOutcome).OfType<string>()
@@ -121,7 +122,7 @@ public static class HierarchyRollup
 
         // A run can end worse than any step shows, also before every step had its turn. Its
         // result says nothing about the run that is under way.
-        var ended = chips.Any(chip => chip is "Awaiting" or "Running") ? null : outcome;
+        var ended = chips.Any(chip => chip is "Awaiting" or "Running" or "Paused") ? null : outcome;
         foreach (var worst in new[] { "Error", "Fail", "Cancelled" })
         {
             if (chips.Contains(worst) || ended == worst) return (worst, completed, total, failed);
@@ -136,6 +137,8 @@ public static class HierarchyRollup
         {
             return ("Running", completed, total, failed);
         }
+
+        if (chips.Contains("Paused")) return ("Paused", completed, total, failed);
 
         if (completed == total)
         {

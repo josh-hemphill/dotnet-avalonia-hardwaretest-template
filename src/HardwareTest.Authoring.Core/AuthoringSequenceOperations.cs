@@ -44,14 +44,17 @@ public static partial class AuthoringSequenceOperations
     public static ProgramDraft Insert(ProgramDraft draft, string recipeId, SequenceRow? target,
         bool before, string? instrumentSlot = null)
     {
-        if (target is not null) target = CurrentTarget(draft, target);
+        if (target is { Kind: not SequenceRowKind.Header }) target = CurrentTarget(draft, target);
         if (recipeId == AuthoringRecipeIds.TestGroup) return AddSection(draft, "New section");
         if (recipeId == AuthoringRecipeIds.Repeat) return Repeat(draft, target);
         if (recipeId == AuthoringRecipeIds.Shutdown) return AuthoringRecipeCatalog.Apply(draft, recipeId, instrumentSlot);
         var context = recipeId is AuthoringRecipeIds.Formula or AuthoringRecipeIds.TransferFunction
             ? draft with { Measure = PrecedingMeasure(draft, target, before) }
             : draft;
-        var appended = AuthoringRecipeCatalog.Apply(context, recipeId, instrumentSlot);
+        // A wait belongs wherever the author selected; other recipes have one fixed phase.
+        var appended = recipeId == AuthoringRecipeIds.Wait && target?.Section == SequenceSection.Setup
+            ? draft with { Setup = [.. draft.Setup, new TimedWaitSetup(AuthoringWaits.WithUniqueName(AuthoringWaits.NewWait, AuthoringWaits.StepNames(draft)))] }
+            : AuthoringRecipeCatalog.Apply(context, recipeId, instrumentSlot);
         if (ReferenceEquals(appended, context)) return draft;
         if (appended.Setup.Count > draft.Setup.Count)
         {
@@ -62,7 +65,7 @@ public static partial class AuthoringSequenceOperations
                     ?? throw Fail("Select a configured instrument slot for Identity Check.");
                 AuthoringInstrumentCatalog.EnsureCompatible(instrument, AuthoringFunctionIds.BasicIdentityCheck);
             }
-            var at = target is null ? draft.Setup.Count : target.IndexPath[0] + (before ? 0 : 1);
+            var at = target is null or { Kind: SequenceRowKind.Header } ? draft.Setup.Count : target.IndexPath[0] + (before ? 0 : 1);
             return draft with { Setup = [.. draft.Setup.Take(at), appended.Setup[^1], .. draft.Setup.Skip(at)] };
         }
         RequireSection(target, SequenceSection.Measure);
@@ -102,7 +105,7 @@ public static partial class AuthoringSequenceOperations
     {
         if (target is not null) target = CurrentTarget(draft, target);
         if (target is not { Section: SequenceSection.Measure, Kind: SequenceRowKind.Metric or SequenceRowKind.Repeat })
-            throw Fail("Select a supported measurement or loop to repeat.");
+            throw Fail("Select a supported measurement or loop to repeat. To repeat a wait with it, add the wait inside the loop.");
         var node = AuthoringSequence.ResolveMeasure(draft, target.IndexPath)!;
         RequireTransparent(draft, node);
         if (AuthoringDependencyIndex.Build(draft).HasOpaqueReferences)
@@ -146,6 +149,14 @@ public static partial class AuthoringSequenceOperations
 
             return updated;
         }
+        if (target.Kind == SequenceRowKind.Wait)
+        {
+            return draft with
+            {
+                Measure = AuthoringSequence.MutateMeasure(draft.Measure, target.IndexPath,
+                node => node is WaitNode wait ? wait with { Wait = wait.Wait with { Name = name } } : node)
+            };
+        }
         if (target.Kind == SequenceRowKind.Setup)
         {
             var action = AuthoringSequence.ResolveSetup(draft, target.IndexPath);
@@ -153,11 +164,12 @@ public static partial class AuthoringSequenceOperations
             {
                 OperatorPromptSetup prompt => prompt with { Name = name },
                 OperatorInputSetup input => input with { Name = name },
+                TimedWaitSetup wait => wait with { Wait = wait.Wait with { Name = name } },
                 _ => throw Fail("This generated step name cannot be changed.")
             };
             return draft with { Setup = draft.Setup.Select(a => a.NodeId == renamed.NodeId ? renamed : a).ToArray() };
         }
-        throw Fail("Select a measurement, operator prompt or input to rename.");
+        throw Fail("Select a measurement, wait, operator prompt or input to rename.");
     }
 
     public static ProgramDraft Move(ProgramDraft draft, SequenceRow target, int direction)
@@ -223,6 +235,7 @@ public static partial class AuthoringSequenceOperations
             var action = AuthoringSequence.ResolveSetup(draft, target.IndexPath)!;
             if (action is IdentitySetup) throw Fail("Identity checks already exist for this instrument.");
             var clone = action with { NodeId = Guid.NewGuid() };
+            if (clone is TimedWaitSetup copied) clone = copied with { Wait = AuthoringWaits.WithUniqueName(copied.Wait, AuthoringWaits.StepNames(draft)) };
             var state = draft.AuthoringState.Clone();
             CopyState(draft, state, action.NodeId, clone.NodeId);
             var at = target.IndexPath[0] + 1;
@@ -242,6 +255,7 @@ public static partial class AuthoringSequenceOperations
         }
         var authoring = draft.AuthoringState.Clone();
         var originals = new Dictionary<Guid, Guid>();
+        var names = AuthoringWaits.StepNames(draft);
         MeasureNode Clone(MeasureNode node)
         {
             var id = Guid.NewGuid();
@@ -257,6 +271,7 @@ public static partial class AuthoringSequenceOperations
                     Metric = WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]) with
                     { Source = RemapSource(WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]).Source, channels) }
                 },
+                WaitNode wait => wait with { NodeId = id, Wait = AuthoringWaits.WithUniqueName(wait.Wait, names) },
                 _ => throw Fail("Opaque steps cannot be duplicated.")
             };
         }

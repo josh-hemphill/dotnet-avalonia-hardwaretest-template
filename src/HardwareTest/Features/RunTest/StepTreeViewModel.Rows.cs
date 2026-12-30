@@ -300,32 +300,30 @@ public partial class StepTreeViewModel
         // A row that the step judged counts by itself. Any other reading needs the verdict of the
         // step that took it, and says nothing for a step with children.
         HashSet<string?> judged = Producers(true), taken = Producers(false);
+        var skippedWaits = finished.Any(step => step.TimedWait is { Outcome: TimedWaitResult.Skipped });
         foreach (var step in finished)
         {
-            // A spectrum result has no row, and a step of the program can have the same name.
-            if (step.StepId.StartsWith("spectrum:", StringComparison.Ordinal)) continue;
+            if (step.StepId.StartsWith("spectrum:", StringComparison.Ordinal)) continue; // It has no row, and a step can have the same name.
             var vm = step.StepId.StartsWith("reference:", StringComparison.Ordinal)
-                ? flat.FirstOrDefault(item => item.Id == step.StepId)
-                : StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType);
+                ? flat.FirstOrDefault(item => item.Id == step.StepId) : StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType);
             if (vm is null) continue;
-
             var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail" : ResolveStatusText(step);
             vm.StatusText = status;
             vm.Verdict = status;
             vm.Node.StatusText = status;
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
+            vm.SkippedWait = status == ObservationVerdict.Skipped && (step.TimedWait is not null || (skippedWaits && step.OutcomeDetail is null));
             _ = ran.Add(vm);
             if (vm.Children.Count > 0) groups[vm] = step.Message;
             else vm.Measured = judged.Contains(step.StepId) || (step.Message == "Pass" && taken.Contains(step.StepId));
-            if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
+            if ((status == ObservationVerdict.Skipped || step.TimedWait is not null) && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
         // A lost Worker can report a terminal run result without finishing every live step.
         // Clear those placeholders before groups decide which outcomes to keep.
         _ = ClearUnfinishedSteps(flat);
-
         // Inner groups first, because an outer one asks what they measured.
         foreach (var group in flat.Where(step => step.Children.Count > 0).Reverse())
         {
@@ -333,9 +331,10 @@ public partial class StepTreeViewModel
             var recorded = groups.TryGetValue(group, out var message);
             if (!recorded && group.CompletedGroupOutcome is not null) continue;
             var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
+            var lacking = leaves.Where(leaf => leaf.LacksReading).ToList();
             var negative = recorded && StatusChip.NeedsAttention(group.ChipText);
             var skipped = recorded && group.ChipText == "Skipped";
-            if (recorded && (judged.Contains(group.Id) || leaves.Any(leaf => leaf.ChipText == "Skipped" && ran.Contains(leaf))))
+            if (recorded && (judged.Contains(group.Id) || lacking.Any(ran.Contains)))
             {
                 // The engine lets a group pass beside a skip only for a reading or its analysis.
                 group.Measured = !negative && !skipped && !HierarchyRollup.HasReading(group.Children);
@@ -343,7 +342,7 @@ public partial class StepTreeViewModel
             // The engine judges only what ran, and a failure hides the skip. What the steps last
             // did tells whether anything was measured, whichever runs that took.
             var unmeasured = selectionOnly || !recorded
-                ? (skipped || leaves.Any(leaf => leaf.ChipText == "Skipped")) && !HierarchyRollup.HasReading([group])
+                ? (group.LacksReading || lacking.Count > 0) && !HierarchyRollup.HasReading([group])
                 : skipped;
             group.CompletedGroupOutcome = negative ? group.ChipText
                 : unmeasured ? "Skipped"
@@ -351,7 +350,7 @@ public partial class StepTreeViewModel
                 : recorded && message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
         }
 
-        _programUnmeasured = flat.Any(step => step.ChipText == "Skipped" || step.CompletedGroupOutcome == "Skipped")
+        _programUnmeasured = flat.Any(step => step.LacksReading || (step.CompletedGroupOutcome == "Skipped" && !step.SkippedWait))
             && !HierarchyRollup.HasReading(_fullHierarchy);
         RollupParentStatuses();
         _refreshHero();
@@ -392,6 +391,7 @@ public partial class StepTreeViewModel
             if (statusText == "Running")
             {
                 vm.CompletedGroupOutcome = null;
+                vm.SkippedWait = false;
                 // Its next result says again whether it measured. A group may run only in part.
                 if (vm.Children.Count == 0) vm.Measured = false;
             }
@@ -460,7 +460,7 @@ public partial class StepTreeViewModel
         var cleared = false;
         foreach (var step in steps)
         {
-            if (step.Children.Count != 0 || step.ChipText is not ("Running" or "Awaiting")) continue;
+            if (step.Children.Count != 0 || step.ChipText is not ("Running" or "Awaiting" or "Paused")) continue;
             step.Measured = false;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
@@ -481,6 +481,7 @@ public partial class StepTreeViewModel
         {
             step.CompletedGroupOutcome = null;
             step.Measured = false;
+            step.SkippedWait = false;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;
@@ -590,7 +591,7 @@ public partial class StepTreeViewModel
 
         var leaves = HierarchyRollup.EnumerateLeaves(scope is null ? _fullHierarchy : [scope]).ToArray();
         var completed = leaves.Count(leaf => StatusChip.IsTerminal(leaf.ChipText));
-        var failed = leaves.Count(leaf => StatusChip.NeedsAttention(leaf.ChipText));
+        var failed = leaves.Count(leaf => leaf.ChipText is "Fail" or "Error"); // Stopping a run is not a failure.
         BreadcrumbDetailText = leaves.Length == 0 ? string.Empty : HierarchyRollup.FormatProgressText(completed, leaves.Length, failed);
     }
 }

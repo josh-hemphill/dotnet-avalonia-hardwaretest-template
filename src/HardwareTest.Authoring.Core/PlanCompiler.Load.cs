@@ -124,6 +124,7 @@ public sealed partial class PlanCompiler
         IReadOnlyDictionary<string, XElement> xmlById,
         HashSet<string> usedNames)
     {
+        var inSetup = step.Parent is TestGroupStep { Name: SetupGroupName } group && group.Id != MeasureGroupNamedSetup;
         if (step is RequireOperatorReferenceAcceptanceStep) return;
         if (IsColdLibraryCarrier(step, xmlById))
         {
@@ -166,7 +167,7 @@ public sealed partial class PlanCompiler
             return;
         }
 
-        if (OpenTapStepKinds.IsIdentity(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "QueryIdentity" } && step.Parent is TestGroupStep { Name: SetupGroupName }))
+        if (OpenTapStepKinds.IsIdentity(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "QueryIdentity" } && inSetup))
         {
             setup.Add(new IdentitySetup(ImportedInstrumentSlot(step, xmlById)) { NodeId = step.Id });
             return;
@@ -198,6 +199,12 @@ public sealed partial class PlanCompiler
                 string.IsNullOrWhiteSpace(input.StringFieldId) ? null : input.StringFieldId,
                 string.IsNullOrWhiteSpace(input.NumberFieldId) ? null : input.NumberFieldId)
             { NodeId = step.Id });
+            return;
+        }
+
+        if (step is TimedWaitStep wait && inSetup)
+        {
+            setup.Add(new TimedWaitSetup(ToWait(wait)) { NodeId = step.Id });
             return;
         }
 
@@ -273,6 +280,8 @@ public sealed partial class PlanCompiler
             return ToRaw(step, xmlById);
         }
 
+        if (step is TimedWaitStep wait) return new WaitNode(ToWait(wait)) { NodeId = step.Id };
+
         if (AuthoringFunctionCatalog.TryGetByStep(step, out var spec))
         {
             return new MetricNode(ToMetricDraft(step, spec, xmlById)) { NodeId = step.Id };
@@ -280,6 +289,9 @@ public sealed partial class PlanCompiler
 
         return ToRaw(step, xmlById);
     }
+
+    private static TimedWaitDraft ToWait(TimedWaitStep step)
+        => new(step.Name, step.Message, step.DurationSeconds, step.Skip, step.Pause);
 
     private static MetricDraft ToMetricDraft(ITestStep step, AuthoringFunctionSpec spec, IReadOnlyDictionary<string, XElement> xmlById)
     {

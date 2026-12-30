@@ -101,6 +101,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _executions.Clear();
         _completedVerdicts.Clear();
         _measurementOutcomes.Clear();
+        _waits.Clear();
         _completedSteps.Clear();
         _observations.Clear();
         _analyses.Clear();
@@ -119,9 +120,11 @@ internal sealed partial class ProgressResultListener : ResultListener
         _currentStepId = id;
         _currentStepName = stepRun.TestStepName;
         _stepStarted[id] = _clock.UtcNow;
-        _updateNode(id, stepRun.TestStepName, "Running", "NotSet", null);
-
         var step = OpenTapLoopProgress.FindStepById(_plan, stepRun.TestStepId);
+        // The outcome of an earlier round must not stand beside a new countdown. Null would keep it.
+        var keyValue = step is Plugins.Basic.TimedWaitStep ? string.Empty : null;
+        _updateNode(id, stepRun.TestStepName, "Running", "NotSet", keyValue);
+
         if (step is not null && _loops.Count > 0)
         {
             var loopStep = OpenTapLoopProgress.FindStepById(_plan, _loops.Peek().StepId);
@@ -147,19 +150,20 @@ internal sealed partial class ProgressResultListener : ResultListener
             });
         }
 
-        RememberExecution(stepRun);
+        RememberExecution(stepRun, step);
         ReportStepProgress(
             $"Running {stepRun.TestStepName}",
             stepRun.TestStepName,
             id,
             "Running",
-            "NotSet");
+            "NotSet",
+            keyValue);
     }
 
     public override void OnTestStepRunCompleted(TestStepRun stepRun)
     {
         FlushCoalescedSample();
-        if (!ReserveCompletedStep())
+        if (!ReserveCompletedStep(stepRun.Id))
         {
             return;
         }
@@ -177,18 +181,19 @@ internal sealed partial class ProgressResultListener : ResultListener
             StepId = id,
             StepType = stepRun.TestStepName,
             StepPath = _resolvePath(id, stepRun.TestStepName) ?? string.Empty,
-            Passed = passed && stepRun.Verdict != Verdict.Fail && stepRun.Verdict != Verdict.Error,
+            Passed = passed,
             Message = verdict,
             StartedAt = started,
             CompletedAt = _clock.UtcNow,
         };
         _completedSteps[stepRun.Id] = completed;
         if (_measurementOutcomes.TryGetValue(stepRun.Id, out var outcomeDetail)) completed.OutcomeDetail = outcomeDetail;
+        RecordWait(stepRun.Id, completed);
         ApplyObservations(stepRun.Id, completed, _observations.GetValueOrDefault(stepRun.Id));
         verdict = completed.Message!;
         _steps.Add(completed);
         _updateNode(id, stepRun.TestStepName, verdict, verdict, null);
-        if (OpenTapLoopProgress.FindStepById(_plan, stepRun.TestStepId)?.ChildTestSteps.Count == 0)
+        if (ExecutionStep(stepRun.Id)?.ChildTestSteps.Count == 0)
         {
             _stepIndex++;
         }
@@ -210,10 +215,12 @@ internal sealed partial class ProgressResultListener : ResultListener
 
     private bool ReserveResult(ResultTable result)
     {
-        // A cancelled plan can still publish its final reset event. Charge it to
-        // the same retention budget without reopening measurement or device work.
-        if (!_continueOrdinaryWork() && !(string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase)
-            && _canRetainCancellationEvidence()))
+        // A cancelled plan can still publish its final reset event. A wait keeps its planned and
+        // counted time even when the run's time limit ended it. Charge both to the same retention
+        // budget without reopening measurement or device work.
+        var wait = string.Equals(result.Name, Plugins.Basic.TimedWaitStep.ResultName, StringComparison.OrdinalIgnoreCase);
+        var closing = string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase);
+        if (!wait && !_continueOrdinaryWork() && !(closing && _canRetainCancellationEvidence()))
         {
             return false;
         }
@@ -227,11 +234,12 @@ internal sealed partial class ProgressResultListener : ResultListener
         return false;
     }
 
-    private bool ReserveCompletedStep()
+    private bool ReserveCompletedStep(Guid stepRunId)
     {
         // An already-started step can finish after Stop. Record its terminal
         // verdict under the same deadline and retention limits as cleanup events.
-        if (!_continueOrdinaryWork() && !_canRetainCancellationEvidence())
+        // A wait's row carries its times, so the time limit does not drop it.
+        if (ExecutionStep(stepRunId) is not Plugins.Basic.TimedWaitStep && !_continueOrdinaryWork() && !_canRetainCancellationEvidence())
         {
             return false;
         }
@@ -274,7 +282,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         string? stepName,
         string stepId,
         string statusText,
-        string verdict)
+        string verdict,
+        string? keyValue = null)
     {
         int? iterationIndex = null;
         int? iterationTotal = null;
@@ -298,6 +307,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             StepPath = _resolvePath(stepId, stepName),
             StatusText = statusText,
             Verdict = verdict,
+            KeyValue = keyValue,
             OverallPercent = OverallPercent,
             IterationIndex = iterationIndex,
             IterationTotal = iterationTotal,

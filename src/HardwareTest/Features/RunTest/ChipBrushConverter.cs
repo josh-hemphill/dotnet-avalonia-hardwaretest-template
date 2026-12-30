@@ -34,7 +34,7 @@ public static class ChipBrushConverter
             "Pass" or "Passed" => ChipPalette.Pass,
             "Fail" or "Failed" => ChipPalette.Fail,
             "Running" => ChipPalette.Running,
-            "Awaiting" => ChipPalette.Awaiting,
+            "Awaiting" or "Paused" => ChipPalette.Awaiting,
             "Error" or "Cancelled" => ChipPalette.Error,
             "Skipped" or "NA" or "N/A" => ChipPalette.Skipped,
             _ => ChipPalette.Pending,

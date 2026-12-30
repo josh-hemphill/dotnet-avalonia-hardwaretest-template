@@ -45,6 +45,8 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private readonly object _interactionSync = new();
     private int _interactionVersion;
     private OperatorInteractionRequest? _pendingInteraction;
+    // An older control reply can still describe a wait that has ended, on screen or behind another prompt.
+    private readonly HashSet<string> _closedInteractions = new(StringComparer.Ordinal);
     private CancellationTokenSource? _killCts;
     private Task _killTask = Task.CompletedTask;
     private bool _killEligible;
@@ -1159,8 +1161,15 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     {
         lock (_interactionSync)
         {
-            // Listener telemetry cannot acknowledge a pending prompt. Resume and terminal
-            // progress own that transition.
+            if (progress.ClosedInteractionId is { } closed)
+            {
+                _ = _closedInteractions.Add(closed);
+                if (_pendingInteraction?.Id != closed) return;
+                _pendingInteraction = null;
+            }
+
+            // Listener telemetry cannot acknowledge a pending prompt. Resume, an elapsed
+            // wait and terminal progress own that transition.
             if (!progress.AwaitingOperator && !progress.IsCompleted && _pendingInteraction is not null)
                 return;
 
@@ -1185,10 +1194,15 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
 
             IsAwaitingOperator = progress.AwaitingOperator;
             OperatorPromptMessage = progress.OperatorPromptMessage;
-            if (progress.InteractionRequest is not null)
-                _pendingInteraction = progress.InteractionRequest;
+            if (progress.InteractionRequest is { } shown)
+            {
+                _pendingInteraction = shown;
+                _ = _closedInteractions.Remove(shown.Id);
+            }
             else if (!progress.AwaitingOperator)
+            {
                 _pendingInteraction = null;
+            }
 
             if (progress.InteractionRequest is not null || progress.IsCompleted)
                 _interactionVersion++;
@@ -1361,15 +1375,17 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             _slots = snapshot.InstrumentSlots;
             // Execution belongs to the admitted request. A control reply can describe
             // the Worker immediately before it begins that request.
-            IsAwaitingOperator = snapshot.IsAwaitingOperator;
-            OperatorPromptMessage = snapshot.OperatorPromptMessage;
-            if (_pendingInteraction?.Id != snapshot.PendingInteraction?.Id)
+            var next = snapshot.PendingInteraction is { } described && _closedInteractions.Contains(described.Id) ? null : snapshot.PendingInteraction;
+            var ended = next is null && snapshot.PendingInteraction is not null;
+            IsAwaitingOperator = snapshot.IsAwaitingOperator && !ended;
+            OperatorPromptMessage = ended ? null : snapshot.OperatorPromptMessage;
+            if (_pendingInteraction?.Id != next?.Id)
                 _interactionVersion++;
             // Live updates do not advance the prompt version and can overtake a control reply.
-            if (_pendingInteraction is not { } current || snapshot.PendingInteraction is not { } incoming
+            if (_pendingInteraction is not { } current || next is not { } incoming
                 || incoming.Id != current.Id || incoming.ReadoutSequence >= current.ReadoutSequence)
             {
-                _pendingInteraction = snapshot.PendingInteraction;
+                _pendingInteraction = next;
             }
         }
 
@@ -1806,6 +1822,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             _pendingInteraction = null;
+            _closedInteractions.Clear();
             _interactionVersion++;
         }
 

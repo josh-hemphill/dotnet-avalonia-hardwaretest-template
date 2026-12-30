@@ -71,12 +71,13 @@ public partial class ResultsViewModel
             remaining--;
             pathsShown++;
 
-            if (ledger.Attempts.Count > 1 && (firstNonpassingPath || (!ShowFailedStepsOnly && ledger.SkippedCount > 0)))
+            if (ledger.Attempts.Count > 1 && (firstNonpassingPath || (!ShowFailedStepsOnly && (ledger.SkippedCount > 0 || latest.TimedWait is not null))))
             {
                 foreach (var attempt in ledger.Attempts)
                 {
                     if (remaining <= 0)
                     {
+                        StepDetails.Add($"…and {ledger.Attempts.Count - ledger.Attempts.IndexOf(attempt)} more attempts (see run.json / report).");
                         break;
                     }
 

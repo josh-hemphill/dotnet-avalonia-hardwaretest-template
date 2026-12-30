@@ -556,6 +556,10 @@ public sealed class MainWindowViewModelTests
         openTap.BeginInteraction(OperatorInteractionRequest.ConfirmOnly("Install fixture"));
 
         Assert.Equal("Review prompt", vm.PauseResumeLabel);
+        openTap.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 90, canSkip: true, running: false));
+        Assert.Equal(("Review wait", "Review the timed wait on Run"), (vm.PauseResumeLabel, vm.PauseResumeTip));
+        openTap.Resume(OperatorInteractionResponse.Skip(openTap.PendingInteraction!.Id));
+        Assert.Equal("Review prompt", vm.PauseResumeLabel);
         Assert.True(vm.ShowContinueIcon);
         Assert.False(vm.ShowPauseIcon);
         Assert.False(vm.ShowResumeIcon);
@@ -570,6 +574,86 @@ public sealed class MainWindowViewModelTests
         await vm.PauseResumeCommand.ExecuteAsync();
         Assert.False(openTap.IsAwaitingOperator);
         Assert.Equal("RunTest", vm.SelectedItem?.Id);
+    }
+
+    [Theory]
+    [InlineData(WaitPausePolicy.AfterWait, "Pausing after wait", "Don't pause")]
+    [InlineData(WaitPausePolicy.FreezeCountdown, "Countdown paused", "Resume")]
+    [InlineData(WaitPausePolicy.Never, null, null)]
+    public async Task PauseResume_pauses_a_running_wait_only_when_the_plan_allows_it(WaitPausePolicy policy, string? pausedStatus, string? undoLabel)
+    {
+        var openTap = new FakeOpenTapSession();
+        var runControl = new FakeRunControl();
+        var runTest = new RunTestViewModel(openTap, openTap, openTap, new OperatorSession(), runControl,
+            new FakeReportService(), new FakeRunStore(), new AppSettings());
+        var vm = CreateMain(new FakeSettingsStore(), openTap, runControl, runTest: runTest);
+        using var cts = new CancellationTokenSource();
+        runControl.AttachRun(cts);
+        openTap.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 60, canSkip: false, running: true, policy));
+
+        if (pausedStatus is null)
+        {
+            Assert.Equal("View wait", vm.PauseResumeLabel);
+            Assert.False(vm.ShowContinueIcon); // Showing the wait is not an acknowledgement.
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.False(runControl.IsPaused);
+            Assert.Equal("RunTest", vm.SelectedItem?.Id);
+            // On Run, the button brings focus to the card.
+            var focused = 0;
+            runTest.Interaction.RequestFocusFirstField += (_, _) => focused++;
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.Equal(1, focused);
+            // A pause clicked just before the wait opened still holds the program, so show it and let it be withdrawn.
+            runControl.Pause();
+            Assert.Equal(("Pausing after wait", "Don't pause"), (vm.ControlStatus, vm.PauseResumeLabel));
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.False(runControl.IsPaused);
+            Assert.Equal("View wait", vm.PauseResumeLabel);
+            openTap.Abort();
+            return;
+        }
+
+        Assert.Equal(policy == WaitPausePolicy.AfterWait ? "Pause after wait" : "Pause", vm.PauseResumeLabel);
+        Assert.StartsWith(vm.PauseResumeLabel, vm.PauseResumeTip, StringComparison.Ordinal);
+        Assert.True(vm.ShowPauseIcon);
+        await vm.PauseResumeCommand.ExecuteAsync();
+        Assert.True(runControl.IsPaused);
+        Assert.StartsWith(vm.PauseResumeLabel, vm.PauseResumeTip, StringComparison.Ordinal);
+        Assert.True(openTap.IsAwaitingOperator);
+        Assert.Equal(undoLabel, vm.PauseResumeLabel);
+        Assert.Equal(pausedStatus, vm.ControlStatus);
+        Assert.Equal(policy == WaitPausePolicy.AfterWait ? FluentAvalonia.UI.Controls.FASymbol.Undo : FluentAvalonia.UI.Controls.FASymbol.PlayFilled, vm.PauseResumeSymbol);
+        await vm.PauseResumeCommand.ExecuteAsync();
+        Assert.False(runControl.IsPaused);
+        Assert.True(openTap.IsAwaitingOperator);
+        openTap.Abort();
+    }
+
+    [Theory]
+    [InlineData(OperatorPromptSeverity.Normal, "Continue")]
+    [InlineData(OperatorPromptSeverity.Safety, "Review prompt")]
+    public async Task PauseResume_resumes_a_paused_reading_before_the_prompt_can_continue(OperatorPromptSeverity severity, string label)
+    {
+        var openTap = new FakeOpenTapSession();
+        var runControl = new FakeRunControl();
+        var runTest = new RunTestViewModel(openTap, openTap, openTap, new OperatorSession(), runControl,
+            new FakeReportService(), new FakeRunStore(), new AppSettings());
+        var vm = CreateMain(new FakeSettingsStore(), openTap, runControl, runTest: runTest);
+        using var cts = new CancellationTokenSource();
+        runControl.AttachRun(cts);
+        vm.NavigateToPageId("RunTest");
+        openTap.BeginInteraction(OperatorInteractionRequest.ForWait("Soak", "Soak", 60, canSkip: false, running: true, WaitPausePolicy.FreezeCountdown));
+        await vm.PauseResumeCommand.ExecuteAsync();
+        var guarded = OperatorInteractionRequest.ConfirmOnly("Adjust") with { Severity = severity, Readout = new("Meter", "V") { LimitLow = 1, RequireInRange = true } };
+        openTap.BeginInteraction(guarded);
+
+        Assert.Equal(("Resume", "Resume the run", "Paused", "Paused"), (vm.PauseResumeLabel, vm.PauseResumeTip, vm.ControlStatus, vm.CompactControlStatus));
+        Assert.Equal((true, false, FluentAvalonia.UI.Controls.FASymbol.PlayFilled), (vm.ShowResumeIcon, vm.ShowContinueIcon, vm.PauseResumeSymbol));
+        await vm.PauseResumeCommand.ExecuteAsync();
+        Assert.False(runControl.IsPaused);
+        Assert.Equal(guarded.Id, openTap.PendingInteraction?.Id);
+        Assert.Equal((label, "Adjust"), (vm.PauseResumeLabel, vm.ControlStatus));
+        openTap.Abort();
     }
 
     [Fact]

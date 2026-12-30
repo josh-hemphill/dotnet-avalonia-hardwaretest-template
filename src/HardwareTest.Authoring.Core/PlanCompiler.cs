@@ -17,6 +17,8 @@ public sealed partial class PlanCompiler : IPlanCompiler
 {
     public const string SetupGroupName = "Setup";
     public const string CleanupGroupName = "Cleanup";
+    /// A program can itself be called "Setup". This id then tells its measurements from the Setup phase.
+    private static readonly Guid MeasureGroupNamedSetup = new("5e7a9b1c-0d42-4f6e-8a35-c1d2e3f40516");
 
     private readonly string[] _extraPluginDirectories;
     private readonly OpenTapHome? _selectedHome;

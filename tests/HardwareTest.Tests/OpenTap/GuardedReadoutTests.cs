@@ -158,10 +158,11 @@ public sealed class GuardedReadoutTests
         var prior = OperatorInteractionResponse.Continue(request.Id, null, 1);
         Assert.False(control.TryResume(prior, false));
         Assert.Null(control.ReadPending(request.Id, _ => throw new InvalidOperationException("Polling while paused.")));
+        // Resume withdraws the pause so that reading can start again. It is no answer, and the last value stays refused.
+        Assert.True(control.TryResume(null, transportOnly: true));
+        Assert.False(control.TryResume(null, transportOnly: true));
         Assert.False(control.TryResume(prior, false));
-        // Resume restarts the readings. It neither answers nor revives the earlier value.
-        control.Resume(transportOnly: true);
-        Assert.False(control.TryResume(prior, false));
+        Assert.Equal(1, control.ReadPending(request.Id, _ => 1));
         Assert.True(control.IsAwaitingOperator);
         Assert.False(control.WaitPauseGate(0));
         Assert.Equal(!continueOnly, control.TryResume(OperatorInteractionResponse.Cancel(request.Id), false));

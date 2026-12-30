@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -8,11 +9,14 @@ namespace HardwareTest.Features.RunTest;
 public partial class RunStepsWorkspaceView : UserControl
 {
     private RunTestViewModel? _subscribed;
+    private bool _followSelectedStep;
 
     public RunStepsWorkspaceView()
     {
         InitializeComponent();
         StepList.AddHandler(KeyDownEvent, OnStepKeyDown, RoutingStrategies.Tunnel);
+        StepList.SelectionChanged += (_, _) => _followSelectedStep = true;
+        StepList.AddHandler(ScrollViewer.ScrollChangedEvent, OnStepListScrolled);
         DiagnosticsButton.PropertyChanged += (_, change) =>
         {
             if (change.Property == IsVisibleProperty && !DiagnosticsButton.IsVisible)
@@ -48,6 +52,21 @@ public partial class RunStepsWorkspaceView : UserControl
     }
 
     private void OnRequestFocusStepSearch(object? sender, EventArgs e) => StepSearchBox?.Focus();
+
+    /// The list scrolls to a step when it starts. After that, a prompt card can take the list's space and a
+    /// finished step above can gain a result line. The selected row stays in view until someone scrolls it away.
+    private void OnStepListScrolled(object? sender, ScrollChangedEventArgs e)
+    {
+        if (e.OffsetDelta.Y != 0)
+        {
+            _followSelectedStep = StepList.SelectedItem is { } selected && StepList.ContainerFromItem(selected) is { } row
+                && row.TranslatePoint(default, StepList) is { } top && top.Y < StepList.Bounds.Height && top.Y + row.Bounds.Height > 0;
+        }
+        else if (_followSelectedStep && (e.ExtentDelta.Y != 0 || e.ViewportDelta.Y < 0))
+        {
+            OnRequestScrollToSelectedStep(sender, e);
+        }
+    }
 
     private void OnRequestScrollToSelectedStep(object? sender, EventArgs e)
     {

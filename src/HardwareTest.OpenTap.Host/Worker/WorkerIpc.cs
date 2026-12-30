@@ -11,7 +11,7 @@ public static class WorkerProtocol
 {
     // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
     // and carry fresh saved slot overrides on explicit plan loads.
-    public const int SchemaVersion = 13;
+    public const int SchemaVersion = 14;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";

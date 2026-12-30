@@ -88,13 +88,13 @@ public sealed class PlanExpressionChecksTests
         Assert.Equal(
         [
             "AgeHours", "AmplitudeUnit", "Arguments", "AuthoringSection", "BitCount", "CaptureChannels", "CarrierHz", "Channel",
-            "CleanupTimeoutMilliseconds", "Count", "DelayAfterCompletionMilliseconds", "Denominator", "Dut", "ElapsedMs", "EventLabel", "EventName",
+            "CleanupTimeoutMilliseconds", "Count", "DelayAfterCompletionMilliseconds", "Denominator", "DurationSeconds", "Dut", "ElapsedMs", "EventLabel", "EventName",
             "EventValue", "ExclusiveControlConfirmed", "HostDeclaredAvailableChannels", "HostDeclaredDbmCalibrationImpedanceOhms",
             "HostDeclaredRepresentation", "Index", "InputChannel", "InputOhms", "Instrument", "IntervalMs", "MaximumReadinessQueries",
             "MaximumTotalVoltageValues", "Message", "Method", "MetricName", "MockCalPath", "NumberFieldId", "NumberFieldLabel",
-            "NumberFieldRequired", "Numerator", "OffsetVolts", "Operation", "ProducerStepId", "PublicationPolicy", "PublishSummaries",
+            "NumberFieldRequired", "Numerator", "OffsetVolts", "Operation", "Pause", "ProducerStepId", "PublicationPolicy", "PublishSummaries",
             "ReadinessPollIntervalMilliseconds", "ReferenceLevel", "RequiredRepresentation", "RestorationActionId", "RestorationInstructions",
-            "ResultSource", "SampleCount", "ScriptedValues", "StringFieldDefault", "StringFieldId", "StringFieldLabel", "StringFieldRequired",
+            "ResultSource", "SampleCount", "ScriptedValues", "Skip", "StringFieldDefault", "StringFieldId", "StringFieldLabel", "StringFieldRequired",
             "SweepSeconds", "TimeoutMilliseconds", "Title", "TsSeconds", "UngatedNormalModeConfirmed", "Unit", "Value", "Values",
             "ZeroTriggerDelayAuthorized"
         ], settings[false]);

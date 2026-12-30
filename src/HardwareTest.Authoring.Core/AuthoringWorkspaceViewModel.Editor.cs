@@ -378,6 +378,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             MetricNode metric => $"{metric.Metric.Name} [{metric.Metric.DisplayRole}] {metric.Metric.ChannelKey}",
             RepeatNode repeat => $"Repeat x{repeat.Count}",
             SectionNode section => section.Name,
+            WaitNode wait => wait.Wait.Name,
             RawStepNode raw => raw.TypeName,
             _ => node.GetType().Name,
         };
@@ -534,6 +535,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         OnPropertyChanged(nameof(FormulaCompletions));
         RefreshInstrumentSlots();
         OnPropertyChanged(nameof(Instruments));
+        RaiseWaitProperties();
         OnPropertyChanged(nameof(PromptMessage));
         OnPropertyChanged(nameof(PromptRequiresRestoration));
         OnPropertyChanged(nameof(PromptRestorationActionId));

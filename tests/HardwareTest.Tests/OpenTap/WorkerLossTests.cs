@@ -583,6 +583,14 @@ public sealed class WorkerLossTests
     }
 
     [Fact]
+    public void Wait_that_ran_out_is_named_in_the_recovered_frames()
+    {
+        using var log = new WorkerProgressRecovery("id", 1, 1, () => new MemoryStream());
+        log.Receive(new() { Message = "", ClosedInteractionId = "wait" });
+        Assert.Equal("Operator interaction", Assert.Single(log.Recover().Frames).Message);
+    }
+
+    [Fact]
     public void Missing_channel_is_a_projection_error_and_stops_the_prefix()
     {
         using var log = new WorkerProgressRecovery("id", 1, 1, () => new MemoryStream());

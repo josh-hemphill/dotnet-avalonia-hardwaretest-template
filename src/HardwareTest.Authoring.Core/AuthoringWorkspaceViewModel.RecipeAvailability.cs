@@ -154,17 +154,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         var draft = input.Snapshot.Restore();
         var rows = AuthoringSequence.Flatten(draft);
         var selected = input.SelectedNode is { } nodeId ? rows.FirstOrDefault(row => row.NodeId == nodeId) : null;
-        var target = input.RecipeId == AuthoringRecipeIds.Repeat ? selected
-            : IsEmptySequence(draft) ? input.RecipeId is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input
-                ? null : rows.FirstOrDefault(row => row.IsSection)
-            : input.InsertionPosition is "End of matching phase" or "End of test steps" or "End of Measure" ? null
-            : input.InsertionPosition == "End of section"
-                ? input.RecipeId is AuthoringRecipeIds.Identity or AuthoringRecipeIds.Prompt or AuthoringRecipeIds.Input
-                    ? null
-                    : selected is { Section: SequenceSection.Measure }
-                    ? rows.LastOrDefault(row => row.IsSection && row.IndexPath.Count <= selected.IndexPath.Count
-                        && selected.IndexPath.Take(row.IndexPath.Count).SequenceEqual(row.IndexPath)) : null
-            : selected;
+        var target = ResolveInsertionTarget(input.RecipeId, input.InsertionPosition, rows, selected, IsEmptySequence(draft));
         try
         {
             return new(null, AuthoringSequenceOperations.Insert(draft, input.RecipeId, target,

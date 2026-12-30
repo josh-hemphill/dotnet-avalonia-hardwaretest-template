@@ -253,6 +253,7 @@ public sealed partial class RunExecutionViewModel
                 Passed = step.Passed,
                 Message = step.Message,
                 OutcomeDetail = step.OutcomeDetail,
+                TimedWait = step.TimedWait,
                 StartedAt = step.StartedAt,
                 CompletedAt = step.CompletedAt,
             });

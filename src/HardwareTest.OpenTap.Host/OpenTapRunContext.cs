@@ -31,6 +31,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     private readonly ExecutionResourceLimits _resourceLimits;
     private readonly object _safetyCleanupCreditSync = new();
     private IProgress<OpenTapProgress>? _progress;
+    private readonly object _announceSync = new();
+    private string? _announcedId;
     private readonly bool _ownsControl;
     internal WorkerShutdown? Shutdown { get; set; }
     internal RestorationAttempt? RestorationOwner { get; init; }
@@ -108,6 +110,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     public void Abort() => Control.Abort();
 
     public void WaitIfPaused() => Control.WaitIfPaused();
+
+    public IDisposable HoldOtherSteps() => Control.HoldOtherSteps();
 
     void IExecutionResourceBudget.ReserveHardwareOperations(int count)
         => ReserveHardwareOperations(count);
@@ -203,15 +207,23 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         try
         {
             request.Readout?.Validate();
+            request = request with { ReadoutSequence = 0 }; // Only a live reading counts up.
             if (live)
             {
                 ArgumentNullException.ThrowIfNull(read);
                 if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
-                request = request with { ReadoutSequence = 0, Readout = request.Readout with { Value = null } };
+                request = request with { Readout = request.Readout with { Value = null } };
             }
             else if (request.Readout is { RequireInRange: true })
             {
                 throw new ArgumentException("RequireInRange needs a live measurement callback.", nameof(request));
+            }
+
+            if (request.Wait is { } wait)
+            {
+                BasicExecutionLimits.ValidateWait(wait.Seconds, nameof(request));
+                if (live || request.Restoration is not null || request.Fields.Count > 0 || request.Severity != OperatorPromptSeverity.Normal)
+                    throw new ArgumentException("A timed wait cannot collect input or a live reading, or carry a Safety duty.", nameof(request));
             }
 
             var response = PresentPrompt(request, read);
@@ -257,25 +269,17 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             Control.Token.ThrowIfCancellationRequested();
         }
         Control.BeginPendingInteraction(request);
-        _progress?.Report(new OpenTapProgress
-        {
-            Message = request.Message,
-            StepId = request.ProducerStepId?.ToString(),
-            StepName = request.ProducerStepName,
-            AwaitingOperator = true,
-            OperatorPromptMessage = request.Message,
-            InteractionRequest = request,
-            StatusText = "Awaiting operator",
-        });
+        Announce(opened: request);
+        if (request.Wait is { } wait) return PresentWait(request, wait);
         var update = request;
         var response = Control.WaitForInteractionResponse(request.Id, read is null ? null : () =>
         {
             if (Control.Token.IsCancellationRequested) return;
             double? value = null;
-            var pauses = 0L;
+            var period = 0L;
             try
             {
-                value = Control.ReadPending(request.Id, read, out pauses);
+                value = Control.ReadPending(request.Id, read, out period);
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
@@ -283,7 +287,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             }
             if (value is { } measured && !double.IsFinite(measured)) value = null;
             update = update with { Readout = request.Readout! with { Value = value }, ReadoutSequence = update.ReadoutSequence + 1 };
-            if (Control.UpdatePendingReadout(update, pauses))
+            if (Control.UpdatePendingReadout(update, period))
             {
                 _progress?.Report(new OpenTapProgress
                 {
@@ -295,6 +299,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 });
             }
         });
+        Announce(closed: request.Id);
         if (!response.Cancelled && notice is not null)
         {
             Control.Token.ThrowIfCancellationRequested();
@@ -302,6 +307,88 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         }
         return response;
     }
+
+    private OperatorInteractionResponse PresentWait(OperatorInteractionRequest request, OperatorWait wait)
+    {
+        var ended = false;
+        OperatorInteractionResponse response;
+        // Disposing the registration waits for its callback, so the flag is settled afterwards.
+        using (TapThread.Current.AbortToken.Register(() => ended = Control.EndWait(request.Id)))
+            response = wait.Running ? CountDown(request, wait) : Control.WaitForInteractionResponse(request.Id);
+        // The countdown of a started wait replaces the offer. A stop ends the whole run.
+        Announce(closed: response.WaitElapsed || response.Skipped || ended ? request.Id : null);
+        return response;
+    }
+
+    private OperatorInteractionResponse CountDown(OperatorInteractionRequest request, OperatorWait wait)
+    {
+        var update = request;
+        return Control.WaitForElapsed(request.Id, TimeSpan.FromSeconds(wait.Seconds), remaining =>
+        {
+            var seconds = Math.Ceiling(remaining.TotalSeconds);
+            if (seconds == update.Readout?.Value) return;
+            update = update with
+            {
+                Readout = new("Time remaining", "s", seconds),
+                ReadoutSequence = update.ReadoutSequence + 1,
+            };
+            if (!Control.UpdatePendingReadout(update)) return;
+            _progress?.Report(new OpenTapProgress
+            {
+                Message = string.Empty,
+                AwaitingOperator = true,
+                OperatorPromptMessage = request.Message,
+                InteractionRequest = update,
+                IsInteractionUpdate = true,
+            });
+        }, freezes: wait.Pause == WaitPausePolicy.FreezeCountdown);
+    }
+
+    /// Tells the client which request is on screen now, also when one returns after a parallel prompt covered it.
+    /// Reading and reporting under one lock keeps the frames of parallel branches in order.
+    private void Announce(string? closed = null, OperatorInteractionRequest? opened = null)
+    {
+        lock (_announceSync)
+        {
+            if (closed is not null)
+            {
+                _progress?.Report(new OpenTapProgress { Message = string.Empty, ClosedInteractionId = closed });
+                // A step of another branch can already have asked again with the same ID.
+                if (_announcedId == closed) _announcedId = null;
+            }
+
+            var shown = Control.PendingInteraction;
+            // Covered from the start: it has no card yet, but its row must show its state and follow a pause.
+            if (opened is not null && shown is not null && shown.Id != opened.Id)
+            {
+                _progress?.Report(new OpenTapProgress
+                {
+                    Message = string.Empty,
+                    StepId = opened.ProducerStepId?.ToString(),
+                    AwaitingOperator = true,
+                    InteractionRequest = opened,
+                    IsInteractionUpdate = true,
+                    StatusText = RowStatus(opened),
+                });
+            }
+
+            if (shown?.Id == _announcedId) return;
+            _announcedId = shown?.Id;
+            if (shown is null) return;
+            _progress?.Report(new OpenTapProgress
+            {
+                Message = shown.Message,
+                StepId = shown.ProducerStepId?.ToString(),
+                StepName = shown.ProducerStepName,
+                AwaitingOperator = true,
+                OperatorPromptMessage = shown.Message,
+                InteractionRequest = shown,
+                StatusText = RowStatus(shown),
+            });
+        }
+    }
+
+    private static string RowStatus(OperatorInteractionRequest request) => request.Wait is { Running: true } ? "Running" : "Awaiting operator";
 
     public Task<OpenTapRunSummary> ExecuteAsync(
         TestPlan plan,

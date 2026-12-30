@@ -55,7 +55,8 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
 
     public IReadOnlyList<OpenTapStepNode> StepTree => Tree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => Slots;
-    public bool IsExecuting => Volatile.Read(ref _runGate) != 0;
+    public bool SimulateExecuting { get; set; }
+    public bool IsExecuting => SimulateExecuting || Volatile.Read(ref _runGate) != 0;
     public bool IsAwaitingOperator
     {
         get => _runControl.IsAwaitingOperator;
@@ -75,7 +76,9 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
         get => _runControl.OperatorPromptMessage;
         set => _runControl.OperatorPromptMessage = value;
     }
-    public OperatorInteractionRequest? PendingInteraction => _runControl.PendingInteraction;
+    public OperatorInteractionRequest? PendingInteraction
+        => _runControl.PendingInteraction is { } open && open.Id != _closedWait ? open : null;
+    private string? _closedWait;
     public OperatorInteractionResponse? LastInteractionResponse => _runControl.LastInteractionResponse;
     public Queue<OperatorInteractionResponse> InteractionResponses { get; } = new();
     public Dictionary<string, string> ParameterValues { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -1197,6 +1200,13 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
         {
             Resume(InteractionResponses.Dequeue());
         }
+    }
+
+    /// The host ends a wait by itself, before it tells the client.
+    public OpenTapProgress CloseWait(OperatorInteractionRequest wait)
+    {
+        _closedWait = wait.Id;
+        return new OpenTapProgress { Message = string.Empty, ClosedInteractionId = wait.Id };
     }
 
     public int AbortCount { get; private set; }

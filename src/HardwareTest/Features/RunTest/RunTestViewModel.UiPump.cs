@@ -48,16 +48,26 @@ public partial class RunTestViewModel
 
     public void IngestProgress(OpenTapProgress progress)
     {
+        var announced = progress is { InteractionRequest: not null, StatusText: not null };
+        if (announced) PostToUi(() => TrackOpenRequest(progress.InteractionRequest!));
         if (progress.IsInteractionUpdate)
         {
-            IngestReadout(progress.InteractionRequest);
+            if (!announced) IngestReadout(progress.InteractionRequest);
+            return;
+        }
+
+        if (progress.ClosedInteractionId is { } closed)
+        {
+            ClearPendingOperatorState(closed); // At once, because the next request can have the same ID.
+            PostToUi(() => FinishRequest(closed));
             return;
         }
 
         lock (_progressSync)
         {
             _pendingProgress = true;
-            _pendingPercent = progress.OverallPercent;
+            // A prompt frame can lack a completion estimate. Keep the last one while it is open.
+            if (!progress.AwaitingOperator || progress.OverallPercent > 0) _pendingPercent = progress.OverallPercent;
             if (!string.IsNullOrWhiteSpace(progress.Message))
             {
                 _pendingStatus = progress.Message;
@@ -133,6 +143,13 @@ public partial class RunTestViewModel
 
     private void IngestReadout(OperatorInteractionRequest? update)
     {
+        if (update?.Wait is not null)
+        {
+            // A countdown second changes the card only. Do not rebuild the step tree for it.
+            PostToUi(() => { if (Interaction.RequestId == update.Id) Interaction.Apply(update, fallbackMessage: null); });
+            return;
+        }
+
         lock (_progressSync)
         {
             if (update is null || _runSession.PendingInteraction?.Id != update.Id)
@@ -317,11 +334,6 @@ public partial class RunTestViewModel
         // Continue was refused.
         var readingOnly = frame.Readout && !frame.Progress && frame.Details is null && frame.Events is not { Count: > 0 };
         if (!readingOnly) OverallPercent = frame.Percent;
-        if (!readingOnly && frame.Status is not null)
-        {
-            Status = _runControl.IsPaused ? $"Paused — {frame.Status}" : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status;
-        }
-
         var pending = _runSession.PendingInteraction;
         if (frame.Awaiting && (frame.InteractionRequest is null || frame.InteractionRequest.Id == pending?.Id))
         {
@@ -330,6 +342,7 @@ public partial class RunTestViewModel
         }
 
         if (readingOnly) return;
+        if (frame.Status is not null) Status = FrameStatus(frame);
         if (frame.Details is not null)
         {
             _ = StepDetail.AppendDetailLines(frame.Details, MaxDetailLinesPerFlush);
@@ -412,7 +425,7 @@ public partial class RunTestViewModel
         var hasFailure = false;
         foreach (var update in updates)
         {
-            var step = StepTree.ApplyLiveStep(update.Id, update.Path, update.Status, update.Verdict, update.KeyValue);
+            var step = StepTree.ApplyLiveStep(update.Id, update.Path, StepStatus(update), update.Verdict, update.KeyValue);
             hasFailure |= step?.ChipText == "Fail";
         }
 

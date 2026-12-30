@@ -1,5 +1,6 @@
 using HardwareTest.FormulaEngine;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
@@ -66,6 +67,26 @@ public static class AuthoringIssueService
             }
         }
 
+        // Text that is not a usable time yet has its own issue below, which also shows the text.
+        foreach (var (nodeId, wait) in AuthoringWaits.In(draft).Where(item => !BasicExecutionLimits.IsValidWait(item.Wait.DurationSeconds)
+            && !AuthoringWaits.HasUnfinishedTime(draft, item.NodeId)))
+        {
+            issues.Add(WaitDurationIssue(nodeId, wait, string.Empty));
+        }
+
+        if (AuthoringWaits.TotalIssue(draft) is { } total)
+        {
+            // An imported step has no field to open, so its finding opens the step itself.
+            var issue = new AuthoringEditingIssue(AuthoringCompileCodes.WaitTotal, total.Message, draft.PlanId, total.NodeId);
+            issues.Add(total.Editable ? issue with { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) } : issue);
+        }
+
+        AuthoringEditingIssue WaitDurationIssue(Guid nodeId, TimedWaitDraft wait, string suffix)
+        {
+            return new(AuthoringCompileCodes.WaitDuration, $"'{wait.Name}': {AuthoringWaits.DurationRequirement}{suffix}", draft.PlanId, nodeId)
+            { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) };
+        }
+
         foreach (var incomplete in draft.AuthoringState.IncompleteNumericText)
         {
             var parts = incomplete.Key.Split('/', 2);
@@ -76,6 +97,13 @@ public static class AuthoringIssueService
                 && node.Metric.Source is ExpressionAlgorithm or TransferFunctionAlgorithm
                     or AlgorithmSource { AlgorithmId: AuthoringFunctionIds.BasicChannelAverage }))
             {
+                continue;
+            }
+
+            if (parts[1] == nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)
+                && AuthoringWaits.In(draft).FirstOrDefault(item => item.NodeId == nodeId).Wait is { } edited)
+            {
+                issues.Add(WaitDurationIssue(nodeId, edited, $" Saved input: '{incomplete.Value}'."));
                 continue;
             }
 

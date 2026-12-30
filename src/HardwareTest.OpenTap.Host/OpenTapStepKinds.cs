@@ -31,10 +31,17 @@ public static class OpenTapStepKinds
         => IsRunGuard(step) || OpenTapStepTree.Flatten(step).Any(IsRunGuard);
 
     public static bool IsOperatorInteraction(ITestStep step)
-        => step is OperatorPromptStep or OperatorInputStep or PhysicalInterventionStep
+        => step is OperatorPromptStep or OperatorInputStep or PhysicalInterventionStep or TimedWaitStep
            || TypeNameIs(step, "OperatorPromptStep")
            || TypeNameIs(step, "PhysicalInterventionStep")
+           || TypeNameIs(step, "TimedWaitStep")
            || TypeNameIs(step, "OperatorInputStep");
+
+    /// Steps that only run their children. Their own Pass says nothing about work done. The engine's own steps either
+    /// hold children or do something, never both. A vendor step called RepeatStep can still measure something itself.
+    internal static bool IsGrouping(ITestStep? step)
+        => step is not null && (TypeNameIs(step, "TestGroupStep") || TypeNameIs(step, "RepeatLoopStep")
+            || (step.GetType() is { Namespace: "OpenTap.Plugins.BasicSteps" } type && type.IsDefined(typeof(AllowAnyChildAttribute), inherit: true)));
 
     public static bool IsPresentationExempt(ITestStep step)
         => IsIdentity(step)

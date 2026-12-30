@@ -3,7 +3,9 @@
              xmlns:vm="using:HardwareTest.Features.RunTest"
              xmlns:shell="using:HardwareTest.Features.Shell"
              x:Class="HardwareTest.Features.RunTest.RunHeaderView"
-             x:DataType="vm:RunTestViewModel">
+             x:DataType="vm:RunTestViewModel"
+             ClipToBounds="False">
+  <!-- Not clipped: the step name's focus ring reaches slightly past the text it aligns with. -->
   <StackPanel Spacing="6">
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
       <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
@@ -123,6 +125,8 @@
                  VerticalAlignment="Center"
                  TextTrimming="CharacterEllipsis"
                  ToolTip.Tip="{Binding HeroStepName}"
+                 Focusable="True" KeyboardNavigation.IsTabStop="False"
+                 Padding="6,3" Margin="-6,0,0,0"
                  x:Name="HeroStepNameText" AutomationProperties.Name="{Binding HeroStepName}"
                  AutomationProperties.HelpText="{Binding HeroStatusLine}" />
       <Border Grid.Column="1" CornerRadius="4" Padding="8,2" VerticalAlignment="Center"

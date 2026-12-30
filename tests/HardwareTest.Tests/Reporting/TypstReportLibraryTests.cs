@@ -563,6 +563,108 @@ public sealed class TypstReportLibraryTests
     }
 
     [Fact]
+    public async Task Built_in_reports_list_the_planned_and_waited_time_of_every_wait()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        var run = Run();
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+            Assert.DoesNotContain("Timed waits", ReadText(await reports.CompileReportAsync(run, kind)), StringComparison.Ordinal);
+
+        StepResultRecord[] soaks = [Wait("Soak", 1, 90, 90.04, TimedWaitResult.Completed), Wait("Soak", 2, 90, 12.5, TimedWaitResult.Skipped)];
+        run.Steps = [Wait("Warm up", 1, 600, 0, TimedWaitResult.Skipped), soaks[1]];
+        run.StepAttempts = [new() { StepName = "Soak", StepPath = "Soak", Attempts = [.. soaks] }];
+        await store.SaveAsync(run);
+        var reopened = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(run.Steps.Select(step => step.TimedWait), reopened.Steps.Select(step => step.TimedWait));
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+        {
+            var text = ReadText(await reports.CompileReportAsync(reopened, kind)).ReplaceLineEndings(" ");
+            Assert.Contains("Timed waits", text, StringComparison.Ordinal);
+            Assert.Contains($"Warm up: {run.Steps[0].OutcomeDetail}", text, StringComparison.Ordinal);
+            Assert.Contains($"Soak, attempt 1: {soaks[0].OutcomeDetail}", text, StringComparison.Ordinal);
+            Assert.Contains($"Soak, attempt 2: {soaks[1].OutcomeDetail}", text, StringComparison.Ordinal);
+            // A wait is not a measurement.
+            Assert.DoesNotContain("Measurement validity", text, StringComparison.Ordinal);
+        }
+
+        // A loop puts every attempt in the run's own rows. Each attempt still appears once,
+        // with the session's attempts (a selected run) and without them.
+        run.Steps = [.. soaks];
+        foreach (var session in new[] { true, false })
+        {
+            if (!session) run.StepAttempts = [];
+            var text = ReadText(await reports.CompileReportAsync(run, ReportKinds.Status)).ReplaceLineEndings(" ");
+            for (var index = 0; index < soaks.Length; index++)
+                _ = Assert.Single(System.Text.RegularExpressions.Regex.Matches(text, $"Soak, attempt {index + 1}: {System.Text.RegularExpressions.Regex.Escape(soaks[index].OutcomeDetail!)}"));
+        }
+
+    }
+
+    [Fact]
+    public async Task Suite_report_lists_every_wait_attempt_under_its_own_program()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
+        StepResultRecord[] soaks =
+        [
+            Wait("Soak", 1, 90, 90.04, TimedWaitResult.Completed), Wait("Soak", 2, 90, 12.5, TimedWaitResult.Skipped),
+            Wait("Soak", 3, 90, 33, TimedWaitResult.Skipped),
+        ];
+        // A run keeps only the last row of a loop. Its session keeps them all, also for a second run of the program.
+        TestRunRecord[] runs = [Member("Thermal", 2), Member("Leak", 0), Member("Thermal", 3)];
+        runs[1].Steps = [Wait("Soak", 1, 5, 5, TimedWaitResult.Completed)];
+        var suite = new SuiteRunRecord { SuiteRunId = "waits", SuiteId = "waits", SuiteName = "Waits", Result = RunResult.Passed, PlanRuns = [.. runs] };
+        await suites.SaveAsync(suite);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path }, suites);
+        var fresh = await File.ReadAllBytesAsync(await reports.GenerateSuitePdfAsync(suite));
+        // The aggregate that the station keeps still has them all.
+        var stored = Assert.IsType<TestRunRecord>(await store.LoadAsync(suite.SuiteRunId));
+        foreach (var bytes in new[] { fresh, await reports.CompileReportAsync(stored, ReportKinds.Status) })
+        {
+            var text = ReadText(bytes).ReplaceLineEndings(" ");
+            string[] expected =
+            [
+                "Thermal (run 1): Soak, attempt 1: Waited 90 of 90 s", "Thermal (run 1): Soak, attempt 2: Skipped after 12.5 of 90 s",
+                "Leak: Soak: Waited 5 of 5 s", "Thermal (run 2): Soak, attempt 3: Skipped after 33 of 90 s",
+            ];
+            Assert.All(expected, line => Assert.Contains(line, text, StringComparison.Ordinal));
+            Assert.Equal(expected.Length, System.Text.RegularExpressions.Regex.Count(text, "Soak(, attempt [0-9])?: "));
+        }
+
+        // The list belongs to a suite only.
+        runs[1].SuiteTimedWaits = stored.SuiteTimedWaits;
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(runs[1]));
+
+        TestRunRecord Member(string program, int attempts)
+        {
+            var run = Run();
+            run.PlanId = run.PlanName = program;
+            run.ExecutionScope = RunExecutionScopes.FullSuite;
+            if (attempts == 0) return run;
+            run.Steps = [soaks[attempts - 1]];
+            run.StepAttempts = [new() { StepName = "Soak", StepPath = "Soak", AttemptCount = attempts, Attempts = [.. soaks.Take(attempts)] }];
+            return run;
+        }
+    }
+
+    private static StepResultRecord Wait(string name, int attempt, double planned, double waited, string outcome)
+    {
+        var wait = new TimedWaitResult(planned, waited, outcome);
+        return new()
+        {
+            StepType = name,
+            StepPath = name,
+            AttemptNumber = attempt,
+            TimedWait = wait,
+            OutcomeDetail = wait.Describe(),
+            StartedAt = DateTimeOffset.UnixEpoch.AddMinutes(attempt),
+        };
+    }
+
+    [Fact]
     public async Task Built_in_reports_keep_legacy_station_stored_plot_overrides_callable()
     {
         using var temp = new TempDataDirectory();

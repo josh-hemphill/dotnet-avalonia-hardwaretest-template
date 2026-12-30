@@ -56,6 +56,7 @@ public sealed class SkippedObservationUiTests
     [InlineData("NotSet", "Pending", 1)]
     [InlineData("", "Pending", 1)]
     [InlineData("invalid", "Pending", 1)]
+    [InlineData("Paused", "Paused", 1)]
     [InlineData("Cancelled", "Cancelled", 2)]
     [InlineData("Error", "Error", 2)]
     [InlineData("Fail", "Fail", 2)]
@@ -87,6 +88,122 @@ public sealed class SkippedObservationUiTests
         Assert.Equal("Error", StatusChip.FromStatus("Skipped", "Error"));
         Assert.Equal("Fail", StatusChip.FromStatus("Fail", "N/A"));
         Assert.Equal("Skipped", StatusChip.FromStatus("Pending", "NA"));
+    }
+
+    [Theory]
+    [InlineData("Pass")]
+    [InlineData("Skipped")]
+    public void Loop_keeps_its_own_verdict_when_its_last_wait_was_skipped(string verdict)
+    {
+        OpenTapStepNode[] nodes =
+        [
+            new() { Name = "Soaks", Id = "loop", Path = "Soaks", IsStage = true, Children = [new() { Name = "Soak", Id = "soak", Path = "Soaks/Soak" }] },
+        ];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        static StepResultRecord Round(string outcome)
+        {
+            return new() { StepId = "soak", StepPath = "Soaks/Soak", Message = outcome == TimedWaitResult.Completed ? "Pass" : "Skipped", TimedWait = new(5, 2, outcome) };
+        }
+
+        tree.ApplyStepResults([Round(verdict == "Pass" ? TimedWaitResult.Completed : TimedWaitResult.Skipped), Round(TimedWaitResult.Skipped),
+            new() { StepId = "loop", StepPath = "Soaks", Message = verdict }]);
+        tree.SyncFromNodes();
+        var loop = tree.FullHierarchy[0];
+        Assert.Equal((verdict, "Skipped"), (loop.ChipText, loop.Children[0].ChipText));
+        Assert.All(tree.Stages.Where(stage => stage.Step == loop), stage => Assert.Equal(verdict, stage.ChipText));
+
+        // A new round starts from its own steps again.
+        _ = tree.ApplyLiveStep("loop", null, "Running", null, null);
+        tree.SyncFromNodes();
+        Assert.Equal("Skipped", loop.ChipText);
+    }
+
+    [Theory]
+    [InlineData("Cancelled", "2/2")]
+    [InlineData("Fail", "2/2 · 1F")]
+    [InlineData("Error", "2/2 · 1F")]
+    public void Step_count_does_not_call_a_stopped_step_a_failure(string outcome, string text)
+    {
+        OpenTapStepNode[] nodes =
+        [
+            new() { Name = "Settle", Id = "settle", Path = "Settle", StatusText = "Pass" },
+            new() { Name = "Soak", Id = "soak", Path = "Soak", StatusText = outcome },
+        ];
+        var tree = new StepTreeViewModel(() => nodes);
+        tree.RebuildFromHost();
+        Assert.Equal(text, tree.BreadcrumbDetailText);
+    }
+
+    [Theory]
+    [InlineData(true, true, "Pass")]
+    [InlineData(true, false, "Pass")]
+    [InlineData(false, true, "Skipped")]
+    [InlineData(false, false, "Skipped")]
+    public void A_group_of_skipped_waits_does_not_hold_up_the_program_around_it(bool wait, bool part, string program)
+    {
+        var tree = new StepTreeViewModel(() =>
+        [
+            new() { Name = "Warm up", Id = "group", Path = "Warm up", IsStage = true, Children = [new() { Name = "Oven", Id = "oven", Path = "Warm up/Oven" }] },
+            new() { Name = "Confirm", Id = "confirm", Path = "Confirm", IsStage = true },
+        ]);
+        tree.RebuildFromHost();
+        StepResultRecord[] warmUp =
+        [
+            new() { StepId = "oven", Message = "Skipped", OutcomeDetail = "Not run", TimedWait = wait ? new(600, 0, TimedWaitResult.Skipped) : null },
+            new() { StepId = "group", Message = "Skipped" },
+        ];
+        // A step without a verdict leaves the whole run without one, so the steps decide for the program.
+        StepResultRecord confirm = new() { StepId = "confirm", Message = "NotSet", Passed = true };
+        if (part) tree.ApplyStepResults(warmUp, selectionOnly: true);
+        tree.ApplyStepResults(part ? [confirm] : [.. warmUp, confirm], selectionOnly: part);
+        Assert.Equal("Skipped", tree.FullHierarchy[0].ChipText);
+        Assert.Equal(program, Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
+    }
+
+    // "Wait" is a wait that the operator skipped. "Skipped" is a measurement, a group, or an empty group.
+    [Theory]
+    [InlineData("Pass", "whole: oven=Wait confirm=Pass group=Pass")]
+    [InlineData("Pass", "part: oven=Wait confirm=Pass group=Pass")]
+    [InlineData("Pass", "part: oven=Pass confirm=Pass group=Pass", "part: oven=Wait group=Skipped")]
+    [InlineData("Pass", "part: oven=Wait empty=Skipped group=Skipped", "part: confirm=Pass group=Pass")]
+    [InlineData("Pass", "part: oven=Wait confirm=NotSet group=Pass")]
+    [InlineData("Skipped", "whole: oven=Wait empty=Skipped group=Skipped")]
+    [InlineData("Skipped", "part: oven=Wait empty=Skipped group=Skipped")]
+    [InlineData("Skipped", "part: oven=Wait erase=Skipped confirm=Pass group=Skipped")]
+    [InlineData("Skipped", "part: oven=Wait erase=Skipped group=Skipped", "part: confirm=Pass group=Pass")]
+    public void Only_a_skipped_measurement_asks_for_a_reading_from_the_other_steps(string expected, params string[] runs)
+    {
+        string[] names = ["oven", "confirm", "empty", "erase"];
+        static OpenTapStepNode Node(string name)
+        {
+            return new() { Name = name, Id = name, Path = "group/" + name };
+        }
+
+        var tree = new StepTreeViewModel(() => [new()
+        {
+            Name = "group", Id = "group", Path = "group", IsStage = true,
+            Children = [.. names.Where(name => runs.Any(run => run.Contains(name, StringComparison.Ordinal))).Select(Node)],
+        }]);
+        tree.RebuildFromHost();
+        foreach (var run in runs)
+        {
+            var results = run.Split(' ')[1..].Select(item => item.Split('=')).ToArray();
+            foreach (var item in results) _ = tree.ApplyLiveStep(item[0], null, "Running", null, null);
+            tree.ApplyStepResults([.. results.Select(item => new StepResultRecord
+            {
+                StepId = item[0],
+                Passed = item[1] is "Pass" or "NotSet",
+                Message = item[1] == "Wait" ? "Skipped" : item[1],
+                TimedWait = item[1] == "Wait" ? new(600, 2.4, TimedWaitResult.Skipped) : null,
+                OutcomeDetail = item[1] == "Wait" ? "Skipped after 2.4 of 600 s" : item[0] == "erase" ? "Not fitted" : null,
+            })], result: expected == "Pass" ? RunResult.Passed : RunResult.Skipped, selectionOnly: run.StartsWith("part", StringComparison.Ordinal));
+        }
+
+        var group = Assert.Single(tree.FullHierarchy);
+        Assert.Equal(expected, group.ChipText);
+        Assert.Equal("Skipped after 2.4 of 600 s", group.Children[0].KeyValue);
+        Assert.All(tree.Stages, stage => Assert.Equal(expected, stage.ChipText));
     }
 
     [Theory]

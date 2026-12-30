@@ -164,6 +164,9 @@ public sealed class TestRunRecord
     public string? StationHealthSha256 { get; set; }
     public StationHealthUse? StationHealth { get; set; }
     public Dictionary<string, StationHealthUse>? SuiteHealthVariances { get; set; }
+    /// Every wait of every program in a suite. Null in the record of a single run.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<SuiteTimedWait>? SuiteTimedWaits { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
@@ -307,6 +310,44 @@ public sealed class SuiteRunRecord
     public int StoredSchemaVersion { get; set; }
 }
 
+/// How long a timed wait was meant to hold the program and how long it did. Waited seconds
+/// exclude a frozen countdown. A pause kept after the wait is visible in the step's own times.
+public sealed record TimedWaitResult(double PlannedSeconds, double WaitedSeconds, string Outcome)
+{
+    public const string Completed = "Completed";
+    public const string Skipped = "Skipped";
+    public const string Stopped = "Stopped";
+
+    public string Describe()
+    {
+        // Tenths for a usual wait. More digits where fewer would read as no wait at all, or as a full one.
+        var digits = Math.Clamp(3 - (int)Math.Ceiling(Math.Log10(PlannedSeconds)), 1, 9);
+        while (digits < 9 && Misleads()) digits++;
+        string Seconds(double value)
+        {
+            return value.ToString("0." + new string('#', digits), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        bool Misleads()
+        {
+            return (WaitedSeconds > 0 && Seconds(WaitedSeconds) == "0")
+                || (WaitedSeconds < PlannedSeconds && Seconds(WaitedSeconds) == Seconds(PlannedSeconds));
+        }
+
+        var counted = $"{Seconds(WaitedSeconds)} of {Seconds(PlannedSeconds)} s";
+        return Outcome == Completed ? "Waited " + counted : $"{Outcome} after {counted}";
+    }
+
+    internal bool IsValid() => double.IsFinite(PlannedSeconds) && PlannedSeconds > 0
+        && double.IsFinite(WaitedSeconds) && WaitedSeconds >= 0 && Outcome is Completed or Skipped or Stopped;
+}
+
+/// One wait of a suite. Attempt is null when the step waited only once.
+public sealed record SuiteTimedWait(string RunId, string Program, string StepPath, int? Attempt, TimedWaitResult Wait)
+{
+    internal bool IsValid() => !string.IsNullOrWhiteSpace(RunId) && Attempt is null or > 0 && Wait?.IsValid() == true;
+}
+
 public sealed class StepResultRecord
 {
     public CommissioningUse? Commissioning { get; set; }
@@ -318,6 +359,9 @@ public sealed class StepResultRecord
     public bool Passed { get; set; }
     public string? Message { get; set; }
     public string? OutcomeDetail { get; set; }
+    /// Planned and counted seconds. Present only for a timed wait.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimedWaitResult? TimedWait { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset CompletedAt { get; set; }
     [JsonIgnore]

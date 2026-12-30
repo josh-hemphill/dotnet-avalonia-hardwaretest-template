@@ -33,14 +33,16 @@ internal static class AuthoringFindingNavigation
         var metric = matches[0].Kind == SequenceRowKind.Metric
             ? (AuthoringSequence.ResolveMeasure(draft, matches[0].IndexPath) as MetricNode)?.Metric : null;
         var sourceField = AuthoringReferenceRules.BaseField(target.Field);
-        var supported = metric is not null && (sourceField switch
-        {
-            "Threshold" => AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true,
-            "LimitLow" => AuthoringCriteria.Requirements(metric)?.RequiresBand == true || AuthoringCriteria.TakesNumberLimits(metric) || AuthoringCriteria.FormulaCheckKind(metric) is not null,
-            "ChannelKey" => true,
-            "ReferenceKey" or "ReferenceComparison" or "ReferenceTolerance" or "ReferenceTarget" or "ReferenceMeasurementUnit" or "ReferenceRuleIdentity" => true,
-            _ => HasVisibleSetting(metric, sourceField),
-        });
+        var supported = sourceField == nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)
+            ? AuthoringWaits.In(draft).Any(item => item.NodeId == id)
+            : metric is not null && (sourceField switch
+            {
+                "Threshold" => AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true,
+                "LimitLow" => AuthoringCriteria.Requirements(metric)?.RequiresBand == true || AuthoringCriteria.TakesNumberLimits(metric) || AuthoringCriteria.FormulaCheckKind(metric) is not null,
+                "ChannelKey" => true,
+                "ReferenceKey" or "ReferenceComparison" or "ReferenceTolerance" or "ReferenceTarget" or "ReferenceMeasurementUnit" or "ReferenceRuleIdentity" => true,
+                _ => HasVisibleSetting(metric, sourceField),
+            });
         return supported
             ? new(target with
             {

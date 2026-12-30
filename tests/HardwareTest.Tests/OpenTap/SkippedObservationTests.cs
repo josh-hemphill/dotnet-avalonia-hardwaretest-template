@@ -161,6 +161,15 @@ public sealed class SkippedObservationTests
         Assert.True(Assert.Single(summary.Samples).IsSkipped);
     }
 
+    [Fact]
+    public async Task Group_in_which_nothing_ran_does_not_make_skipped_observations_pass()
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new HardwareTest.OpenTap.Plugins.Basic.TestGroupStep { Name = "Left out" }, Skip());
+        Assert.Equal(RunResult.Skipped, summary.Result);
+        Assert.All(summary.Steps, step => Assert.Equal(("Skipped", false), (step.OutcomeLabel, step.Passed)));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -270,6 +279,26 @@ public sealed class SkippedObservationTests
         // The Run page shows the group by its own result, and the step in it as skipped.
         Assert.Equal([evaluated ? "Pass" : "Skipped", "Skipped"], new[] { "Group", "12.4 Memory" }
             .Select(name => Assert.Single(summary.Steps, step => step.StepPath?.EndsWith(name, StringComparison.Ordinal) == true).Message));
+    }
+
+    [Theory]
+    [InlineData(false, false, RunResult.Skipped)]
+    [InlineData(false, true, RunResult.Skipped)]
+    [InlineData(true, false, RunResult.Passed)]
+    public async Task Pass_of_an_empty_group_does_not_judge_the_reading_of_its_parent(bool evaluated, bool nested, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var parent = new Container(results =>
+        {
+            if (evaluated) results.Publish("Evaluated", ["Name", "Value", "Verdict"], "Level", 1.0, "Pass");
+            else results.Publish("Sample", ["Channel", "Value"], "VDC", 1.0);
+        }, Verdict.NotSet)
+        { Name = "Parent" };
+        var group = new TestGroupStep { Name = "Empty" };
+        if (nested) group.ChildTestSteps.Add(new TestGroupStep { Name = "Inner" });
+        parent.ChildTestSteps.Add(group);
+        var summary = await Execute(temp, new(), parent, Skip());
+        Assert.Equal(expected, summary.Result);
     }
 
     [Theory]

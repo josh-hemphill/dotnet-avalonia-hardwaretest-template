@@ -605,6 +605,12 @@ public sealed class OpenTapSessionTests
         Assert.Equal("MOCK::INSTR7", session.InstrumentSlots[0].ResourceName);
     }
 
+    /// Keeps each frame as it is reported. Progress of T would deliver it later, perhaps after the run has returned.
+    private sealed class Frames : System.Collections.Concurrent.ConcurrentQueue<OpenTapProgress>, IProgress<OpenTapProgress>
+    {
+        public void Report(OpenTapProgress value) => Enqueue(value);
+    }
+
     [Fact]
     public async Task Sweep_repeat_fixture_reports_iteration_progress()
     {
@@ -614,8 +620,8 @@ public sealed class OpenTapSessionTests
             new StationProfile(new Dictionary<string, string> { [session.InstrumentSlots[0].Name] = "MOCK::INSTR0" }),
             new DutIdentity("DUT-SWEEP", Family: "demo"));
 
-        var frames = new List<OpenTapProgress>();
-        var summary = await session.RunAsync(new Progress<OpenTapProgress>(frames.Add));
+        var frames = new Frames();
+        var summary = await session.RunAsync(frames);
 
         Assert.Equal(RunResult.Passed, summary.Result);
         var withIter = frames.Where(f => f.IterationIndex is > 0).ToList();
