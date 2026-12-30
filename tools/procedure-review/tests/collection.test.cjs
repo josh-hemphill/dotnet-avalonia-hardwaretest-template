@@ -6019,6 +6019,41 @@ test("a file for a suite that has its draft already does not land in another one
     const twins = { ...loose, suites: [{ id: "s0", name: "Rail A", draft: draft("rails") }, { id: "s1", name: "Rail-A" }], drafts: { "Rail-A": { ...project, name: "Rail A" } } };
     assert.deepEqual(files.open(Buffer.from(JSON.stringify(twins))).data.clashes, [{ file: "Rail-A", filed: "Rail-A", meant: "Rail A" }]);
 });
+test("display-equivalent names never silently claim a signed project on the strength of spacing or encoding", () => {
+    for (const [a, b] of [["10 Ω", "10 Ω"], ["Mètre A", "Me\u0300tre A"],
+        ["Power Supply", "Power  Supply"], ["Power Supply", "Power\tSupply"]]) {
+        for (const reverse of [false, true]) for (const drafted of [false, true]) {
+            const w = world(C.expect(C.create("Rack"), [a, "Spare"]));
+            const other = w.col.suites[1];
+            C.renameSuite(other, b);
+            if (reverse) w.col.suites.reverse();
+            const p = signedManual(a);
+            if (drafted) M.apply(p, { type: "import", data: draft("k") });
+            const loose = C.plan(w.col, w.projects, [manualBackup(p)]);
+            assert.deepEqual(loose.changes, []);
+            assert.match(loose.problems[0].message, /More than one suite/);
+            assert.throws(() => C.attach(w.col, w.projects, [["p", p]]), /More than one suite/);
+            const packed = { ...w.file(), entries: [M.record(p)] };
+            const manifest = files.open(Buffer.from(JSON.stringify(packed)), M.readable).data;
+            assert.deepEqual(manifest.suites.map((s) => [!!s.project, !!s.needsDraft]),
+                [[false, true], [false, true], [true, false]]);
+            const plan = C.plan(w.col, w.projects, [file(manifest, "rack.json", "collection")]);
+            assert.deepEqual(plan.changes.map((c) => c.suite), [2]);
+            const own = M.project(b);
+            M.apply(own, { type: "add", names: ["Other"], group: "Old" });
+            w.load([manualBackup(own)], reverse ? 0 : 1);
+            const next = C.plan(w.col, w.projects, [manualBackup(p)]);
+            if (drafted) {
+                assert.equal(next.changes[0].suite, reverse ? 1 : 0);
+                assert.equal(next.changes[0].confirmMatch, a);
+                assert.deepEqual(next.changes[0].sameNameIds, [other.id]);
+            } else {
+                assert.deepEqual(next.changes, []);
+                assert.match(next.problems[0].message, /More than one suite/);
+            }
+        }
+    }
+});
 test("canonical exact names reserve occupied suites before similar spellings", () => {
     const project = M.project("Meter");
     M.apply(project, { type: "import", data: draft("k2") });
@@ -6032,6 +6067,9 @@ test("canonical exact names reserve occupied suites before similar spellings", (
         if (reverse) w.col.suites.reverse();
         const saved = w.file();
         const backup = { ...M.record(project), name };
+        const attached = C.attach(w.col, w.projects, [["p2", M.replay(backup)]]);
+        assert.equal(attached.suites.find((s) => s.name === "Mètre-A").project, null);
+        assert.equal(attached.suites[2].project, "p2");
         for (const input of [file(backup, files.saved(name) + ".project.json", "backup"), file(draft("k2"), name + ".json")]) {
             const plan = C.plan(w.col, w.projects, [input]);
             assert.deepEqual(plan.changes, []);

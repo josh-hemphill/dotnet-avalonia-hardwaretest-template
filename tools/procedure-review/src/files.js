@@ -370,15 +370,15 @@ const reviewFiles = (() => {
         }
         return parts.join("");
     }
-    // Compare typed labels and filenames in the same canonical form.
+    // Compare labels and filenames as rendered. HTML collapses tabs and repeated spaces.
     // Preserve the spelling in storage and keep IDs and references literal.
-    const canonicalName = (s) => typeof s === "string" ? s.normalize() : s;
+    const displayedName = (s) => typeof s === "string" ? s.toWellFormed().normalize().replace(/[ \t]+/g, " ") : s;
     const hasName = (names, label) => {
-        const key = canonicalName(label);
-        return names.some((name) => canonicalName(name) === key);
+        const key = displayedName(label);
+        return names.some((name) => displayedName(name) === key);
     };
     function plain(s) {
-        const units = canonicalName(s)
+        const units = displayedName(s)
             // Preserve siemens without reading the S in P.S.U as a unit.
             .replace(/(?<!\p{L})([pnuµμk])S(?!\p{L})/gu, "$1siemens")
             // A bare S needs a separate quantity. I2S, 4S and Phase S
@@ -433,7 +433,7 @@ const reviewFiles = (() => {
         // A dictionary key can be a literal suite ID, including the
         // extension. Only interpret other keys as possible filenames.
         if (file && suiteIds?.has(file)) return { label: [file], picks: [file] };
-        const letters = (s) => canonicalName(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+        const letters = (s) => displayedName(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
         if (stems(file).includes(saved(inside))) return { label: [], picks: [] };
         const label = [stem(file, names)];
         const same = [inside, saved(inside)].map(letters).includes(letters(label[0]));
@@ -1076,6 +1076,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, retryLoose, canonicalName, hasName, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches };
+    return { decode, open, retryLoose, displayedName, hasName, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

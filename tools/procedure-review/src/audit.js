@@ -406,7 +406,7 @@ function confirmMatches(placements, save) {
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
             (sameNameIds ? `<small>Other suites with this name · ${sameNameIds.map(esc).join(", ")}. To change the destination, cancel and load the individual backup from the intended row’s menu. For a collection file, export that backup from a separate copy first.</small>` : "") +
-            explainMatch("name", name, inferredSuite) +
+            explainMatch("name", reviewFiles.suiteLabel(name), inferredSuite) +
             explainMatch("draft ID", key, draftSuite) +
             (sharedSuites ? `<small>Also shares ${esc(sharedWorkText(sharedSuites, sharedSetups))}.</small>` : "") +
             (priorProject ? `<small>This will update “${esc(priorProject)}” with work from a separate copy.</small>` : "") +
@@ -670,8 +670,8 @@ async function addSuites() {
             const placements = [];
             for (const [id, project] of chosen) {
                 const suite = data.suites.find((s) => s.project === id);
-                if (listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name))) {
-                    const sameNameIds = C.sameNameIds(data.suites, suite);
+                const sameNameIds = C.sameNameIds(data.suites, suite);
+                if (listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name || sameNameIds))) {
                     const expected = suiteTitle(data.suites, data.suites.indexOf(suite));
                     placements.push({ expected, sameNameIds, project });
                 }

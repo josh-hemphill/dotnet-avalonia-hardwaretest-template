@@ -703,6 +703,43 @@ async function run(browser, part) {
         console.log("PASS · equivalent suite names keep their identity · " + part);
         return ctx.close();
     }
+    if (part === "spacedtwins") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const peer = await p.evaluate(async (example) => {
+            const data = C.expect(C.create("Rack"), ["Power Supply", "Spare"]);
+            C.renameSuite(data.suites[1], "Power  Supply");
+            const signed = M.project("Power Supply");
+            const tests = [{ ...example.tests[0], notes: [] }];
+            M.apply(signed, { type: "import", data: { ...example, project: "peer", tests } });
+            M.apply(signed, { type: "review", id: 1, actor: "Lee" });
+            await store.put("peer", 0, M.record(signed));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+            return M.record(signed);
+        }, example);
+        const before = await p.evaluate(() => store.read());
+        await click("Import files");
+        await p.setInputFiles("[name=file]", pack(peer));
+        await inDialog("Import");
+        await inDialog("Load decisions");
+        await p.waitForFunction(() => !busy);
+        assert.match(await p.innerText("dialog"), /More than one suite/);
+        await close();
+        assert.deepEqual(await p.evaluate(() => store.read()), before);
+        await click("Add suites");
+        await p.locator("dialog summary").click();
+        await p.check("[name=project]");
+        await inDialog("Add suites");
+        await p.locator(".dialogError", { hasText: "More than one suite" }).waitFor();
+        await close();
+        await p.reload();
+        await p.waitForSelector(".suites");
+        assert.deepEqual(await p.evaluate(() => store.read()), before);
+        assert.deepEqual(errors, []);
+        console.log("PASS · indistinguishable empty rows refuse a signed project by either route");
+        return ctx.close();
+    }
     if (part === "accentoccupied") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -6705,6 +6742,7 @@ async function run(browser, part) {
         await run(browser, "manualnamesakeaccentshadowcase");
         await run(browser, "manualnamesakespaceshadowcase");
         await run(browser, "accentoccupied");
+        await run(browser, "spacedtwins");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
