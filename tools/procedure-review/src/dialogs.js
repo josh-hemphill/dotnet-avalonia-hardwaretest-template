@@ -471,7 +471,7 @@ async function renameDialog(id) {
     if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
     modal(
         "Rename project",
-        input("name", "Project name", saved.data.name),
+        input("name", "Project name", saved.data.name) + `<small>${esc(projectInfo(saved))}</small>`,
         "Rename",
         async ({ name }) => {
             const data = { ...saved.data, name: M.project(name).name };
@@ -500,14 +500,23 @@ const savedRow = (open, kind, name, id) =>
 async function projectMenu() {
     const all = offline ? [] : await store.read();
     const saved = await loose(all);
+    const groups = all.filter((x) => x.kind);
     const seen = new Set(), duplicate = new Set();
-    for (const x of saved) {
+    for (const x of [...groups, ...saved]) {
         const name = C.displayedName(x.data.name);
         if (seen.has(name)) duplicate.add(name);
         seen.add(name);
     }
     const needsId = (x) => duplicate.has(C.displayedName(x.data.name));
-    const groups = all.filter((x) => x.kind);
+    const updated = new Map(all.map((x) => [x.id, x.updated]));
+    // A sign-off updates the project without changing the collection record.
+    const collectionRow = (x) => {
+        const { name, id, suites } = x.data;
+        const latest = suites.reduce((at, s) => updated.get(s.project) > at ? updated.get(s.project) : at, x.updated);
+        const title = needsId(x) ? name + " [" + id + "]" : name;
+        const activity = needsId(x) ? " · Last saved " + new Date(latest).toLocaleString() : "";
+        return savedRow(item("collection", title + " · " + plural(suites.length, "suite") + activity, id), "collection", title, id);
+    };
     modal(
         "Projects",
         item("create", "New project") +
@@ -517,14 +526,7 @@ async function projectMenu() {
             (groups.length ? '<p class="sub">Collections in this browser</p>' : "") +
             groups
                 .sort((a, b) => b.updated.localeCompare(a.updated))
-                .map((x) =>
-                    savedRow(
-                        item("collection", x.data.name + " · " + plural(x.data.suites.length, "suite"), x.data.id),
-                        "collection",
-                        x.data.name,
-                        x.data.id,
-                    ),
-                )
+                .map(collectionRow)
                 .join("") +
             (saved.length
                 ? `<div class="between"><p class="sub">Projects in this browser</p>${button("clean", "Clean up", "link")}</div>`

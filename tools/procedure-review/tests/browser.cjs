@@ -643,10 +643,10 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (part === "unicodebook" || part === "unicodemenus" || part === "singleexports") {
+    if (part === "unicodebook" || part === "unicodemenus" || part === "singleexports" || part === "longexports") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const labels = ["10 Ω", "10 Ω"];
+        const labels = part === "longexports" ? Array(2).fill("Power Supply ".repeat(10).trim()) : ["10 Ω", "10 Ω"];
         if (part === "unicodebook") labels.push("Load 10 µA", "Load 10 μA", "Load 10 V", "Load 10\u00a0V");
         const ids = await p.evaluate(async (labels) => {
             const pair = labels.map((name, i) => {
@@ -663,7 +663,7 @@ async function run(browser, part) {
             await openCollection(data.id);
             return data.suites.map((s) => s.id);
         }, labels);
-        if (part === "singleexports") {
+        if (part === "singleexports" || part === "longexports") {
             const rack = await p.evaluate(() => audit.data.id);
             for (const [j, name] of labels.entries()) {
                 await p.reload();
@@ -673,6 +673,8 @@ async function run(browser, part) {
                 const get = async (label) => {
                     await click("Export");
                     const [download] = await Promise.all([p.waitForEvent("download"), inDialog(label)]);
+                    if (part === "longexports" && !label.includes("JSON"))
+                        assert.ok(download.suggestedFilename().startsWith("row-" + (j + 1) + "-"), download.suggestedFilename());
                     return fs.readFileSync(await download.path(), "utf8");
                 };
                 const book = await get("Download Excel workbook");
@@ -725,6 +727,92 @@ async function run(browser, part) {
         }
         assert.deepEqual(errors, []);
         console.log("PASS · equivalent suite names keep their identity · " + part);
+        return ctx.close();
+    }
+    if (part === "attachsigned" || part === "attachsignedreverse" || part === "copyactions") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        const ids = ["board-a", "board-b"];
+        const actors = part.endsWith("reverse") ? ["Lee", "Mel"] : ["Mel", "Lee"];
+        const expected = await p.evaluate(async ({ ids, actors, copies }) => {
+            const rack = C.expect(C.create("Rack"), ["Meter"]);
+            for (const [index, id] of ids.entries()) {
+                const value = M.project("Meter");
+                M.apply(value, { type: "add", names: ["Check " + id], group: "Own" });
+                const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+                M.apply(value, { type: "edit", id: 1, name: "Check " + id, group: "Own", intent: "Read", config: "",
+                    depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+                if (copies) {
+                    const copy = C.attach(C.create("Rack (copy)", "", "", "copy-" + index), new Map(), [[id, value]]);
+                    await store.put(id, 0, M.record(value));
+                    await saveCollection(copy, [], { version: 0 });
+                    if (index) continue;
+                }
+                M.apply(value, { type: "review", id: 1, actor: actors[index] });
+                if (copies) await store.save([{ id, expected: (await store.read(id)).version, data: M.record(value) }]);
+                else await store.put(id, 0, M.record(value));
+            }
+            await saveCollection(rack, [], { version: 0 });
+            await openCollection(rack.id);
+            return rack.suites[0].id;
+        }, { ids, actors, copies: part === "copyactions" });
+        const before = await p.evaluate(() => store.read());
+        if (part === "copyactions") {
+            for (const id of ["copy-0", "copy-1"]) {
+                const title = "Rack (copy) [" + id + "]";
+                for (const action of ["Rename", "Delete"]) {
+                    await click("Projects");
+                    await p.locator("dialog [data-action=collection]").first().waitFor();
+                    const list = await p.locator("dialog [data-action=collection]").allInnerTexts();
+                    assert.ok(list.some((x) => x.includes(title + " · 1 suite · Last saved")), list.join(" / "));
+                    await inDialog(action + " " + title);
+                    await p.waitForFunction(() => !busy);
+                    assert.ok((await p.innerText("dialog")).includes("Collection ID · [" + id + "]"));
+                    if (action === "Delete") assert.equal(await p.isChecked('[name=all]'), false);
+                    await close();
+                }
+                await click("Projects");
+                await p.locator("dialog [data-action=collection]").filter({ hasText: title }).click();
+                await p.locator("dialog").waitFor({ state: "hidden" });
+                assert.ok((await p.innerText(".page")).includes("Collection ID · [" + id + "]"));
+                assert.equal((await p.innerText(".suites")).includes("Mel"), id === "copy-0");
+            }
+            assert.deepEqual(await p.evaluate(() => store.read()), before);
+            assert.deepEqual(errors, []);
+            console.log("PASS · identify collection copies before opening, renaming and deleting");
+            return ctx.close();
+        }
+        for (const accept of [false, true]) {
+            await click("Add suites");
+            await p.locator("dialog summary").click();
+            for (const id of [...ids].reverse()) await p.check('[name=project][value="' + id + '"]');
+            await inDialog("Add suites");
+            await p.locator("#dialogTitle", { hasText: "Confirm suite matches" }).waitFor();
+            const cards = await p.locator("dialog .card").allInnerTexts();
+            assert.equal(cards.length, 2, cards.join(" / "));
+            for (const [i, id] of ids.entries()) {
+                assert.ok(cards[i].includes("Saved project · [" + id + "]"), cards[i]);
+                assert.ok(cards[i].includes("Expected suite · Meter · row " + (i + 1) + " [" + (i ? "" : expected + "]")), cards[i]);
+                assert.ok(cards[i].includes("Includes sign-offs"), cards[i]);
+            }
+            await inDialog(accept ? "Use these matches" : "Cancel");
+            await p.locator("dialog").waitFor({ state: "hidden" });
+            if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), before);
+        }
+        await p.reload();
+        await p.waitForSelector(".suites");
+        const rows = await p.evaluate(() => audit.data.suites.map((s) =>
+            [s.id, s.project, audit.projects.get(s.project).tests[0].review.actor]));
+        assert.equal(rows[0][0], expected);
+        const workbook = await download("Download Excel workbook");
+        const lines = workbook.match(/<row\b[^>]*>.*?<\/row>/gs);
+        for (const [i, [suite, id, actor]] of rows.entries()) {
+            assert.deepEqual([id, actor], [ids[i], actors[i]]);
+            const signed = lines.filter((r) => r.includes(">" + actor + "<"));
+            assert.ok(signed.length && signed.every((r) => r.includes("Meter [" + suite + "]")));
+        }
+        assert.deepEqual(errors, []);
+        console.log("PASS · confirm each saved project against its suite before attaching · " + part);
         return ctx.close();
     }
     if (part === "spacedtwins" || part === "savedtwins" || part === "orphantwins") {
@@ -6921,6 +7009,9 @@ async function run(browser, part) {
         await run(browser, "spacedtwins");
         await run(browser, "savedtwins");
         await run(browser, "orphantwins");
+        await run(browser, "attachsigned");
+        await run(browser, "attachsignedreverse");
+        await run(browser, "copyactions");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
@@ -6944,6 +7035,7 @@ async function run(browser, part) {
         await run(browser, "twinsetup");
         await run(browser, "unicodebook");
         await run(browser, "singleexports");
+        await run(browser, "longexports");
         await run(browser, "unicodemenus");
         await run(browser, "wrappedheader");
         await run(browser, "stalecursor");

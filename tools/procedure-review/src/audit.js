@@ -266,6 +266,7 @@ function auditPage() {
  <div class="actions"><small>${icon("save")}Saved locally</small>
  ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}${themeButton()}</div></div></header>
  <div class="page"><div class="between title"><div><div class="caption">Audit collection</div><h1>${esc(col.name)}</h1>
+ ${collectionIdentity(col.id)}
  ${col.auditor ? "<small>Auditor · " + esc(col.auditor) + "</small>" : ""}</div>
  <div class="actions">${button("describe", "Notes and details")}${button("expect", icon("add") + "Add suites")}${button("loadsuites", icon("upload") + "Import files", "primary")}${glyph("collectionmenu", "more", "Collection actions")}</div></div>
  ${
@@ -391,7 +392,7 @@ function sharedWorkText(names, setups) {
 // Check the proposed destinations together, before writing any records.
 function confirmMatches(placements, save) {
     const matches = [];
-    for (const { expected, destination, project, file, backupName, sourceSuite, inferredSuite, draftSuite, sameNameIds, priorProject, sharedSuites, sharedSetups } of placements) {
+    for (const { expected, destination, project, savedId, file, backupName, sourceSuite, inferredSuite, draftSuite, sameNameIds, priorProject, sharedSuites, sharedSetups } of placements) {
         // A suite download can carry its renamed label. Matching uses that
         // incoming name even when the saved project keeps its original name.
         const name = backupName ?? project.name;
@@ -404,11 +405,14 @@ function confirmMatches(placements, save) {
             return "<small>" + esc(text) + "</small>";
         };
         matches.push(`<div class="card"><b>Project · ${esc(name)}</b>` +
+            (savedId ? `<small>Saved project · [${esc(savedId)}]</small>` : "") +
             (name !== project.name ? `<small>Project name kept here · ${esc(project.name)}</small>` : "") +
             (key && key !== name ? `<small>Draft ID · ${esc(key)}</small>` : "") +
             (project.tests.some((t) => t.review) ? "<small>Includes sign-offs</small>" : "") +
             (sourceSuite ? `<small>Saved suite · ${esc(sourceSuite)}</small>` : "") +
-            (sameNameIds ? `<small>Other suites with this name · ${sameNameIds.map(esc).join(", ")}. To change the destination, cancel and load the individual backup from the intended row’s menu. For a collection file, export that backup from a separate copy first.</small>` : "") +
+            (sameNameIds ? `<small>Other suites with this name · ${sameNameIds.map(esc).join(", ")}. ${savedId
+                ? "To change the match, cancel and add the intended saved project first."
+                : "To change the destination, cancel and load the individual backup from the intended row’s menu. For a collection file, export that backup from a separate copy first."}</small>` : "") +
             explainMatch("name", reviewFiles.suiteLabel(name), inferredSuite) +
             explainMatch("draft ID", key, draftSuite) +
             (sharedSuites ? `<small>Also shares ${esc(sharedWorkText(sharedSuites, sharedSetups))}.</small>` : "") +
@@ -605,6 +609,7 @@ async function openCollectionFile(file, data) {
     modal(
         "Collection already here",
         `<p>${existing.data.name === fresh.name ? `<b>${esc(fresh.name)}</b> is already stored in this browser.` : `The file holds <b>${esc(fresh.name)}</b>. This browser stores a collection with the same ID as <b>${esc(existing.data.name)}</b>. If they are different audits, open a separate copy.`}</p>
+ ${collectionIdentity(fresh.id)}
  <label>Open in<select name="into">${option("update", "Update it, keeping review work here", "update")}${option("copy", "Open as a separate copy", "update")}</select></label>`,
         "Continue",
         async ({ into }) => {
@@ -673,9 +678,9 @@ async function addSuites() {
             for (const [id, project] of chosen) {
                 const suite = data.suites.find((s) => s.project === id);
                 const sameNameIds = C.sameNameIds(data.suites, suite);
-                if (listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name || sameNameIds))) {
+                if (sameNameIds || listed.suites.some((s) => s.id === suite.id && !s.key && (s.needsDraft || s.name !== project.name))) {
                     const expected = suiteTitle(data.suites, data.suites.indexOf(suite));
-                    placements.push({ expected, sameNameIds, project });
+                    placements.push({ expected, sameNameIds, project, savedId: id });
                 }
             }
             return confirmMatches(placements, async () => {
@@ -784,18 +789,19 @@ async function storedCollection(id) {
     if (!saved) throw Error("Collection unavailable. Reopen Projects to see the current list.");
     return saved;
 }
+const collectionIdentity = (id) => `<small>Collection ID · [${esc(id)}]</small>`;
 function collectionMenu() {
     const { id, name } = audit.data;
     modal(
         name,
-        item("renamecollection", "Rename collection", id) + item("deletecollection", "Delete collection", id),
+        collectionIdentity(id) + item("renamecollection", "Rename collection", id) + item("deletecollection", "Delete collection", id),
     );
 }
 async function renameCollection(id) {
     const saved = await storedCollection(id);
     modal(
         "Rename collection",
-        input("name", "Collection name", saved.data.name, 'required maxlength="160"'),
+        input("name", "Collection name", saved.data.name, 'required maxlength="160"') + collectionIdentity(id),
         "Rename",
         async ({ name }) => {
             const data = C.stamp({ ...saved.data, name: C.details(name).name }, saved.data);
@@ -839,7 +845,7 @@ async function deleteCollection(id) {
     const reviews = await owned();
     modal(
         "Delete collection?",
-        `<p><b>${esc(saved.data.name)}</b></p><p>This cannot be undone. To keep a copy, cancel and use Export while the collection is open.</p>
+        `<p><b>${esc(saved.data.name)}</b>${collectionIdentity(id)}</p><p>This cannot be undone. To keep a copy, cancel and use Export while the collection is open.</p>
  ${reviews.length ? `<label class="tick"><input name="all" type="checkbox">Also delete the reviews for ${plural(reviews.length, "suite")}</label><p class="sub">Leave this clear to keep them under Projects.</p>` : ""}`,
         "Delete collection",
         async ({ all }) => {
@@ -908,17 +914,23 @@ function workbookRows() {
 }
 // Identify a single exported suite just as the full workbook does, including
 // when another suite already uses the proposed label with its ID appended.
-function exportTitle() {
+function exportLabels() {
     const index = audit?.data.suites.findIndex((s) => s.project === projectId) ?? -1;
-    return index < 0 ? project.name : C.labelled(workbookRows())[index].name;
+    if (index < 0) return { name: project.name, filename: project.name };
+    const name = C.labelled(workbookRows())[index].name;
+    // Sanitizing or shortening a filename can collapse even distinct IDs.
+    // Put the row first for namesakes. Keep the full label in the document.
+    const suites = audit.data.suites;
+    const filename = C.sameNameIds(suites, suites[index]) ? "row-" + (index + 1) + "-" + name : name;
+    return { name, filename };
 }
 async function downloadWorkbook() {
     await upToDate();
     const col = audit?.data ?? { name: project.name, auditor: "", summary: "" };
-    const name = project ? exportTitle() : col.name;
+    const { name, filename } = project ? exportLabels() : { name: col.name, filename: col.name };
     const suites = project ? [{ name, project }] : workbookRows();
     saveFile(
-        name + ".review.xlsx",
+        filename + ".review.xlsx",
         workbook.build(C.sheets({ ...col, name }, suites)),
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );

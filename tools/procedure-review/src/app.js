@@ -311,8 +311,11 @@ async function commit(cmd, after = "stay") {
 async function download(backup) {
     await upToDate();
     // The suite can have been renamed since the project was made.
-    const named = { ...project, name: backup ? suiteName() : exportTitle() };
-    if (!backup) return saveFile(named.name + ".handoff.txt", M.handoff(named), "text/plain;charset=utf-8");
+    if (!backup) {
+        const { name, filename } = exportLabels();
+        return saveFile(filename + ".handoff.txt", M.handoff({ ...project, name }), "text/plain;charset=utf-8");
+    }
+    const named = { ...project, name: suiteName() };
     const packed = (p) => new Blob([JSON.stringify(M.record(p))]);
     // An automatically shortened label cannot identify a manual project.
     // Keep the full name in the backup unless the suite has been renamed.
