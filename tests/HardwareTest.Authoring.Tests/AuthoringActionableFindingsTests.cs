@@ -252,7 +252,7 @@ public sealed partial class AuthoringActionableFindingsTests : IDisposable
     {
         var metric = new MetricNode(_vm.Programs.First().Measure.OfType<MetricNode>().First().Metric);
         var opaque = new RawStepNode("unsupported", "<TestStep />");
-        var excluded = new MetricNode(metric.Metric with { Source = new ExpressionAlgorithm(["VDC"], "std(VDC)") });
+        var excluded = new MetricNode(metric.Metric with { Source = new ExpressionAlgorithm(["VDC"], "abs(VDC)") });
         var repeat = new RepeatNode(3, [metric, opaque, excluded]);
         var draft = _vm.Programs.First() with { Measure = [repeat] };
         draft.AuthoringState.FormulaIntent[excluded.NodeId] = FormulaDeploymentIntent.Explore;
@@ -323,7 +323,9 @@ public sealed partial class AuthoringActionableFindingsTests : IDisposable
         var supported = AuthoringFindingNavigation.Resolve(draft, metric.NodeId, target);
         Assert.Equal("Go to field", supported.Label);
         Assert.Equal(metric.NodeId, supported.Target.NodeId);
-        var unsupported = AuthoringFindingNavigation.Resolve(draft, metric.NodeId, target with { Field = "LimitLow" });
+        Assert.Equal("Go to field", AuthoringFindingNavigation.Resolve(draft, metric.NodeId, target with { Field = "LimitLow" }).Label);
+        var thresholdOnly = metric with { Metric = metric.Metric with { Source = new AlgorithmSource(AuthoringFunctionIds.BasicMeanGte, [], new Dictionary<string, string>()) } };
+        var unsupported = AuthoringFindingNavigation.Resolve(draft with { Measure = [thresholdOnly] }, metric.NodeId, target with { Field = "LimitLow" });
         Assert.Equal("Open program settings", unsupported.Label);
         Assert.Null(unsupported.Target.NodeId);
         var ambiguous = AuthoringFindingNavigation.Resolve(draft with { Measure = [metric, metric] }, metric.NodeId, target);

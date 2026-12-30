@@ -75,6 +75,7 @@ internal sealed partial class ProgressResultListener
         foreach (var sample in rows)
         {
             sample.StepPath = path;
+            sample.IsScalar = !sample.IsCapture;
             StampExecution(sample, stepRunId);
         }
         _samples.AddRange(rows);

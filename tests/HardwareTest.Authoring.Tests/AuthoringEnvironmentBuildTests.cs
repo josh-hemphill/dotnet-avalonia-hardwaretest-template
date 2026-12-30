@@ -22,7 +22,7 @@ public sealed class AuthoringEnvironmentBuildTests : IDisposable
         var draft = MockDmmDraftFixture.Create("blocked") with
         {
             Measure = [new MetricNode(new MetricDraft("Unsupported", "result", "scalar", "V", new LimitSpec(null, null, 0), null,
-                new ExpressionAlgorithm([], "std(input)")))]
+                new ExpressionAlgorithm([], "abs(input)")))]
         };
         if (blocker == "incomplete")
         {

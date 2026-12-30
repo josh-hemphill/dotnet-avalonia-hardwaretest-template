@@ -9,6 +9,7 @@ public static class AuthoringFunctionIds
 {
     public const string BasicAcquireVoltage = "Basic.AcquireVoltage";
     public const string BasicChannelAverage = "Basic.ChannelAverage";
+    public const string BasicFormulaCheck = "Basic.FormulaCheck";
     public const string BasicMeanGte = "Basic.MeanGte";
     public const string BasicPublishBandScalar = "Basic.PublishBandScalar";
     public const string BasicBitSweepAcquire = "Basic.BitSweepAcquire";
@@ -46,6 +47,7 @@ public static class AuthoringFunctionCatalog
         new(AuthoringFunctionIds.WorkflowZeroSpan, "InstrumentComponents.Workflows", nameof(DeviceZeroSpanStep), true, false),
         new(AuthoringFunctionIds.BasicAcquireVoltage, "HardwareTest Basic", nameof(AcquireVoltageStep), true, false),
         new(AuthoringFunctionIds.BasicChannelAverage, "HardwareTest Basic", nameof(ChannelAverageStep), false, true),
+        new(AuthoringFunctionIds.BasicFormulaCheck, "HardwareTest Basic", nameof(FormulaCheckStep), false, true),
         new(AuthoringFunctionIds.BasicMeanGte, "HardwareTest Basic", nameof(MeanGteStep), true, true),
         new(AuthoringFunctionIds.BasicPublishBandScalar, "HardwareTest Basic", nameof(PublishBandScalarStep), false, true),
         new(AuthoringFunctionIds.BasicBitSweepAcquire, "HardwareTest Basic", nameof(BitSweepAcquireStep), true, false),
@@ -66,6 +68,10 @@ public static class AuthoringFunctionCatalog
     public static string? InputChannelIssue(string functionId, IReadOnlyList<string> channels)
         => ConsumesInputChannels(functionId) && (channels.Count != 1 || string.IsNullOrWhiteSpace(channels[0]))
             ? "Channel Average requires exactly one non-empty input channel." : null;
+
+    /// Written in their own editor (formula text or coefficients), not chosen from the function list.
+    public static bool HasOwnEditor(string functionId)
+        => functionId is AuthoringFunctionIds.BasicApplyTransferFunction or AuthoringFunctionIds.BasicFormulaCheck;
 
     public static bool HasInstrumentDependency(string functionId) => !TryGet(functionId, out var spec) || spec.NeedsInstrument;
 
@@ -131,6 +137,7 @@ public static class AuthoringFunctionCatalog
         {
             AuthoringFunctionIds.BasicAcquireVoltage => new AcquireVoltageStep(),
             AuthoringFunctionIds.BasicChannelAverage => new ChannelAverageStep(),
+            AuthoringFunctionIds.BasicFormulaCheck => new FormulaCheckStep(),
             AuthoringFunctionIds.BasicMeanGte => new MeanGteStep(),
             AuthoringFunctionIds.BasicPublishBandScalar => new PublishBandScalarStep(),
             AuthoringFunctionIds.BasicBitSweepAcquire => new BitSweepAcquireStep(),

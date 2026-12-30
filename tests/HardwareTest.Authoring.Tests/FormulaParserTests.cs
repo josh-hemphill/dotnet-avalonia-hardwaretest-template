@@ -1,5 +1,6 @@
 using HardwareTest.Authoring;
 using HardwareTest.Core.Runs;
+using HardwareTest.FormulaEngine;
 using HardwareTest.OpenTap.Host;
 using Xunit;
 
@@ -153,7 +154,7 @@ public sealed class FormulaParserTests
         var ex = Assert.Throws<AuthoringWorkspaceException>(
             () => FormulaLowerer.Lower(
                 new ExpressionAlgorithm(["VDC"], "mean(VDC)"),
-                new LimitSpec(1.0, null, null)));
+                new LimitSpec(null, null, null)));
         Assert.Contains(AuthoringCompileCodes.MissingLimits, ex.Message, StringComparison.Ordinal);
     }
 
@@ -179,13 +180,13 @@ public sealed class FormulaParserTests
     }
 
     [Fact]
-    public void DescribeSave_nested_filter_is_save_blocked()
+    public void DescribeSave_nested_filter_says_what_to_do_instead()
     {
         var dotted = FormulaLowerer.DescribeSaveOutcome("mean(VDC.mean)", new LimitSpec(null, null, 1.2));
         Assert.Equal(FormulaSaveOutcomeKind.PacksChannelAverage, dotted.Kind);
 
         var nested = FormulaLowerer.DescribeSaveOutcome("mean(filter([0.5],[1],VDC))", null);
-        Assert.Equal(FormulaSaveOutcomeKind.SaveBlocked, nested.Kind);
-        Assert.Equal(FormulaLowerer.NestedFilterMessage, nested.Message);
+        Assert.Equal(FormulaSaveOutcomeKind.CannotCalculate, nested.Kind);
+        Assert.Equal("Cannot be calculated — filter and filtfilt run as their own step; give the filter a formula of its own and use its channel here.", nested.Message);
     }
 }

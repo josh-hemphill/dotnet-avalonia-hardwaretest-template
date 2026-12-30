@@ -8,6 +8,21 @@
         "resolved": "9.35.0",
         "contentHash": "StPb1oAhEzSLKKTUXUtKwS+R8IYOYecRZvZjUpMVZEpllOgAPDlWvq62yd52w6k5chyW6UTQm3+FTP2COtPjfg=="
       },
+      "bblanchon.PDFium.Linux": {
+        "type": "Transitive",
+        "resolved": "152.0.7961",
+        "contentHash": "80m1PwszVp53avI/l+BCov8/6jl7B2FU+hQNTSrApMrkwKcCSRDHkXYYrGYsxpc8NAs/44tyrEQdCfX1yRzPhw=="
+      },
+      "bblanchon.PDFium.macOS": {
+        "type": "Transitive",
+        "resolved": "152.0.7961",
+        "contentHash": "GaBNtpfoiYbXTi9WLeEWSxWi2zG9kJMfuDMF7AH4kK0zjXz3C/Qg9epKIZKN3nfPaS48Qy3uV2VM14QBI/iAGg=="
+      },
+      "bblanchon.PDFium.Win32": {
+        "type": "Transitive",
+        "resolved": "152.0.7961",
+        "contentHash": "E6m7Y/OZ/eySQBy4drjDCF6pspBdp2PaF6vC04K1BgGbS8UtXOdL0SnReg3zE309hBZ6U/ZDMys9QE5VhBzDDQ=="
+      },
       "HarfBuzzSharp": {
         "type": "Transitive",
         "resolved": "8.3.1.1",
@@ -213,36 +228,6 @@
           "Serilog": "4.0.0"
         }
       },
-      "PDFtoImage": {
-        "type": "CentralTransitive",
-        "requested": "[5.4.0, )",
-        "resolved": "5.4.0",
-        "contentHash": "2eb8rDolYj9B7O87RpuqRG6oA6jEHV7z5PcBHmIP2KD75HNwJDxR91sXIYEh5DCCuvNxtSXtN8Bllfmma3RWBg==",
-        "dependencies": {
-          "SkiaSharp": "4.150.1",
-          "SkiaSharp.NativeAssets.Linux.NoDependencies": "4.150.1",
-          "SkiaSharp.NativeAssets.Win32": "4.150.1",
-          "SkiaSharp.NativeAssets.macOS": "4.150.1",
-          "bblanchon.PDFium.Linux": "152.0.7961",
-          "bblanchon.PDFium.Win32": "152.0.7961",
-          "bblanchon.PDFium.macOS": "152.0.7961"
-        }
-      },
-      "bblanchon.PDFium.Linux": {
-        "type": "Transitive",
-        "resolved": "152.0.7961",
-        "contentHash": "80m1PwszVp53avI/l+BCov8/6jl7B2FU+hQNTSrApMrkwKcCSRDHkXYYrGYsxpc8NAs/44tyrEQdCfX1yRzPhw=="
-      },
-      "bblanchon.PDFium.macOS": {
-        "type": "Transitive",
-        "resolved": "152.0.7961",
-        "contentHash": "GaBNtpfoiYbXTi9WLeEWSxWi2zG9kJMfuDMF7AH4kK0zjXz3C/Qg9epKIZKN3nfPaS48Qy3uV2VM14QBI/iAGg=="
-      },
-      "bblanchon.PDFium.Win32": {
-        "type": "Transitive",
-        "resolved": "152.0.7961",
-        "contentHash": "E6m7Y/OZ/eySQBy4drjDCF6pspBdp2PaF6vC04K1BgGbS8UtXOdL0SnReg3zE309hBZ6U/ZDMys9QE5VhBzDDQ=="
-      },
       "SkiaSharp": {
         "type": "Transitive",
         "resolved": "4.150.1",
@@ -286,18 +271,19 @@
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
           "HardwareTest.Deployment": "[0.1.0, )",
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "OpenTAP": "[9.35.0, )",
-          "Parlot": "[1.5.9, )",
-          "System.CommandLine": "[2.0.12, )",
-          "HardwareTest.MachinePolicy": "[0.1.0, )"
+          "System.CommandLine": "[2.0.12, )"
         }
       },
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
@@ -334,22 +320,32 @@
           "System.IO.Ports": "[10.0.0, )"
         }
       },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
+        }
+      },
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      },
       "hardwaretest.opentap.host": {
         "type": "Project",
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "MessagePack": "[2.5.303, )",
           "OpenTAP": "[9.35.0, )",
-          "StreamJsonRpc": "[2.25.29, )",
-          "HardwareTest.MachinePolicy": "[0.1.0, )"
+          "StreamJsonRpc": "[2.25.29, )"
         }
       },
       "hardwaretest.opentap.plugins.basic": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "OpenTAP": "[9.35.0, )"
         }
       },
@@ -546,6 +542,21 @@
         "resolved": "7.0.1",
         "contentHash": "J7LdZ4ICGeFBpIQA2y2TrsUM0juWU3lvNUY6Em164F33hlLmsnnDmqVSa4fwp9sGCfKawRK3FkSFh7GYnXt7bA=="
       },
+      "PDFtoImage": {
+        "type": "CentralTransitive",
+        "requested": "[5.4.0, )",
+        "resolved": "5.4.0",
+        "contentHash": "2eb8rDolYj9B7O87RpuqRG6oA6jEHV7z5PcBHmIP2KD75HNwJDxR91sXIYEh5DCCuvNxtSXtN8Bllfmma3RWBg==",
+        "dependencies": {
+          "SkiaSharp": "4.150.1",
+          "SkiaSharp.NativeAssets.Linux.NoDependencies": "4.150.1",
+          "SkiaSharp.NativeAssets.Win32": "4.150.1",
+          "SkiaSharp.NativeAssets.macOS": "4.150.1",
+          "bblanchon.PDFium.Linux": "152.0.7961",
+          "bblanchon.PDFium.Win32": "152.0.7961",
+          "bblanchon.PDFium.macOS": "152.0.7961"
+        }
+      },
       "Pkcs11Interop.X509Store": {
         "type": "CentralTransitive",
         "requested": "[1.1.0, )",
@@ -678,9 +689,6 @@
         "requested": "[2.1.0, )",
         "resolved": "2.1.0",
         "contentHash": "73tCy2dfne1xBwiYiadI7x9Fj6cuLx4zCDopwhmWJGY7bRrEs47DCpcFYPGsaDJ7UXjWDT5BBfze47rqJC+7Rg=="
-      },
-      "hardwaretest.machinepolicy": {
-        "type": "Project"
       }
     },
     "net10.0/linux-x64": {

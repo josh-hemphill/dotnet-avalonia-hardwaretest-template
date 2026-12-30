@@ -13,7 +13,7 @@
     <!-- Product packs that use typed SCPI instruments add:
          <PackageDependency Package="InstrumentComponents.OpenTap" Version="^0.1.0" />
          Install that pack in Editor/TUI and on the bench. Sample/board-demo stay Basic so this template pack does not declare it.
-         Product packs that use OpenTAP Expressions steps add:
+         Product packs that use OpenTAP Expressions steps add this (never for limits: physical runs refuse an expression on a limit):
          <PackageDependency Package="Expressions" Version="^1.5.0" /> -->
   </Dependencies>
   <Files>

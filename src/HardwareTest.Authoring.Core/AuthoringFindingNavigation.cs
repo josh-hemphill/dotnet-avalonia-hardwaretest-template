@@ -36,7 +36,7 @@ internal static class AuthoringFindingNavigation
         var supported = metric is not null && (sourceField switch
         {
             "Threshold" => AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true,
-            "LimitLow" => AuthoringCriteria.Requirements(metric)?.RequiresBand == true,
+            "LimitLow" => AuthoringCriteria.Requirements(metric)?.RequiresBand == true || AuthoringCriteria.TakesNumberLimits(metric) || AuthoringCriteria.FormulaCheckKind(metric) is not null,
             "ChannelKey" => true,
             "ReferenceKey" or "ReferenceComparison" or "ReferenceTolerance" or "ReferenceTarget" or "ReferenceMeasurementUnit" or "ReferenceRuleIdentity" => true,
             _ => HasVisibleSetting(metric, sourceField),

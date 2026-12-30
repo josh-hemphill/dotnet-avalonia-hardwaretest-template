@@ -68,6 +68,18 @@ public sealed class StationHealthHostTests
         Assert.Equal(StationHealthVerdicts.Error, StationHealthRecorder.Create("a", "p", "r", RunResult.Passed, rows, clock).Verdict);
     }
 
+    [Fact]
+    public void Missing_sample_value_is_not_recorded_as_zero()
+    {
+        var rows = new List<StoredSample>();
+        var listener = new ProgressResultListener(null, rows, [], [], [], (_, _, _, _, _) => { }, (_, _) => null, new TestPlan(), new FakeClock(DateTimeOffset.UtcNow));
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Sample", [new("Channel", new[] { "V", "V" }), new("Value", new object?[] { 1.0, null })]));
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Sample", [new("Channel", new[] { "V" }), new("Index", new[] { 2 })]));
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Sample", [new("Channel", new[] { "V", "V" }), new("Value", new object?[] { "1.5", "high" }), new("ElapsedMs", new object?[] { "2.5", 3d })]));
+        Assert.Equal([1, double.NaN, double.NaN, 1.5, double.NaN], rows.Select(row => row.Value));
+        Assert.Equal([2.5, 3], rows.Skip(3).Select(row => row.ElapsedMs));
+    }
+
     [Theory]
     [InlineData("2026-09-10T10:00:00.0000000+00:00", "2026-09-10T13:00:00.0000000+00:00", "Pass")]
     [InlineData("2026-09-10T11:00:00.0000000+01:00", "2026-09-10T13:00:00.0000000Z", "Pass")]
@@ -149,6 +161,55 @@ public sealed class StationHealthHostTests
             string.Equals(s.MetricKey, StationHealthRecorder.OffsetMetric, StringComparison.OrdinalIgnoreCase)
             && s.Value is { } v
             && Math.Abs(v - 0.05) < 1e-9);
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 0)]
+    [InlineData(0, double.NaN)]
+    [InlineData(0, double.NegativeInfinity)]
+    public async Task Isolated_health_step_fails_when_a_reading_is_not_a_finite_number(double offset, double ageHours)
+        => Assert.Equal(RunResult.Failed, (await RunIsolatedAsync(offset, ageHours, failWhenOutOfBand: true)).Result);
+
+    // The step's own values are in band, so a pass would mean that the configured file was ignored.
+    [Theory]
+    [InlineData(null, true, Verdict.Fail)]
+    [InlineData("not json", true, Verdict.Fail)]
+    [InlineData("""{"offsetVolts":"high"}""", true, Verdict.Fail)]
+    [InlineData("not json", false, Verdict.Pass)]
+    [InlineData("""{"ageHours":1}""", true, Verdict.Pass)]
+    [InlineData("""{"ageHours":25}""", true, Verdict.Fail)]
+    public void A_configured_calibration_file_that_cannot_be_read_never_passes(string? content, bool judged, Verdict expected)
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "cal.json");
+        if (content is not null) File.WriteAllText(path, content);
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new ReportStationHealthStep { MockCalPath = path, FailWhenOutOfBand = judged });
+        Assert.Equal(expected, plan.Execute([], []).Verdict);
+    }
+
+    // The plan stays loaded between runs. The offset of the first file must not stand in for the one that the second file leaves out.
+    [Fact]
+    public void A_calibration_file_does_not_change_the_settings_of_the_step()
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "cal.json");
+        OpenTapPluginSearch.SearchSerialized();
+        var step = new ReportStationHealthStep { MockCalPath = path, OffsetVolts = 0.05, AgeHours = 2 };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(step);
+        File.WriteAllText(path, """{"offsetVolts":0,"ageHours":1,"resultSource":"cached"}""");
+        Assert.Equal(Verdict.Pass, plan.Execute([], []).Verdict);
+        Assert.Equal((0.05, 2, ReportStationHealthStep.MeasuredSource), (step.OffsetVolts, step.AgeHours, step.ResultSource));
+        File.WriteAllText(path, """{"ageHours":1}""");
+        Assert.Equal(Verdict.Fail, plan.Execute([], []).Verdict);
+        // Half of a file that cannot be read is not used either.
+        File.WriteAllText(path, """{"offsetVolts":0,"ageHours":"new"}""");
+        step.FailWhenOutOfBand = false;
+        var samples = new List<StoredSample>();
+        _ = plan.Execute([new ProgressResultListener(null, samples, [], [], [], (_, _, _, _, _) => { }, (id, name) => name ?? id, plan, new FakeClock(DateTimeOffset.UnixEpoch))], []);
+        Assert.Equal(0.05, Assert.Single(samples, sample => sample.MetricKey == ReportStationHealthStep.OffsetMetric).Value);
     }
 
     [Fact]

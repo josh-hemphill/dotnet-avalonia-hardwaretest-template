@@ -529,6 +529,32 @@ public sealed class ArchitectureRulesTests
             PhaseIPresentation);
     }
 
+    /// The bench, the editor preview and recorded-run checks must all use this one library, on any host.
+    [Fact]
+    public void Formula_engine_depends_only_on_the_parser()
+    {
+        var allowed = new[] { "Parlot", "netstandard" };
+        AssertNoForbiddenDirectReference(
+            typeof(HardwareTest.FormulaEngine.FormulaCalculator).Assembly,
+            name => !name.StartsWith("System", StringComparison.Ordinal) && !allowed.Contains(name),
+            "The formula engine must stay free of OpenTAP, Core and UI so preview and bench cannot drift apart.");
+    }
+
+    /// A missing DLL here only appears when a bench installs the package, never in a normal build.
+    [Fact]
+    public void Basic_package_ships_every_library_its_steps_need()
+    {
+        var basic = typeof(AcquireVoltageStep).Assembly;
+        var needed = GetReferencedAssemblyNames(basic).Append(basic.GetName().Name!)
+            .Where(name => name is "Parlot" || name.StartsWith("HardwareTest.", StringComparison.Ordinal))
+            .Select(name => name + ".dll").Order(StringComparer.Ordinal);
+        var folder = Path.Combine(FindRepoRoot(), "src", "HardwareTest.OpenTap.Plugins.Basic");
+        var listed = XDocument.Load(Path.Combine(folder, "package.xml")).Descendants()
+            .Where(element => element.Name.LocalName == "File").Select(element => (string)element.Attribute("Path")!).Order(StringComparer.Ordinal);
+        Assert.Equal(needed, listed);
+        Assert.Contains("<CopyLocalLockFileAssemblies>true<", File.ReadAllText(Path.Combine(folder, "HardwareTest.OpenTap.Plugins.Basic.csproj")), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void BasicPlugins_must_not_reference_Core()
     {

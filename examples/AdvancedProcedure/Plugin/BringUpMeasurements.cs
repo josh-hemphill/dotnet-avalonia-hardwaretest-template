@@ -1,4 +1,5 @@
 using System.Globalization;
+using HardwareTest.FormulaEngine;
 using OpenTap;
 
 namespace HardwareTest.Examples.AdvancedProcedure;
@@ -33,8 +34,9 @@ public sealed class RailBringUpStep : FixtureMeasurementStep
         var samples = Enumerable.Range(0, 5).Select(i => fixture.SupplyEnabled && evidence.Passed
             ? routes[0].Nominal + ((i - 2) * 0.002) : 0).ToArray();
         evidence.Trace(routes[0].Id, "V", samples, 2, CompleteSimulatedCapture((samples.Length - 1) * 2));
-        evidence.Evaluate("voltage", samples.Average(), "V");
-        evidence.Evaluate("setpointError", samples.Average() - nominal, "V");
+        var voltage = SeriesStatistics.Mean(samples);
+        evidence.Evaluate("voltage", voltage, "V");
+        evidence.Evaluate("setpointError", voltage - nominal, "V");
     }
 }
 

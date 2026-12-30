@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using HardwareTest.FormulaEngine;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Basic;
@@ -10,7 +11,10 @@ internal sealed class SampleTableCapture : IResultSink
     // Trusted Basic repeat boundaries clear descendant captures even when a producer
     // is skipped. Unknown composite execution boundaries are rejected during retrieval.
     private static readonly ConditionalWeakTable<TestPlanRun, List<SampleTableCapture>> Captures = [];
-    private readonly List<(TestStepRun Run, string Channel, double Value, double ElapsedMs)> _rows = [];
+    // Kept by channel and by the run that published it, and with the channels of each producer:
+    // a check in a long repeat must not walk through every other sample of the plan.
+    private readonly Dictionary<string, List<(TestStepRun Run, List<(string Channel, double Value, double ElapsedMs)> Rows)>> _published = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<Guid, HashSet<string>> _channels = [];
     private readonly Dictionary<Guid, (Guid TestStepId, Guid Parent)> _runs = [];
 
     // RepeatLoop drains queued results before clearing its descendants. Clearing even when a
@@ -29,7 +33,7 @@ internal sealed class SampleTableCapture : IResultSink
             {
                 lock (capture._sync)
                 {
-                    _ = capture._rows.RemoveAll(row => ids.Contains(row.Run.TestStepId));
+                    capture.Forget(ids);
                     // Results have drained and descendant rows are gone. Their old
                     // execution ancestry is no longer needed by any live sample.
                     foreach (var runId in capture._runs.Where(pair => ids.Contains(pair.Value.TestStepId))
@@ -58,7 +62,8 @@ internal sealed class SampleTableCapture : IResultSink
     {
         lock (_sync)
         {
-            _rows.Clear();
+            _published.Clear();
+            _channels.Clear();
             _runs.Clear();
         }
 
@@ -80,9 +85,16 @@ internal sealed class SampleTableCapture : IResultSink
     {
         lock (_sync)
         {
-            _ = _rows.RemoveAll(row => row.Run.TestStepId == stepRun.TestStepId);
+            Forget([stepRun.TestStepId]);
             _runs[stepRun.Id] = (stepRun.TestStepId, stepRun.Parent);
         }
+    }
+
+    private void Forget(HashSet<Guid> producers)
+    {
+        var channels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var producer in producers) if (_channels.Remove(producer, out var published)) channels.UnionWith(published);
+        foreach (var channel in channels) _ = _published[channel].RemoveAll(entry => producers.Contains(entry.Run.TestStepId));
     }
 
     public void OnTestStepRunCompleted(TestStepRun stepRun)
@@ -99,39 +111,64 @@ internal sealed class SampleTableCapture : IResultSink
         var channelCol = result.Columns.FirstOrDefault(c => c.Name == "Channel");
         var valueCol = result.Columns.FirstOrDefault(c => c.Name == "Value");
         var elapsedCol = result.Columns.FirstOrDefault(c => c.Name == "ElapsedMs");
-        if (valueCol is null)
-        {
-            return;
-        }
-
         lock (_sync)
         {
-            for (var i = 0; i < valueCol.Data.Length; i++)
+            // A table without a Value column still says that a sample was taken, so its rows count as missing numbers.
+            for (var i = 0; i < (valueCol?.Data.Length ?? result.Rows); i++)
             {
-                var value = Convert.ToDouble(valueCol.Data.GetValue(i));
+                var value = ResultCell.Number(valueCol?.Data.GetValue(i));
                 var channel = channelCol is null
                     ? string.Empty
                     : Convert.ToString(channelCol.Data.GetValue(i)) ?? string.Empty;
-                var elapsed = elapsedCol is null
-                    ? double.NaN
-                    : ToElapsed(elapsedCol.Data.GetValue(i));
-                _rows.Add((run, channel, value, elapsed));
+                var elapsed = ResultCell.Number(elapsedCol?.Data.GetValue(i));
+                if (!_published.TryGetValue(channel, out var entries)) _published[channel] = entries = [];
+                if (!_channels.TryGetValue(run.TestStepId, out var channels)) _channels[run.TestStepId] = channels = new(StringComparer.OrdinalIgnoreCase);
+                // A producer that is new to the channel has no entry to look for, and the entry of one that is not new was added last.
+                var rows = channels.Add(channel) ? null : entries.FindLast(entry => entry.Run.Id == run.Id).Rows;
+                if (rows is null) entries.Add((run, rows = []));
+                rows.Add((channel, value, elapsed));
             }
         }
     }
 
     public IReadOnlyList<(string Channel, double Value, double ElapsedMs)> RowsFor(string channel, TestStepRun consumer, ITestStep consumerStep, Guid? producerStepId = null)
+        => Rows(channel, consumer, consumerStep)
+            .Where(row => producerStepId is null || row.Publisher.TestStepId == producerStepId)
+            .Select(row => (row.Channel, row.Value, row.ElapsedMs))
+            .ToArray();
+
+    /// Whether a step in the consumer's scope has published this channel.
+    public bool HasChannel(string channel, TestStepRun consumer, ITestStep consumerStep) => Rows(channel, consumer, consumerStep).Count > 0;
+
+    /// Refuses a channel that two steps published: joining their samples, or leaving some out, would hide which one was measured.
+    /// Several Publish Timed Sample steps can make up one series for a filter.
+    public void RequireOnePublisher(string channel, TestStepRun consumer, ITestStep consumerStep, bool joinTimedSamples = false)
+        => RequireOnePublisher(channel, Rows(channel, consumer, consumerStep), joinTimedSamples);
+
+    private static void RequireOnePublisher(string channel, IReadOnlyList<(string Channel, double Value, double ElapsedMs, TestStepRun Publisher)> rows, bool joinTimedSamples = false)
+    {
+        var publishers = rows.Select(row => row.Publisher).DistinctBy(run => run.TestStepId).ToArray();
+        if (publishers.Length > 1 && !(joinTimedSamples && publishers.All(run => run.TestStepTypeName == typeof(PublishTimedSampleStep).AssemblyQualifiedName)))
+            throw new InvalidOperationException($"channel '{channel}' was published by more than one step; give each step its own channel");
+    }
+
+    /// One channel for a formula.
+    public FormulaSeries SeriesFor(string channel, TestStepRun consumer, ITestStep consumerStep)
+    {
+        var rows = Rows(channel, consumer, consumerStep);
+        RequireOnePublisher(channel, rows);
+        return new FormulaSeries([.. rows.Select(row => row.Value)], [.. rows.Select(row => row.ElapsedMs)]);
+    }
+
+    private IReadOnlyList<(string Channel, double Value, double ElapsedMs, TestStepRun Publisher)> Rows(string channel, TestStepRun consumer, ITestStep consumerStep)
     {
         var plan = RequireKnownExecutionBoundary(consumerStep);
         var sectionIds = SectionIds(plan).ToHashSet();
         lock (_sync)
         {
-            return _rows
-                .Where(row => string.Equals(row.Channel, channel, StringComparison.OrdinalIgnoreCase)
-                    && (producerStepId is null || row.Run.TestStepId == producerStepId)
-                    && SameExecutionScope(row.Run, consumer, sectionIds))
-                .Select(row => (row.Channel, row.Value, row.ElapsedMs))
-                .ToArray();
+            return !_published.TryGetValue(channel, out var entries) ? [] : [.. entries
+                .Where(entry => SameExecutionScope(entry.Run, consumer, sectionIds))
+                .SelectMany(entry => entry.Rows.Select(row => (row.Channel, row.Value, row.ElapsedMs, entry.Run)))];
         }
     }
 
@@ -173,16 +210,5 @@ internal sealed class SampleTableCapture : IResultSink
         while (_runs.TryGetValue(parent, out var group) && sectionIds.Contains(group.TestStepId))
             parent = group.Parent;
         return parent;
-    }
-
-    private static double ToElapsed(object? raw)
-    {
-        if (raw is null)
-        {
-            return double.NaN;
-        }
-
-        var value = Convert.ToDouble(raw);
-        return double.IsNaN(value) ? double.NaN : value;
     }
 }

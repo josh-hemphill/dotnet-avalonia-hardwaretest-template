@@ -63,6 +63,37 @@ public sealed class HelperPublicationListenerTests
         listener.OnResultPublished(Guid.NewGuid(), new("CustomEvent", [new("RecipeId", new[] { "custom-product-value" })]));
         Assert.Null(listener.InstrumentPublicationError); Assert.Null(Assert.Single(stored).WorkflowObservation);
     }
+    /// Reports and history keep showing the sample as VDC, but a check over the recording must not read it as that channel.
+    [Theory]
+    [InlineData("Sample", null, "VDC", true)]
+    [InlineData("Sample", "", "", true)]
+    [InlineData("Sample", "VDC", "VDC", false)]
+    [InlineData("Capture", null, "VDC", false)]
+    public void A_sample_without_a_channel_name_is_marked(string table, string? channel, string shown, bool unnamed)
+    {
+        var stored = new List<StoredSample>();
+        var listener = new ProgressResultListener(null, stored, [], [], [], (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance);
+        ResultColumn value = new("Value", new[] { 1.0 });
+        listener.OnResultPublished(Guid.NewGuid(), new(table, channel is null ? [value] : [new("Channel", new[] { channel }), value]));
+        var row = Assert.Single(stored);
+        Assert.Equal((shown, shown, unnamed), (row.Channel, row.EffectiveMetricKey, row.IsUnnamed));
+        Assert.Equal(unnamed, System.Text.Json.JsonSerializer.Serialize(row).Contains(nameof(StoredSample.IsUnnamed), StringComparison.Ordinal));
+    }
+    /// A check on the bench reads Sample tables only, so a recording has to tell the other results apart.
+    [Theory]
+    [InlineData("Sample", false)]
+    [InlineData("Scalar", true)]
+    [InlineData("Evaluated", true)]
+    [InlineData("Capture", false)]
+    public void A_result_that_is_no_sample_is_marked(string table, bool scalar)
+    {
+        var stored = new List<StoredSample>();
+        var listener = new ProgressResultListener(null, stored, [], [], [], (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance);
+        listener.OnResultPublished(Guid.NewGuid(), new(table, [new("Channel", new[] { "V" }), new("Name", new[] { "V" }), new("Value", new[] { 1.0 })]));
+        var row = Assert.Single(stored);
+        Assert.Equal(scalar, row.IsScalar);
+        Assert.Equal(scalar, System.Text.Json.JsonSerializer.Serialize(row).Contains(nameof(StoredSample.IsScalar), StringComparison.Ordinal));
+    }
     [Fact]
     public void Workflow_marker_is_read_once_then_validated_on_the_owned_snapshot()
     {

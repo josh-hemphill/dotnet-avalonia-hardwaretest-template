@@ -93,22 +93,57 @@ Library measure steps already publish `Sample` / `Scalar`. Prefer those on produ
 Pass/fail belongs on a **scalar** or **passband**, not on a chart.
 
 - **Mean GTE**: pass if the mean meets **Threshold**. Presentation `ChannelKey` = `VDC.mean`, `DisplayRole` = `scalar`. Set **Y unit**.
-- **Publish Band Scalar**: one derived metric (`bump.rise.ms`, `envelope.error`, …) with **Limit low** / **Limit high**. Use `passband` when both bounds matter.
+- **Publish Band Scalar**: one derived metric (`bump.rise.ms`, `envelope.error`, …) with **Limit low** / **Limit high**. Use `passband` when both bounds matter. A value that is not a finite number (NaN or infinite) is outside every limit, so it fails.
 - **Library:** scalar measure steps take inclusive `LimitLow` / `LimitHigh`.
 
 Write the criterion in words first, then publish **one Scalar per criterion**. Recipe table: [adapting.md](adapting.md#presentation-and-reports).
 
-### Formula — MATLAB-flavored subset
+### Formula — one value, one decision
 
-**Formula…** is not MATLAB Runtime. One language, parsed in Authoring. Unknown names (`fft`, `plot`, `eval`, continuous `tf`) fail parse. Nested `filter` / `filtfilt` fail closed (they never become OpenTAP Expressions).
+**Formula…** calculates one value from channels that earlier steps recorded, then passes or fails it. The preview, `--eval-formulas` and the bench use the same calculator, so they give the same answer for the same samples.
 
-Allowed operators: `+ - * / ^`, `.* ./ .^`, parentheses. Functions: `abs`, `sqrt`, `min`, `max`, `mean`, `sum`, `std`, `diff`, `length`, `median`, `filter`, `filtfilt`, plus HardwareTest `rise_time` / `inband_pct`. Coefficient vectors for IIR sugar: `[0.5 0.5]` or `[0.5, 0.5]`. Preview and `--eval-formulas` evaluate that subset on a series. **Save plan** / pack only lower two shapes: `mean(x)` plus a scalar threshold → **Mean GTE**, and top-level `filter` / `filtfilt` → **Apply Transfer Function**. Any other parsed formula fails `FORMULA_NO_LOWER` (OpenTAP Expressions are not emitted).
+```text
+ripple = max(VDC) - min(VDC)
+load = mean(IDC)
+if(load > 1.5, ripple < 0.05, ripple < 0.02)
+```
+
+- **A number** needs **Limit low**, **Limit high** or both. Limits are inclusive. A **Threshold** is a second lower limit; when both are set, the higher one applies.
+- **A condition** (`max(VDC) < 5.1`) passes when it is true and takes no limits.
+- **Named values:** give a value a name on its own line. The last line is the result. A name cannot be reused or match a channel from an earlier step, and a line can continue inside open brackets.
+
+| | |
+| --- | --- |
+| Arithmetic | `+ - * / ^`, `.* ./ .^` (sample by sample), brackets. `a^b^c` means `a^(b^c)` |
+| Comparisons | `< <= > >= == !=`, combined with `&&` (and), `\|\|` (or) |
+| One value from a channel | `mean`, `min`, `max`, `sum`, `std`, `median`, `length`, `inband_pct(x, lo, hi)`, `rise_time(channel, lo, hi)` |
+| Every sample | `abs`, `sqrt`, `diff` |
+| Choice | `if(condition, a, b)` |
+
+Rules that prevent a wrong pass:
+
+- A formula must end in one value. `VDC` or `VDC * 2` is refused because it is a whole series; write `mean(VDC)` or `max(VDC)`. It must also read at least one channel.
+- A number without limits has no verdict. The preview and `--eval-formulas` show its value for exploration, which is not a pass, and it cannot be saved as a check. `--eval-formulas` marks such a value with `no verdict`, unless the recording itself holds limits for a channel that the formula reads; then those decide (of several, those of the first input that has any). `mean(x)` on its own is refused until it has a threshold or limit.
+- Unknown names, extra arguments, missing channels, missing samples and results such as `1 / 0` fail the check. They never become a number.
+- A channel published by two steps is refused. Give each step its own channel. Only a `filter` can join several steps: the **Publish Timed Sample** steps before it in its own sequence. **Channel Average** and **Apply Transfer Function** follow this rule in every plan that Authoring saves; an older plan file keeps its old behavior until you save it again. An imported procedure that Authoring keeps as its original file always keeps its old behavior; turn on **Refuse other publishers** in its steps yourself.
+- Every channel in a formula needs samples, even inside the `if` answer that is not chosen.
+- Inside a **Repeat Loop**, each repeat is calculated and decided on its own samples. `--eval-formulas` does the same with a recording, and one failing repeat fails the check.
+- `VDC .* IDC` pairs samples by position, not by time. Both channels need the same number of samples, so record them together.
+- `==` compares exactly. For measured values use limits, or `abs(mean(VDC) - 5) < 0.01`.
+- `std` is the sample standard deviation (n − 1) and needs at least two samples.
+- `rise_time` returns the milliseconds between the first time the signal reaches `lo` and the first time it reaches `hi`, interpolated linearly between samples. For samples 0, 4, 10 at 0, 10, 40 ms, `rise_time(x, 2, 7)` crosses at 5 ms and 25 ms and returns 20. `lo` must be below `hi`. It fails when the signal starts at or above `lo`, never reaches `hi`, or has no increasing clock.
+
+**Save plan** picks the bench step: `mean(x)` with only a threshold becomes **Channel Average**, a top-level `filter` / `filtfilt` becomes **Apply Transfer Function**, and every other single value or condition becomes **Formula Check**. A formula that cannot become a step is not saved as a check, and the editor shows the reason.
+
+A formula that is saved as a check reads `Sample` channels only. It cannot read another step's `Scalar`, and the summaries of a **Bit Sweep** are not part of its channel. An exploration formula, which is never saved as a check, may also read a scalar in a recording when its step recorded nothing else under that name. When a calculation needs something the language lacks, add a function to [`FormulaFunctions.cs`](../src/HardwareTest.FormulaEngine/FormulaFunctions.cs) with a test. It then appears in the editor, the preview and on the bench together.
 
 ### Transfer function — discrete SISO IIR
 
 **Transfer function…** (or top-level `filter(b, a, x)` / `filtfilt(b, a, x)` in a formula) compiles to **Apply Transfer Function**, a native Basic analyze step. Coefficients come from the editor or from MATLAB-exported `models/*.tf.json` — not `.m` files. There is no MATLAB Engine or Runtime in Authoring or on the bench.
 
 `filtfilt` is a sibling analyze of the acquire (whole series, zero-phase). Causal `filter` is the same placement. Both need a uniform `ElapsedMs` grid; **Acquire Voltage** always publishes `IntervalMs * index` so the first operator `run.json` already has a clock. Timestamp-only recordings fail closed.
+
+A `filter` or `filtfilt` formula runs at a sample period of 5 ms on the bench. The acquisition needs `IntervalMs` 5, and a recording with another period is refused, because the coefficients would give another answer there. To try the formula on such a recording, mark it as exploration. For another period on the bench, import a model with its own `tsSeconds`.
 
 Import JSON (`schemaVersion` 1): `tsSeconds`, `numerator`, `denominator`, `method` (`filter` or `filtfilt`, lowercase), `timeBase` = `elapsedMs`, `initialConditions` = `zero`, `inputChannelKey`, `outputChannelKey`. Extra properties, `tsSeconds <= 0`, and a leading denominator of `0` fail import. Export snippet: [adapting.md](adapting.md#discrete-transfer-functions).
 
@@ -157,7 +192,7 @@ Optional: **Annotation** mixin for a bench note (Engineer station override). The
 
 ## 5. Check formulas and transfer functions against recordings
 
-Copy an operator Results export into `{workspace}/recordings/{planId}/{runId}/run.json`. The Program tab lists datasets for the current `planId`. Selecting one drives Preview from real samples (not Execute). `--eval-formulas` walks that workspace `recordings/` tree (not `tests/fixtures/authoring/`, which are unit-test goldens) and fails on parse / eval / missing limits / irregular `elapsedMs`:
+Copy an operator Results export into `{workspace}/recordings/{planId}/{runId}/run.json`. The Program tab lists datasets for the current `planId`. Selecting one drives Preview from real samples (not Execute). `--eval-formulas` walks that workspace `recordings/` tree (not `tests/fixtures/authoring/`, which are unit-test goldens) and fails when a formula cannot be read or calculated, when a result is outside its limits, and when a filter meets an irregular `elapsedMs`. A line that starts with `ok` and says `no verdict` shows a calculated value that no limit has judged, so it is not a pass:
 
 ```bash
 dotnet run --project src/HardwareTest.Authoring -c Debug -r win-x64 -- --eval-formulas plans/opentap
@@ -173,7 +208,7 @@ dotnet run --project src/HardwareTest.Authoring -c Debug -r win-x64 -- --compat 
 dotnet run --project src/HardwareTest.Authoring -c Debug -r win-x64 -- --pack plans/opentap --out dist/
 ```
 
-`--validate` reuses `PlanContractCli` (same exit codes as `HardwareTest.PlanValidate`). `--strict` fails a missing sidecar. Warnings do not block operator Run. Check table: [adapting.md](adapting.md#plan-contract).
+`--validate` reuses `PlanContractCli` (same exit codes as `HardwareTest.PlanValidate`). `--strict` fails a missing sidecar. Warnings do not block operator Run, with one exception: `EXPRESSIONS_NOT_LOADED` is only a warning here, but a physical run is [refused](adapting.md#opentap-expressions-optional) until the package is installed or the expressions are removed. Check table: [adapting.md](adapting.md#plan-contract).
 
 Appliance CI can still call `HardwareTest.PlanValidate` directly:
 
@@ -226,7 +261,7 @@ For product plans, declare **InstrumentComponents.OpenTap 0.4.0-alpha.4** in Env
 tap package install path/to/InstrumentComponents.OpenTap*.TapPackage
 ```
 
-Optional: **Expressions** when the plan uses expression steps (`^1.5.0` is OpenTAP’s example, not a CI pin).
+Optional: **Expressions** when the plan uses expression steps (`^1.5.0` is OpenTAP’s example, not a CI pin). Do not use expressions for limits; [physical runs refuse them](adapting.md#opentap-expressions-optional).
 
 Restart TUI after installing packs so the step list refreshes. On the bench, confirm **Settings → OpenTAP packages & plugins**. Pack build details: [adapting.md](adapting.md#authoring-packs).
 

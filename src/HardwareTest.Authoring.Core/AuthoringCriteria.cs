@@ -1,3 +1,4 @@
+using HardwareTest.FormulaEngine;
 using InstrumentComponents.Drivers.Catalog;
 
 namespace HardwareTest.Authoring;
@@ -27,7 +28,7 @@ public static class AuthoringCriteria
             AlgorithmSource a => a.AlgorithmId,
             MeasureSource m => m.FunctionId,
             ExpressionAlgorithm e when FormulaParser.TryParse(e.Source, out var ast, out _)
-                && ast!.Root is CallExpr { Name: "mean", Args: [IdentExpr] } => AuthoringFunctionIds.BasicChannelAverage,
+                && FormulaLowerer.RecipeFor(ast!, metric.Limits) == FormulaRecipe.ChannelAverage => AuthoringFunctionIds.BasicChannelAverage,
             _ => string.Empty,
         };
         if (metric.Source is MeasureSource measure
@@ -48,6 +49,29 @@ public static class AuthoringCriteria
         };
     }
 
+    /// Whether a formula that runs as a Formula Check gives a number or a condition; null for any other metric.
+    public static FormulaKind? FormulaCheckKind(MetricDraft metric)
+    {
+        if (metric.Source is not ExpressionAlgorithm expression || !FormulaParser.TryParse(expression.Source, out var ast, out _)
+            || FormulaLowerer.RecipeFor(ast!, metric.Limits) != FormulaRecipe.FormulaCheck)
+        {
+            return null;
+        }
+
+        try { return FormulaLowerer.ShapeIssue(ast!) is null ? FormulaEvaluator.Check(ast!).Result : null; }
+        catch (AuthoringWorkspaceException) { return null; }
+    }
+
+    /// Whether the formula gives a number that limits can decide. A mean with only a threshold does too: adding a limit turns it into a Formula Check.
+    public static bool TakesNumberLimits(MetricDraft metric)
+        => FormulaCheckKind(metric) == FormulaKind.Number || (metric.Source is ExpressionAlgorithm && Requirements(metric)?.RequiresThreshold == true);
+
+    /// A Formula Check has one lower and one upper limit. A threshold is a lower limit, so the stricter of the two applies.
+    public static (double? Low, double? High) FormulaLimits(LimitSpec? limits)
+        // One that is no number stays, so that the check refuses it.
+        => limits is { Low: { } low, Threshold: { } threshold } ? (!double.IsFinite(low) ? low : double.IsFinite(threshold) ? Math.Max(low, threshold) : threshold, limits.High)
+            : (limits?.Low ?? limits?.Threshold, limits?.High);
+
     public static void Validate(MetricDraft metric)
     {
         var required = Requirements(metric);
@@ -55,7 +79,8 @@ public static class AuthoringCriteria
         if ((required?.RequiresThreshold == true && limits?.Threshold is null)
             || (required?.RequiresBand == true && (limits?.Low is null || limits.High is null)))
         {
-            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: '{metric.ChannelKey}' requires {(required.RequiresThreshold ? "a threshold" : "low and high bounds")}.");
+            var missing = required.RequiresBand ? "low and high bounds" : metric.Source is ExpressionAlgorithm ? "a threshold or a limit" : "a threshold";
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: '{metric.ChannelKey}' requires {missing}.");
         }
 
         if (limits is null) return;
@@ -77,7 +102,7 @@ public static class AuthoringCriteria
         }
 
         if (limits.Low > limits.High)
-            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: '{metric.ChannelKey}' low must not exceed high.");
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: '{metric.ChannelKey}': the lower limit is above the upper limit.");
     }
 
     public static bool IsRuntimeLimit(string key) => key.Equals("Threshold", StringComparison.OrdinalIgnoreCase)

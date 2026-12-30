@@ -65,9 +65,10 @@ internal static class AlphaDevicePlanFixture
         return MiPdf.Text.PdfTextExtractor.ExtractText(pdf);
     }
 
-    internal sealed class QualifiedDmmBroker(bool overload) : IVisaBroker
+    internal sealed class QualifiedDmmBroker(string reply) : IVisaBroker
     {
-        private readonly bool _overload = overload;
+        public QualifiedDmmBroker(bool overload) : this(overload ? "+9.90000000E+37" : "+0.00000000E+00") { }
+        private readonly string _reply = reply;
         public int Opens; public int Closes; public int Queries;
         public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)
         {
@@ -81,7 +82,7 @@ internal static class AlphaDevicePlanFixture
             public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
             {
                 if (command != ":MEAS:VOLT:DC? DEF,DEF") throw new InvalidOperationException("Unexpected query: " + command);
-                owner.Queries++; return Task.FromResult(owner._overload ? "+9.90000000E+37" : "+0.00000000E+00");
+                owner.Queries++; return Task.FromResult(owner._reply);
             }
             public ValueTask DisposeAsync() { owner.Closes++; return ValueTask.CompletedTask; }
         }

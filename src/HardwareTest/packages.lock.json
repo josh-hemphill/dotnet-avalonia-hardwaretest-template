@@ -534,9 +534,16 @@
         "resolved": "0.94.1",
         "contentHash": "11YMr7FnAbL83bQmVxlhbIKHvSLxjO81D12Ej0QMSGXMDTxNA9MTOa4MQxx43nv5el/efuPHwzyrj6a5ha2gug=="
       },
+      "hardwaretest.formulaengine": {
+        "type": "Project",
+        "dependencies": {
+          "Parlot": "[1.5.9, )"
+        }
+      },
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
@@ -581,6 +588,7 @@
       "hardwaretest.opentap.plugins.basic": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.FormulaEngine": "[0.1.0, )",
           "OpenTAP": "[9.35.0, )"
         }
       },
@@ -613,12 +621,6 @@
           "MessagePack": "[2.5.303, )",
           "OpenTAP": "[9.35.0, )",
           "StreamJsonRpc": "[2.25.29, )"
-        }
-      },
-      "hardwaretest.report.worker": {
-        "type": "Project",
-        "dependencies": {
-          "HardwareTest.Reporting.Pdf": "[0.1.0, )"
         }
       },
       "hardwaretest.reporting": {
@@ -787,6 +789,12 @@
         "dependencies": {
           "System.Security.Cryptography.Pkcs": "10.0.14"
         }
+      },
+      "Parlot": {
+        "type": "CentralTransitive",
+        "requested": "[1.5.9, )",
+        "resolved": "1.5.9",
+        "contentHash": "Vro4ZKVZLBoPdCftyMUlzhlRpegI3N6TlT0zpyn79a42mH214VDqzkAdV70vu578W6NKS84hBA9H6j81cz0dLg=="
       },
       "PCSC": {
         "type": "CentralTransitive",

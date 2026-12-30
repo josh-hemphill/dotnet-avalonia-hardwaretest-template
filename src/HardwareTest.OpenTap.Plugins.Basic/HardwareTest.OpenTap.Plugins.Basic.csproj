@@ -6,8 +6,11 @@
     <CreateOpenTapPackage>false</CreateOpenTapPackage>
     <InstallCreatedOpenTapPackage>false</InstallCreatedOpenTapPackage>
     <IsAotCompatible>false</IsAotCompatible>
+    <!-- package.xml ships Parlot.dll, which a library build does not copy to its output by default. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
-    <ItemGroup>
+  <ItemGroup>
     <PackageReference Include="OpenTAP" />
+    <ProjectReference Include="..\HardwareTest.FormulaEngine\HardwareTest.FormulaEngine.csproj" />
   </ItemGroup>
 </Project>

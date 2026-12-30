@@ -103,12 +103,15 @@ internal static class PlanContractPlanChecks
                 keys[hints.ChannelKey] = leaf.Path;
             }
 
-            if (IsBandRole(hints.DisplayRole) && !HasLimitSetting(step))
+            // A Formula Check owns its pass rule: a condition is complete without limits.
+            var missing = step is FormulaCheckStep check ? check.Issue()
+                : HasLimitSetting(step) ? null : "no LimitLow, LimitHigh, or Threshold on the step. Band/Typst pass criteria need limits";
+            if (IsBandRole(hints.DisplayRole) && missing is not null)
             {
                 findings.Add(new PlanContractFinding(
                     PlanContractSeverity.Warning,
                     PlanContractValidator.Codes.MissingLimits,
-                    $"DisplayRole '{hints.DisplayRole}' has no LimitLow, LimitHigh, or Threshold on the step. Band/Typst pass criteria need limits.",
+                    step is FormulaCheckStep ? $"This Formula Check cannot decide pass or fail: {missing}." : $"DisplayRole '{hints.DisplayRole}' has {missing}.",
                     leaf.Path)
                 {
                     Target = new(CompiledStepId: step.Id, Section: "Configure",

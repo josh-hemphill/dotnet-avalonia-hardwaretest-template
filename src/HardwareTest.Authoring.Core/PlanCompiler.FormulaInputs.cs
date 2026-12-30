@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
@@ -31,12 +32,7 @@ public sealed partial class PlanCompiler
                 var inputs = siblings[index] switch
                 {
                     MetricNode metric => AuthoringInputChannels(metric.Metric.Source),
-                    RawStepNode raw => LoadRawStep(raw) switch
-                    {
-                        ChannelAverageStep average when average.Enabled => new[] { average.InputChannel },
-                        ApplyTransferFunctionStep filter when filter.Enabled => [filter.InputChannel],
-                        _ => []
-                    },
+                    RawStepNode raw => ReadChannels(LoadRawStep(raw)),
                     _ => Array.Empty<string>()
                 };
                 foreach (var input in inputs)
@@ -75,7 +71,7 @@ public sealed partial class PlanCompiler
         return example;
     }
 
-    private static IEnumerable<MeasureNode> FlattenSections(IEnumerable<MeasureNode> nodes)
+    internal static IEnumerable<MeasureNode> FlattenSections(IEnumerable<MeasureNode> nodes)
     {
         foreach (var node in nodes)
         {
@@ -117,12 +113,11 @@ public sealed partial class PlanCompiler
                 try { source = ResolveSource(metric.Metric); }
                 catch (AuthoringWorkspaceException error) when (structural &&
                     error.Message.StartsWith(AuthoringCompileCodes.MissingLimits, StringComparison.Ordinal) &&
-                    metric.Metric.Source is ExpressionAlgorithm expression && FormulaParser.TryParse(expression.Source, out var ast, out _) &&
-                    ast!.Root is CallExpr { Name: "mean", Args: [IdentExpr] })
+                    metric.Metric.Source is ExpressionAlgorithm)
                 {
-                    // Sequence edits validate the input shape of an incomplete mean, never its
+                    // Sequence edits validate the input shape of an incomplete formula, never its
                     // criterion. Strict status, preview and compilation retain the real limits.
-                    source = ResolveSource(metric.Metric with { Limits = new LimitSpec(null, null, 0) });
+                    source = FormulaLowerer.LowerShape((ExpressionAlgorithm)metric.Metric.Source);
                 }
                 catch (AuthoringWorkspaceException) { continue; } // Lowering itself owns unsupported expression errors.
                 if (source is TransferFunctionAlgorithm tf)
@@ -158,7 +153,25 @@ public sealed partial class PlanCompiler
         }
     }
 
-    private static string? SampleChannel(ITestStep step) => step switch
+    /// The names of the channels that a step reads when it runs.
+    private static IReadOnlyList<string> ReadChannels(ITestStep step) => !step.Enabled ? [] : step switch
+    {
+        ChannelAverageStep average => [average.InputChannel],
+        FormulaCheckStep check => FormulaChannels(check.Formula),
+        ApplyTransferFunctionStep filter => [filter.InputChannel],
+        _ => [],
+    };
+
+    /// Channels a Formula Check reads; none while its text cannot be parsed.
+    internal static IReadOnlyList<string> FormulaChannels(string formula)
+        => FormulaParser.TryParse(formula, out var ast, out _) ? ast!.Channels : [];
+
+    /// The names that the formula of a step gives to values. None of them may be a channel.
+    private static IEnumerable<string> ValueNames(ITestStep step)
+        => step is FormulaCheckStep { Enabled: true } check && FormulaParser.TryParse(check.Formula, out var ast, out _) ? ast!.Definitions.Select(value => value.Name) : [];
+
+    /// The name under which a step publishes samples; null when it publishes none.
+    internal static string? SampleChannel(ITestStep step) => step switch
     {
         AcquireVoltageStep acquire => acquire.Channel,
         BitSweepAcquireStep sweep => sweep.Channel,
@@ -201,7 +214,7 @@ public sealed partial class PlanCompiler
         catch (InvalidOperationException error) { throw new AuthoringWorkspaceException(error.Message, error); }
     }
 
-    private static void RequireSampleInput(Dictionary<string, List<ITestStep>> producers, string input,
+    private static void RequireSampleInput(ImmutableDictionary<string, ImmutableList<ITestStep>> producers, string input,
         bool filter, out IReadOnlyList<ITestStep> matches)
     {
         if (!producers.TryGetValue(input, out var found) || found.Count == 0)

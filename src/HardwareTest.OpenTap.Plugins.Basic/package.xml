@@ -9,5 +9,8 @@
     <File Path="HardwareTest.OpenTap.Plugins.Basic.dll">
       <SetAssemblyInfo Attributes="Version" />
     </File>
+    <!-- Shared statistics and formula engine used by the analysis steps. -->
+    <File Path="HardwareTest.FormulaEngine.dll" />
+    <File Path="Parlot.dll" />
   </Files>
 </Package>

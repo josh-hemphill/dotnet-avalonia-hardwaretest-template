@@ -21,6 +21,7 @@ src/
   HardwareTest.Authoring/            # Engineer workstation WinExe + headless CLI
   HardwareTest.Shell.Abstractions/   # Avalonia-free page catalog, shell-app contracts
   HardwareTest.ShellApps.Notes/      # Bake-time sample shell app (engineer Notes page)
+  HardwareTest.FormulaEngine/        # Formula language + series statistics shared by bench, preview, and history
   HardwareTest.Core/                 # Avalonia-free: logging, settings, VISA, and run evidence
   HardwareTest.Reporting/            # Operator integration for report generation and certification
   HardwareTest.Reporting.Pdf/        # Standalone NuGet package for Typst, waveform PDFs, and PAdES
@@ -123,7 +124,7 @@ dotnet test tests/HardwareTest.E2E.Tests -r win-x64
 
 ## OpenTAP programs
 
-Author structure in **HardwareTest.Authoring** (`dotnet run --project src/HardwareTest.Authoring -r win-x64 -- plans/opentap`); OpenTAP TUI / Editor is an optional escape hatch. Algorithms are a closed recipe, a MATLAB-flavored formula subset (`mean(x)` → Mean GTE; `filter(b,a,x)` → native IIR), or discrete transfer-function coefficients exported from MATLAB as JSON — there is no MATLAB Runtime on the bench. Check formulas/TFs against `recordings/**/run.json` (`--eval-formulas`). Ship locked `.TapPlan` files under `plans/opentap/` (copied to `Programs/` on build). Product plans use registered vendor devices from **Instrument Components 0.4.0-alpha.4**, shared capability operations and HardwareTest Mixins Presentation ([alpha workflow](docs/instrument-alpha-workflows.md)); pack with `HardwareTest.Authoring --pack <workspace> --out dist/` (appliance CI can still call `HardwareTest.PlanValidate --strict`). Walkthrough: [docs/getting-started.md](docs/getting-started.md). Contract: [docs/adapting.md](docs/adapting.md#author-a-locked-program). MATLAB export: [docs/adapting.md](docs/adapting.md#discrete-transfer-functions). Architecture (not baked into the operator shell): [docs/authoring-app.md](docs/authoring-app.md).
+Author structure in **HardwareTest.Authoring** (`dotnet run --project src/HardwareTest.Authoring -r win-x64 -- plans/opentap`); OpenTAP TUI / Editor is an optional escape hatch. Algorithms are a closed recipe, a formula that calculates one value or condition from recorded channels (Formula Check; `filter(b,a,x)` → native IIR), or discrete transfer-function coefficients exported from MATLAB as JSON — there is no MATLAB Runtime on the bench. Check formulas/TFs against `recordings/**/run.json` (`--eval-formulas`). Ship locked `.TapPlan` files under `plans/opentap/` (copied to `Programs/` on build). Product plans use registered vendor devices from **Instrument Components 0.4.0-alpha.4**, shared capability operations and HardwareTest Mixins Presentation ([alpha workflow](docs/instrument-alpha-workflows.md)); pack with `HardwareTest.Authoring --pack <workspace> --out dist/` (appliance CI can still call `HardwareTest.PlanValidate --strict`). Walkthrough: [docs/getting-started.md](docs/getting-started.md). Contract: [docs/adapting.md](docs/adapting.md#author-a-locked-program). MATLAB export: [docs/adapting.md](docs/adapting.md#discrete-transfer-functions). Architecture (not baked into the operator shell): [docs/authoring-app.md](docs/authoring-app.md).
 
 ## Appliance publish
 

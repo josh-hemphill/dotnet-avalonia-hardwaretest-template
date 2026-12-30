@@ -46,7 +46,7 @@ public static class AuthoringRecipeCatalog
         new(AuthoringRecipeIds.BandScalar, "Publish Band Scalar", "Check", "Passband with Limit low / Limit high."),
         new(AuthoringRecipeIds.SeriesCompliance, "Publish Series Compliance", "Check", "In-band percent passband."),
         new(AuthoringRecipeIds.Repeat, "Repeat Loop", "Flow", "Wraps the selected supported measurement or loop."),
-        new(AuthoringRecipeIds.Formula, "Formula…", "Check", "Deployment checks: mean(x) with threshold and top-level filter/filtfilt. Other expressions are saved for exploration and excluded from deployment."),
+        new(AuthoringRecipeIds.Formula, "Formula…", "Check", "Calculate one value or condition from earlier channels and pass or fail it. The preview and the bench use the same calculation."),
         new(AuthoringRecipeIds.TransferFunction, "Transfer function…", "Check", "Discrete SISO IIR from numerator/denominator/Ts."),
         new(AuthoringRecipeIds.StationHealth, "Report Station Health", "Check", "cal.dc.offset scalar with limits."),
         new(AuthoringRecipeIds.Shutdown, "Safe Shutdown", "Flow", "Cleanup Safe Shutdown on selected instrument slots."),

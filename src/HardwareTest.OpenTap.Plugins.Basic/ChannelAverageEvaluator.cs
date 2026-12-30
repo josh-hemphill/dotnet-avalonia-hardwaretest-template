@@ -1,3 +1,5 @@
+using HardwareTest.FormulaEngine;
+
 namespace HardwareTest.OpenTap.Plugins.Basic;
 
 public readonly record struct ChannelAverageResult(double Average, bool Passed);
@@ -18,14 +20,12 @@ public static class ChannelAverageEvaluator
             throw new InvalidOperationException("CHANNEL_AVERAGE: requires nonempty finite samples.");
         }
 
-        // Scale before summing so finite samples near double.MaxValue do not overflow.
-        var scale = samples.Max(Math.Abs);
-        var average = scale == 0 ? 0 : samples.Average(value => value / scale) * scale;
+        var average = SeriesStatistics.Mean(samples);
         if (!double.IsFinite(average))
         {
             throw new InvalidOperationException("CHANNEL_AVERAGE: average must be finite.");
         }
 
-        return new ChannelAverageResult(average, average >= threshold);
+        return new ChannelAverageResult(average, SeriesStatistics.IsInBand(average, threshold, null));
     }
 }
