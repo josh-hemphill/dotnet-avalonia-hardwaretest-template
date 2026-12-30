@@ -7902,6 +7902,50 @@ test("a different board's generated filename cannot win by length or file order 
         }
     }
 });
+for (const action of ["sign", "withdraw"])
+test("a generated name can contradict a saved, blank or incoming board · " + action, () => {
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const [name, other] of [["10 mV", "10_MV"], ["+5 V", "-5_V"], ["-5 V", "_5_V"],
+        ["10 mΩ", "10_M_"], ["1.5 V", "15_V"], ["/CS", "CS"], ["CH 1-2", "CH_12"], ["Board A", "Board_B"]]) {
+        const signed = signedManual(name);
+        const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const first = structuredClone(base);
+        M.apply(first, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
+        const last = structuredClone(first);
+        if (action === "withdraw") M.apply(last, { type: "reopen", id: 1 });
+        else review(last);
+        for (const state of ["saved", "empty", "blank", "incoming"]) for (const reverse of [true, false])
+        for (const mode of ["alone", "earlier", "dated", "loose", "collection"]) {
+            const w = world(), row = { id: "a", name };
+            const fresh = state === "incoming";
+            if (!fresh) w.load([manualCollection("local", state === "empty" ? row :
+                { ...row, project: M.record(state === "blank" ? M.project(name) : base) })]);
+            const suffix = reverse ? ".project (1).json" : ".project.json";
+            const template = fresh && mode === "collection" ? "Template" : name;
+            const newer = M.record({ ...last, name: template });
+            const batch = [mode === "loose" ?
+                input({ ...world().file(), files: { [other + suffix]: newer } }, "loose.json") :
+                input(newer, other + suffix)];
+            if (fresh || mode === "collection")
+                batch.push(input({ ...w.file(), suites: [{ ...row, project: M.record({ ...first, name: template }) }] }, "origin.json"));
+            else if (mode === "earlier" || mode === "dated")
+                batch.push(input(M.record(first), mode === "earlier" ? files.saved(name) + ".project.json" : "Monday/review.json"));
+            const r = w.load(reverse ? batch.reverse() : batch);
+            const context = JSON.stringify({ name, state, mode, reverse, problems: r.problems, actions: actions(r) });
+            assert.ok(r.problems.some((p) => p.message.includes(other) && p.message.includes("intended suite")), context);
+            assert.ok(!r.problems.some((p) => /predates/.test(p.message)), context);
+            const events = w.project(name)?.events ?? [];
+            if (state === "saved") assert.deepEqual(events, base.events, context);
+            else if (fresh) assert.deepEqual(events, first.events, context);
+            else assert.ok(!events.length || events.length === first.events.length, context);
+            assert.equal(approvedSuites(w).includes(name), action === "withdraw" && events.length > 0, context);
+            if (mode === "alone" && !fresh) {
+                assert.deepEqual(w.load(batch, 0).problems, [], context);
+                assert.deepEqual(w.project(name).events, last.events, context);
+            }
+        }
+    }
+});
 for (const mode of ["previous label", "current label", "peer rename", "collection", "duplicate", "three downloads", "custom filename"])
 test("an older download cannot block the same board's withdrawal after a rename · " + mode, () => {
     const before = signedManual("DMM"), peer = mode === "peer rename";

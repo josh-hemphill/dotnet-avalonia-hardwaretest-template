@@ -1641,10 +1641,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (!x.explicit) {
                     const original = downloadName(file.split("/").at(-1));
                     x.generated = /\.project\.json$/i.test(original) && !(x.entry.looseFile && suiteIds.has(file));
-                    x.filed = x.entry.looseFile && x.generated ?
-                        outer(original, x.p.name, expectedNames).picks[0] : picks?.[0];
-                    if (x.filed && x.entry === x.input) {
-                        const matches = similar(expected, [x.filed]);
+                    // A difference in polarity or unit prefix can rule
+                    // out an owner even when it cannot select a suite.
+                    x.filed = x.generated ? outer(original, x.p.name, expectedNames).label[0] : picks?.[0];
+                    if (picks?.length && x.entry === x.input) {
+                        const matches = similar(expected, picks);
                         // A folder can include another copy of the local
                         // listing. Count distinct labels for comparison.
                         const names = new Set(matches.map((s) => s.name));
@@ -1665,8 +1666,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Check every generated label before picking the newest or
                 // first identical download. Either one can name a different
                 // board even when that board is absent from this collection.
-                else if (x.generated && x.filed && stored && !fits(x, knownNames(stored)))
-                    conflict(x, x.filed, stored.name);
+                else if (x.generated && x.filed && meant.length && !meant.some((s) => fits(x, knownNames(s))))
+                    conflict(x, x.filed, meant[0].name);
             }
             const group = candidates.filter((x) => !rejected.has(x.entry));
             if (group.length < 2) continue;
