@@ -6277,6 +6277,42 @@ test("an unfilled or diverged board's download still identifies shared work · "
             }
         }
 });
+test("a blank snapshot cannot reserve the suite named inside a manual download", () => {
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const source of ["local", "copy", "renumbered", "previous name"])
+    for (const custom of [false, true]) for (const reverse of [false, true]) {
+        const w = world(), name = source === "previous name" ? "Earlier" : "Board A";
+        w.load([manualCollection("local", { id: "a", name, project: M.record(M.project("Template")) })]);
+        const snapshot = w.file(), original = w.col.suites[0].project;
+        if (source === "copy" || source === "renumbered") snapshot.id = "peer";
+        if (source === "renumbered") snapshot.suites[0].id = "external";
+        if (source === "previous name") {
+            C.renameSuite(w.col.suites[0], "Board A", w.project(name));
+            snapshot.edited = "2020-01-01T00:00:00.000Z";
+        }
+        const signed = signedManual(custom ? "Template" : "Board A");
+        const batch = [input(snapshot, "collection.json"),
+            input(M.record(signed), custom ? "Board A.json" : "Board_A.project.json")];
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r), ["Board A updated"]);
+        assert.equal(r.changes[0].confirmMatch, custom ? "Board A" : undefined);
+        assert.equal(w.col.suites.length, 1);
+        assert.equal(w.col.suites[0].project, original);
+        assert.deepEqual(w.project("Board A").events, signed.events);
+        assert.deepEqual(approvedSuites(w), ["Board A"]);
+    }
+});
+test("a dated project filename explains a name mismatch on a suite with no history", () => {
+    const w = world(C.expect(C.create("Bench"), ["PSU"])), p = signedManual("PSU");
+    const batch = [{ ...manualBackup(p), file: "PSU 2026-12-01.project.json" }];
+    const r = w.load(batch);
+    assert.deepEqual(actions(r), []);
+    assert.match(r.problems[0].message, /filename .*does not match the listed suite “PSU”.*intended suite/);
+    assert.doesNotMatch(r.problems[0].message, /shares history/);
+    assert.deepEqual(actions(w.load(batch, 0)), ["PSU new"]);
+    assert.deepEqual(approvedSuites(w), ["PSU"]);
+});
 test("standalone filenames distinguish listed boards sharing a template and a finding", () => {
     const signed = signedManual("Template");
     const first = M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });

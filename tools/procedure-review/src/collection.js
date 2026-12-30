@@ -294,6 +294,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const leaf = file.split("/").at(-1);
         return kind === "backup" ? outer(downloadName(leaf), data.name, names) : { label: [stem(leaf, names)] };
     }
+    const sameBlank = (local, incoming) => local && !local.events.length &&
+        incoming && !incoming.events.length && local.name === incoming.name;
     function claims(suites, projects, chosen, brought, loads, replayed) {
         const names = suites.map((s) => s.name),
             listed = suites.filter((s) => !brought.has(s.id)),
@@ -363,9 +365,16 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             // A missing or unreadable draft keeps its own listing. It cannot take an
             // expected suite by a similar name from a draft that will actually load.
             if (!me) return s.name !== from.name && !!found.get(s.id)?.length;
+            // An identical blank listing can share its existing slot
+            // with a download. Allocating a new ID here would create
+            // a second suite before the blank snapshot is discarded.
+            const blank = from.project && !from.loose && from.name === s.name &&
+                sameBlank(projects.get(s.project), replayed(from.project));
             const mine = rank(me, s);
             return (found.get(s.id) ?? []).some((c) => {
                 if (c.same === me.same) return false;
+                if (blank && c.from.kind === "backup" && !c.from.listingId && manualHistory(replayed(c.from.data)))
+                    return false;
                 const other = rank(c, s);
                 return c.sure || other > mine || (other === mine && (mine < 3 || c.same < me.same));
             });
@@ -1666,8 +1675,14 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // Check every generated label before picking the newest or
                 // first identical download. Either one can name a different
                 // board even when that board is absent from this collection.
-                else if (x.generated && x.filed && meant.length && !meant.some((s) => fits(x, knownNames(s))))
-                    conflict(x, x.filed, meant[0].name);
+                else if (x.generated && x.filed && meant.length && !meant.some((s) => fits(x, knownNames(s)))) {
+                    if (stored || related.length) conflict(x, x.filed, meant[0].name);
+                    else {
+                        conflictingLabels.set(x.p, x.filed);
+                        refuse(x, "The filename “" + x.filed + "” does not match the listed suite “" + meant[0].name +
+                            "”. Check the name and load the backup from the intended suite.");
+                    }
+                }
             }
             const group = candidates.filter((x) => !rejected.has(x.entry));
             if (group.length < 2) continue;
@@ -2590,23 +2605,26 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // Compare the complete batch before applying any row. A listed
         // board may bring a newer history than the one saved here.
         const histories = inputs.filter((x) => x.kind === "backup" && loads(x));
-        // A folder may include our own snapshot of a blank template.
+        // A folder may include another snapshot of a blank template.
         // It has no events to compare and must not reserve a slot ahead
         // of the corresponding download, whichever file came first.
         const downloads = histories.filter((x) => !x.listingId && manualHistory(replayed(x.data)));
         const names = col.suites.map((s) => s.name);
         const templates = new Set(downloads.map((x) => replayed(x.data).name));
-        const addressed = new Set(downloads.flatMap((x) => similar(col.suites, labels(x, names).picks ?? [])));
+        // The app saves the suite name inside a download. Its normal
+        // filename adds no hint, even if the project used a template name.
+        const addressed = new Set(downloads.flatMap((x) => [
+            ...contentMatches(col.suites, [replayed(x.data).name]),
+            ...similar(col.suites, labels(x, names).picks ?? []),
+        ]));
         const redundant = new Set();
         if (downloads.length) for (const x of histories) {
-            if (!x.origin || x.foreignCollection || x.id !== x.origin || x.inferred ||
-                x.rename || x.pair || x.deferred || pending.has(x.data)) continue;
+            if (!x.origin || x.inferred || x.pair || x.deferred || pending.has(x.data)) continue;
             const p = replayed(x.data);
             if (p.events.length) continue;
-            const row = col.suites.find((s) => s.id === x.id && s.name === x.name);
-            const local = current(row);
-            if (local && !local.events.length && local.name === p.name &&
-                (templates.has(p.name) || addressed.has(row))) redundant.add(x);
+            const row = col.suites.find((s) => s.id === x.id);
+            if (!row || (x.rename && x.rename !== row.name)) continue;
+            if (sameBlank(current(row), p) && (templates.has(p.name) || addressed.has(row))) redundant.add(x);
         }
         const omitted = omittedHistories(submitted, histories, col, loads, replayed, superseded, conflictingLabels);
         const aliases = new Set();

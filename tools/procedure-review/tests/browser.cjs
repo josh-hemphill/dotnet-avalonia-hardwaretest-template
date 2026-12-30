@@ -643,11 +643,12 @@ async function run(browser, part) {
         assert.deepEqual(errors, []);
         return ctx.close();
     }
-    if (part === "manualunits" || part === "manualemptyname") {
+    if (part === "manualunits" || part === "manualemptyname" || part === "manualblanksnapshot") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const empty = part === "manualemptyname";
-        const backup = await p.evaluate(async (empty) => {
+        const snapshot = part === "manualblanksnapshot";
+        const empty = part === "manualemptyname" || snapshot;
+        const backup = await p.evaluate(async ({ empty, snapshot }) => {
             const name = empty ? "Board A" : "10 mV";
             const data = C.expect(C.create("Bench"), [name]);
             const q = M.project(name);
@@ -660,22 +661,44 @@ async function run(browser, part) {
                 sign();
                 data.suites[0].project = "manual";
                 await store.put("manual", 0, M.record(q));
+            } else if (snapshot) {
+                data.suites[0].project = "manual";
+                await store.put("manual", 0, M.record(M.project("Template")));
             }
             await saveCollection(data, [], { version: 0 });
             await openCollection(data.id);
             if (empty) sign();
             else M.apply(q, { type: "reopen", id: 1 });
             return M.record(q);
-        }, empty);
+        }, { empty, snapshot });
         const saved = await p.evaluate(() => store.read());
         await click("Import files");
+        if (snapshot) {
+            const own = await p.evaluate(() => C.record(audit.data, audit.projects));
+            await p.setInputFiles("[name=file]", [pack(own), { ...pack(backup), name: "Board_A.project.json" }]);
+            await inDialog("Import");
+            await inDialog("Load decisions");
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            assert.match(await p.innerText("dialog"), /0 new · 1 updated/);
+            await close();
+            await p.reload();
+            await p.waitForSelector(".suites");
+            assert.deepEqual(await p.evaluate(() => {
+                const listed = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                const rows = C.sheets(audit.data, listed).find((s) => s.name === "Tests").rows;
+                return [audit.data.suites.map((s) => s.project), rows.filter((row) => row.includes("Mel")).map((row) => row[0])];
+            }), [["manual"], ["Board A"]]);
+            assert.deepEqual(errors, []);
+            console.log("PASS · a backup beside its blank snapshot updates the original suite");
+            return ctx.close();
+        }
         const label = empty ? "Board_B" : "10_MV";
         await p.setInputFiles("[name=file]", { ...pack(backup), name: label + ".project (1).json" });
         await inDialog("Import");
         await inDialog("Load decisions");
         await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
         const report = await p.innerText("dialog");
-        assert.ok(report.includes("“" + label + "” shares history"), report);
+        assert.ok(report.includes("“" + label + (empty ? "” does not match the listed suite" : "” shares history")), report);
         assert.match(report, /intended suite/);
         await close();
         await p.reload();
@@ -5912,6 +5935,7 @@ async function run(browser, part) {
         await run(browser, "manualfolderconflictduplicate");
         await run(browser, "manualunits");
         await run(browser, "manualemptyname");
+        await run(browser, "manualblanksnapshot");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");
