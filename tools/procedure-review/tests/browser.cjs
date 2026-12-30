@@ -1109,6 +1109,7 @@ async function run(browser, part) {
         "manualnamesakedraftidboundoldcopy",
         "manualnamesakedraftidforkcopy", "manualnamesakedraftidlooseforkcopy",
         "manualnamesakedraftduplicate", "manualnamesakedraftunicode", "manualnamesakeshadowcase", "manualnamesakedraftshadowcase",
+        "manualnamesakeoldshadowcase", "manualnamesakedraftoldshadowcase",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -1143,6 +1144,7 @@ async function run(browser, part) {
             }
             data.suites[0].project = "manual";
             const local = structuredClone(own);
+            if (part.endsWith("oldshadowcase")) local.name = "Bench";
             if (part.endsWith("boundoldcopy") || part.endsWith("forkcopy")) {
                 M.apply(local, { type: "import", data: { ...draft, project: "meter-other" } });
                 data.suites[0].key = "meter-other";
@@ -1267,6 +1269,10 @@ async function run(browser, part) {
                 const message = part.endsWith("shadowcase") ?
                     "The name and history both match “Power Supply”. Also check the similar suite “power-supply”." :
                     "The " + basis + " matches “" + alternative + "”, but the history continues “" + destination + "”";
+                if (part.endsWith("oldshadowcase")) {
+                    assert.ok(text.includes("Project · Power Supply"), text);
+                    assert.ok(text.includes("Project name kept here · Bench"), text);
+                }
                 assert.ok(text.includes(message), text);
                 assert.ok(text.includes("Expected suite · " + destination), text);
                 if (firstDraft) assert.ok(text.includes("Draft ID · " + draftId), text);
@@ -1303,6 +1309,8 @@ async function run(browser, part) {
             assert.deepEqual(placed.keys, menu ? [null, draftId] : [firstDraft ? draftId : null, null]);
             assert.deepEqual(placed.credit, placed.signed ? [menu ? "Power Supply" : destination] : []);
             assert.deepEqual(placed.events[menu ? 1 : 0], backup.events);
+            if (part.endsWith("oldshadowcase"))
+                assert.equal(await p.evaluate(() => audit.projects.get("manual").name), "Bench");
             if (!menu) assert.deepEqual(placed.events[1], part.endsWith("blankcopy") ? [] : null);
             assert.deepEqual(errors, []);
             console.log("PASS · confirm a renamed continuation beside its empty namesake · " + part);
@@ -6641,6 +6649,8 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftunicode");
         await run(browser, "manualnamesakeshadowcase");
         await run(browser, "manualnamesakedraftshadowcase");
+        await run(browser, "manualnamesakeoldshadowcase");
+        await run(browser, "manualnamesakedraftoldshadowcase");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
