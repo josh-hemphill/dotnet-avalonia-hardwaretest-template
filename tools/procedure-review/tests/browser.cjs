@@ -644,7 +644,8 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualfolder", "manualfolderreverse",
-        "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate"].includes(part)) {
+        "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
+        "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const data = await p.evaluate(async (part) => {
@@ -676,11 +677,19 @@ async function run(browser, part) {
         }, part);
         const copy = part === "manualcopy";
         const folder = part.startsWith("manualfolder");
+        const conflict = part.startsWith("manualfolderconflict");
         if (folder) {
             const files = data.map((project) => ({ ...pack(project), name: project.name.replaceAll(" ", "_") + ".project.json" }));
             if (part === "manualfolderdated") files[0].name = "DC supply 2026-10-01.json";
             if (part === "manualfolderrenamed") files[0].name = "DC_supply.project (1).json";
             if (part.endsWith("duplicate")) files[0] = { ...files[1], name: "DC_supply.project (1).json" };
+            if (conflict) {
+                files[1].name = "AC_supply.project.json";
+                if (part.endsWith("duplicate")) {
+                    files[0].name = "Sunday.json";
+                    files.reverse();
+                }
+            }
             await click("Import files");
             await p.setInputFiles("[name=file]", part === "manualfolderreverse" ? files.reverse() : files);
             await inDialog("Import");
@@ -708,7 +717,15 @@ async function run(browser, part) {
             const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
             return [suites.filter((s) => s.project).map((s) => s.name),
                 suites.filter((s) => !s.project).map((s) => s.name), rows.filter((row) => row.includes("Mel")).length];
-        }), copy ? [["Power Supply"], ["DC supply"], 0] : [["DC supply"], [], 0]);
+        }), copy ? [["Power Supply"], ["DC supply"], 0] : [["DC supply"], [], conflict ? 1 : 0]);
+        if (conflict) {
+            assert.match(result, /“AC_supply” shares history with “DC supply”.*intended suite/);
+            assert.match(result, /more review history with “AC_supply”/);
+            assert.deepEqual(await p.evaluate(async () => (await store.read("manual")).data.events), data[1].events.slice(0, 3));
+            assert.deepEqual(errors, []);
+            console.log("PASS · a conflicting generated name cannot withdraw another board's approval · " + part);
+            return ctx.close();
+        }
         if (!copy) assert.match(result, /1 review reopened/);
         if (part !== "manualowner") assert.match(result, part.endsWith("duplicate") ? /identical/ : /predates/);
         if (folder) {
@@ -5833,6 +5850,8 @@ async function run(browser, part) {
         await run(browser, "manualfolderdated");
         await run(browser, "manualfolderrenamed");
         await run(browser, "manualfolderrenamedduplicate");
+        await run(browser, "manualfolderconflict");
+        await run(browser, "manualfolderconflictduplicate");
         await run(browser, "manualfolderduplicate");
         await run(browser, "manualolder");
         await run(browser, "manualreverse");

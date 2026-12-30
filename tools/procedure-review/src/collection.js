@@ -2,7 +2,7 @@
 // It never holds review decisions. Those stay in each project's own history.
 // One collection file carries everything. Each suite in it has a fresh draft, a
 // project with its history, or neither when the draft is still expected.
-function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, stems, outer, apart, contentMatches, retryLoose }) {
+function createCollections(M, { plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches, retryLoose }) {
     const format = "hardwaretest-review-collection/1";
     const maxSuites = 200;
     // An old collection gains one marker of its own and at most one
@@ -282,6 +282,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     // cannot be loaded fits nothing, so it never keeps a suite from the others.
     // A project made by hand has no ID, so its name stands for it.
     const same = (kind, data) => packedKey({ [kind === "backup" ? "project" : "draft"]: data }) ?? "\0" + data.name;
+    // Browsers append a repeat count before the final extension.
+    // Strip it only from the app's project download suffix.
+    const downloadName = (file) => file.replace(/(\.project) \(\d+\)(?=\.json$)/i, "$1");
     // Keep the relative path for reports. Only file inputs have paths. A key
     // inside a collection, such as "/CS low", is already a suite label.
     function labels({ file, kind, data, name }, names) {
@@ -289,7 +292,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // label adds no file name, even when it has a slash or extension.
         if (name !== undefined) return { label: [] };
         const leaf = file.split("/").at(-1);
-        return kind === "backup" ? outer(leaf, data.name, names) : { label: [stem(leaf, names)] };
+        return kind === "backup" ? outer(downloadName(leaf), data.name, names) : { label: [stem(leaf, names)] };
     }
     function claims(suites, projects, chosen, brought, loads, replayed) {
         const names = suites.map((s) => s.name),
@@ -1518,7 +1521,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const historySource = Symbol("historySource");
     // A manual suite can be renamed or receive its first draft between
     // downloads. Compare histories before either snapshot reserves a suite.
-    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected, superseded, conflictingLabels }) {
+    function manualCopies(chosen, { loads, problems, replayed, col, projects, relatives, expected, superseded, conflictingLabels, target }) {
         const groups = new Map();
         for (const input of chosen) {
             if (input.kind !== "backup" && input.kind !== "collection") continue;
@@ -1552,6 +1555,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // retain both that label and the underlying project name.
         const label = (x) => x.entry.name ?? suiteLabel(x.p.name);
         const knownNames = (s) => s ? [s.name, ...(s.previousNames ?? [])] : [];
+        // The export filename can lose signs and units. It can agree
+        // with an existing owner, but cannot establish ownership.
+        const fits = (x, names) => names.some((name) => plain(name) === plain(x.filed) ||
+            (x.generated && saved(name) === x.filed));
+        const conflict = (x, other, board) => {
+            conflictingLabels.set(x.p, other);
+            refuse(x, "“" + other + "” shares history with “" + board +
+                "”. Compare the reviews and load the backup from the intended suite.");
+        };
         // Remember only actual continuations and duplicates. A filename
         // can identify a different board even when two projects still
         // carry the same template name.
@@ -1566,25 +1578,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 (!y.named.length && owner && owner === y.stored && x.entry.name === owner.name && label(y) === x.p.name));
             const board = y.fileBoard ?? label(y);
             const names = [board, ...knownNames(owner)];
-            const file = x.entry === x.input ? x.input.file : x.entry.looseFile;
             // A standalone backup may be saved under a date or a note.
             // Generated download names, collection keys and filenames
             // matching a listed suite carry board labels.
-            const generated = /\.project(?: \(\d+\))?\.json$/i.test(file);
             const sameProject = names.includes(x.p.name) || (sameName && !!y.fileBoard);
             // Exact filenames can distinguish two listed suites even
             // when their labels differ only in punctuation.
             const matchesBoard = x.fileBoard && y.fileBoard ? x.fileBoard === y.fileBoard :
-                x.filed && names.some((name) => plain(name) === plain(x.filed));
+                x.filed && fits(x, names);
             const differentFile = x.filed && !namedTogether &&
-                (generated || x.entry.looseFile || x.fileBoard || !sameProject) && !matchesBoard;
+                (x.generated || x.entry.looseFile || x.fileBoard || !sameProject) && !matchesBoard;
             const differentProject = !x.explicit && y.explicit && owner && sameName &&
                 !namedTogether && !names.includes(x.p.name) && projects.get(owner.project)?.name !== x.p.name;
             if (differentFile || differentProject) {
-                const other = differentFile ? x.fileBoard ?? x.filed : x.p.name;
-                conflictingLabels.set(x.p, other);
-                refuse(x, "“" + other + "” shares history with “" + board +
-                    "”. Compare the reviews and load the backup from the intended suite.");
+                conflict(x, differentFile ? x.fileBoard ?? x.filed : x.p.name, board);
                 return false;
             }
             superseded.set(x.p, y.p);
@@ -1607,9 +1614,9 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const references = expected.flatMap((s) => [s.name, s.id]);
         const suiteIds = new Set(expected.map((s) => s.id));
         for (const candidates of groups.values()) {
-            // A lone download goes through normal planning, which also
-            // honors a reviewer's explicit choice of destination.
-            if (candidates.length === 1 && !candidates[0].entry.looseFile) continue;
+            // The suite menu explicitly selects the intended destination.
+            if (candidates.length === 1 && !candidates[0].entry.looseFile &&
+                (target !== null || candidates[0].entry !== candidates[0].input)) continue;
             for (const x of candidates) {
                 x.stored = destination(x);
                 // An empty board has no history for backupHolder to find.
@@ -1632,12 +1639,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 }
                 if (!filed.length) continue;
                 if (!x.explicit) {
-                    // Compare browser-numbered project downloads by their
-                    // original filename. The app saves the current suite
-                    // label even when the stored project has an older name.
-                    const leaf = file.split("/").at(-1);
-                    const original = leaf.replace(/(\.project) \(\d+\)(?=\.json$)/i, "$1");
-                    x.filed = original === leaf ? picks?.[0] : outer(original, x.p.name, expectedNames).picks[0];
+                    const original = downloadName(file.split("/").at(-1));
+                    x.generated = /\.project\.json$/i.test(original) && !(x.entry.looseFile && suiteIds.has(file));
+                    x.filed = x.entry.looseFile && x.generated ?
+                        outer(original, x.p.name, expectedNames).picks[0] : picks?.[0];
                     if (x.filed && x.entry === x.input) {
                         const matches = similar(expected, [x.filed]);
                         if (matches.length === 1) x.fileBoard = matches[0].name;
@@ -1654,6 +1659,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 if (stored && x.entry[resolvedLoose] === stored.id) meant.push(x.entry);
                 const clash = apart(similar(expected, filed, x.entry.looseFile && picks[0]), meant);
                 if (clash) rejected.set(x.entry, { file, message: misfiled(clash, !!x.entry.looseFile).message });
+                // Check every generated label before picking the newest or
+                // first identical download. Either one can name a different
+                // board even when that board is absent from this collection.
+                else if (x.generated && x.filed && stored && !fits(x, knownNames(stored)))
+                    conflict(x, x.filed, stored.name);
             }
             const group = candidates.filter((x) => !rejected.has(x.entry));
             if (group.length < 2) continue;
@@ -2512,7 +2522,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 for (const file of input.data.unreadEntries)
                     problems.push({ file, message: "Cannot read this entry as a draft or backup. Check its format and import the corrected file." });
         const superseded = new Map(), conflictingLabels = new Map();
-        chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected, superseded, conflictingLabels });
+        chosen = manualCopies(checked, { loads, problems, replayed, col, projects, relatives, expected, superseded, conflictingLabels, target });
         // Discarding a superseded download can leave the stored owner's
         // listing empty. Resolve the remaining histories against it now.
         if (col.suites.length) chosen = chosen.map((input) => input.kind === "collection" && loads(input)
@@ -2671,10 +2681,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     // The backup of a suite made by hand has no project ID, so its name finds that suite.
                     const loaded = restored && !key
                         ? similar(listed.filter((x) => current(x) && !x.key), [name ?? restored.name]) : [];
-                    // An exact backup filename can propose a blank manual
-                    // suite. Confirm the assignment just as for an empty slot.
-                    const blank = (x) => manualHistory(restored) && !key && !x.key &&
-                        !current(x).events.length && picks?.includes(x.name) && !touched.has(x);
+                    // A unique filename can propose a blank manual suite.
+                    // Confirm the assignment just as for an empty slot.
+                    const matches = manualHistory(restored) && !key && picks?.length ? similar(listed, picks) : [];
+                    const blank = (x) => matches.length === 1 && matches[0] === x &&
+                        !x.key && !current(x).events.length && !touched.has(x);
                     const free = listed.filter((x) => (!restored || !x.needsDraft || (x.name === key && x.name === restored.name)) &&
                         (current(x) ? loaded.includes(x) || blank(x) : !touched.has(x)) && !leaves(x, input));
                     const meant = similar(free, own),

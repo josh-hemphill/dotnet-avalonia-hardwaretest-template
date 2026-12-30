@@ -7831,6 +7831,44 @@ test("two downloads of a manual update apply once to the saved board · " + acti
         assert.equal(approvedSuites(w).includes("Board A"), action === (conflict ? "withdraw" : "sign"));
     }
 });
+for (const action of ["sign", "withdraw"])
+test("a different board's generated filename cannot win by length or file order · " + action, () => {
+    const input = (data, file) => ({ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file });
+    for (const name of ["Board A", "Template"]) {
+        const signed = signedManual(name);
+        const base = action === "withdraw" ? signed : M.replay({ ...M.record(signed), events: signed.events.slice(0, -1) });
+        const first = structuredClone(base), row = { id: "a", name: "Board A" };
+        M.apply(first, { type: "evidence", kind: "Finding", id: 1, actor: "Lee", text: "Drift" });
+        const latest = structuredClone(first);
+        if (action === "sign") review(latest);
+        else M.apply(latest, { type: "reopen", id: 1 });
+        for (const mode of ["earlier", "collection", "equal", "dated", "alone"])
+        for (const loose of [false, true]) for (const reverse of [false, true]) {
+            const w = world();
+            w.load([manualCollection("saved", { ...row, project: M.record(base) })]);
+            const other = reverse ? "Board_B.project (1).json" : "Board_B.project.json";
+            const batch = [loose ? input({ ...world().file(), files: { [other]: M.record(latest) } }, "loose.json") :
+                input(M.record(latest), other)];
+            if (mode === "collection")
+                batch.push(input({ ...w.file(), suites: [{ ...row, project: M.record(first) }] }, "origin.json"));
+            else if (mode !== "alone")
+                batch.push(input(M.record(mode === "earlier" ? first : latest),
+                    mode === "dated" ? "Monday/review.json" : "Board_A.project.json"));
+            const r = w.load(reverse ? batch.reverse() : batch);
+            const context = JSON.stringify({ name, mode, loose, reverse, problems: r.problems });
+            assert.deepEqual(actions(r), [], context);
+            assert.ok(r.problems.some((p) => /“Board_B” shares history with “Board A”.*intended suite/.test(p.message)), context);
+            if (mode !== "alone")
+                assert.ok(r.problems.some((p) => /more review history with “(Board_B|Template)”/.test(p.message)), context);
+            assert.deepEqual(w.project(row.name).events, base.events);
+            assert.deepEqual(approvedSuites(w), action === "withdraw" ? [row.name] : []);
+            if (mode === "alone" && !loose) {
+                assert.deepEqual(actions(w.load(batch, 0)), ["Board A updated"]);
+                assert.deepEqual(w.project(row.name).events, latest.events);
+            }
+        }
+    }
+});
 for (const mode of ["previous label", "current label", "peer rename", "collection", "duplicate", "three downloads", "custom filename"])
 test("an older download cannot block the same board's withdrawal after a rename · " + mode, () => {
     const before = signedManual("DMM"), peer = mode === "peer rename";
@@ -7914,6 +7952,26 @@ test("numbered downloads use the suite label even when the stored project has a 
         }
         assert.deepEqual(w.project("Board A").events, conflict ? base.events : latest.events);
         assert.deepEqual(approvedSuites(w), conflict ? ["Board A"] : []);
+    }
+});
+test("repeat downloads use the same board for comparison and placement", () => {
+    const base = signedManual("Template"), last = structuredClone(base);
+    M.apply(last, { type: "reopen", id: 1 });
+    for (const state of ["empty", "blank", "saved"]) for (const reverse of [true, false])
+    for (const name of state === "saved" ? ["Board A", "10 mΩ", "A + B"] : ["Board A"]) {
+        const w = world(), row = { id: "a", name };
+        if (state !== "empty") row.project = M.record(state === "saved" ? base : M.project("Template"));
+        w.load([manualCollection("local", row)]);
+        const pair = [".project.json", ".project (1).json"].map((suffix) => ({
+            ...manualBackup(last), file: files.saved(name) + suffix,
+        }));
+        const r = w.load(reverse ? pair.reverse() : pair);
+        assert.deepEqual(actions(r), [name + (state === "empty" ? " new" : " updated")]);
+        assert.equal(r.changes[0].confirmMatch, state === "saved" ? undefined : name);
+        assert.equal(r.problems.length, 1);
+        assert.match(r.problems[0].message, /identical/);
+        assert.deepEqual(w.project(name).events, last.events);
+        assert.deepEqual(approvedSuites(w), []);
     }
 });
 test("the generated filename of a spaced suite tracks its current and previous name", () => {
