@@ -626,7 +626,7 @@ public sealed class TimedWaitTests
         var time = new ManualTime();
         using var control = new OpenTapRunControlState(time);
         var shown = new TaskCompletionSource<string>();
-        var running = RunPlanAsync(Plan(Skippable("Soak", seconds: 2)), (context, value) =>
+        var running = RunPlanAsync(Plan(Skippable("Soak", seconds: 60)), (context, value) =>
         {
             if (value.InteractionRequest is { } request) _ = shown.TrySetResult(request.Id);
         }, control: control);
