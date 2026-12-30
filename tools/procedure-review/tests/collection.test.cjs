@@ -8833,6 +8833,34 @@ test("a separate copy checks a manual continuation against the empty suite besid
         assert.deepEqual(w.file(), saved);
     }
 });
+test("manual withdrawals show the final destination when a peer takes the original name", () => {
+    for (const firstDraft of [true, false]) for (const filled of [true, false])
+    for (const kind of ["inline", "array", "dictionary"]) for (const separate of [true, false]) {
+        const w = world(), p = signedManual("Load");
+        w.load([manualBackup(p)]);
+        w.col = C.expect(w.col, ["Meter"]);
+        if (filled) {
+            w.load([file(draft("meter"))], 1);
+            review(w.project("Meter"));
+        }
+        const before = w.file(), rack = w.file();
+        rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
+        rack.suites = rack.suites.map(({ id }, i) => ({ id, name: i ? "Load" : "Load legacy" }));
+        if (firstDraft) M.apply(p, { type: "import", data: draft("load-id") });
+        M.apply(p, { type: "reopen", id: 1 });
+        if (kind === "inline") rack.suites[0].project = M.record(p);
+        else rack.entries = kind === "array" ? [M.record(p)] : { "Load.project.json": M.record(p) };
+        const data = files.open(Buffer.from(JSON.stringify(rack)), M.readable).data;
+        const base = separate ? world({ ...C.read(data), id: "copy" }) : w;
+        const input = separate ? C.fill(data, w.col, w.projects).data : data;
+        const plan = C.plan(base.col, base.projects, [file(input, "rack.json", "collection")]);
+        assert.deepEqual(plan.problems, []);
+        const c = plan.changes.find((change) => change.name === "Load legacy");
+        assert.deepEqual([c.confirmMatch, c.inferredSuite], ["Load legacy", "Load"]);
+        assert.equal(plan.next.suites[c.suite].id, rack.suites[0].id);
+        assert.deepEqual(w.file(), before);
+    }
+});
 test("a packed blank still counts as an empty alternative for a manual continuation", () => {
     for (const inline of [false, true]) for (const reverse of [false, true])
     for (const byId of [false, true]) for (const occupied of [false, "manual", "draft"]) {
@@ -8863,8 +8891,8 @@ test("a packed blank still counts as an empty alternative for a manual continuat
         const r = copy.load([file(C.fill(data, w.col, w.projects).data, "audit.json", "collection")]);
         assert.deepEqual(r.problems, []);
         const change = r.changes.find((c) => c.name === "Load meter");
-        assert.equal(change.confirmMatch, occupied ? undefined : "Load meter");
-        assert.equal(change.inferredSuite, !occupied && !byId ? "Meter" : undefined);
+        assert.equal(change.confirmMatch, occupied && byId ? undefined : "Load meter");
+        assert.equal(change.inferredSuite, !byId ? "Meter" : undefined);
         assert.equal(change.draftSuite, !occupied && byId ? "Meter" : undefined);
         assert.deepEqual(copy.project("Load meter").events, p.events);
         assert.deepEqual(copy.project("Meter").events, other.events);

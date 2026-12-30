@@ -3156,10 +3156,12 @@ function createCollections(M, files) {
         changes.push(change);
     }
     // A separate copy starts empty, but a supplied backup may update
-    // a review identified by a draft in the original collection.
+    // a review identified by a draft or a saved manual history.
     function copiedUpdate(source, change, row) {
-        if (!source || !row.key || change.kind !== "backup" || change.action !== "new") return;
-        const owners = source.suites.filter((s) => s[copiedOwner].draftIds?.includes(row.key));
+        if (!source || change.kind !== "backup" || change.action !== "new") return;
+        const binding = source.bindings.get(row.id);
+        const owners = source.suites.filter((s) => binding ? s[copiedOwner].id === binding.id :
+            row.key && s[copiedOwner].draftIds?.includes(row.key));
         if (owners.length !== 1) return;
         const [owner] = owners;
         const before = source.projects.get(owner.project);
@@ -3394,9 +3396,17 @@ function createCollections(M, files) {
             const original = copied ? source.suites : col.suites;
             const before = prior ? saved.get(prior.project) : undefined;
             const manual = manualHistory(before);
-            if (before?.events.length && (prior.key || manualUpdates.has(c))) {
+            if (before?.events.length && (copied || prior.key || manualUpdates.has(c))) {
                 const accepted = prior.key && manual && sameLabel(before.name, c.sourceName);
                 confirmBackupName(c, row, next.suites, original, prior, accepted, touchedIds);
+            }
+            // A packed rename can finish after the first match check.
+            // Show where the review will land, even if another board
+            // now has the name used during that earlier check.
+            if (c.confirmMatch && c.confirmMatch !== row.name && renames.has(row) &&
+                (c.inferredSuite || c.draftSuite || sameNameIds(next.suites, row, c.confirmMatch))) {
+                c.sourceSuite ??= c.confirmMatch;
+                c.confirmMatch = row.name;
             }
             if (!prior?.key && !manual && !manualUpdates.has(c) && !c.confirmMatch) continue;
             const ids = sameNameIds(next.suites, row, c.confirmMatch) ??
@@ -3959,6 +3969,8 @@ function createCollections(M, files) {
     // A separate copy of a file that omits some drafts takes them from the collection
     // already stored here, with the review work done on them.
     function fill(data, col, projects) {
+        const partial = needsFill(data);
+        const original = data;
         data = separateManualIds(data, col, projects);
         const mapped = mapListings(data, col, projects).map((row, i) => {
             const { id, name } = col.suites[i];
@@ -4039,7 +4051,16 @@ function createCollections(M, files) {
             return { id: s.id, name, project: M.record(projects.get(from.project)),
                 [carriedProject]: { ...from[copiedOwner], needsDraft } };
         });
-        return { data: { ...data, suites, [copyProblems]: problems, [copySource]: { suites: resolved, projects } }, carried };
+        const bindings = new Map();
+        for (const s of suites) {
+            const owner = s[copiedOwner] ?? s[inlineOwner];
+            if (owner) bindings.set(s.id, owner);
+        }
+        const source = { suites: resolved, projects, bindings };
+        // The source is evidence for a complete file, never a source
+        // of replacement rows or histories for that independent copy.
+        if (!partial) return { data: { ...original, [copySource]: source }, carried: [] };
+        return { data: { ...data, suites, [copyProblems]: problems, [copySource]: source }, carried };
     }
     // True when a file carries approvals that somebody else recorded.
     // Nobody has checked these files yet, so `suites` can be anything.

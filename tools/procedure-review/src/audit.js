@@ -19,7 +19,7 @@ function currentSuiteTitle() {
     return index < 0 ? project.name : suiteTitle(audit.data.suites, index);
 }
 
-async function readCollection(id, optional = false, { allowDamaged = false, cache = audit } = {}) {
+async function readCollection(id, optional = false, { allowDamaged = false, comparisonOnly = false, cache = audit } = {}) {
     // One snapshot, so another tab can never save half way through the reading.
     const { saved, members } = await store.group(recordId(id));
     if (!saved && optional) return;
@@ -37,6 +37,12 @@ async function readCollection(id, optional = false, { allowDamaged = false, cach
             // A stored collection with a damaged history can still be
             // renamed from Projects. Storage errors must always propagate.
             if (allowDamaged) return;
+            // A complete file can recover work even when one stored
+            // project cannot be replayed. Compare the readable siblings.
+            if (comparisonOnly) {
+                versions.set(s.project, found.version);
+                continue;
+            }
             throw error;
         }
         versions.set(s.project, found.version);
@@ -644,8 +650,9 @@ async function openCollectionFile(file, data) {
                 return confirmLoad(await readCollection(fresh.id), { inputs, problems: [] });
             const name = reviewFiles.copyName(fresh.name, 150);
             const chosen = { inputs, problems: [] };
-            if (C.needsFill(data)) {
-                const here = await readCollection(fresh.id);
+            const partial = C.needsFill(data);
+            if (partial || data.suites.some((s) => s.project)) {
+                const here = await readCollection(fresh.id, false, { comparisonOnly: !partial });
                 const filled = C.fill(data, here.data, here.projects);
                 chosen.inputs = [{ ...inputs[0], data: filled.data, source: inputs[0] }];
                 chosen.carried = filled.carried;

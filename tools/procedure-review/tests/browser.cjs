@@ -4774,26 +4774,37 @@ async function run(browser, part) {
         return ctx.close();
     }
     if (["helddraft", "heldbackup", "batchdraft", "batchbackup", "renamedraftfile", "renamebackupfile",
-        "reuseddraft", "reusedbackup", "reusedid", "reusedoriginalbackup", "reusedoriginalbackupcopy"].includes(part)) {
+        "reuseddraft", "reusedbackup", "reusedid", "reusedoriginalbackup", "reusedoriginalbackupcopy",
+        "reusedoriginalbackupmanualcopy", "reusedoriginalbackupmanualupdate", "reusedoriginalbackupfullcopy"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const original = part.startsWith("reusedoriginalbackup"), copy = part.endsWith("copy");
         const reused = part.startsWith("reused"), confirm = part === "reusedid" || original;
         const backup = part.includes("backup"), batch = part.startsWith("batch"), rename = reused || part.startsWith("rename");
-        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original }) => {
+        const manual = part.includes("manual"), empty = part.endsWith("manualupdate");
+        const [data, meter] = await p.evaluate(async ({ example, backup, batch, rename, reused, original, manual, empty }) => {
             const rack = C.create("Rack");
             let incoming, meter;
             for (const id of ["PSU", rename ? "Load" : "Meter"]) {
                 const own = M.project(id);
                 const draft = { ...example, project: reused && id === "PSU" ? "psu" : id, tests: [{ ...example.tests[0], notes: [] }] };
-                M.apply(own, { type: "import", data: draft });
+                if (empty && id === "Load") {
+                    rack.suites.push({ id, name: id, project: null, key: null });
+                    continue;
+                }
+                if (manual && id === "PSU") {
+                    M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
+                    const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
+                    M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
+                        depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
+                } else M.apply(own, { type: "import", data: draft });
                 if (batch && id === "Meter") {
                     meter = { ...C.record(rack, new Map()), suites: [{ id, name: id, draft }] };
                     continue;
                 }
                 M.apply(own, { type: "review", id: 1, actor: "Mel" });
                 await store.put(id, 0, M.record(own));
-                rack.suites.push({ id, name: id, key: draft.project, project: id });
+                rack.suites.push({ id, name: id, key: C.keyOf(own), project: id });
                 if (id === "PSU") {
                     if (backup) {
                         M.apply(own, { type: "reopen", id: 1 });
@@ -4814,7 +4825,7 @@ async function run(browser, part) {
                     : [{ ...meter.suites[1], name: "Meter" }];
             }
             return [incoming, meter];
-        }, { example, backup, batch, rename, reused, original });
+        }, { example, backup, batch, rename, reused, original, manual, empty });
         const label = part === "reusedid" ? "psu" : reused ? "PSU" : "Meter";
         const file = { ...pack(data), name: label + (backup ? ".project.json" : ".json") };
         const files = [file];
@@ -4833,15 +4844,20 @@ async function run(browser, part) {
             });
         };
         const loadFiles = async () => {
-            if (copy) {
+            if (copy || empty) {
                 const suites = meter.suites.map(({ id, name }) => ({ id, name }));
+                const snapshot = { ...meter, suites };
+                if (manual || part.endsWith("fullcopy")) suites[0].project = data;
+                else snapshot.entries = { [file.name]: data };
+                if (part.endsWith("fullcopy")) suites[1].project = meter.suites[1].project;
                 await click("Projects");
                 await inDialog("Open a file");
-                await p.setInputFiles("[name=file]", pack({ ...meter, suites, entries: { [file.name]: data } }));
+                await p.setInputFiles("[name=file]", pack(snapshot));
                 await inDialog("Open");
-                await p.selectOption("[name=into]", "copy");
+                await p.selectOption("[name=into]", copy ? "copy" : "update");
                 await inDialog("Continue");
                 await inDialog("Load decisions");
+                if (!copy) await inDialog("Replace and import");
                 return;
             }
             await click("Import files");
@@ -4859,18 +4875,25 @@ async function run(browser, part) {
                     /draft ID matches “PSU”[^]*Expected suite · PSU legacy/);
                 await inDialog("Cancel");
                 assert.deepEqual(await p.evaluate(() => store.read()), before);
-                assert.deepEqual(await credit(), ["PSU", "Load"]);
+                assert.deepEqual(await credit(), empty ? ["PSU"] : ["PSU", "Load"]);
                 if (original) {
                     files.reverse();
+                    // A complete snapshot can restore the second board
+                    // even when its local copy can no longer be read.
+                    if (part.endsWith("fullcopy")) await p.evaluate(async () => {
+                        const peer = await store.read("Load");
+                        await store.put("Load", peer.version, { ...peer.data, events: [null] });
+                    });
+                    const source = await p.evaluate(() => store.read());
                     await loadFiles();
                     await inDialog("Use these matches");
                     await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
                     await close();
-                    assert.deepEqual(await credit(), ["PSU"]);
+                    assert.deepEqual(await credit(), empty ? [] : ["PSU"]);
                     if (copy) {
                         assert.notEqual(await p.evaluate(() => audit.data.id), meter.id);
                         const after = await p.evaluate(() => store.read());
-                        for (const saved of before) assert.deepEqual(after.find((r) => r.id === saved.id), saved);
+                        for (const saved of source) assert.deepEqual(after.find((r) => r.id === saved.id), saved);
                     }
                 }
             } else {
@@ -7552,6 +7575,9 @@ async function run(browser, part) {
         await run(browser, "reusedbackup");
         await run(browser, "reusedoriginalbackup");
         await run(browser, "reusedoriginalbackupcopy");
+        await run(browser, "reusedoriginalbackupmanualcopy");
+        await run(browser, "reusedoriginalbackupmanualupdate");
+        await run(browser, "reusedoriginalbackupfullcopy");
         await run(browser, "reusedid");
         await run(browser, "incomingbackupfile");
         await run(browser, "importtitle");
