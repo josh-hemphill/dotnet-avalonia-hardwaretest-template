@@ -3202,15 +3202,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     }
                 }
                 if (target === null && s && change.action !== "unchanged") {
-                    // A standalone continuation can also point at an
-                    // empty namesake of the renamed manual project.
+                    // Check the final match regardless of packaging. A
+                    // newer backup can inherit an older listing's ID
+                    // without resolving the empty namesake beside it.
                     let inferred = input.inferredName;
                     // The first draft can arrive inside this backup. Only
                     // an ID already held here establishes the destination.
-                    if (!inferred && continuesHistory && !input.origin && !s.key && manualHistory(before)) {
-                        const label = suiteLabel(restored.name);
-                        if (listed.some((row) => row !== s && row.name === label && emptySlot(row, projects)))
-                            inferred = label;
+                    if ((!inferred || inferred === s.name) && continuesHistory && !s.key && manualHistory(before)) {
+                        const candidates = similar(listed, [suiteLabel(restored.name)]);
+                        inferred = candidates.find((row) => row !== s && emptySlot(row, projects))?.name;
                     }
                     if (inferred && inferred !== s.name) {
                         change.confirmMatch ??= input.matchedName ?? s.name;

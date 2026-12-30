@@ -890,6 +890,7 @@ async function run(browser, part) {
     }
     if (["manualowner", "manualolder", "manualreverse", "manualcopy", "manualnamesake", "manualnamesakeentry", "manualfolder", "manualfolderreverse",
         "manualnamesakedraft", "manualnamesakedraftentry", "manualnamesakedraftmenu",
+        "manualnamesakepair", "manualnamesakedraftpair", "manualnamesakecase", "manualnamesakedraftcase",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
         "manualfolderconflict", "manualfolderconflictduplicate"].includes(part)) {
         await p.goto(url);
@@ -897,7 +898,8 @@ async function run(browser, part) {
         const firstDraft = part.startsWith("manualnamesakedraft");
         const data = await p.evaluate(async ({ part, draft }) => {
             const namesake = part.startsWith("manualnamesake");
-            const data = C.expect(C.create("Rack"), namesake ? ["DC supply", "Power Supply"] : ["DC supply"]);
+            const alternative = part.endsWith("case") ? "power-supply" : "Power Supply";
+            const data = C.expect(C.create("Rack"), namesake ? ["DC supply", alternative] : ["DC supply"]);
             const own = M.project(["manualfolderduplicate", "manualfolderdated"].includes(part) ? "DC supply" : "Power Supply");
             M.apply(own, { type: "add", names: ["Meter"], group: "Own" });
             const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 1 };
@@ -934,16 +936,32 @@ async function run(browser, part) {
         if (part.startsWith("manualnamesake")) {
             const saved = await p.evaluate(() => store.read());
             const menu = part === "manualnamesakedraftmenu";
+            const incoming = [pack(data)];
+            if (part.endsWith("pair")) {
+                // Recreate the collection as exported before the rename.
+                const old = await p.evaluate(() => {
+                    const snapshot = C.record(audit.data, audit.projects);
+                    snapshot.edited = "2024-01-01T00:00:00.000Z";
+                    snapshot.suites = [{ ...snapshot.suites[0], name: "Power Supply" }];
+                    return snapshot;
+                });
+                incoming[0].name = "Power_Supply.project.json";
+                incoming.push({ ...pack(old), name: "original.json" });
+                if (firstDraft) incoming.reverse();
+            }
             for (const accept of menu ? [false] : [false, true]) {
                 await click("Import files");
-                await p.setInputFiles("[name=file]", pack(data));
+                await p.setInputFiles("[name=file]", incoming);
                 await inDialog("Import");
                 await inDialog("Load decisions");
                 await p.waitForFunction(() => !busy);
                 assert.equal(await p.innerText("#dialogTitle"), "Confirm suite matches");
-                assert.match(await p.innerText("dialog"),
-                    /The name matches “Power Supply”, but the history continues “DC supply”[\s\S]*Expected suite · DC supply/);
+                const text = await p.innerText("dialog");
+                const alternative = part.endsWith("case") ? "power-supply" : "Power Supply";
+                assert.ok(text.includes("The name matches “" + alternative + "”, but the history continues “DC supply”"), text);
+                assert.match(text, /Expected suite · DC supply/);
                 if (firstDraft) assert.match(await p.innerText("dialog"), /Draft ID · meter-draft/);
+                if (part.endsWith("pair")) assert.match(await p.innerText("dialog"), /File · Power_Supply\.project\.json/);
                 await inDialog(accept ? "Use these matches" : "Cancel");
                 if (!accept) assert.deepEqual(await p.evaluate(() => store.read()), saved);
             }
@@ -6289,6 +6307,10 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraft");
         await run(browser, "manualnamesakedraftentry");
         await run(browser, "manualnamesakedraftmenu");
+        await run(browser, "manualnamesakepair");
+        await run(browser, "manualnamesakedraftpair");
+        await run(browser, "manualnamesakecase");
+        await run(browser, "manualnamesakedraftcase");
         await run(browser, "manualfolder");
         await run(browser, "manualfolderreverse");
         await run(browser, "manualfolderdated");
