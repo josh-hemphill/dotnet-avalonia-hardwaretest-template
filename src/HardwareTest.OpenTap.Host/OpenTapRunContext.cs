@@ -251,6 +251,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     private OperatorInteractionResponse PresentPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
     {
+        Control.WaitBeforePrompt(request);
         RestorationNotice? notice = null;
         if (request.Restoration is { } duty)
         {
@@ -688,6 +689,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         : !deviceFailures.IsEmpty ? DeviceFailureText()
                         : verdict == Verdict.Fail ? "One or more steps failed" : verdict == Verdict.Error ? guidance : null));
 
+            listener.SettleRowVerdicts();
             summary = await ApplySpectrumAsync(summary, spectrum ?? [], observedSpectrum).ConfigureAwait(false);
             summary = listener.CompleteObservations(summary);
             MergePreservedSamples(preservedSamples, sampleScopePaths);

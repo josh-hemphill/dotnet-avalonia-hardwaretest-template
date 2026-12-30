@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using HardwareTest.Core.Settings;
@@ -87,8 +88,6 @@ public sealed record ProgramSessionField(string Id, string Label, string Kind, b
                 if (!Printable(Pattern, 256)) return "needs a printable pattern of at most 256 characters.";
                 try
                 {
-                    // Parse on its own as well so an unmatched parenthesis cannot escape the full-match group.
-                    _ = CreateRegex(Pattern);
                     _ = FullMatchRegex();
                 }
                 catch (Exception error) when (error is ArgumentException or NotSupportedException)
@@ -103,7 +102,15 @@ public sealed record ProgramSessionField(string Id, string Label, string Kind, b
     private static Regex CreateRegex(string pattern) => new(pattern,
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
-    private Regex FullMatchRegex() => CreateRegex(@"\A(?:" + Pattern + @")\z");
+    // Building one is slow. Kept outside the record so that equality still compares only its values.
+    private static readonly ConditionalWeakTable<string, Regex> FullMatches = [];
+
+    private Regex FullMatchRegex() => FullMatches.GetValue(Pattern!, static pattern =>
+    {
+        // Parse it on its own as well so an unmatched parenthesis cannot escape the full-match group.
+        _ = CreateRegex(pattern);
+        return CreateRegex(@"\A(?:" + pattern + @")\z");
+    });
 
     public string? InputHint()
     {

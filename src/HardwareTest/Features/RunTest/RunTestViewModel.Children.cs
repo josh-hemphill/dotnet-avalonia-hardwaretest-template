@@ -50,7 +50,9 @@ public partial class RunTestViewModel
             token => LoadSelectedProgramAsync(cancellationToken: token),
             () => SessionPanel.RefreshSessionSummary(),
             () => IsSelectedProgramReady,
-            () => IsRunning || _runControl.IsRunning);
+            () => IsRunning || _runControl.IsRunning,
+            id => settings.NativeGpibSimulation is not { IsMapped: true } profile
+                || profile.Scenarios?.Any(item => item.ProgramId == id) == true);
         SessionPanel = new OperatorSessionPanelViewModel(
             session,
             settings,

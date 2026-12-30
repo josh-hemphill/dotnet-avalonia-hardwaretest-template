@@ -70,7 +70,7 @@ internal sealed class WorkerStartupConfiguration
         if (verifyFile)
         {
             var raw = PlanExecutionAdmission.ReadSidecar(planPath);
-            ProgramSidecar.RequireSupportedJson(raw);
+            _ = ProgramSidecar.RequireSupportedJson(raw);
             if (JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)?.NativeGpibSimulationScenario != selected.Scenario)
                 throw new InvalidDataException($"Program '{selected.ProgramId}' must declare native GPIB scenario '{selected.Scenario}'.");
             // Also check reused generations. The Worker hashes the exact bytes it parses.

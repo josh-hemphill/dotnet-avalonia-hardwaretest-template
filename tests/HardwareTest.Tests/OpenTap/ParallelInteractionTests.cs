@@ -202,9 +202,9 @@ public sealed class ParallelInteractionTests
         var counting = Task.Run(() => control.WaitForElapsed(soak.Id, TimeSpan.FromSeconds(60), _ => { }, freezes: true));
         await time.Counting.WaitAsync(Limit);
         time.Advance(20);
-        control.Pause();
         control.BeginPendingInteraction(guarded);
         Assert.True(Publish(1));
+        control.Pause();
         Assert.Null(control.ReadPending(guarded.Id, _ => throw new InvalidOperationException("Reading while paused.")));
         Assert.False(Continue(1));
         time.Advance(300); // Nothing counts during the pause.

@@ -1,7 +1,9 @@
 using HardwareTest.Core.Diagnostics;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Features.Settings;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.Shell;
 using HardwareTest.ViewModels.Tests.Fakes;
 using HardwareTest.ViewModels.Tests.Time;
@@ -11,6 +13,71 @@ namespace HardwareTest.ViewModels.Tests;
 
 public sealed class SettingsViewModelTests
 {
+    [Theory]
+    [InlineData("COM4", true)]
+    [InlineData("MOCK::BENCH", false)]
+    [InlineData("MOCK::BENCH", true)]
+    public async Task A_scripted_station_refuses_physical_settings_and_changes_nothing(string address, bool mock)
+    {
+        var root = Directory.CreateTempSubdirectory("scripted-settings-");
+        try
+        {
+            var store = new SettingsStore(root.FullName);
+            await store.LoadAsync();
+            store.AppSettings.UseMockVisa = true;
+            store.AppSettings.NativeGpibEndpoints = [new("GPIB0::7::INSTR")];
+            store.AppSettings.NativeGpibSimulation = new() { Version = 2, Scenarios = [new("meter", "pass", new string('a', 64))] };
+            await store.SaveAppSettingsAsync();
+            Assert.Null(store.LastPersistenceError);
+            var saved = await File.ReadAllTextAsync(store.SettingsPath);
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession()) { UiScheduler = action => action() };
+            await vm.AddSerialEndpointCommand.ExecuteAsync();
+            var row = Assert.Single(vm.SerialEndpoints);
+            (row.Slot, row.Address) = ("fixture", address);
+            vm.UseMockVisa = mock;
+            await vm.SaveCommand.ExecuteAsync();
+
+            var accepted = mock && address != "COM4";
+            Assert.Equal(accepted ? 1 : 0, store.AppSettings.SerialEndpoints.Count);
+            Assert.True(store.AppSettings.UseMockVisa);
+            if (accepted) return;
+            Assert.Contains("approved", vm.Status);
+            Assert.Equal(saved, await File.ReadAllTextAsync(store.SettingsPath));
+
+            // The store refuses it as well, without throwing at whoever saved.
+            store.AppSettings.SerialEndpoints = [new("fixture", "COM4")];
+            await store.SaveAppSettingsAsync();
+            Assert.Contains("mock-only", store.LastPersistenceError);
+            Assert.Equal(saved, await File.ReadAllTextAsync(store.SettingsPath));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void An_unavailable_package_list_gives_its_reason_and_is_retried()
+    {
+        var catalog = new PackageCatalog { Failure = new InvalidOperationException("Worker did not start.") };
+        var vm = new SettingsViewModel(new FakeSettingsStore(), catalog);
+        vm.EnsurePackagesLoaded();
+        Assert.Empty(vm.Packages);
+        Assert.Equal("Instrument package list unavailable. Worker did not start.", vm.Status);
+
+        catalog.Failure = null;
+        vm.EnsurePackagesLoaded();
+        Assert.Equal("Instrument package list refreshed.", vm.Status);
+        catalog.Failure = new InvalidOperationException("Not asked again.");
+        vm.EnsurePackagesLoaded();
+        Assert.Equal("Instrument package list refreshed.", vm.Status);
+    }
+
+    private sealed class PackageCatalog : IOpenTapHostCatalog
+    {
+        public Exception? Failure { get; set; }
+        public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];
+        public IReadOnlyList<OpenTapPackageInfo> ListInstalledPackages() => Failure is null ? [] : throw Failure;
+        public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses() => [];
+    }
+
     [Fact]
     public async Task Native_GPIB_settings_reject_invalid_routes_and_persist_accepted_changes()
     {
@@ -172,9 +239,90 @@ public sealed class SettingsViewModelTests
         vm.NativeGpibEndpoints[0].Address = "GPIB0::9::INSTR";
         vm.UseMockVisa = false;
         await vm.SaveCommand.ExecuteAsync();
+        Assert.Contains("Nothing was saved", vm.Status, StringComparison.Ordinal);
+        Assert.True(store.AppSettings.UseMockVisa);
+        vm.UseMockVisa = true;
+        await vm.AddSerialEndpointCommand.ExecuteAsync();
+        var serial = Assert.Single(vm.SerialEndpoints);
+        serial.Slot = "Fixture serial";
+        serial.Address = "COM3";
+        await vm.SaveCommand.ExecuteAsync();
+        Assert.Contains("Nothing was saved", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(0, store.SaveAppCount);
+        serial.Address = "MOCK::SERIAL";
+        await vm.SaveCommand.ExecuteAsync();
         Assert.Contains("Saved at", vm.Status, StringComparison.Ordinal);
         Assert.True(store.AppSettings.UseMockVisa);
         Assert.Equal(approved, store.AppSettings.NativeGpibEndpoints);
+    }
+
+    [Fact]
+    public async Task Changing_a_native_driver_forgets_its_identity_even_after_the_driver_is_restored()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var meter = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
+            var other = new NativeGpibEndpoint("GPIB0::7::INSTR", DriverId: "keysight.34461a");
+            var identities = new FileStationIdnStore(folder.FullName);
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Other", Resource = other.Address, NativeRoute = other, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "a", SlotName = "Mock", Resource = "MOCK::DMM", IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "b", SlotName = "Mock", Resource = other.Address, UseMockVisa = true, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            identities.Upsert(new() { PlanId = "b", SlotName = "Ordinary", Resource = other.Address, UseMockVisa = false, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            var store = new FakeSettingsStore();
+            store.AppSettings.NativeGpibEndpoints = [meter, other];
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
+
+            store.IsSettingsWritable = false;
+            vm.NativeGpibEndpoints[0].DriverId = "hp.3458a";
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal(5, identities.List().Count);
+
+            store.IsSettingsWritable = true;
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal("hp.3458a", store.AppSettings.NativeGpibEndpoints[0].DriverId);
+            Assert.Equal(["Mock", "Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
+            vm.NativeGpibEndpoints[0].DriverId = meter.DriverId;
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal(meter, store.AppSettings.NativeGpibEndpoints[0]);
+            Assert.Equal(["Mock", "Mock", "Other"], identities.List().Select(item => item.SlotName).Order());
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(FileShare.Read)]
+    [InlineData(FileShare.None)]
+    public async Task A_locked_identity_file_is_reported_and_its_identities_do_not_return(FileShare share)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var meter = new NativeGpibEndpoint("GPIB0::18::INSTR", DriverId: "keysight.34461a");
+            var identities = new FileStationIdnStore(folder.FullName);
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            var store = new FakeSettingsStore();
+            store.AppSettings.NativeGpibEndpoints = [meter];
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession(), identities: identities);
+            vm.NativeGpibEndpoints[0].DriverId = "hp.3458a";
+            using (File.Open(Path.Combine(folder.FullName, FileStationIdnStore.FileName), FileMode.Open, FileAccess.Read, share))
+            {
+                await vm.SaveCommand.ExecuteAsync();
+            }
+            Assert.Equal("hp.3458a", store.AppSettings.NativeGpibEndpoints[0].DriverId);
+            Assert.Contains("Saved at", vm.Status, StringComparison.Ordinal);
+            // Only Windows refuses to replace a file that another program is reading.
+            if (share == FileShare.None || OperatingSystem.IsWindows())
+                Assert.Contains("identities could not be updated", vm.Status, StringComparison.Ordinal);
+            // The first connection comes back, here and after a restart. Its identity must not.
+            identities = new FileStationIdnStore(folder.FullName);
+            Assert.Null(identities.ForgetChangedRoutes([meter]));
+            Assert.Empty(identities.List());
+            identities.Upsert(new() { PlanId = "a", SlotName = "Meter", Resource = meter.Address, NativeRoute = meter, IdnRaw = "A,B,C,D", IdnSummary = "A B" });
+            Assert.Equal("Meter", Assert.Single(new FileStationIdnStore(folder.FullName).List()).SlotName);
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]

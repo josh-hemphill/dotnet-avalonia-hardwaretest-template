@@ -19,8 +19,8 @@ public static class OpenTapWorkerServer
         => RunCoreAsync(input, output, cancellationToken, null, null);
     internal static Task RunIsolatedAsync(Stream input, Stream output, Action expire,
         Func<AppSettings, WorkerTransportComposition>? fixtureComposition = null,
-        Action<string?>? machineScopeValidator = null)
-        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire,
+        Action<string?>? machineScopeValidator = null, Action<OpenTapRunControlState>? beforeRunDispatch = null)
+        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, beforeRunDispatch, expire,
             machineScopeValidator: machineScopeValidator);
 
     internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,

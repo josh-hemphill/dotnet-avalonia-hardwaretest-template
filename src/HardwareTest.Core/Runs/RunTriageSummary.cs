@@ -14,11 +14,11 @@ public sealed class RunTriageSummary
     /// Builds triage from the attempt ledger or the original steps when no ledger was stored.
     public static RunTriageSummary FromRecord(TestRunRecord run)
     {
+        var paths = run.Steps.ToLookup(step => string.IsNullOrWhiteSpace(step.StepPath) ? step.StepId : step.StepPath,
+            StringComparer.OrdinalIgnoreCase);
         var ledgers = run.StepAttempts.Count > 0
             ? run.StepAttempts
-            : [.. run.Steps.GroupBy(step => string.IsNullOrWhiteSpace(step.StepPath) ? step.StepId : step.StepPath,
-                StringComparer.OrdinalIgnoreCase)
-                .Select(group => new StepAttemptSummary
+            : [.. paths.Select(group => new StepAttemptSummary
                 {
                     StepPath = group.Key,
                     StepName = group.First().StepType,
@@ -32,9 +32,7 @@ public sealed class RunTriageSummary
             .ToList();
         var firstFail = chronology.FirstOrDefault(a => !a.Passed && a.OutcomeLabel != ObservationVerdict.Skipped);
         var latest = ledgers
-            .Select(LatestAttempt)
-            .Where(a => a is not null)
-            .Cast<StepResultRecord>()
+            .SelectMany(ledger => LatestAttempts(ledger, paths[ledger.StepPath]))
             .ToList();
         var pathFail = latest.Count(a => a.OutcomeLabel == "Fail");
         var pathError = latest.Count(a => a.OutcomeLabel == "Error");
@@ -58,6 +56,20 @@ public sealed class RunTriageSummary
 
     internal static DateTimeOffset ChronologyInstant(StepResultRecord attempt)
         => attempt.CompletedAt != default ? attempt.CompletedAt : attempt.StartedAt;
+
+    /// Steps that share a name share a path. Each of them has its own latest attempt.
+    private static IEnumerable<StepResultRecord> LatestAttempts(StepAttemptSummary ledger, IEnumerable<StepResultRecord> steps)
+    {
+        // Nearly every path belongs to one step.
+        if (ledger.Attempts.All(attempt => string.Equals(attempt.StepId, ledger.Attempts[0].StepId, StringComparison.OrdinalIgnoreCase)))
+            return LatestAttempt(ledger) is { } latestOfOne ? [latestOfOne] : [];
+        var ids = steps.Select(step => step.StepId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var latest = ledger.Attempts.Where(attempt => ids.Contains(attempt.StepId))
+            .GroupBy(attempt => attempt.StepId, StringComparer.OrdinalIgnoreCase)
+            .Select(same => same.OrderBy(ChronologyInstant).ThenBy(attempt => attempt.AttemptNumber).Last())
+            .ToList();
+        return latest.Count > 1 ? latest : LatestAttempt(ledger) is { } only ? [only] : [];
+    }
 
     private static StepResultRecord? LatestAttempt(StepAttemptSummary ledger)
     {

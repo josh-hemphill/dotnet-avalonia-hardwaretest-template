@@ -93,7 +93,20 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private readonly CancellationToken _shutdownToken;
     private CancellationTokenSource? _runStartup;
     // The application client and its isolated commissioning Worker share the same station.
-    private sealed class PhysicalAvailability { internal int Unavailable; }
+    private sealed class PhysicalAvailability
+    {
+        internal int Unavailable;
+        // How often it became unavailable. The station can recover before anybody asks it here,
+        // so the state alone does not tell which operation was the cause.
+        internal int Failures;
+
+        internal void Fail()
+        {
+            _ = Interlocked.Increment(ref Failures);
+            _ = Interlocked.CompareExchange(ref Unavailable, 1, 0);
+        }
+    }
+
     private PhysicalAvailability PhysicalState { get; init; } = new();
     internal TimeSpan ReadinessTimeout { get; init; } = TimeSpan.FromSeconds(15);
     /// Test-only policy injection used by the separately built Worker fixture. Production
@@ -312,6 +325,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
 
     private void Abort(bool safetyStop, Action? cancelPreparation)
     {
+        StopStationIdentity();
         CancellationTokenSource? startup; long generation; long version; string? attempt;
         long? armedAt = null;
         TaskCompletionSource? permit = null;
@@ -906,12 +920,16 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                         terminalSafetyConfirmed = false;
                     if (!terminalSafetyConfirmed)
                     {
-                        _ = Interlocked.CompareExchange(ref PhysicalState.Unavailable, 1, 0);
+                        PhysicalState.Fail();
                         summary = summary with
                         {
                             Result = RunResult.Error,
                             Verdict = "Error",
-                            ErrorMessage = "Independent station safety did not confirm terminal shutdown; physical reuse is latched unavailable.",
+                            // The identity caller adds recovery guidance after its private
+                            // Worker retires. Keep the query failure it needs to report.
+                            ErrorMessage = method == WorkerProtocol.QueryStationIdentity
+                                ? summary.ErrorMessage ?? "The instrument identity could not be accepted."
+                                : "Independent station safety did not confirm terminal shutdown; physical reuse is latched unavailable.",
                         };
                     }
                 }
@@ -960,7 +978,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 {
                     if (!terminalSafetyConfirmed)
                     {
-                        _ = Interlocked.CompareExchange(ref PhysicalState.Unavailable, 1, 0);
+                        PhysicalState.Fail();
                         TryInvalidatePhysicalRecovery("Physical execution ended without matched terminal station safety feedback.");
                     }
                     if (!await DisablePhysicalEnableOnceAsync("Physical enable retirement failed.").ConfigureAwait(false))
@@ -1263,8 +1281,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         }
         catch (Exception ex)
         {
+            // An empty list means that nothing is installed or connected. Callers show this instead.
             _logger.Warning(ex, "OpenTAP worker {Method} failed.", method);
-            return [];
+            throw;
         }
     }
 
@@ -1768,7 +1787,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private void TryInvalidatePhysicalRecovery(string reason)
     {
         if (_safety is not IPhysicalRunInterlock interlock) return;
-        _ = Interlocked.CompareExchange(ref PhysicalState.Unavailable, 1, 0);
+        PhysicalState.Fail();
         try { interlock.InvalidateRecovery(reason); }
         catch (Exception error)
         {

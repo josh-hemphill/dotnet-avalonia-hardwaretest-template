@@ -28,10 +28,12 @@ public partial class InstrumentsViewModel
     {
         if (_displayedControllers is { } controllers && !IsCurrentInventory(controllers))
             Status = InventoryChanged;
+        ForgetReroutedIdentities();
     }, UiScheduler);
 
     private async Task CheckVisaRuntimeAsync()
     {
+        if (IsBusy) return;
         _operatorSession?.TouchActivity();
         if (_bench is null)
         {

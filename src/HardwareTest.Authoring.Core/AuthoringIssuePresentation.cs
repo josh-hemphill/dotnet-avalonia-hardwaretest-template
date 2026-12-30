@@ -31,6 +31,8 @@ internal static class AuthoringIssuePresentation
         "OPAQUE_REFERENCES" => "Review the imported step's references",
         "LIBRARY_LIFECYCLE_REIMPORT" => "Reimport the instrument lifecycle steps",
         "TF_MISSING_ELAPSED" or "TF_GRID" => "Use a recording with suitable timing",
+        "TF_INPUT" => "Use readings that are finite numbers",
+        "TF_OUTPUT" => "Use a stable filter",
         _ => "Review this finding"
     };
 

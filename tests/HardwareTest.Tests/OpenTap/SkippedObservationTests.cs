@@ -5,6 +5,7 @@ using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Time;
 using MiPdf;
@@ -27,12 +28,13 @@ public sealed class SkippedObservationTests
     }
 
     [AllowAnyChild]
-    private sealed class Container : TestStep
+    private sealed class Container(Action<ResultSource>? publish = null, Verdict terminal = Verdict.Pass) : TestStep
     {
         public override void Run()
         {
+            publish?.Invoke(Results);
             _ = RunChildSteps();
-            UpgradeVerdict(Verdict.Pass);
+            UpgradeVerdict(terminal);
         }
     }
 
@@ -260,6 +262,26 @@ public sealed class SkippedObservationTests
     }
 
     [Theory]
+    [InlineData(false, RunResult.Skipped)]
+    [InlineData(true, RunResult.Passed)]
+    public async Task A_step_with_child_steps_passes_beside_a_skip_only_by_an_evaluated_table(bool evaluated, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var group = new Container(results =>
+        {
+            if (evaluated) results.Publish("Evaluated", ["Name", "Value", "Verdict"], "Level", 1.0, "Pass");
+            else results.Publish("Sample", ["Channel", "Value"], "VDC", 1.0);
+        })
+        { Name = "Group" };
+        group.ChildTestSteps.Add(Skip());
+        var summary = await Execute(temp, new(), group);
+        Assert.Equal(expected, summary.Result);
+        // The Run page shows the group by its own result, and the step in it as skipped.
+        Assert.Equal([evaluated ? "Pass" : "Skipped", "Skipped"], new[] { "Group", "12.4 Memory" }
+            .Select(name => Assert.Single(summary.Steps, step => step.StepPath?.EndsWith(name, StringComparison.Ordinal) == true).Message));
+    }
+
+    [Theory]
     [InlineData(true, Verdict.Pass, "SKIPPED")]
     [InlineData(true, Verdict.Fail, "FAIL")]
     [InlineData(false, Verdict.Pass, "PASS")]
@@ -355,6 +377,470 @@ public sealed class SkippedObservationTests
         Assert.Contains("12.5", text);
     }
 
+    private static Publisher Control(string name, Verdict terminal) => new(_ => { }, terminal) { Name = name };
+    private static Publisher Reading(string table, Verdict terminal)
+        => new(results => results.PublishTable(table, ["Name", "Value"], new[] { "12.6" }, new[] { 1.0 }), terminal) { Name = "Reading" };
+
+    [Fact]
+    public async Task Passing_prompts_and_cleanup_cannot_qualify_an_all_skipped_run()
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), Control("Confirm fixture", Verdict.Pass), Skip(), Control("Shutdown", Verdict.Pass));
+        Assert.Equal(RunResult.Skipped, summary.Result);
+        Assert.Equal(["Pass", "Skipped", "Pass"], summary.Steps.Select(step => step.OutcomeLabel));
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = (await store.LoadAsync(summary.RunId))!;
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        using var pdf = PdfDocument.Open(await reports.CompileReportAsync(saved, ReportKinds.Certification));
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("NOT CERTIFIED", text);
+        Assert.DoesNotContain("FULL SUITE PASSED", text);
+        // A record relabelled as a pass is refused too.
+        saved.Result = RunResult.Passed;
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(saved));
+    }
+
+    [Theory]
+    [InlineData("Pass", RunResult.Passed)]
+    [InlineData("Fail", RunResult.Failed)]
+    [InlineData(null, RunResult.Passed)]
+    public async Task A_group_goes_by_the_row_it_judged_when_the_engine_has_no_verdict_for_it(string? row, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var group = new Container(results => { if (row is not null) results.Publish("Evaluated", ["Name", "Value", "Verdict"], "Level", 1.0, row); }, Verdict.NotSet) { Name = "Group" };
+        group.ChildTestSteps.Add(Skip(terminal: Verdict.NotSet));
+        var summary = await Execute(temp, new(), group, Reading("Scalar", Verdict.Pass));
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal(row ?? "Skipped", Assert.Single(summary.Steps, step => step.StepPath?.EndsWith("Group", StringComparison.Ordinal) == true).Message);
+    }
+
+    [Theory]
+    [InlineData("Scalar", Verdict.Pass, RunResult.Passed)]
+    [InlineData("Scalar", Verdict.NotSet, RunResult.Skipped)]
+    [InlineData("Sample", Verdict.Pass, RunResult.Passed)]
+    public async Task A_step_that_judged_its_own_reading_still_counts_beside_a_skip(string table, Verdict verdict, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), Skip(), Reading(table, verdict));
+        Assert.Equal(expected, summary.Result);
+        await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+    }
+
+    [Theory]
+    [InlineData("Pass", "Fail")]
+    [InlineData("", "Fail")]
+    [InlineData("Fail", "Pass")]
+    public async Task Either_verdict_column_of_an_ordinary_table_blocks_a_pass_beside_a_skip(string verdict, string rowVerdict)
+    {
+        using var temp = new TempDataDirectory();
+        var rail = new Publisher(results => results.PublishTable("Scalar", ["Name", "Value", "Verdict", "RowVerdict"],
+            new[] { "12.5" }, new[] { 1.0 }, new[] { verdict }, new[] { rowVerdict }))
+        { Name = "Rail" };
+        Assert.Equal(RunResult.Failed, (await Execute(temp, new(), Skip(), rail)).Result);
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), rail)).Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_calibration_row_cannot_hide_the_other_verdict_beside_a_skip(bool skipFirst)
+    {
+        using var temp = new TempDataDirectory();
+        var offset = new Publisher(results => results.PublishTable("Scalar", ["Name", "Value", "Verdict", "RowVerdict"],
+            new[] { "cal.dc.offset" }, new[] { 1.0 }, new[] { "Pass" }, new[] { "Fail" }))
+        { Name = "Offset" };
+        var summary = await Execute(temp, new(), skipFirst ? [Skip(), offset] : [offset, Skip()]);
+        Assert.Equal(RunResult.Failed, summary.Result);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        Assert.Equal("Fail", Assert.Single((await store.LoadAsync(summary.RunId))!.Samples, row => !row.IsSkipped).RowVerdict);
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), offset)).Result);
+    }
+
+    [Theory]
+    [InlineData("Scalar", "Name", true)]
+    [InlineData("Scalar", "Name", false)]
+    [InlineData("Sample", "Channel", true)]
+    [InlineData("Capture", "Channel", false)]
+    [InlineData("Analyze", "Average", true)]
+    public async Task A_table_without_its_result_column_blocks_a_pass_beside_a_skip(string table, string column, bool skipFirst)
+    {
+        using var temp = new TempDataDirectory();
+        var lost = new Publisher(results => results.PublishTable(table, [column, "Volts"], new[] { "12.6" }, new[] { 1.0 })) { Name = "Lost" };
+        TestStep[] others = [Skip(), Reading("Sample", Verdict.Pass)];
+        var summary = await Execute(temp, new(), skipFirst ? [.. others, lost] : [lost, .. others]);
+        Assert.Equal(RunResult.Error, summary.Result);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        Assert.Equal(RunResult.Error, (await store.LoadAsync(summary.RunId))!.Result);
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), lost, Reading("Sample", Verdict.Pass))).Result);
+    }
+
+    [Theory]
+    [InlineData("Pass", "Fail", true, RunResult.Error)]
+    [InlineData("Pass", "Fail", false, RunResult.Error)]
+    [InlineData("Pass", null, true, RunResult.Error)]
+    [InlineData("Pass", " pass", true, RunResult.Passed)]
+    public async Task An_evaluated_row_with_two_different_verdicts_never_passes_beside_a_skip(string verdict, string? row, bool skipFirst, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var both = new Publisher(results => results.PublishTable("Evaluated", ["Name", "Value", "Verdict", "RowVerdict"],
+            new[] { "12.5" }, new[] { 1.0 }, new[] { verdict }, new[] { row }))
+        { Name = "Both" };
+        var summary = await Execute(temp, new(), skipFirst ? [Skip(), both] : [both, Skip()]);
+        Assert.Equal(expected, summary.Result);
+        await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), both)).Result);
+    }
+
+    [Theory]
+    [InlineData("1", RunResult.Passed)]
+    [InlineData("null", RunResult.Error)]
+    [InlineData("DBNull", RunResult.Error)]
+    [InlineData("NaN", RunResult.Error)]
+    [InlineData("1,Infinity", RunResult.Error)]
+    [InlineData("1,bad", RunResult.Error)]
+    [InlineData("true", RunResult.Error)]
+    [InlineData("false", RunResult.Error)]
+    [InlineData("1,true", RunResult.Error)]
+    [InlineData("state", RunResult.Error)]
+    [InlineData("", RunResult.Skipped)]
+    public async Task An_analysis_without_a_finite_mean_never_passes_beside_a_skip(string means, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        object?[] cells = [.. means.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(cell => cell switch
+        {
+            "null" => (object?)null,
+            "DBNull" => DBNull.Value,
+            "NaN" => double.NaN,
+            "Infinity" => double.PositiveInfinity,
+            "true" => true,
+            "false" => false,
+            "state" => Verdict.Pass,
+            _ => cell,
+        })];
+        var analysis = new Publisher(results => results.PublishTable("Analyze", ["Mean"], cells)) { Name = "Analysis" };
+        TestStep[] others = [Skip(), Reading("Sample", Verdict.NotSet)];
+        var store = new FileRunStore(temp.RunsDirectory);
+        foreach (var skipFirst in new[] { true, false })
+        {
+            var summary = await Execute(temp, new(), skipFirst ? [.. others, analysis] : [analysis, .. others]);
+            Assert.Equal(expected, summary.Result);
+            await store.SaveAsync(Record(summary));
+            Assert.Equal(expected, (await store.LoadAsync(summary.RunId))!.Result);
+        }
+        // Without a skip the step's own result decides, as before.
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), Reading("Sample", Verdict.NotSet), analysis)).Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Analysis_steps_refuse_an_empty_reading(bool average)
+    {
+        using var temp = new TempDataDirectory();
+        var source = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value", "ElapsedMs"],
+            new[] { "VDC", "VDC" }, new object?[] { 12.0, null }, new[] { 0.0, 5.0 }), Verdict.NotSet)
+        { Name = "Source" };
+        TestStep check = average
+            ? new ChannelAverageStep { InputChannel = "VDC", ProducerStepId = source.Id, Channel = "Mean", Threshold = 0 }
+            : new ApplyTransferFunctionStep { InputChannel = "VDC", Channel = "Filtered", Numerator = [1], Denominator = [1], TsSeconds = 0.005 };
+        var summary = await Execute(temp, new(), Skip(), source, check);
+        Assert.Equal(RunResult.Failed, summary.Result);
+        Assert.DoesNotContain(summary.Samples, row => row.MetricKey is "Mean" or "Filtered");
+    }
+
+    [Theory]
+    [InlineData("Sample", true)]
+    [InlineData("Sample", false)]
+    [InlineData("Scalar", true)]
+    [InlineData("Scalar", false)]
+    [InlineData("Evaluated", true)]
+    [InlineData("Evaluated", false)]
+    [InlineData("mixed", true)]
+    [InlineData("mixed", false)]
+    public async Task A_boolean_or_a_named_state_is_not_a_reading_beside_a_skip(string table, bool state)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        object value = state ? Verdict.Pass : true;
+        foreach (var valueFirst in new[] { true, false })
+        {
+            object[] beside = valueFirst ? [value, null!] : [value, true];
+            var reading = new Publisher(results =>
+            {
+                switch (table)
+                {
+                    case "Sample":
+                        results.PublishTable(table, ["Channel", "Value"], new[] { "VDC" }, new[] { value });
+                        break;
+                    case "Scalar":
+                        results.PublishTable(table, ["Name", "Value"], new[] { "Level" }, new[] { value });
+                        break;
+                    case "Evaluated":
+                        results.PublishTable(table, ["Name", "Value", "Verdict"], new[] { "Level" }, new[] { value }, new[] { "Pass" });
+                        break;
+                    default:
+                        results.PublishTable("Evaluated", ["Name", "Value", "Verdict", "SkipReason"], new[] { "Level", "Erase" },
+                            beside, new[] { "Pass", "Skipped" }, new[] { "", "Not fitted" });
+                        break;
+                }
+            })
+            { Name = "Reading" };
+            var summary = await Execute(temp, new(), valueFirst ? [reading, Skip()] : [Skip(), reading]);
+            Assert.Equal(RunResult.Error, summary.Result);
+            await store.SaveAsync(Record(summary));
+            var saved = (await store.LoadAsync(summary.RunId))!;
+            Assert.Equal(RunResult.Error, saved.Result);
+            Assert.Equal(Convert.ToDouble(value), Assert.Single(saved.Samples, sample => !sample.IsSkipped).Value);
+        }
+    }
+
+    [Theory]
+    [InlineData("null", RunResult.Skipped)]
+    [InlineData("DBNull", RunResult.Skipped)]
+    [InlineData("zero", RunResult.Passed)]
+    public async Task An_empty_reading_is_not_a_zero_beside_a_skip(string cell, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var reading = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value"], new[] { "VDC" },
+            new object?[] { cell switch { "null" => null, "DBNull" => DBNull.Value, _ => 0.0 } }))
+        { Name = "Reading" };
+        var summary = await Execute(temp, new(), Skip(), reading);
+        Assert.Equal(expected, summary.Result);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var row = Assert.Single((await store.LoadAsync(summary.RunId))!.Samples, sample => !sample.IsSkipped);
+        Assert.Equal(cell == "zero" ? 0 : double.NaN, row.Value);
+    }
+
+    [Fact]
+    public async Task The_step_decides_whether_a_reading_may_be_missing_beside_a_skip()
+    {
+        using var temp = new TempDataDirectory();
+        foreach (var verdict in new[] { Verdict.Pass, Verdict.Fail })
+        {
+            var reading = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value"],
+                new[] { "VDC", "VDC" }, new object?[] { 1.0, null }), verdict)
+            { Name = "Reading" };
+            Assert.Equal(verdict == Verdict.Pass ? RunResult.Passed : RunResult.Failed, (await Execute(temp, new(), Skip(), reading)).Result);
+        }
+    }
+
+    [Fact]
+    public async Task An_unreadable_reading_blocks_a_pass_beside_a_skip()
+    {
+        using var temp = new TempDataDirectory();
+        var reading = new Publisher(results => results.PublishTable("Sample", ["Channel", "Value"],
+            new[] { "VDC", "VDC" }, new[] { "1", "bad" }))
+        { Name = "Reading" };
+        var summary = await Execute(temp, new(), Skip(), reading);
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.Equal([1.0, double.NaN], summary.Samples.Where(row => !row.IsSkipped).Select(row => row.Value));
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), reading)).Result);
+    }
+
+    [Fact]
+    public async Task An_analysis_of_another_steps_readings_counts_beside_a_skip()
+    {
+        using var temp = new TempDataDirectory();
+        var analysis = new Publisher(results => results.Publish("Analyze", ["Mean", "Threshold"], 1.0, 0.5)) { Name = "Analyze" };
+        var summary = await Execute(temp, new(), Skip(), Reading("Sample", Verdict.NotSet), analysis);
+        Assert.Equal(RunResult.Passed, summary.Result);
+        await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+    }
+
+    [Fact]
+    public async Task A_mean_that_cannot_be_read_replaces_the_mean_of_the_previous_repeat()
+    {
+        using var temp = new TempDataDirectory();
+        var frames = new Frames();
+        var step = new Publisher(results =>
+        {
+            foreach (var means in new object?[][] { [1.0], [double.NaN], [2.0], [], ["bad"] })
+                results.PublishTable("Analyze", ["Mean"], means);
+            results.Publish("Analyze", ["Peak"], 3.0);
+        })
+        { Name = "Analysis" };
+        _ = await Execute(temp, frames, step);
+        // The step and its row keep their text when a frame has none.
+        Assert.Equal(["mean=1.0000", "mean=unavailable", "mean=2.0000", "mean=unavailable", "mean=unavailable", null],
+            frames.Items.Where(frame => frame.StatusText == "Analyze").Select(frame => frame.KeyValue));
+    }
+
+    [Fact]
+    public async Task An_analysis_without_any_reading_cannot_qualify_a_skip()
+    {
+        using var temp = new TempDataDirectory();
+        var analysis = new Publisher(results => results.Publish("Analyze", ["Mean", "Threshold"], 1.0, 0.5)) { Name = "Analyze" };
+        var summary = await Execute(temp, new(), Skip(), analysis);
+        Assert.Equal(RunResult.Skipped, summary.Result);
+        await new FileRunStore(temp.RunsDirectory).SaveAsync(Record(summary));
+    }
+
+    [Theory]
+    [InlineData("Fail", "Verdict", true, RunResult.Failed)]
+    [InlineData("Fail", "Verdict", false, RunResult.Failed)]
+    [InlineData("Fail", "RowVerdict", true, RunResult.Failed)]
+    [InlineData("Fail", "RowVerdict", false, RunResult.Failed)]
+    [InlineData("Error", "Verdict", true, RunResult.Error)]
+    [InlineData("Cancelled", "Verdict", false, RunResult.Cancelled)]
+    [InlineData("FAIL", "Verdict", true, RunResult.Failed)]
+    [InlineData(" fail ", "RowVerdict", false, RunResult.Failed)]
+    [InlineData("Pass", "Verdict", true, RunResult.Passed)]
+    public async Task An_ordinary_table_with_a_negative_row_blocks_a_passing_step_beside_a_skip(
+        string verdict, string column, bool skipFirst, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var rail = new Publisher(results => results.PublishTable("Scalar", ["Name", "Value", column],
+            new[] { "12.5", "12.6" }, new[] { 1.0, 2.0 }, new[] { verdict, "Pass" }))
+        { Name = "Rail" };
+        var summary = await Execute(temp, new(), skipFirst ? [Skip(), rail] : [rail, Skip()]);
+        Assert.Equal(expected, summary.Result);
+        var label = verdict.Trim().Equals("Fail", StringComparison.OrdinalIgnoreCase) ? "Fail" : verdict;
+        Assert.Equal(label, summary.Steps[skipFirst ? 1 : 0].OutcomeLabel);
+        Assert.Equal("Skipped", summary.Steps[skipFirst ? 0 : 1].OutcomeLabel);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = (await store.LoadAsync(summary.RunId))!;
+        Assert.Equal(expected, saved.Result);
+        Assert.Equal(verdict == "Pass" ? null : label, Assert.Single(saved.Samples, row => row.MetricKey == "12.5").RowVerdict);
+        // Without a skip, the step's own result still decides.
+        rail = new Publisher(results => results.PublishTable("Scalar", ["Name", "Value", column],
+            new[] { "12.5" }, new[] { 1.0 }, new[] { verdict }))
+        { Name = "Rail" };
+        summary = await Execute(temp, new(), rail);
+        Assert.Equal(RunResult.Passed, summary.Result);
+        Assert.Null(Assert.Single(summary.Samples).RowVerdict);
+    }
+
+    [Theory]
+    [InlineData("bad", "Verdict", true)]
+    [InlineData("bad", "Verdict", false)]
+    [InlineData("bad", "RowVerdict", true)]
+    [InlineData("bad", "RowVerdict", false)]
+    [InlineData(null, "Verdict", true)]
+    [InlineData(null, "Verdict", false)]
+    [InlineData(null, "RowVerdict", true)]
+    [InlineData(null, "RowVerdict", false)]
+    public async Task Rows_lost_from_an_ordinary_table_block_a_pass_beside_a_skip(string? unreadable, string column, bool skipFirst)
+    {
+        using var temp = new TempDataDirectory();
+        // The failed row either cannot be converted or comes in a table without values.
+        var rail = new Publisher(results =>
+        {
+            if (unreadable is not null)
+            {
+                results.PublishTable("Scalar", ["Name", "Value", column],
+                    new[] { "12.5", "12.6" }, new[] { "1", unreadable }, new[] { "Pass", "Fail" });
+                return;
+            }
+            results.PublishTable("Scalar", ["Name", "Value"], new[] { "12.5" }, new[] { 1.0 });
+            results.PublishTable("Scalar", ["Name", column], new[] { "12.6" }, new[] { "Fail" });
+        })
+        { Name = "Rail" };
+        var summary = await Execute(temp, new(), skipFirst ? [Skip(), rail] : [rail, Skip()]);
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.Equal("Error", summary.Steps[skipFirst ? 1 : 0].OutcomeLabel);
+        Assert.Contains("incomplete observation evidence", summary.ErrorMessage, StringComparison.Ordinal);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = (await store.LoadAsync(summary.RunId))!;
+        Assert.Equal(RunResult.Error, saved.Result);
+        Assert.Contains(saved.Samples, row => row.MetricKey == "12.5");
+        if (unreadable is not null)
+            Assert.True(double.IsNaN(Assert.Single(saved.Samples, row => row.MetricKey == "12.6").Value));
+        // Without a skip, the step's own result still decides.
+        Assert.Equal(RunResult.Passed, (await Execute(temp, new(), new Publisher(results => results.PublishTable("Scalar",
+            ["Name", "Value", column], new[] { "12.5" }, new[] { "bad" }, new[] { "Fail" })))).Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task One_step_can_take_a_reading_and_explain_a_skip_in_separate_tables(bool skipFirst)
+    {
+        using var temp = new TempDataDirectory();
+        static void Explain(ResultSource results)
+        {
+            results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"], new[] { "12.4" }, new[] { "NA" }, new[] { "No fixture" });
+        }
+        var summary = await Execute(temp, new(), new Publisher(results =>
+        {
+            if (skipFirst) Explain(results);
+            results.PublishTable("Scalar", ["Name", "Value"], new[] { "12.6" }, new[] { 1.0 });
+            if (!skipFirst) Explain(results);
+        }));
+        Assert.Equal(RunResult.Passed, summary.Result);
+        var step = Assert.Single(summary.Steps);
+        Assert.Equal("Pass", step.OutcomeLabel);
+        Assert.Contains("No fixture", step.OutcomeDetail);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = (await store.LoadAsync(summary.RunId))!;
+        Assert.Equal(RunResult.Passed, saved.Result);
+        Assert.Equal(1, saved.Samples.Count(row => row.IsSkipped));
+    }
+
+    [Theory]
+    [InlineData(true, RunResult.Passed)]
+    [InlineData(false, RunResult.Skipped)]
+    public async Task A_completed_step_without_a_verdict_does_not_hold_the_run_open(bool measured, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var steps = new List<TestStep> { Control("Settle", Verdict.NotSet), Skip() };
+        if (measured) steps.Add(Reading("Scalar", Verdict.Pass));
+        var summary = await Execute(temp, new(), [.. steps]);
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal("Pass", summary.Steps[0].OutcomeLabel);
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = Record(summary);
+        await store.SaveAsync(run);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        _ = Assert.Single(await reports.GenerateReportsAsync(run, [ReportKinds.Status]));
+    }
+
+    [Theory]
+    [InlineData("bad", "Fail", RunResult.Error)]
+    [InlineData("bad", "Pass", RunResult.Error)]
+    [InlineData(null, "Pass", RunResult.Error)]
+    [InlineData(null, "Fail", RunResult.Failed)]
+    public async Task A_legacy_table_with_a_skip_keeps_and_reports_an_unreadable_row(string? reading, string verdict, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable("Scalar",
+            ["Name", "Value", "Verdict", "SkipReason"], new[] { "1", "2", "3" }, new[] { "1", reading, "0" },
+            new[] { "Pass", verdict, "NA" }, new[] { "", "", "Refurbished" })));
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal(["1", "2", "3"], summary.Samples.Select(row => row.MetricKey));
+        Assert.True(double.IsNaN(summary.Samples[1].Value));
+        Assert.Equal(verdict, summary.Samples[1].RowVerdict);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(8)]
+    public async Task A_suite_report_accepts_an_older_member_with_an_unexplained_NA(int schema)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var member = new TestRunRecord
+        {
+            SchemaVersion = schema,
+            RunId = "older",
+            PlanName = "Older",
+            Result = RunResult.Passed,
+            Samples = [new() { MetricKey = "12.4", Value = 0, RowVerdict = "NA" }],
+        };
+        await store.SaveAsync(member);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        var path = await reports.GenerateSuitePdfAsync(new SuiteRunRecord
+        { SuiteRunId = "suite", SuiteName = "Suite", Result = RunResult.Passed, PlanRuns = [member] });
+        using var pdf = PdfDocument.Open(await File.ReadAllBytesAsync(path));
+        Assert.Contains("12.4", PdfTextExtractor.ExtractText(pdf).Replace("\u200b", ""));
+    }
+
     [Fact]
     public async Task Legacy_not_set_and_invalid_data_without_a_skip_keep_engine_semantics()
     {
@@ -366,13 +852,15 @@ public sealed class SkippedObservationTests
         Assert.False(Assert.Single(summary.Samples).IsSkipped);
     }
 
-    [Fact]
-    public async Task Conflicting_verdict_columns_cannot_turn_a_skip_into_a_pass()
+    [Theory]
+    [InlineData("Pass")]
+    [InlineData("Skipped")]
+    public async Task Two_verdict_columns_beside_a_skip_never_pass(string verdict)
     {
         using var temp = new TempDataDirectory();
         var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable("Evaluated",
             ["Name", "Value", "Verdict", "RowVerdict", "SkipReason"], new[] { "12.4" }, new[] { 1.0 },
-            new[] { "Pass" }, new[] { "Skipped" }, new[] { "No fixture" })));
+            new[] { verdict }, new[] { "Skipped" }, new[] { "No fixture" })));
         Assert.Equal(RunResult.Error, summary.Result);
         Assert.True(Assert.Single(summary.Samples).IsSkipped);
     }

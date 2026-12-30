@@ -3,6 +3,7 @@ using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using ReactiveUI;
+using ReactiveUI.SourceGenerators;
 
 namespace HardwareTest.Features.Instruments;
 
@@ -22,6 +23,37 @@ public partial class InstrumentsViewModel
             && record.SimulationDigest == _inventory?.SimulationDigest(program.Id));
     }
 
+    private string FindIdentity(SlotOverrideItemViewModel slot, IReadOnlyList<StationIdnRecord> identities)
+    {
+        if (slot.IsStationSerial || slot.Program is not { } program
+            || slot.ConfigurationIssue.Length > 0 || slot.ConfigurationWarning.Length > 0)
+        {
+            return string.Empty;
+        }
+        var identity = identities.FirstOrDefault(record => string.Equals(record.PlanId, slot.PlanId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(record.SlotName, slot.SlotName, StringComparison.OrdinalIgnoreCase));
+        return identity?.UseMockVisa == slot.UseMockVisa && MatchesIdentity(identity, program, slot.EffectiveResource)
+            ? identity.IdnSummary : string.Empty;
+    }
+
+    // The slots keep their unsaved edits when settings are saved elsewhere, but not an identity
+    // that was read through a route those settings no longer have.
+    private void ForgetReroutedIdentities()
+    {
+        if (!SlotOverrides.Any(slot => slot.HasLastIdn)) return;
+        StationSlotInventory? saved = null;
+        try
+        {
+            saved = new(_settingsStore.AppSettings, _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException) { /* No route is known to be the same. */ }
+        foreach (var slot in SlotOverrides.Where(slot => slot.HasLastIdn))
+        {
+            if (saved is null || saved.NativeRoute(slot.EffectiveResource) != _inventory?.NativeRoute(slot.EffectiveResource))
+                slot.LastIdnSummary = string.Empty;
+        }
+    }
+
     private async Task QueryNativeIdentityAsync(StationSlotInventory inventory, NativeGpibEndpoint route)
     {
         const string manual = "Verify the model and asset label manually.";
@@ -29,10 +61,14 @@ public partial class InstrumentsViewModel
         var slot = SelectedSlot;
         bool Unambiguous()
         {
-            return SlotOverrides.Count(item =>
-                string.Equals(item.PlanId, slot?.PlanId, StringComparison.OrdinalIgnoreCase)
-                && (string.Equals(item.SlotName, slot?.SlotName, StringComparison.OrdinalIgnoreCase)
-                    || item.EffectiveResource == route.Address)) == 1;
+            return slot is not null && SlotOverrides.Contains(slot) && SlotsSharing(slot, route.Address).Length == 0;
+        }
+
+        if (slot?.EffectiveResource == route.Address && SlotsSharing(slot, route.Address) is { Length: > 0 } sharing)
+        {
+            Status = $"{slot.SlotName} shares {route.Address} with {string.Join(", ", sharing.Select(item => item.SlotName).Distinct())}. "
+                + "Bind each slot to its own address to query it. " + manual;
+            return;
         }
 
         if (_hostCatalog is not IOpenTapStationIdentity worker
@@ -82,23 +118,29 @@ public partial class InstrumentsViewModel
             if (!ReferenceEquals(inventory, _inventory) || !ReferenceEquals(SelectedSlot, slot) || !SlotOverrides.Contains(slot)
                 || !ReferenceEquals(visa, SelectedVisa) || !ReferenceEquals(openTap, SelectedOpenTap)
                 || slot.BindingVersion != version || slot.SupportsIdentityQuery != true || slot.EffectiveResource != route.Address
-                || !Unambiguous() || !CurrentSession() || (_visaModeController?.EffectiveUseMockVisa ?? settings.UseMockVisa) != slot.UseMockVisa)
+                || !Unambiguous() || !CurrentSession() || !settings.NativeGpibEndpoints.Contains(route)
+                || (_visaModeController?.EffectiveUseMockVisa ?? settings.UseMockVisa) != slot.UseMockVisa)
             {
                 throw new InvalidOperationException(changed);
             }
-            target.RequireCurrent(settings);
         }
 
         try
         {
             IsBusy = true;
+            IsQueryingIdentity = true;
             Status = $"Querying {slot.SlotName} through its native driver…";
             RequireCurrent();
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-            await worker.QueryStationIdentityAsync(target, dut, reply => RunOnUiAsync(() =>
+            // The Worker client checks the program and its files again before it publishes.
+            await worker.QueryStationIdentityAsync(target, dut,
+                (reply, stop) => RunOnUiAsync(() => Record(reply, stop)), deadline.Token).ConfigureAwait(false);
+
+            void Record(StationIdentityReply reply, CancellationToken stop)
             {
-                deadline.Token.ThrowIfCancellationRequested();
                 RequireCurrent();
+                // Covers the deadline and Stop, which can arrive while the files are read.
+                stop.ThrowIfCancellationRequested();
                 if (reply.Target != target) throw new InvalidOperationException(changed);
                 var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(reply.Identity);
                 if (string.IsNullOrWhiteSpace(summary)) throw new InvalidOperationException("The instrument returned no identity.");
@@ -106,7 +148,7 @@ public partial class InstrumentsViewModel
                 Status = recorded ? $"Recorded {summary} for {slot.PlanDisplayName} / {slot.SlotName} at {route.Address}."
                     : $"Identity {summary} at {route.Address}. No station record was saved.";
                 RefreshCommission();
-            }), deadline.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -118,12 +160,46 @@ public partial class InstrumentsViewModel
         }
         finally
         {
-            await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
+            await RunOnUiAsync(() => { IsQueryingIdentity = false; IsBusy = false; }).ConfigureAwait(false);
         }
+    }
+
+    /// A physical query asserts the station's enable, so the shell Stop must reach it.
+    [Reactive] private bool _isQueryingIdentity;
+
+    public void StopIdentityQuery()
+    {
+        if (!IsQueryingIdentity || _hostCatalog is not IOpenTapStationIdentity worker) return;
+        Status = "Stopping the identity query…";
+        worker.StopStationIdentity();
+    }
+
+    // What an earlier refresh or save still has to forget knows only the addresses of that time,
+    // and would also remove an identity recorded now for an edited one. A query waits for it, and
+    // opens nothing if somebody chose another target meanwhile.
+    private async Task<bool> IdentitiesForgottenAsync()
+    {
+        if (_forgetting.IsCompleted) return true;
+        object?[] Target()
+        {
+            return [_inventory, SelectedVisa, SelectedOpenTap, SelectedSlot, SelectedSlot?.BindingVersion];
+        }
+
+        var target = Target();
+        IsBusy = true;
+        Status = "Updating the recorded identities before the query…";
+        while (!_forgetting.IsCompleted)
+            await _forgetting.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        IsBusy = false;
+        // Discovery that a mode change asked for can start right away.
+        if (!IsBusy && target.SequenceEqual(Target())) return true;
+        Status = "The selection changed before the query began. Check it and query again.";
+        return false;
     }
 
     private async Task QuerySelectedIdnAsync()
     {
+        if (IsBusy || !await IdentitiesForgottenAsync()) return;
         var queriedVisa = SelectedVisa;
         var queriedOpenTap = SelectedOpenTap;
         var address = queriedVisa?.Resource ?? queriedOpenTap?.Address;
@@ -145,7 +221,11 @@ public partial class InstrumentsViewModel
             return;
         }
 
-        if (!supports)
+        // An alias says nothing about its interface, so look at the device it stands for.
+        var inventory = _inventory;
+        var route = inventory?.NativeRoute(address);
+        var target = inventory?.ResolveManagedQueryAddress(address);
+        if (!supports && route is null && target is null)
         {
             Status = $"Skipping *IDN? for '{address}' (interface not typically message-based). Verify the model and asset label manually.";
             return;
@@ -154,9 +234,7 @@ public partial class InstrumentsViewModel
         // An explicitly selected matching slot identifies the diagnostic target.
         // Discovery alone must account for every matching declaration, rather
         // than depend on the display ordering of shared-address slots.
-        var inventory = _inventory;
-        var target = inventory?.ResolveManagedQueryAddress(address);
-        var boundSlots = SlotsForIdentityQuery(address, inventory?.NativeRoute(address)?.Address ?? target, out var queriedSlot);
+        var boundSlots = SlotsForIdentityQuery(address, route?.Address ?? target, out var queriedSlot);
         if (boundSlots.Any(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
             || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)))
         {
@@ -166,9 +244,9 @@ public partial class InstrumentsViewModel
                 + ". Verify the model and asset label manually.";
             return;
         }
-        if (inventory?.NativeRoute(address) is { } route)
+        if (route is not null)
         {
-            await QueryNativeIdentityAsync(inventory, route).ConfigureAwait(false);
+            await QueryNativeIdentityAsync(inventory!, route).ConfigureAwait(false);
             return;
         }
 

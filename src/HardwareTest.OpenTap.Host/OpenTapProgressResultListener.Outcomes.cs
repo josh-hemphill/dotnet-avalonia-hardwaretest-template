@@ -72,13 +72,6 @@ internal sealed partial class ProgressResultListener
         step.Passed = wait.Outcome == TimedWaitResult.Completed;
     }
 
-    private void MarkSkipped(Guid id, StepResultRecord step, HashSet<StepResultRecord> latest)
-    {
-        step.Message = _completedVerdicts[id] = ObservationVerdict.Skipped;
-        step.Passed = false;
-        if (latest.Contains(step)) Republish(step);
-    }
-
     private void Republish(StepResultRecord step)
     {
         var status = step.Message!;

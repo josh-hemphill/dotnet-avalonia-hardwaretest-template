@@ -85,6 +85,10 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (args.PropertyName == nameof(RunExecutionViewModel.AllowsTransportPause)) RaiseTransportProps();
         };
+        Instruments.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(InstrumentsViewModel.IsQueryingIdentity)) RaiseTransportProps();
+        };
         PauseResumeCommand = ReactiveCommand.CreateFromTask(PauseResumeAsync);
         PauseCommand = ReactiveCommand.Create(Pause);
         ResumeCommand = ReactiveCommand.Create(Resume);
@@ -165,8 +169,8 @@ public partial class MainWindowViewModel : ReactiveObject
         ? wait.Pause == WaitPausePolicy.Never && IsPaused ? WaitPausePolicy.AfterWait : wait.Pause : null;
     /// The countdown runs by itself and the author allows no pause, so the button can only show it.
     private bool IsUnpausableWait => RunningWait == WaitPausePolicy.Never;
-    /// A pause also stops the live reading that a prompt needs before it can continue.
-    private bool IsReadingPaused => IsPaused && IsAwaitingOperator && _openTap.PendingInteraction?.Readout is { RequireInRange: true };
+    /// Pause can cross a prompt that shows a live reading. Its readings stop until Resume.
+    private bool IsReadingPaused => IsPaused && IsAwaitingOperator && _openTap.PendingInteraction is { Wait: null, Readout: not null };
     /// A prompt takes over the transport button unless it is a wait that the author made pausable or it needs the run to resume.
     private bool PromptOwnsTransport => IsAwaitingOperator && !IsReadingPaused && RunningWait is null or WaitPausePolicy.Never;
 
@@ -175,7 +179,7 @@ public partial class MainWindowViewModel : ReactiveObject
         || (IsRunning && (RunTest.Run.AllowsTransportPause || _openTap.IsExecuting)));
 
     /// Footer Stop matches the Run header: abort a run or cancel an in-panel prompt.
-    public bool CanSafetyStop => IsRunning || IsAwaitingOperator;
+    public bool CanSafetyStop => IsRunning || IsAwaitingOperator || Instruments.IsQueryingIdentity;
 
     /// Pause glyph when not soft-paused and not awaiting (including idle affordance).
     public bool ShowPauseIcon => !IsPaused && !PromptOwnsTransport;
@@ -222,7 +226,6 @@ public partial class MainWindowViewModel : ReactiveObject
         get
         {
             if (IsUnpausableWait) return "Show the timed wait on Run";
-
             if (RunningWait == WaitPausePolicy.AfterWait) return IsPaused ? "Don't pause after this wait" : "Pause after wait. The countdown keeps running.";
             if (RunningWait == WaitPausePolicy.FreezeCountdown) return IsPaused ? "Resume the countdown" : "Pause the countdown";
             if (PromptOwnsTransport)
@@ -235,14 +238,7 @@ public partial class MainWindowViewModel : ReactiveObject
         }
     }
 
-    public string SafetyStopLabel
-    {
-        get
-        {
-            if (IsSafetyStopping) return "Cancel shutdown";
-            return StopRunCopy.Label;
-        }
-    }
+    public string SafetyStopLabel => IsSafetyStopping ? "Cancel shutdown" : StopRunCopy.Label;
 
     public string SafetyStopTip
     {
@@ -285,7 +281,7 @@ public partial class MainWindowViewModel : ReactiveObject
             return "Paused";
         }
 
-        return RunControl.IsRunning ? "Running" : "Idle";
+        return RunControl.IsRunning ? "Running" : Instruments.IsQueryingIdentity ? "Querying identity" : "Idle";
     }
 
     /// Assertive while Stop is in progress. Off while awaiting so the prompt card
@@ -579,6 +575,7 @@ public partial class MainWindowViewModel : ReactiveObject
 
         if (!RunControl.IsRunning && !IsAwaitingOperator)
         {
+            Instruments.StopIdentityQuery();
             return;
         }
 

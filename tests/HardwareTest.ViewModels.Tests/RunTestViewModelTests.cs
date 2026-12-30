@@ -129,6 +129,122 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData(RunResult.Failed, RunResult.Passed, false)]
+    [InlineData(RunResult.Passed, RunResult.Failed, false)]
+    [InlineData(RunResult.Failed, RunResult.Skipped, false)]
+    [InlineData(RunResult.Failed, RunResult.Unknown, true)]
+    [InlineData(RunResult.Failed, RunResult.Passed, true)]
+    public async Task Only_a_run_of_every_step_replaces_the_result_of_the_program(RunResult first, RunResult second, bool every)
+    {
+        OpenTapStepNode Tree()
+        {
+            return new()
+            {
+                Id = "root",
+                Name = "Sample Hardware Suite",
+                Path = "Sample Hardware Suite",
+                IsStage = true,
+                Children = [new() { Id = "rail", Name = "Rail", Path = "Sample Hardware Suite/Rail" }, new() { Id = "sweep", Name = "Sweep", Path = "Sample Hardware Suite/Sweep" }],
+            };
+        }
+        var result = first;
+        var tap = new FakeOpenTapSession(preloadSample: false)
+        {
+            SampleTreeFactory = Tree,
+            RunResponse = id => new OpenTapRunSummary
+            {
+                RunId = id,
+                PlanName = "Suite",
+                Result = result,
+                // No step shows why the run failed, as with a spectrum envelope.
+                Steps = result == RunResult.Skipped ? [] : [new() { StepId = "rail", StepPath = "Sample Hardware Suite/Rail", Passed = true, Message = "Pass" },
+                    new() { StepId = "sweep", StepPath = "Sample Hardware Suite/Sweep", Passed = true, Message = "Pass" }],
+            },
+        };
+        using var store = new FakeRunStore();
+        var vm = CreateVm(tap, settings: new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true }, store: store);
+        vm.IsEngineerDebugMode = true;
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        (string, bool) Program()
+        {
+            var program = Assert.Single(vm.StepTree.Stages, stage => stage.Step is null);
+            return (program.ChipText, program.ProgressText.EndsWith("last full run", StringComparison.Ordinal));
+        }
+        await vm.Run.RunCommand.ExecuteAsync();
+        var kept = first == RunResult.Failed ? ("Fail", true) : ("Pass", false);
+        Assert.Equal(kept, Program());
+
+        result = second;
+        if (!every) Assert.True(tap.TrySetStepEnabled("Sample Hardware Suite/Sweep", false));
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(every ? RunExecutionScopes.FullSuite : RunExecutionScopes.DiagnosticSelection, (await store.LoadAsync(vm.LastRunId!))!.ExecutionScope);
+        Assert.Equal(every && second == RunResult.Passed ? ("Pass", false) : kept, Program());
+    }
+
+    [Theory]
+    [InlineData("Error", RunResult.Error, "Cancelled", RunResult.Cancelled)]
+    [InlineData("Fail", RunResult.Failed, "Error", RunResult.Error)]
+    [InlineData("Pass", RunResult.Passed, "Fail", RunResult.Failed)]
+    public async Task A_run_that_stops_early_shows_nothing_of_the_run_before_it(string before, RunResult first, string stopped, RunResult second)
+    {
+        const string suite = "Sample Hardware Suite";
+        static OpenTapStepNode Group(string name)
+        {
+            return new() { Id = name, Name = name, Path = $"{suite}/{name}", IsStage = true, Children = [new() { Id = name + "-step", Name = "Step", Path = $"{suite}/{name}/Step" }] };
+        }
+        static StepResultRecord[] Results(string name, string verdict)
+        {
+            return [new() { StepId = name + "-step", StepPath = $"{suite}/{name}/Step", Passed = verdict == "Pass", Message = verdict },
+                new() { StepId = name, StepPath = $"{suite}/{name}", Passed = verdict == "Pass", Message = verdict }];
+        }
+        RunTestViewModel? board = null;
+        // The program and its two groups.
+        string[] Shown()
+        {
+            var program = Assert.Single(board!.StepTree.Stages, stage => stage.Step is null);
+            return [program.ChipText, .. board.StepTree.FullHierarchy[0].Children.Select(group => group.ChipText)];
+        }
+        var runs = 0;
+        string[] starting = [], running = [];
+        var listed = 0;
+        var tap = new FakeOpenTapSession(preloadSample: false)
+        {
+            SampleTreeFactory = () => new() { Id = "root", Name = suite, Path = suite, IsStage = true, Children = [Group("First"), Group("Second")] },
+            RunResponse = id =>
+            {
+                starting = Shown();
+                listed = board!.StepTree.StepListItems.Count;
+                _ = board.StepTree.ApplyLiveStep("First-step", null, "Running", null, null);
+                board.StepTree.RollupParentStatuses();
+                running = Shown();
+                return new OpenTapRunSummary
+                {
+                    RunId = id,
+                    PlanName = "Suite",
+                    Result = ++runs == 1 ? first : second,
+                    Steps = runs == 1 ? [.. Results("First", "Pass"), .. Results("Second", before)] : [.. Results("First", stopped)],
+                };
+            },
+        };
+        using var store = new FakeRunStore();
+        board = CreateVm(tap, settings: new AppSettings { UseMockVisa = true }, store: store);
+        board.UiScheduler = action => action();
+        await board.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(board);
+        await board.Run.RunCommand.ExecuteAsync();
+        Assert.Equal([before, "Pass", before], Shown());
+        await ConfirmReadyAsync(board);
+        await board.Run.RunCommand.ExecuteAsync();
+        // No step runs yet, and the list shows them all, also after a failure.
+        Assert.Equal(["Running", "Pending", "Pending"], starting);
+        Assert.NotEqual(0, listed);
+        Assert.Equal(["Running", "Running", "Pending"], running);
+        Assert.Equal((2, stopped, stopped, "Pending"), (runs, Shown()[0], Shown()[1], Shown()[2]));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Diagnostic_list_keeps_skip_reasons_across_metadata_edit_report_and_reopen(bool scripted)
@@ -1555,6 +1671,42 @@ public sealed class RunTestViewModelTests
         Assert.Equal(leaf.Path, vm.StepTree.SelectedStep?.Path);
     }
 
+    [Theory]
+    [InlineData("Analyze", "mean=1.0000")]
+    [InlineData("Identity", "Keysight,34461A,MY0000,1.0")]
+    [InlineData("Operator prompt noted", "Adjust the fixture")]
+    public async Task Table_details_do_not_replace_a_steps_execution_state(string label, string detail)
+    {
+        var vm = CreateVm();
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var tree = vm.StepTree;
+        tree.StartFullRun();
+        tree.SyncFromNodes();
+        var leaves = Flatten(tree.Hierarchy).Where(step => step.Children.Count == 0).Take(2).ToArray();
+        var queued = new Queue<Action>();
+        vm.UiScheduler = queued.Enqueue;
+        foreach (var step in leaves)
+        {
+            var live = step == leaves[0];
+            vm.IngestProgress(new() { StepId = step.Id, StepName = step.Name, Message = "Step",
+                StatusText = live ? "Running" : "Pass", Verdict = live ? "NotSet" : "Pass" });
+            vm.IngestProgress(new() { StepId = step.Id, StepName = step.Name, Message = detail,
+                StatusText = label, KeyValue = detail });
+        }
+        queued.Dequeue()();
+        Assert.All(leaves, step => Assert.Equal(detail, step.KeyValue));
+        Assert.Equal(["Running", "Pass"], leaves.Select(step => step.ChipText));
+
+        tree.ApplyStepResults([], RunResult.Error);
+        tree.SyncFromNodes();
+        Assert.Equal(["Pending", "Pass"], leaves.Select(step => step.ChipText));
+        Assert.True(string.IsNullOrEmpty(leaves[0].KeyValue));
+        Assert.Equal(detail, leaves[1].KeyValue);
+        Assert.Equal("Error", Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
+    }
+
     [Fact]
     public async Task Throttled_progress_keeps_each_steps_value_and_verdict_with_its_producer()
     {
@@ -1579,6 +1731,38 @@ public sealed class RunTestViewModelTests
         Assert.True(string.IsNullOrEmpty(leaves[2].KeyValue));
         Assert.NotEqual("Fail", leaves[2].Verdict);
         Assert.Equal("Running", leaves[2].StatusText);
+    }
+
+    [Fact]
+    public void A_live_reading_updates_the_prompt_without_redrawing_the_run()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        var request = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { LimitLow = 0, LimitHigh = 9, Format = "F1", RequireInRange = true },
+        };
+        session.BeginInteraction(request);
+        vm.IngestProgress(new() { Message = "Adjust", AwaitingOperator = true, InteractionRequest = request, OverallPercent = 40 });
+        var drawn = vm.PlotUiFlushCount;
+        vm.Status = "Review the latest in-range reading before continuing.";
+        for (var i = 1; i <= 8; i++)
+        {
+            var update = request with { ReadoutSequence = i, Readout = request.Readout with { Value = i } };
+            Assert.True(session.UpdateReadout(update));
+            vm.IngestProgress(new() { Message = "readout", IsInteractionUpdate = true, AwaitingOperator = true, InteractionRequest = update });
+            Assert.Equal($"{i}.0 V", vm.Interaction.ReadoutGauge!.Value);
+        }
+        Assert.Equal(drawn, vm.PlotUiFlushCount);
+        // The refusal stays readable, and a reading says nothing about progress.
+        Assert.StartsWith("Review", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(40, vm.OverallPercent);
+
+        // Anything else in the same frame still draws.
+        vm.IngestProgress(new() { Message = "Step", StepName = "Rail", StatusText = "Running", OverallPercent = 60 });
+        Assert.True(vm.PlotUiFlushCount > drawn);
+        Assert.Equal(60, vm.OverallPercent);
     }
 
     [Fact]

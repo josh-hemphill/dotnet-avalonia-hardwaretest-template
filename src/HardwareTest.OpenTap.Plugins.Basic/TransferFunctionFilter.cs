@@ -3,6 +3,25 @@ namespace HardwareTest.OpenTap.Plugins.Basic;
 /// Direct Form II transposed discrete filter. No Core, Math.NET, or Avalonia.
 public static class TransferFunctionFilter
 {
+    /// What a packed step runs and Authoring previews. Both refuse the same models and readings.
+    public static double[] Apply(string method, IReadOnlyList<double> b, IReadOnlyList<double> a, IReadOnlyList<double> x)
+    {
+        ArgumentNullException.ThrowIfNull(x);
+        if (!x.All(double.IsFinite))
+        {
+            throw new InvalidOperationException("TF_INPUT: every input value must be a finite reading.");
+        }
+
+        var y = method switch
+        {
+            "filter" => Filter(b, a, x),
+            "filtfilt" => FiltFilt(b, a, x),
+            _ => throw new InvalidOperationException("TF_METHOD: method must be lowercase filter or filtfilt."),
+        };
+        return y.All(double.IsFinite) ? y
+            : throw new InvalidOperationException("TF_OUTPUT: the filter grew beyond any finite value. Check that its coefficients describe a stable filter.");
+    }
+
     /// Filters x with b/a. a[0] must be non-zero; coefficients are normalized by a[0].
     public static double[] Filter(IReadOnlyList<double> b, IReadOnlyList<double> a, IReadOnlyList<double> x)
     {

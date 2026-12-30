@@ -425,6 +425,21 @@ public sealed class OpenTapRunControlState : IDisposable
 
     public bool WaitPauseGate(int millisecondsTimeout) => _pauseGate.Wait(millisecondsTimeout);
 
+    /// A paused run cannot take the live reading that a guarded prompt needs, so it waits here
+    /// where Resume is still offered. Returns early on cancellation, which ends the prompt itself.
+    internal void WaitBeforePrompt(OperatorInteractionRequest request)
+    {
+        if (request.Readout is not { RequireInRange: true }) return;
+        while (true)
+        {
+            lock (_sync)
+            {
+                if (!_manualPause || _cts is null || _cts.IsCancellationRequested) return;
+            }
+            _ = _pauseGate.Wait(50);
+        }
+    }
+
     public void BeginPendingInteraction(OperatorInteractionRequest request)
     {
         request.Readout?.Validate();
@@ -463,6 +478,8 @@ public sealed class OpenTapRunControlState : IDisposable
             var index = _open.FindIndex(request => request.Id == update.Id);
             if (index < 0 || _cts?.IsCancellationRequested == true || update.ReadoutSequence <= _open[index].ReadoutSequence) return false;
             var pending = _open[index];
+            // A paused prompt takes no readings. Say once that it has none, then stay quiet.
+            if (_manualPause && pending.Readout?.Value is null) return false;
             // Readout refreshes cannot change the active prompt contract.
             var value = update.Readout?.Value;
             if (value is { } measured && !double.IsFinite(measured)) value = null;

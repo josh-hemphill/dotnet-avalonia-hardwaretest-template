@@ -221,19 +221,20 @@ public partial class StepTreeViewModel
     public void RollupParentStatuses()
     {
         HierarchyRollup.Apply(_fullHierarchy);
+        var program = _underWay ? "Running" : _programOutcome ?? (_programUnmeasured ? ObservationVerdict.Skipped : null);
         foreach (var stage in Stages)
         {
-            HierarchyRollup.ApplyToStage(stage, _fullHierarchy);
+            HierarchyRollup.ApplyToStage(stage, _fullHierarchy, program);
         }
 
         foreach (var subsection in Subsections)
         {
-            HierarchyRollup.ApplyToStage(subsection, _fullHierarchy);
+            HierarchyRollup.ApplyToStage(subsection, _fullHierarchy, program);
         }
 
         foreach (var nested in NestedSubsections)
         {
-            HierarchyRollup.ApplyToStage(nested, _fullHierarchy);
+            HierarchyRollup.ApplyToStage(nested, _fullHierarchy, program);
         }
 
         ReorderStagesByPriority();
@@ -252,43 +253,108 @@ public partial class StepTreeViewModel
         RollupParentStatuses();
     }
 
+    // The whole program has no step of its own to carry the result of the run, which can also
+    // fail or pass where no step shows it, such as in a spectrum envelope. Only a run of the
+    // whole program sets this, and it stays until the next one. A selection says nothing about
+    // the other steps, nor about what failed outside them.
+    private string? _programOutcome;
+
+    // Without such a result, the steps decide. Like a group, they do not pass beside a skip
+    // when none of them measured anything.
+    private bool _programUnmeasured;
+
+    // From the start of a run of the whole program until its results are here. Between two steps
+    // none of them is running, and the program must not fall back to its earlier result.
+    private bool _underWay;
+
     /// Projects the finished run's per-step verdicts onto the tree.
-    public void ApplyStepResults(IEnumerable<StepResultRecord> steps)
+    public void ApplyStepResults(IEnumerable<StepResultRecord> steps, RunResult result = RunResult.Unknown,
+        bool selectionOnly = false, IReadOnlyCollection<StoredSample>? samples = null)
     {
+        _underWay = false;
+        if (!selectionOnly)
+        {
+            _programOutcome = result switch
+            {
+                RunResult.Passed => "Pass",
+                RunResult.Skipped => ObservationVerdict.Skipped,
+                RunResult.Failed => "Fail",
+                RunResult.Error => "Error",
+                RunResult.Cancelled => "Cancelled",
+                // A run that never got a result says nothing about an earlier failure.
+                _ => _programOutcome is { } earlier && StatusChip.NeedsAttention(earlier) ? earlier : null,
+            };
+        }
+        var ran = new HashSet<HierarchyStepViewModel>();
+        // The last result of a repeated group counts.
+        var groups = new Dictionary<HierarchyStepViewModel, string?>();
         var finished = steps.ToArray();
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
-        // A skipped observation leaves older NotSet steps unresolved. A skipped wait measured nothing,
-        // so neither it nor a group of such waits changes how the other steps read.
-        var includesSkips = finished.Any(step => step.OutcomeLabel == ObservationVerdict.Skipped && step.TimedWait is null
-            && StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType) is not { Children.Count: > 0 });
+        var readings = (samples ?? []).Where(ObservationVerdict.IsReading).ToLookup(row => row.RowVerdict == "Pass", row => row.ProducerStepId);
+        HashSet<string?> Producers(bool judged)
+        {
+            return readings[judged].Distinct().Select(id => id?.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        // A row that the step judged counts by itself. Any other reading needs the verdict of the
+        // step that took it, and says nothing for a step with children.
+        HashSet<string?> judged = Producers(true), taken = Producers(false);
+        var skippedWaits = finished.Any(step => step.TimedWait is { Outcome: TimedWaitResult.Skipped });
         foreach (var step in finished)
         {
+            if (step.StepId.StartsWith("spectrum:", StringComparison.Ordinal)) continue; // It has no row, and a step can have the same name.
             var vm = step.StepId.StartsWith("reference:", StringComparison.Ordinal)
-                ? flat.FirstOrDefault(item => item.Id == step.StepId)
-                : StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType);
-            if (vm is null)
-            {
-                continue;
-            }
-
-            var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail"
-                : includesSkips && step.Message == "NotSet" ? "Pending" : ResolveStatusText(step);
+                ? flat.FirstOrDefault(item => item.Id == step.StepId) : StepHierarchy.Find(flat, step.StepId, step.StepPath, step.StepType);
+            if (vm is null) continue;
+            var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail" : ResolveStatusText(step);
             vm.StatusText = status;
             vm.Verdict = status;
             vm.Node.StatusText = status;
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
-            if (vm.Children.Count > 0)
-                vm.CompletedGroupVerdict = StatusChip.NeedsAttention(vm.ChipText) || vm.ChipText == "Pass" ? vm.ChipText : null;
+            vm.SkippedWait = status == ObservationVerdict.Skipped && (step.TimedWait is not null || (skippedWaits && step.OutcomeDetail is null));
+            _ = ran.Add(vm);
+            if (vm.Children.Count > 0) groups[vm] = step.Message;
+            else vm.Measured = judged.Contains(step.StepId) || (step.Message == "Pass" && taken.Contains(step.StepId));
             if ((status == ObservationVerdict.Skipped || step.TimedWait is not null) && step.OutcomeDetail is { } detail)
                 vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
+        // A lost Worker can report a terminal run result without finishing every live step.
+        // Clear those placeholders before groups decide which outcomes to keep.
+        _ = ClearUnfinishedSteps(flat);
+        // Inner groups first, because an outer one asks what they measured.
+        foreach (var group in flat.Where(step => step.Children.Count > 0).Reverse())
+        {
+            // A run that stops early can end without a result for a group that it started.
+            var recorded = groups.TryGetValue(group, out var message);
+            if (!recorded && group.CompletedGroupOutcome is not null) continue;
+            var leaves = HierarchyRollup.EnumerateLeaves([group]).ToList();
+            var lacking = leaves.Where(leaf => leaf.LacksReading).ToList();
+            var negative = recorded && StatusChip.NeedsAttention(group.ChipText);
+            var skipped = recorded && group.ChipText == "Skipped";
+            if (recorded && (judged.Contains(group.Id) || lacking.Any(ran.Contains)))
+            {
+                // The engine lets a group pass beside a skip only for a reading or its analysis.
+                group.Measured = !negative && !skipped && !HierarchyRollup.HasReading(group.Children);
+            }
+            group.SkippedWait &= lacking.Count == 0;
+            // The engine judges only what ran, and a failure hides the skip. What the steps last
+            // did tells whether anything was measured, whichever runs that took.
+            var unmeasured = selectionOnly || !recorded
+                ? (group.LacksReading || lacking.Count > 0) && !HierarchyRollup.HasReading([group])
+                : skipped;
+            group.CompletedGroupOutcome = negative ? group.ChipText
+                : unmeasured ? "Skipped"
+                // It can judge a reading of its own while everything in it was skipped.
+                : recorded && message == "Pass" && !leaves.Any(leaf => leaf.ChipText == "Pass") ? "Pass" : null;
+        }
+
+        _programUnmeasured = flat.Any(step => step.LacksReading || (step.CompletedGroupOutcome == "Skipped" && !step.SkippedWait))
+            && !HierarchyRollup.HasReading(_fullHierarchy);
         RollupParentStatuses();
         _refreshHero();
-        RefreshSuiteSummary();
     }
 
     internal HierarchyStepViewModel? FindStepById(string id)
@@ -323,7 +389,13 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
-            if (statusText == "Running") vm.CompletedGroupVerdict = null;
+            if (statusText == "Running")
+            {
+                vm.CompletedGroupOutcome = null;
+                vm.SkippedWait = false;
+                // Its next result says again whether it measured. A group may run only in part.
+                if (vm.Children.Count == 0) vm.Measured = false;
+            }
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }
@@ -354,21 +426,67 @@ public partial class StepTreeViewModel
     }
 
     /// Clears execution state in the existing tree while preserving selection and plan settings.
-    public void ClearRunState()
+    public void ClearRunState(bool keepProgramOutcome = false)
     {
+        if (!keepProgramOutcome) _programOutcome = null;
+        _underWay = false;
+        ResetSteps();
+        SyncFromNodes();
+        ResolveSelectedStep();
+        _refreshHero();
+    }
+
+    /// Forgets what the steps showed, before a run of all of them. Otherwise a step that this run
+    /// has not reached would go on showing the result of an earlier one. The program shows its
+    /// earlier result again if this run ends without one. The caller refreshes the tree.
+    public void StartFullRun()
+    {
+        _underWay = true;
+        ResetSteps();
+    }
+
+    /// A run can end before it publishes a summary, even after streaming step updates.
+    public void EndFullRun()
+    {
+        var cleared = ClearUnfinishedSteps(StepHierarchy.Flatten(_fullHierarchy));
+        if (!_underWay && !cleared) return;
+        _underWay = false;
+        RollupParentStatuses();
+    }
+
+    // Without a final step record there is no step verdict to infer from the run.
+    // Reset the backing node too, so the next UI refresh cannot restore a live status.
+    private static bool ClearUnfinishedSteps(IEnumerable<HierarchyStepViewModel> steps)
+    {
+        var cleared = false;
+        foreach (var step in steps)
+        {
+            if (step.Children.Count != 0 || step.ChipText is not ("Running" or "Awaiting" or "Paused")) continue;
+            step.Measured = false;
+            step.Node.StatusText = "Pending";
+            step.Node.Verdict = "NotSet";
+            step.Node.KeyValue = null;
+            step.SyncFromNode();
+            cleared = true;
+        }
+        return cleared;
+    }
+
+    private void ResetSteps()
+    {
+        // Pending steps would be missing from a list of failed ones.
+        StepStatusFilter = global::HardwareTest.Features.RunTest.StepStatusFilter.All;
         ReplaceReferenceAcceptanceResults([]);
+        _programUnmeasured = false;
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
-            step.CompletedGroupVerdict = null;
+            step.CompletedGroupOutcome = null;
+            step.Measured = false;
+            step.SkippedWait = false;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;
         }
-
-        StepStatusFilter = global::HardwareTest.Features.RunTest.StepStatusFilter.All;
-        SyncFromNodes();
-        ResolveSelectedStep();
-        _refreshHero();
     }
 
     public void ClearAttemptTexts()

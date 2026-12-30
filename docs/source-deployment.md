@@ -9,7 +9,7 @@ Build the Operator, Authoring, OpenTAP Worker, and deployment CLI from a reviewe
 | HardwareTest source | An approved Git checkout or mirror containing the full commit you plan to build. Use a commit that includes the source deployment tooling. |
 | Tools | Git, Node.js 26, `tar` (Windows includes `tar.exe`), and the .NET SDK listed in the pinned commit's `global.json`. Install them through your approved workstation or CI setup. The commands below run on Linux or Windows x64. |
 | NuGet packages | An approved internal mirror or a local NuGet feed containing the committed dependency graph and the SDK runtime/app-host packs for your target. Use the original package bytes for the committed locks. Rebuilding a NuGet dependency that changes its content hash requires reviewing and committing the updated locks in your source fork. |
-| Instrument Components | The approved `InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage` and corresponding NuGet packages from the same qualified cohort. [Instrument workflows](instrument-alpha-workflows.md) |
+| Instrument Components | The approved `InstrumentComponents.OpenTap.0.4.0-alpha.5.TapPackage` and corresponding NuGet packages from the same qualified cohort. [Instrument workflows](instrument-alpha-workflows.md) |
 | Station prerequisites | Your approved OS libraries, vendor VISA middleware for physical runs, and, if applicable, an installer toolchain or approved OS image. [Platform prerequisites](releases.md) · [Installer and image adapters](../starters/test-set/README.md#package-delivery-artifacts) |
 
 A local-only `NuGet.Config` can use a folder of `.nupkg` files. Use an absolute path if the same configuration will be used by several checkouts. Replace `/approved/nuget` with the folder on your build host.
@@ -34,7 +34,7 @@ The retained alpha.3 candidate evidence belongs to its original dependency graph
 
 ```sh
 export RestoreConfigFile=/approved/NuGet.Config
-export InstrumentComponentsReleaseArchive=/approved/InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage
+export InstrumentComponentsReleaseArchive=/approved/InstrumentComponents.OpenTap.0.4.0-alpha.5.TapPackage
 dotnet build
 ```
 
@@ -45,7 +45,7 @@ In PowerShell, set each variable with `$env:Name = 'value'` and use absolute pat
 From the HardwareTest checkout, replace `<commit>` with the full reviewed Git SHA. These commands are shown on single lines so they work in both Bash and PowerShell. Change paths to suit the host.
 
 ```text
-node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage --instrument-version 0.4.0-alpha.4 --instrument-sha256 <approved-sha256> --instrument-source <reviewed-cohort-reference>
+node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.5.TapPackage --instrument-version 0.4.0-alpha.5 --instrument-sha256 <approved-sha256> --instrument-source <reviewed-cohort-reference>
 ```
 
 For the published cohort, use the archive, version and SHA-256 from the public cohort receipt. Use the release URL for `--instrument-source`. For an approved rebuild, supply its reviewed source reference, digest and matching locked NuGet packages.

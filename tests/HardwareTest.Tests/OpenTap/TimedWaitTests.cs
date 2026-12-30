@@ -399,13 +399,14 @@ public sealed class TimedWaitTests
     {
         static Task<OpenTapRunSummary> Run(WaitSkipPolicy skip)
         {
-            return RunPlanAsync(Plan(new TimedWaitStep { Name = "Oven", DurationSeconds = 0.1, Skip = skip }, new LenientStep { Name = "Trend" }), SkipAll);
+            return RunPlanAsync(Plan(new TimedWaitStep { Name = "Oven", DurationSeconds = 0.1, Skip = skip },
+                new LenientStep { Name = "Trend", Judged = Verdict.Pass }, new LenientStep { Name = "Legacy", Row = "Pass" }), SkipAll);
         }
 
         var full = await Run(WaitSkipPolicy.Never);
         var skipped = await Run(WaitSkipPolicy.BeforeStart);
-        Assert.Equal(["Pass", "Pass"], full.Steps.Select(step => step.OutcomeLabel));
-        Assert.Equal(["Skipped", "Pass"], skipped.Steps.Select(step => step.OutcomeLabel));
+        Assert.Equal(["Pass", "Pass", "NotSet"], full.Steps.Select(step => step.Message));
+        Assert.Equal(["Skipped", "Pass", "NotSet"], skipped.Steps.Select(step => step.Message));
         Assert.Equal((full.Result, full.Verdict), (skipped.Result, skipped.Verdict));
     }
 
@@ -446,7 +447,8 @@ public sealed class TimedWaitTests
     [InlineData(false)]
     public async Task Skipped_measurement_elsewhere_does_not_erase_the_work_beside_a_skipped_wait(bool worked)
     {
-        // This parent publishes a value without a verdict of its own. Only its Pass says that it worked.
+        // This parent publishes a value without a verdict of its own. Only its Pass says that it worked,
+        // and the wait inside it cannot be where that Pass comes from.
         ITestStep parent = worked ? new RepeatStep { Name = "Vendor check" } : new TestGroupStep { Name = "Vendor check" };
         parent.ChildTestSteps.Add(Skippable("Oven"));
         var run = await RunPlanAsync(Plan(parent, new NotApplicableStep { Name = "Option" }), SkipAll);
@@ -455,11 +457,21 @@ public sealed class TimedWaitTests
     }
 
     [Fact]
-    public async Task Step_without_a_verdict_leaves_a_run_with_a_skipped_measurement_undecided()
+    public async Task Groups_that_did_something_keep_their_pass_in_a_run_that_measured_nothing()
     {
-        var run = await RunPlanAsync(Plan(new RepeatStep { Name = "Leakage" }, new NotApplicableStep { Name = "Option" }, new QuietStep { Name = "Legacy" }), SkipAll);
-        Assert.Equal(["Pass", "Skipped", "NotSet"], run.Steps.Select(step => step.Message));
-        Assert.Equal((RunResult.Unknown, "Inconclusive"), (run.Result, run.Verdict));
+        static TestGroupStep Group(string name, params ITestStep[] steps)
+        {
+            var group = new TestGroupStep { Name = name };
+            foreach (var step in steps) group.ChildTestSteps.Add(step);
+            return group;
+        }
+
+        var run = await RunPlanAsync(Plan(new NotApplicableStep { Name = "Option" },
+            Group("Prepared", Skippable("Oven"), new QuietStep { Name = "Confirm", Judged = Verdict.Pass }),
+            Group("Confirmed", new QuietStep { Name = "Check", Judged = Verdict.Pass }), Group("Empty")), SkipAll);
+        Assert.Equal(RunResult.Skipped, run.Result);
+        Assert.Equal(["Option=Skipped", "Oven=Skipped", "Confirm=Pass", "Prepared=Pass", "Check=Pass", "Confirmed=Pass", "Empty=Skipped"],
+            run.Steps.Select(step => $"{step.StepType}={step.OutcomeLabel}"));
     }
 
     [Theory]
@@ -1240,13 +1252,16 @@ public sealed class TimedWaitTests
         }
     }
 
-    /// Passes although one of its rows fails.
+    /// Its own verdict can differ from what its row says.
     public sealed class LenientStep : TestStep
     {
+        internal string Row { get; init; } = "Fail";
+        internal Verdict Judged { get; init; }
+
         public override void Run()
         {
-            Results.PublishTable("Evaluated", ["Name", "Verdict", "Value"], new[] { "Drift" }, new[] { "Fail" }, new[] { 1.5 });
-            UpgradeVerdict(Verdict.Pass);
+            Results.PublishTable("Evaluated", ["Name", "Verdict", "Value"], new[] { "Drift" }, new[] { Row }, new[] { 1.5 });
+            UpgradeVerdict(Judged);
         }
     }
 
@@ -1257,7 +1272,7 @@ public sealed class TimedWaitTests
         public override void Run()
         {
             _ = RunChildSteps();
-            Results.Publish("Leakage", ["Value"], 1.5);
+            Results.PublishTable("Scalar", ["Name", "Value"], new[] { "Leakage" }, new[] { 1.5 });
             UpgradeVerdict(Verdict.Pass);
         }
     }
@@ -1304,11 +1319,13 @@ public sealed class TimedWaitTests
     {
         internal DateTime RanAt { get; private set; }
         internal Action? Act { get; init; }
+        internal Verdict Judged { get; init; }
 
         public override void Run()
         {
             RanAt = DateTime.UtcNow;
             Act?.Invoke();
+            UpgradeVerdict(Judged);
         }
     }
 

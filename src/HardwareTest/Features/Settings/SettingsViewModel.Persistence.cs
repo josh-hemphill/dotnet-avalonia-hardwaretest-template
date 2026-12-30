@@ -50,6 +50,12 @@ public partial class SettingsViewModel
                     return;
                 }
             }
+            if (HasApprovedNativeGpibSimulation
+                && (!UseMockVisa || serial?.Any(item => !StationSerialEndpoint.IsMockAddress(item.Address)) == true))
+            {
+                Status = "This station runs approved scripted scenarios. Keep mock VISA on and use only MOCK:: serial addresses. Nothing was saved.";
+                return;
+            }
             if (saveNativeGpibEndpoints && _settingsStore.SettingsSchemaWarning is null)
             {
                 plotPolicy = ReadPlotOverrides(_settingsStore.AppSettings.PlotOverrides);
@@ -232,10 +238,12 @@ public partial class SettingsViewModel
         if (plotPolicy is not null) s.PlotOverrides = plotPolicy;
         if (nativeEndpoints is not null) s.NativeGpibEndpoints = nativeEndpoints;
         var persisted = false;
+        string? staleIdentities = null;
         try
         {
             await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(false);
             persisted = _settingsStore.IsSettingsWritable;
+            if (nativeEndpoints is not null && persisted) staleIdentities = _identities?.ForgetChangedRoutes(nativeEndpoints);
         }
         finally
         {
@@ -260,6 +268,8 @@ public partial class SettingsViewModel
                     ? $"Saved at {FormatSavedAt()}. {visaApplyStatus}"
                     : $"Saved at {FormatSavedAt()}. Restart may be required for logging sink changes.";
             if (nativeEndpoints is not null || serial is not null) Status += " Restart Operator to apply station endpoint changes.";
+            if (staleIdentities is not null)
+                Status += $" Recorded instrument identities could not be updated ({staleIdentities}). Query the instruments again.";
         }, UiScheduler).ConfigureAwait(false);
     }
 

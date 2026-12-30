@@ -1,3 +1,4 @@
+using System.Globalization;
 using HardwareTest.Deployment;
 using HardwareTest.Features.RunTest;
 using HardwareTest.Features.Shell;
@@ -38,6 +39,30 @@ public sealed class OperatorPromptChromeTests
         Assert.Contains("rejected", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, attempts);
         Assert.Equal(1, worker.AbortCount);
+    }
+
+    [Theory]
+    [InlineData(4.0, "Target 4.500 V")]
+    [InlineData(null, "Target 4,500 V")]
+    public void A_target_keeps_its_decimal_sign_when_the_first_reading_arrives(double? limit, string expected)
+    {
+        var before = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new("de-DE");
+            var request = OperatorInteractionRequest.ConfirmOnly("Align") with
+            {
+                ReadoutSequence = 1,
+                Readout = new("Output", "V", null) { Target = 4.5, LimitLow = limit, Format = "F3" },
+            };
+            var host = new InteractionHostViewModel();
+            host.Apply(request, null);
+            Assert.Contains(expected + " · unavailable", host.ReadoutText, StringComparison.Ordinal);
+            host.Apply(request with { ReadoutSequence = 2, Readout = request.Readout with { Value = 4.25 } }, null);
+            Assert.Contains(expected, host.ReadoutText, StringComparison.Ordinal);
+            Assert.DoesNotContain("unavailable", host.ReadoutText, StringComparison.Ordinal);
+        }
+        finally { CultureInfo.CurrentCulture = before; }
     }
 
     [Fact]

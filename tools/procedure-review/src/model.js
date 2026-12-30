@@ -5,9 +5,11 @@ function createModel(validateReview, schema) {
     // Saved in every backup and collection. Raise it whenever a file can hold
     // something this app could not read before, such as a new field or operation.
     // Files without it come from before version 2 and still open.
-    const level = 2;
+    // Version 2 cannot replay a correction when the combined author and
+    // text appear unchanged even though both fields have changed.
+    const level = 3;
     function readable(file) {
-        const needs = file?.level ?? 1;
+        const needs = file?.level === undefined ? 1 : file.level;
         requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");
         requireValue(
             needs <= level,
@@ -18,7 +20,12 @@ function createModel(validateReview, schema) {
                 ". Get the current index.html and open it there.",
         );
     }
-    const maxBytes = 24 * 1024 * 1024;
+    // Keep the full pre-version history allowance when an old backup
+    // gains its version marker on the next save or download.
+    const versionBytes = size({ level }) - 1;
+    const maxBytes = 24 * 1024 * 1024 + versionBytes;
+    const backupLimit = (file) => maxBytes - (Object.hasOwn(file, "level") ? 0 : versionBytes);
+    const maxDraft = 4 * 1024 * 1024;
     function requireValue(ok, message) {
         if (!ok) throw Error(message);
     }
@@ -72,6 +79,12 @@ function createModel(validateReview, schema) {
     function covered(t, side) {
         const lead = side(t);
         return lead ? versions(t).find((v) => v.refs.includes(lead)).refs : [];
+    }
+    // What to list for one side. A sign-off covers only what it showed at the time,
+    // which for earlier ones is less than the draft holds.
+    function listed(t, side) {
+        const refs = covered(t, side);
+        return t.review ? refs.filter((e) => t.review.excerpts.includes(e.id)) : refs;
     }
     function span(refs) {
         return [short(refs[0]), ...refs.slice(1).map((e) => e.file + " " + where(e))].join(" + ");
@@ -149,14 +162,82 @@ function createModel(validateReview, schema) {
             citations: note.citations.map(({ excerpt, from, to }) => ({ excerpt, from, to })),
         });
     }
-    // Responses stay with their note while a refreshed draft still contains it.
-    const responses = (t, note) => {
-        const identity = identify(note);
-        return t.evidence.filter((e) => e.kind === "Response" && e.note === identity);
-    };
+    // Responses stay with their note while a refreshed draft still contains it. Notes
+    // can share their wording and code while asking for different things. A response
+    // then follows what its note asked, wherever that note moved, and one that fits
+    // no single note stays with the recorded evidence. Notes that are the same in every
+    // field ask the same thing about the same lines, so one response covers them all.
+    const alike = (t, identity) => t.notes.filter((n) => identify(n) === identity);
+    // Excerpt IDs and line numbers can be reused for different code. Keep
+    // references to the response-time draft during replay, never in the event.
+    // A change outside the cited lines need not detach a clarification.
+    const cited = (t, note) => note.citations.map((c) => t.refs.find((r) => r.id === c.excerpt));
+    function sameCode(t, note, original) {
+        return cited(t, note).every((ref, i) => {
+            const before = original[i];
+            if (ref === before) return true;
+            const { from, to } = note.citations[i];
+            const lines = (r) => r.text.split("\n").slice(from - r.from, to - r.from + 1).join("\n");
+            return ref.source === before.source && ref.role === before.role && ref.file === before.file &&
+                lines(ref) === lines(before);
+        });
+    }
+    function answers(t, e) {
+        if (e.detached) return [];
+        const same = alike(t, e.note);
+        const exact = same.filter((n) => canonical(n) === e.said);
+        if (exact.length) return exact;
+        const asked = same.filter((n) => n.ask === e.ask);
+        if (asked.length === 1 && !e.twins) return asked;
+        return same.length === 1 && !e.shared ? same : [];
+    }
+    // Once two different notes fitted a response, the one that is left may be the other one.
+    function compare(t, e) {
+        const same = alike(t, e.note);
+        // Notes with the same identity cite the same ranges in this draft.
+        e.detached = !same.length || !sameCode(t, same[0], e.cited);
+        if (e.detached) return e;
+        if (same.length > 1) e.shared = true;
+        if (new Set(same.filter((n) => n.ask === e.ask).map(canonical)).size > 1) e.twins = true;
+        return e;
+    }
+    // After a refresh, `held` is what each question asked and who answered it before. Notes
+    // that differ only in a comment or a request share their questions, and are told apart
+    // by those first, wherever they moved. This only moves what a new answer starts from.
+    function remember(t, held) {
+        const put = (q, { note, provenance, said }) => {
+            Object.assign(q, { note, provenance });
+            if (said) q.said = said;
+            else delete q.said;
+        };
+        const agent = t.questions.filter((q) => q.agent);
+        for (const identity of new Set(held.map((h) => h.identity))) {
+            const same = agent.filter((q) => q.identity === identity);
+            const rest = held.filter((h) => h.identity === identity);
+            const open = [];
+            for (const q of same.filter((q) => q.index !== null)) {
+                const exact = rest.findIndex((h) => h.note === q.note);
+                if (exact < 0) open.push(q);
+                else put(q, { ...q, said: rest.splice(exact, 1)[0].said });
+            }
+            // Nobody can tell whose earlier answer this is, so offer none.
+            if (open.length && (rest.length > 1 || open.length > 1)) for (const h of rest) delete h.said;
+            for (const q of open) put(q, { ...q, said: rest.shift()?.said });
+            // The rest left the draft. Each keeps what it asked.
+            for (const q of same.filter((q) => q.index === null)) put(q, rest.shift());
+        }
+    }
+    const responses = (t, note) =>
+        t.evidence.filter((e) => e.kind === "Response" && answers(t, e).includes(note));
+    // A response stays with a note whose request was reworded, but nobody has said yet
+    // that it answers the new wording.
+    const earlier = (n, e) => !!n.ask && e.ask !== n.ask;
     // Clarifications an agent asked for that nobody has given. They never block.
-    const unanswered = (t) => t.notes.filter((n) => n.ask && !responses(t, n).length);
+    const unanswered = (t) => t.notes.filter((n) => n.ask && responses(t, n).every((e) => earlier(n, e)));
     function manualRef(id, role, file, revision, from, text) {
+        const section = role === "target" ? "HardwareTest implementation" : "legacy source";
+        for (const [label, value] of [["File and symbol", file], ["Revision", revision], ["Code excerpt", text]])
+            requireValue(typeof value === "string" && value.trim(), "Fill in “" + label + "” for the " + section + ".");
         requireValue(Number.isInteger(from) && from >= 1 && from <= 10000000, "Invalid first line.");
         single(file, 300);
         single(revision);
@@ -180,6 +261,8 @@ function createModel(validateReview, schema) {
     function record(p) {
         return { format, level, name: p.name, events: p.events };
     }
+    // Older histories do not say who did these things.
+    const byline = (cmd) => (cmd.actor === undefined ? "" : " by " + single(cmd.actor));
     // Corrects what someone saved without changing the decision it belongs to, so a
     // sign-off stands. The history keeps the earlier wording.
     const title = (e) =>
@@ -189,24 +272,37 @@ function createModel(validateReview, schema) {
         const list = { answer: t.questions, question: t.questions, evidence: t.evidence }[cmd.item];
         const x = cmd.item === "review" ? t.review : Number.isInteger(cmd.index) && list?.[cmd.index];
         requireValue(x, "That entry no longer exists. Reopen the test and try again.");
-        let what, was, now, save;
+        let what, was, now, save, unchanged;
+        // A separator in a name can move into the text without changing
+        // the displayed line. Keep the fields distinct in that correction.
+        function compareFields(label, name, text, nextName, nextText) {
+            what = label;
+            unchanged = name === nextName && text === nextText;
+            was = name + " · " + text;
+            now = nextName + " · " + nextText;
+            if (!unchanged && was === now) {
+                was = JSON.stringify(name) + " · " + JSON.stringify(text);
+                now = JSON.stringify(nextName) + " · " + JSON.stringify(nextText);
+            }
+        }
         if (cmd.item === "review") {
             const name = single(cmd.name);
             [what, was, now] = ["sign-off", x.actor, name];
+            unchanged = x.actor === name;
             save = () => (x.actor = name);
         } else if (cmd.item === "answer") {
             requireValue(x.answer, "That question is open again. Resolve it instead.");
             const said = { name: single(cmd.name), answer: field(cmd.text, 3000) };
-            [what, was, now] = ["answer to " + concern(x), x.answer, said.name + " · " + said.answer];
+            compareFields("answer to " + concern(x), x.said.name, x.said.answer, said.name, said.answer);
             save = () => {
                 x.said = said;
-                x.answer = now;
+                x.answer = said.name + " · " + said.answer;
                 x.corrected = by;
             };
         } else if (cmd.item === "question") {
             requireValue(!x.agent && !x.answer, "Only an open question raised by a reviewer can be edited.");
             const next = { owner: single(cmd.name), text: field(cmd.text, 2000) };
-            [what, was, now] = ["question", x.owner + " · " + x.text, next.owner + " · " + next.text];
+            compareFields("question", x.owner, x.text, next.owner, next.text);
             save = () => Object.assign(x, next);
         } else {
             const signed = ["Finding", "Response"].includes(x.kind);
@@ -215,8 +311,8 @@ function createModel(validateReview, schema) {
                 "Select an evidence basis.",
             );
             const next = { text: field(cmd.text, 3000), ...(signed ? { actor: single(cmd.name) } : { kind: cmd.kind }) };
-            const line = (e) => (signed ? e.actor : e.kind) + " · " + e.text;
-            [what, was, now] = [title(x).toLowerCase(), line(x), line(next)];
+            const key = signed ? "actor" : "kind";
+            compareFields(title(x).toLowerCase(), x[key], x.text, next[key], next.text);
             save = () => Object.assign(x, next, { corrected: by });
         }
         if (cmd.withdraw) {
@@ -228,12 +324,16 @@ function createModel(validateReview, schema) {
             log(t, "Withdrawn by " + by + " · " + what + " · " + was);
             return true;
         }
-        if (was === now) return false;
+        if (unchanged) return false;
         save();
         log(t, "Corrected by " + by + " · " + what + " · was: " + was + " · now: " + now);
         return true;
     }
-    function apply(p, cmd, at = new Date().toISOString()) {
+    const sign = (fields, data) => canonical({ fields, generator: data.generator });
+    // What a valid draft holds for each of its tests, as [key, signature].
+    const signatures = (data) => data.tests.map((t) => [data.project + "/" + t.id, sign(draft(t, data), data)]);
+    // `sized` says that the data is known to be within the size limit.
+    function apply(p, cmd, at = new Date().toISOString(), sized = false) {
         requireValue(
             typeof at === "string" && new Date(at).toISOString() === at,
             "Invalid history timestamp.",
@@ -265,14 +365,14 @@ function createModel(validateReview, schema) {
                 break;
             case "import": {
                 const data = cmd.data;
-                requireValue(size(data) <= 4194304, "Review exceeds 4 MiB.");
+                requireValue(sized || size(data) <= maxDraft, "Review exceeds 4 MiB.");
                 validateReview(data, schema, true);
                 const rows = [];
                 for (const dto of data.tests) {
                     const key = data.project + "/" + dto.id;
                     let row = p.tests.find((x) => x.key === key);
                     const fields = draft(dto, data);
-                    const signature = canonical({ fields, generator: data.generator });
+                    const signature = sign(fields, data);
                     if (row && row.signature === signature) continue;
                     if (!row) {
                         row = add(p, dto.name, dto.group);
@@ -287,11 +387,15 @@ function createModel(validateReview, schema) {
                         );
                     row.override = !!pinned;
                     row.primary = (pinned || row.refs.find((e) => e.role === "legacy")).id;
+                    for (const e of row.evidence) if (e.kind === "Response") compare(row, e);
                     // Reconcile one-to-one by full note content. Two separate findings
                     // can share a title or even have exactly the same wording.
                     const outstanding = new Set(row.questions.filter((q) => q.agent));
-                    for (const [index, note] of row.notes.entries()) {
-                        if (!["question", "conflict"].includes(note.kind)) continue;
+                    const asked = [...row.notes.entries()].filter(([, note]) => ["question", "conflict"].includes(note.kind));
+                    const held = [...outstanding].map(({ identity, note, provenance, said }) => ({ identity, note, provenance, said }));
+                    // Recorded answers name a question by its place in this list. This order must
+                    // never change, or a saved review would move its answers to other questions.
+                    for (const [index, note] of asked) {
                         const identity = identify(note);
                         // Capture the last supporting snapshot while the note is present.
                         // A future packet may reuse this excerpt ID for a different file.
@@ -307,13 +411,15 @@ function createModel(validateReview, schema) {
                                     " L" +
                                     c.from +
                                     "–" +
-                                    c.to
+                                    c.to +
+                                    (c.comment ? " · " + c.comment : "")
                                 );
                             })
                             .join("\n");
-                        const priorQuestion = Array.from(outstanding).find((q) => q.identity === identity);
+                        const priorQuestion = [...outstanding].find((q) => q.identity === identity);
                         if (priorQuestion) {
                             outstanding.delete(priorQuestion);
+                            priorQuestion.note = canonical(note);
                             priorQuestion.index = index;
                             priorQuestion.provenance = provenance;
                             continue;
@@ -325,6 +431,7 @@ function createModel(validateReview, schema) {
                             answer: null,
                             index,
                             identity,
+                            note: canonical(note),
                             provenance,
                             explanation: note.explanation,
                             kind: note.kind,
@@ -335,6 +442,7 @@ function createModel(validateReview, schema) {
                     }
                     // Keep unresolved concerns even when a refresh drops the original note.
                     for (const q of outstanding) q.index = null;
+                    remember(row, held);
                     rows.push(row);
                 }
                 if (!rows.length) return false;
@@ -376,10 +484,21 @@ function createModel(validateReview, schema) {
                         ? t.primary
                         : (fields.refs.find((e) => e.role === "legacy")?.id ?? null);
                 }
-                if (Object.keys(fields).every((k) => canonical(fields[k]) === canonical(t[k])))
-                    return false;
+                const edits = Object.keys(fields).filter((k) => canonical(fields[k]) !== canonical(t[k]));
+                if (!edits.length) return false;
                 Object.assign(t, fields);
-                mark(t, "Test details changed");
+                const named = {
+                    ...{ intent: "expected behavior", depends: "required setup", name: "name", group: "group" },
+                    ...{ config: "configuration", refs: "code", primary: "primary source" },
+                };
+                mark(
+                    t,
+                    "Test details changed" +
+                        // Older histories say only that something changed.
+                        (cmd.actor === undefined
+                            ? ""
+                            : byline(cmd) + " · " + edits.map((k) => named[k]).join(", ")),
+                );
                 break;
             }
             case "older": {
@@ -394,7 +513,7 @@ function createModel(validateReview, schema) {
                 );
                 requireValue(!!primary(t), "Add the primary source first.");
                 t.refs.push(e);
-                mark(t, "Earlier source added · " + short(e));
+                mark(t, "Earlier source added" + byline(cmd) + " · " + short(e));
                 break;
             }
             case "primary": {
@@ -403,14 +522,14 @@ function createModel(validateReview, schema) {
                 if (e.id === t.primary) return false;
                 t.primary = e.id;
                 t.override = true;
-                mark(t, "Primary changed · " + short(e));
+                mark(t, "Primary changed" + byline(cmd) + " · " + short(e));
                 break;
             }
             case "flag": {
                 const q = { text: field(cmd.text, 2000), owner: single(cmd.owner), answer: null };
                 t.questions.push(q);
                 if (t.review) mark(t, "Question raised after review");
-                log(t, q.owner + " · " + q.text);
+                log(t, (cmd.actor === undefined ? "" : "Raised" + byline(cmd) + " · ") + q.owner + " · " + q.text);
                 break;
             }
             case "resolve": {
@@ -436,15 +555,18 @@ function createModel(validateReview, schema) {
                 const sides = [primary, target].map((side) => {
                     const lead = side(t);
                     if (cmd.excerpts === undefined) return [lead];
-                    const refs = covered(t, side).filter((e) => cmd.excerpts.includes(e.id));
-                    requireValue(refs.includes(lead), "The sign-off omits the compared code.");
+                    const refs = covered(t, side);
+                    requireValue(
+                        refs.every((e) => cmd.excerpts.includes(e.id)),
+                        "The sign-off omits the compared code.",
+                    );
                     return refs;
                 });
                 requireValue(
                     cmd.excerpts === undefined || sides.flat().length === cmd.excerpts.length,
                     "The sign-off lists an unknown excerpt.",
                 );
-                t.review = { actor, at, rev: t.rev };
+                t.review = { actor, at, rev: t.rev, excerpts: sides.flat().map((e) => e.id) };
                 t.past = true;
                 t.reason = "";
                 log(
@@ -464,7 +586,7 @@ function createModel(validateReview, schema) {
                 break;
             case "reopen":
                 requireValue(t.review, "Review is already open.");
-                mark(t, "Review reopened");
+                mark(t, "Review reopened" + byline(cmd));
                 break;
             case "evidence": {
                 requireValue(
@@ -488,15 +610,22 @@ function createModel(validateReview, schema) {
                         "Answer this question instead of responding to it.",
                     );
                     const actor = single(cmd.actor);
-                    t.evidence.push({
+                    const identity = identify(note);
+                    const e = {
                         ...{ kind: cmd.kind, text, actor, rev: t.rev, at },
-                        ...{ note: identify(note), about: note.title },
-                    });
+                        ...{ note: identity, about: note.title, said: canonical(note) },
+                        cited: cited(t, note),
+                        ...(note.ask ? { ask: note.ask } : {}),
+                    };
+                    t.evidence.push(compare(t, e));
                     log(t, "Response by " + actor + " to “" + note.title + "” · " + text);
                     break;
                 }
-                t.evidence.push({ kind: cmd.kind, text, rev: t.rev, at });
-                log(t, cmd.kind + " evidence · " + text);
+                t.evidence.push({
+                    ...{ kind: cmd.kind, text, rev: t.rev, at },
+                    ...(cmd.actor === undefined ? {} : { actor: single(cmd.actor) }),
+                });
+                log(t, cmd.kind + " evidence" + byline(cmd) + " · " + text);
                 break;
             }
             default:
@@ -507,17 +636,13 @@ function createModel(validateReview, schema) {
     }
     function replay(file) {
         if (file?.format === format) readable(file);
-        requireValue(
-            file?.format === format &&
-                Array.isArray(file.events) &&
-                file.events.length <= 20000 &&
-                size(file) <= maxBytes,
-            "Invalid or oversized project backup.",
-        );
+        const valid = file?.format === format && Array.isArray(file.events) && file.events.length <= 20000;
+        const bytes = valid && size(file);
+        requireValue(valid && bytes <= backupLimit(file), "Invalid or oversized project backup.");
         const p = project(file.name);
         for (const event of file.events) {
             requireValue(typeof event?.at === "string", "Missing review timestamp.");
-            requireValue(apply(p, event.cmd, event.at), "Unexpected empty project operation.");
+            requireValue(apply(p, event.cmd, event.at, bytes <= maxDraft), "Unexpected empty project operation.");
         }
         return p;
     }
@@ -590,7 +715,7 @@ function createModel(validateReview, schema) {
                         (q.answer || ""),
                 );
             for (const e of t.evidence)
-                lines.push((e.rev !== t.rev ? "Previous " : "") + e.kind + (e.about ? " by " + e.actor + " to “" + e.about + "”" : "") + " · " + e.text + " · " + e.at);
+                lines.push((e.rev !== t.rev ? "Previous " : "") + e.kind + (e.actor ? " by " + e.actor : "") + (e.about ? " to “" + e.about + "”" : "") + (e.kind === "Response" && answers(t, e).some((n) => earlier(n, e)) ? " (given before this request)" : "") + " · " + e.text + " · " + e.at);
             for (const h of t.history) lines.push(h.at + " · r" + h.rev + " · " + h.message);
         }
         return lines.filter((x) => x != null).join("\n");
@@ -609,6 +734,7 @@ function createModel(validateReview, schema) {
         versionOf,
         versions,
         covered,
+        listed,
         where,
         short,
         blocked,
@@ -617,10 +743,14 @@ function createModel(validateReview, schema) {
         handoff,
         concern,
         responses,
+        earlier,
+        signatures,
         unanswered,
         title,
         size,
+        canonical,
         maxBytes,
+        versionBytes,
     };
 }
 if (typeof module !== "undefined") module.exports = createModel;
