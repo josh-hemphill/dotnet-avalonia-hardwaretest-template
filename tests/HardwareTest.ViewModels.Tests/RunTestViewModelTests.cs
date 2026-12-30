@@ -1671,6 +1671,42 @@ public sealed class RunTestViewModelTests
         Assert.Equal(leaf.Path, vm.StepTree.SelectedStep?.Path);
     }
 
+    [Theory]
+    [InlineData("Analyze", "mean=1.0000")]
+    [InlineData("Identity", "Keysight,34461A,MY0000,1.0")]
+    [InlineData("Operator prompt noted", "Adjust the fixture")]
+    public async Task Table_details_do_not_replace_a_steps_execution_state(string label, string detail)
+    {
+        var vm = CreateVm();
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var tree = vm.StepTree;
+        tree.StartFullRun();
+        tree.SyncFromNodes();
+        var leaves = Flatten(tree.Hierarchy).Where(step => step.Children.Count == 0).Take(2).ToArray();
+        var queued = new Queue<Action>();
+        vm.UiScheduler = queued.Enqueue;
+        foreach (var step in leaves)
+        {
+            var live = step == leaves[0];
+            vm.IngestProgress(new() { StepId = step.Id, StepName = step.Name, Message = "Step",
+                StatusText = live ? "Running" : "Pass", Verdict = live ? "NotSet" : "Pass" });
+            vm.IngestProgress(new() { StepId = step.Id, StepName = step.Name, Message = detail,
+                StatusText = label, KeyValue = detail });
+        }
+        queued.Dequeue()();
+        Assert.All(leaves, step => Assert.Equal(detail, step.KeyValue));
+        Assert.Equal(["Running", "Pass"], leaves.Select(step => step.ChipText));
+
+        tree.ApplyStepResults([], RunResult.Error);
+        tree.SyncFromNodes();
+        Assert.Equal(["Pending", "Pass"], leaves.Select(step => step.ChipText));
+        Assert.True(string.IsNullOrEmpty(leaves[0].KeyValue));
+        Assert.Equal(detail, leaves[1].KeyValue);
+        Assert.Equal("Error", Assert.Single(tree.Stages, stage => stage.Step is null).ChipText);
+    }
+
     [Fact]
     public async Task Throttled_progress_keeps_each_steps_value_and_verdict_with_its_producer()
     {

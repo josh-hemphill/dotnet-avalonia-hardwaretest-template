@@ -388,8 +388,11 @@ public partial class RunTestViewModel
             return;
         }
 
-        // Measurement and event labels describe evidence. The step verdict describes execution.
-        var status = progress.Sample is null && progress.Event is null ? progress.StatusText : null;
+        // A result table can arrive before or after the step verdict. Keep its detail
+        // without replacing execution state, including the real operator wait.
+        var table = progress.Sample is not null || progress.Event is not null
+            || progress.StatusText is "Analyze" or "Identity" or "Operator prompt noted";
+        var status = table ? null : progress.StatusText;
         if (status is null && progress.Verdict is null && progress.KeyValue is null)
         {
             return;
