@@ -430,6 +430,9 @@ const reviewFiles = (() => {
     }
     // The name this app gives a file it saves. Signs, symbols and other letters are lost.
     const saved = (name) => name.replace(/[^a-z0-9_-]/gi, "_").slice(0, 90);
+    // Browsers append a repeat count before the final extension.
+    // Strip it only from the app's project download suffix.
+    const downloadName = (file) => file.replace(/(\.project)(?: ?\(\d+\))+(?=\.json$)/i, "$1");
     // What the file name of a backup adds to the name inside it. The name this app saved it
     // under adds nothing. One that differs only in signs or symbols can show a mix-up but never
     // picks the suite, or "+5 V rail" could land in "5 V rail".
@@ -437,10 +440,16 @@ const reviewFiles = (() => {
         // A dictionary key can be a literal suite ID, including the
         // extension. Only interpret other keys as possible filenames.
         if (file && suiteIds?.has(file)) return { label: [file], picks: [file] };
+        if (inside) file = downloadName(file);
         const letters = (s) => displayedName(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-        if (stems(file).includes(saved(inside))) return { label: [], picks: [] };
+        // The app adds one .project.json suffix. Stripping every known
+        // extension first would hide a separate suite named Load.draft
+        // in Load.draft.project.json when the project inside is Load.
+        const generated = saved(inside);
+        if (file.replace(/\.project\.json$/i, "") === generated) return { label: [], picks: [] };
         const label = [stem(file, names)];
-        const same = [inside, saved(inside)].map(letters).includes(letters(label[0]));
+        if (label[0] === generated) return { label: [], picks: [] };
+        const same = [inside, generated].map(letters).includes(letters(label[0]));
         return { label, picks: same ? [] : label };
     }
     // The suites a list of names could mean. Exact spelling wins over a similar one.
@@ -1095,6 +1104,6 @@ const reviewFiles = (() => {
             );
         return { kind: "draft", data };
     }
-    return { decode, open, retryLoose, displayedName, hasName, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, outer, apart, contentMatches };
+    return { decode, open, retryLoose, displayedName, hasName, plain, suiteLabel, copyName, similar, closest, stem, stems, saved, downloadName, outer, apart, contentMatches };
 })();
 if (typeof module !== "undefined") module.exports = reviewFiles;

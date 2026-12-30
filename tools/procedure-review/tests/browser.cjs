@@ -4592,13 +4592,15 @@ async function run(browser, part) {
         console.log("PASS · verify the saved version before reporting an unchanged draft · " + part);
         return ctx.close();
     }
-    if (["exactdraft", "exactbackup", "pendingdraft", "pendingbackup"].includes(part)) {
+    if (["exactdraft", "exactbackup", "pendingdraft", "pendingbackup", "suffixbackup", "savedsuffixbackup"].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
         const pending = part.startsWith("pending"), backup = part.endsWith("backup");
-        const name = pending ? "PSU legacy" : "Power-Supply";
-        const [loose, rack] = await p.evaluate(async ({ example, name, pending, backup }) => {
-            const local = C.expect(C.create("Rack"), [pending ? "Power Supply" : name]);
+        const suffix = part.endsWith("suffixbackup"), saved = part === "savedsuffixbackup";
+        const name = suffix ? "Load" : pending ? "PSU legacy" : "Power-Supply";
+        const other = suffix ? "Load.draft" : "Power Supply";
+        const [loose, rack] = await p.evaluate(async ({ example, name, other, pending, backup, suffix, saved }) => {
+            const local = C.expect(C.create("Rack"), saved ? [name, other] : [pending ? other : name]);
             const own = M.project(name);
             const draft = { ...example, project: "psu", tests: [{ ...example.tests[0], notes: [] }] };
             M.apply(own, { type: "import", data: draft });
@@ -4611,7 +4613,7 @@ async function run(browser, part) {
             await openCollection(local.id);
             const rack = C.record(audit.data, audit.projects);
             rack.edited = new Date(Date.parse(rack.edited) + 500).toISOString();
-            rack.suites = [{ id: "new", name: "Power Supply", draft: { ...draft, project: "psu-new" } }];
+            rack.suites = [{ id: "new", name: other, draft: { ...draft, project: "psu-new" } }];
             if (pending) rack.suites.unshift({ id: local.suites[0].id, name, project: M.record(own) });
             if (!backup) {
                 const changed = structuredClone(draft);
@@ -4620,27 +4622,27 @@ async function run(browser, part) {
             }
             if (!pending) {
                 M.apply(own, { type: "reopen", id: 1 });
-                return [{ ...M.record(own), name: "Template" }, rack];
+                return [{ ...M.record(own), name: suffix ? name : "Template" }, rack];
             }
             const peer = M.project("Template");
             for (const project of ["old-psu", "psu"]) M.apply(peer, { type: "import", data: { ...draft, project } });
             return [M.record(peer), rack];
-        }, { example, name, pending, backup });
-        const file = { ...pack(loose), name: backup ? "Power Supply.project.json" : "Power Supply.json" };
+        }, { example, name, other, pending, backup, suffix, saved });
+        const file = { ...pack(loose), name: other + (backup ? ".project.json" : ".json") };
         await click("Import files");
-        await p.setInputFiles("[name=file]", [file, { ...pack(rack), name: "Rack.collection.json" }]);
+        await p.setInputFiles("[name=file]", saved ? [file] : [file, { ...pack(rack), name: "Rack.collection.json" }]);
         await inDialog("Import");
         if (backup || pending) await inDialog("Load decisions");
         await p.waitForFunction(() => !busy);
         if (pending && await p.innerText("#dialogTitle") === "Replace saved details?") await inDialog("Replace and import");
         await p.waitForFunction(() => !busy);
         const report = await p.innerText("dialog");
-        assert.ok(report.includes("file name fits “Power Supply” but its contents fit “" + name + "”"), report);
+        assert.ok(report.includes("file name fits “" + other + "” but its contents fit “" + name + "”"), report);
         await close();
         await p.reload();
         await p.waitForSelector(".suites");
         assert.deepEqual(await p.evaluate(() => audit.data.suites.map((s) => [s.name, s.key])),
-            [[name, "psu"], ["Power Supply", "psu-new"]]);
+            [[name, "psu"], [other, saved ? null : "psu-new"]]);
         await click("Export");
         const [download] = await Promise.all([p.waitForEvent("download"), click("Download Excel workbook")]);
         const sheets = fs.readFileSync(await download.path(), "utf8").match(/<sheetData>.*?<\/sheetData>/gs);
@@ -7492,6 +7494,8 @@ async function run(browser, part) {
         await run(browser, "draftidfile");
         await run(browser, "incomingdraftfile");
         for (const part of ["exactdraft", "exactbackup", "pendingdraft", "pendingbackup"]) await run(browser, part);
+        await run(browser, "suffixbackup");
+        await run(browser, "savedsuffixbackup");
         await run(browser, "secondarybackupfile");
         await run(browser, "reuseddraft");
         await run(browser, "reusedbackup");

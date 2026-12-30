@@ -6299,6 +6299,50 @@ test("a filename repeating the saved draft ID can be confirmed after a suite ren
         assert.equal(w.load([update]).changes[0].confirmMatch, undefined);
     }
 });
+for (const source of ["saved", "incoming", "embedded"])
+test("a backup suffix cannot hide a longer suite name · " + source, () => {
+    for (const suffix of ["draft", "review", "project", "plan", "collection", "backup", "review.draft"])
+    for (const reverse of [false, true]) {
+        const other = "Load." + suffix;
+        const w = world(C.expect(C.create("Rack"), ["Load"]));
+        w.load([file(draft("load"))], 0);
+        review(w.project("Load"));
+        const before = w.file().suites[0].project.events;
+        const withdrawn = structuredClone(w.project("Load"));
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        const name = other + (reverse ? ".project (1).json" : ".project.json");
+        const backup = file({ ...M.record(withdrawn), name: "Load" }, name, "backup");
+        const batch = [backup];
+        if (source === "incoming") {
+            batch.push(file({ ...w.file(), suites: [{ id: "new", name: other, draft: draft("new") }] }, "rack.json", "collection"));
+        } else {
+            w.col = C.expect(w.col, [other]);
+            if (source === "embedded") {
+                const rack = w.file();
+                delete rack.suites[0].project;
+                rack.entries = { [name]: backup.data };
+                batch[0] = { ...files.open(Buffer.from(JSON.stringify(rack)), M.readable), file: "rack.json" };
+            }
+        }
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.ok(r.problems.some((x) => x.message.includes(other) && x.message.includes("“Load”")),
+            JSON.stringify({ name, source, problems: r.problems }));
+        assert.deepEqual(w.project("Load").events, before);
+        assert.deepEqual(w.load([backup], 0).problems, []);
+        assert.equal(w.project("Load").tests[0].review, null);
+    }
+});
+test("a genuine project download keeps its owner beside a suite named after its suffix", () => {
+    for (const name of ["Load.project.json", "Load.project (1).json", "Load.project (1) (2).json"]) {
+        const w = world(C.expect(C.create("Rack"), ["Load", "Load.project"]));
+        w.load([file(draft("load"))], 0);
+        const signed = structuredClone(w.project("Load"));
+        review(signed);
+        assert.deepEqual(w.load([file({ ...M.record(signed), name: "Load" }, name, "backup")]).problems, []);
+        assert.deepEqual(w.project("Load").events, signed.events);
+        assert.equal(w.col.suites[1].project, null);
+    }
+});
 test("a draft download counter can also be the number of a listed suite", () => {
     const w = world();
     w.load([file(draft("PSU")), file(draft("PSU-1"))]);

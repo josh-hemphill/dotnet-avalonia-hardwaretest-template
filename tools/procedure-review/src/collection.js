@@ -4,7 +4,7 @@
 // project with its history, or neither when the draft is still expected.
 function createCollections(M, files) {
     const { displayedName, hasName, plain, suiteLabel, copyName, similar, closest, stems, saved, outer,
-        apart, contentMatches, retryLoose } = files;
+        downloadName, apart, contentMatches, retryLoose } = files;
     const filenameChecks = typeof module !== "undefined" ? require("./filenames.js") : createFilenameChecks;
     const manualMatches = typeof module !== "undefined" ? require("./manual.js") : compareManualListings;
     const format = "hardwaretest-review-collection/1";
@@ -100,7 +100,7 @@ function createCollections(M, files) {
             ? [s.project.events ?? []].flat().filter((e) => e?.cmd?.type === "import").map((e) => e.cmd.data?.project)
             : [s.draft?.project];
     const packedKey = (s) => packedKeys(s)[0];
-    const { downloadName, labels, filenameConflict, filenameListings, misfiled } = filenameChecks(files, packedKeys);
+    const { labels, filenameConflict, filenameListings, misfiled } = filenameChecks(files, packedKeys);
     // Use the same replay check for every reservation in a batch.
     const readableKeys = (input, loads, replayed) => !input.data || !loads(input) ? [] :
         input.kind === "backup" ? imports(replayed(input.data)) : [input.data.project];
@@ -2433,6 +2433,13 @@ function createCollections(M, files) {
             return claims.get(s.id) ? foreignListing(s, collection, aliases) : s;
         });
     }
+    // Import precedence. Screening can veto a match but never assign credit.
+    // prepareEntries   Validate and reconcile manifest IDs and loose entries.
+    // manualCopies     Compare shared manual histories before reserving rows.
+    // claims / unpack  Reserve local rows, then include incoming names and IDs.
+    // resolvePlacement Check saved ownership before using a free name match.
+    // checkPlacement   Reject competing IDs before merging any review history.
+    // checkAttribution Request confirmation before a proposed change is saved.
     function prepareEntries(col, projects, chosen, problems, copying = false) {
         const tried = new Map();
         // Every backup is replayed once. A draft is tried on a project of its own.

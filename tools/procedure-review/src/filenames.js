@@ -13,9 +13,6 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
         return Error(detail + (embedded ? "Correct the entry name in the collection and import it again." :
             "Load the file from the suite it belongs to."));
     }
-    // Browsers append a repeat count before the final extension.
-    // Strip it only from the app's project download suffix.
-    const downloadName = (file) => file.replace(/(\.project)(?: ?\(\d+\))+(?=\.json$)/i, "$1");
     // Keep the relative path for reports. Only file inputs have paths. A key
     // inside a collection, such as "/CS low", is already a suite label.
     function labels({ file, kind, data, name }, names) {
@@ -23,7 +20,7 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
         // label adds no file name, even when it has a slash or extension.
         if (name !== undefined) return { label: [] };
         const leaf = file.split("/").at(-1);
-        return kind === "backup" ? outer(downloadName(leaf), data.name, names) : { label: [stem(leaf, names)] };
+        return kind === "backup" ? outer(leaf, data.name, names) : { label: [stem(leaf, names)] };
     }
     // An unassigned download competes for local slots first. A packed
     // suite must not steal an existing name match (Rail-A and Rail_A).
@@ -102,6 +99,6 @@ function createFilenameChecks({ hasName, outer, stem, similar, apart, contentMat
         }
         return { listings, proposed };
     }
-    return { downloadName, labels, filenameConflict, filenameListings, misfiled };
+    return { labels, filenameConflict, filenameListings, misfiled };
 }
 if (typeof module !== "undefined") module.exports = createFilenameChecks;
