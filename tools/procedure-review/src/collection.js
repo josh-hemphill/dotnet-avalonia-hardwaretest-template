@@ -813,6 +813,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         return !peer.unread && firstDraft && entry.name === keyOf(q) && peer.name === p.name && q.name === p.name &&
             changes.every(({ cmd }) => cmd.id > p.tests.length && q.tests[cmd.id - 1]?.key);
     }
+    // A packed continuation accounts for this board's history when
+    // another, separately named backup accompanies it. Keep comparing
+    // both histories for the confirmation before any changes are saved.
+    function accountsFor(owner, saved, label, incoming) {
+        return manualHistory(saved) && manualHistory(incoming) && owner.name === label &&
+            saved.name === label && incoming.name === label && startsWith(incoming.events, saved.events);
+    }
     // An empty alias can identify the saved owner of a separately
     // packed review. A damaged record or a known pair of suite IDs
     // instead describes two different suites, even with shared history.
@@ -870,8 +877,13 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const destinations = new Set([...paired.values()].map((row) => row.id));
         const newer = Date.parse(data.edited) > Date.parse(col.edited);
         return (entry, owner) => {
-            if (entry.id === owner.id || !listedHistory(entry)) return true;
+            if (entry.id === owner.id) return true;
             const peer = paired.get(owner.id);
+            if (!listedHistory(entry)) {
+                if (entry.loose || !peer || !listedHistory(peer) || peer.id === entry.id ||
+                    entry.name !== entry.project?.name || entry.name === owner.name) return true;
+                return !accountsFor(owner, projects.get(owner.project), peer.name, replayed(peer.project));
+            }
             // A partial export may omit this owner entirely. Respect
             // another suite's destination even in that case. Only a
             // return under the original project name can retire a gap.
@@ -1059,6 +1071,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
     const needsFill = (data) => data.unplaced?.length ||
         data.suites.some((s) => looseEntry(s) || (!s.project && !s.draft && (!s.unread || s.unreadReference)));
     const copyProblems = Symbol("copyProblems");
+    // A shared prefix of review events does not make a sibling's
+    // filename wrong. Check the project's own listing in both passes.
+    // Keep the history check when the name gives no distinct match.
+    function manualFileTargets(expected, local, name, related) {
+        const continuations = related.filter((s) => s.project.name === name);
+        if (continuations.length) return continuations;
+        const own = contentMatches(expected, [name]);
+        if (!related.length) return own;
+        if (!apart(own, related)) return related;
+        // An incoming label can have an exact spelling in the manifest
+        // and a punctuation variant locally. Honor exact matches within
+        // each listing, leaving the actual placement to the planner.
+        return [...contentMatches(local, [name]), ...contentMatches(expected.slice(local.length), [name])];
+    }
     // Use the same conflict decision for provisional placement and
     // final refusal. A shared first event alone cannot distinguish
     // an intentional copy or a continuation from a competing branch.
@@ -1109,7 +1135,8 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     if (!startsWith(x, y) && !startsWith(y, x)) return true;
                     if (!extra.looseFile) return false;
                     const { label, picks } = entryLabels(extra, extra.project.name, names, suiteIds);
-                    return !!apart(similar(expected, label, picks[0]), [row]);
+                    const meant = manualFileTargets(expected, col.suites, extra.project.name, [row]);
+                    return !!apart(similar(expected, label, picks[0]), meant);
                 }
                 // Unassigned downloads can form a chain even across the
                 // first draft. A fork never has a unique continuation.
@@ -1238,10 +1265,10 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
             if (!backup) return [];
             // A second, explicitly listed manual history already accounts
             // for its own saved row, even if both began with the same work.
-            const separate = canOwn && listedHistory(s) && manualHistory(backup);
+            const separate = canOwn && manualHistory(backup);
             const available = (row) => !separate || canOwn(s, row);
             const stored = backupHolder(separate ? col.suites.filter(available) : col.suites,
-                projects, backup, key, s.loose || separate ? s.name : undefined);
+                projects, backup, key, s.loose || (separate && listedHistory(s)) ? s.name : undefined);
             if (stored) return [stored];
             if (!backup.events.length || backup.events[0].cmd.type === "import") return [];
             return incoming.filter((x) => {
@@ -1698,7 +1725,7 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                     !(x.explicit && x.input === y.input) &&
                     !copies(x, y) && (startsWith(y.p.events, x.p.events) || startsWith(x.p.events, y.p.events)));
                 const meant = stored ? [stored] : x.entry === x.input && x.named.length ? x.named :
-                    related.length ? related.map((y) => y.entry) : contentMatches(expected, [x.p.name]);
+                    manualFileTargets(expected, col.suites, x.p.name, related.map((y) => y.entry));
                 // A filename checked against a mapped listing can still
                 // use its external ID here. Verify the same stored owner.
                 if (stored && x.entry[resolvedLoose] === stored.id) meant.push(x.entry);
@@ -2500,13 +2527,20 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         // On a corrected import the exact namesake may already be held
         // separately from the missing suite. Give the corrected draft a
         // chance to fill the gap before redirecting the returning entry.
-        function returningEntry(s) {
-            if (s.referenced || !provisional(s) || !localGap(s, col.suites)) return false;
-            return returningOwners(s, col, projects, replayed).length === 1;
+        function retry(data) {
+            let canOwn;
+            return retryLoose(data, loads, () =>
+                manualConflicts(data.suites, data.unplaced ?? [], replayed, col, projects), (s) => {
+                    if (s.referenced || !provisional(s) || !localGap(s, col.suites)) return false;
+                    const owners = returningOwners(s, col, projects, replayed);
+                    if (owners.length !== 1) return false;
+                    if (packedKey(s)) return true;
+                    canOwn ??= manualOwnership(data, col, projects, replayed);
+                    return canOwn(s, owners[0]);
+                });
         }
         chosen = chosen.map((x) => x.kind === "collection" && loads(x)
-            ? { ...x, data: retryLoose(x.data, loads, () =>
-                manualConflicts(x.data.suites, x.data.unplaced ?? [], replayed, col, projects), returningEntry) } : x);
+            ? { ...x, data: retry(x.data) } : x);
         // Resolve collisions before loose entries or a returning manual
         // history can be paired with an unrelated empty listing.
         if (!copying) {
@@ -2731,6 +2765,15 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
         const held = new Map(next.suites.map((s) => [s, current(s) ? imports(current(s)) : []]));
         // What becomes a suite below never changes what another file fits.
         const listed = next.suites.filter((s) => !brought.has(s.id));
+        // A standalone backup beside a partial manifest has the same
+        // evidence as a separately stored entry. Check each packed
+        // continuation once, even in a folder with many backups.
+        const byId = new Map(listed.map((s) => [s.id, s]));
+        const accounted = new Set();
+        for (const row of histories) {
+            const owner = row.origin && byId.get(row.id);
+            if (owner && accountsFor(owner, current(owner), row.name, replayed(row.data))) accounted.add(owner);
+        }
         const expectedSlot = (s) => listed.includes(s) || placeholders.has(s?.id) || bareSlots.has(s?.id);
         const changingNames = [...changing].map((name) => ({ name }));
         const omitted = omittedHistories(submitted, histories, col, listed, loads, replayed, superseded, conflictingLabels);
@@ -2825,7 +2868,11 @@ function createCollections(M, { plain, suiteLabel, copyName, similar, closest, s
                 // packed listing, including its usual confirmation checks.
                 s ??= input.deferred;
                 if (!s && restored) {
-                    s = backupHolder(listed, projects, restored, key);
+                    const separate = accounted.size && !key && manualHistory(restored) && listed.some((row) =>
+                        row.name === restored.name && emptySlot(row, projects));
+                    const available = separate ? listed.filter((row) =>
+                        row.name === restored.name || !accounted.has(row)) : listed;
+                    s = backupHolder(available, projects, restored, key);
                     if (s) {
                         const { label } = labels(input, listed.map((x) => x.name));
                         const wrong = apart(similar(listed, label), [s]);

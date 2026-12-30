@@ -6638,7 +6638,7 @@ function sharedBoards(decision) {
     return [a, b];
 }
 test("a loose entry inside one manifest keeps its own board's decisions beside an inline review", () => {
-    for (const key of ["", "Board_B.project.json", "review.json"])
+    for (const key of ["", "Board_B.project.json", "review.json", "Board B.json", "Board-B.json", "Board B.project.json"])
     for (const mode of ["fresh", "open", "copy", "normalized"])
     for (const decision of ["sign", "withdraw", "A newer", "identical"]) for (const reverse of [false, true]) {
         const [a, b] = sharedBoards(decision);
@@ -6664,6 +6664,45 @@ test("a loose entry inside one manifest keeps its own board's decisions beside a
         assert.deepEqual(change.related, [a.name]);
         assert.deepEqual(approvedSuites(w).sort(), decision === "identical" ? [left, right] :
             [decision === "sign" ? right : left]);
+    }
+});
+test("a named backup beside a packed withdrawal keeps both boards and confirms the shared approval", () => {
+    for (const key of ["Board B.json", "Board-B.json", "Board_B.project.json", "review.json"])
+    for (const standalone of [false, true]) for (const reverse of [false, true]) {
+        const [a, b] = sharedBoards("identical");
+        const w = world();
+        w.load([manualCollection("saved", packedManual("s0", a), { id: "s1", name: b.name })]);
+        const id = w.col.suites[0].project;
+        M.apply(a, { type: "reopen", id: 1 });
+        const rows = [packedManual("s0", a), { id: "s1", name: b.name }];
+        const data = { ...w.file(), suites: reverse ? rows.reverse() : rows };
+        if (!standalone) data.entries = { [key]: M.record(b) };
+        const batch = [{ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "bench.json" }];
+        if (standalone) batch.push(file(M.record(b), key, "backup"));
+        const r = w.load(reverse ? batch.reverse() : batch);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(w.col.suites.map((s) => s.id), ["s0", "s1"]);
+        assert.equal(w.col.suites[0].project, id);
+        assert.deepEqual(w.project(a.name).events, a.events);
+        assert.deepEqual(w.project(b.name).events, b.events);
+        const change = r.changes.find((c) => c.name === b.name);
+        assert.equal(change.confirmMatch, b.name);
+        assert.deepEqual(change.related, [a.name]);
+        assert.deepEqual(approvedSuites(w), [b.name]);
+    }
+});
+test("a sibling filename cannot relabel an approval that names the inline board", () => {
+    for (const key of ["Board B.json", "Board-B.json"]) for (const standalone of [false, true]) {
+        const [a, b] = sharedBoards("sign"), w = world();
+        const data = { ...w.file(), suites: [packedManual("s0", a), { id: "s1", name: b.name }] };
+        const wrong = M.record({ ...b, name: a.name });
+        if (!standalone) data.entries = { [key]: wrong };
+        const batch = [{ ...files.open(Buffer.from(JSON.stringify(data)), M.readable), file: "bench.json" }];
+        if (standalone) batch.push(file(wrong, key, "backup"));
+        const r = w.load(batch);
+        assert.ok(r.problems.some((p) => p.file === key && /Several entries|contents fit/.test(p.message)));
+        assert.equal(w.project(b.name), undefined);
+        assert.deepEqual(approvedSuites(w), []);
     }
 });
 test("a separate copy checks both saved owners before merging reviews from a common template", () => {
@@ -6720,7 +6759,7 @@ test("confirm a continuation when the inferred board and the inline owner share 
     }
 });
 test("a partially filled manifest keeps both boards when a separate review shares their finding", () => {
-    for (const source of ["download", "custom", "earlier peer", "later peer"])
+    for (const source of ["download", "custom", "earlier peer", "later peer", "Board B.json", "Board-B.json", "Board B.project.json"])
     for (const normalized of [false, true]) for (const blank of [false, true])
     for (const decision of ["sign", "withdraw", "A newer", "identical"]) for (const reverse of [false, true]) {
         const w = world(normalized ? C.expect(C.create("Bench"), ["Board-A", "Board-B"]) : C.create("Bench"));
@@ -6732,6 +6771,7 @@ test("a partially filled manifest keeps both boards when a separate review share
         const other = source.endsWith("peer") ? manualCollection("peer", packedManual("p1", b)) : manualBackup(b);
         if (source.endsWith("peer")) other.data.id = source === "earlier peer" ? "first" : "z";
         if (source === "custom") other.file = "folder/review.json";
+        if (source.endsWith(".json")) other.file = source;
         const r = w.load(reverse ? [other, snapshot] : [snapshot, other]);
         assert.deepEqual(r.problems, []);
         assert.equal(w.col.suites.length, 2);

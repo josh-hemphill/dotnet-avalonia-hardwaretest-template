@@ -2575,6 +2575,7 @@ async function run(browser, part) {
         "batchdownloads", "batchexpected", "batchfresh", "batchfreshwithdraw", "batchpacked", "batchloose", "mixedsign", "mixedwithdraw",
         "batchfreshpartial", "batchfreshpeerwithdraw", "batchfreshentry", "batchfreshentrywithdraw",
         "batchfreshentryalias", "batchfreshentryaliaswithdraw", "batchfreshentrycopy",
+        "batchfreshentrynamed", "batchfreshplain",
         "mixedemptysign", "mixedemptywithdraw", "mixedforksign", "mixedforkwithdraw",
         "mixedpeersign", "mixedpeerwithdraw", "mixedtemplatesign", "mixedtemplatewithdraw",
         "mixedemptyownsign", "mixedemptyownwithdraw", "mixedforkownsign", "mixedforkownwithdraw",
@@ -2691,13 +2692,15 @@ async function run(browser, part) {
                 collection.suites[0].project = copying ? a.project : { ...a.project, name: alias ? b.name : a.name };
                 delete collection.suites[1].project;
                 collection.entries = withdraw ? { "Board_B.project.json": b.project } : [b.project];
+                if (part === "batchfreshentrynamed") collection.entries = { "Board B.json": b.project };
                 files = [pack(collection)];
             }
-            if (part === "batchfreshpartial" || part === "batchfreshpeerwithdraw") {
+            if (part === "batchfreshpartial" || part === "batchfreshpeerwithdraw" || part === "batchfreshplain") {
                 collection.suites[0].project = { ...a.project, name: a.name };
                 if (withdraw) delete collection.suites[1].project;
                 const peer = { ...collection, id: "zz-peer", suites: [{ ...b, id: "other" }] };
                 files = [pack(collection), withdraw ? { ...pack(peer), name: "peer.json" } : files[2]];
+                if (part === "batchfreshplain") files[1].name = "Board-B.json";
             }
             if (part === "batchpacked") {
                 const peer = { ...collection, id: "peer", suites: [a, b].map((s, i) => ({
@@ -6231,6 +6234,9 @@ async function run(browser, part) {
         await run(browser, "batchfreshentrywithdraw");
         await run(browser, "batchfreshentryalias");
         await run(browser, "batchfreshentryaliaswithdraw");
+        await run(browser, "batchfreshentrycopy");
+        await run(browser, "batchfreshentrynamed");
+        await run(browser, "batchfreshplain");
         await run(browser, "batchpacked");
         await run(browser, "batchloose");
         await run(browser, "batchblank");
