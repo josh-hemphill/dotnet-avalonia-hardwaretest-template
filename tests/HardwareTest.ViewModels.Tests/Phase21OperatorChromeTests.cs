@@ -74,9 +74,9 @@ public sealed class Phase21OperatorChromeTests
         var host = File.ReadAllText(FindRepoFile("src/HardwareTest/Features/RunTest/InteractionHostView.axaml"));
         Assert.Equal(0, CountOccurrences(run, "AutomationProperties.LiveSetting"));
         Assert.Equal(0, CountOccurrences(header, "AutomationProperties.LiveSetting"));
-        // Title, instruction, severity, wait note, paused reading note and validation are announced; the countdown and
-        // the live reading never are.
-        Assert.Equal(6, CountOccurrences(host, "AutomationProperties.LiveSetting"));
+        // Title, instruction, severity, wait note, paused reading note, pause note and validation are announced. Each
+        // changes only with the prompt or its state; the countdown and the live reading never are.
+        Assert.Equal(7, CountOccurrences(host, "AutomationProperties.LiveSetting"));
         var countdown = XDocument.Parse(host).Descendants().Single(element => element.Attributes().Any(name => name.Name.LocalName == "Name" && name.Value == "WaitRemaining"));
         Assert.DoesNotContain(countdown.AncestorsAndSelf(), element => element.Attribute("AutomationProperties.LiveSetting") is not null);
         var reading = XDocument.Parse(host).Descendants().Single(element => (string?)element.Attribute("Text") == "{Binding Interaction.ReadoutText}");
