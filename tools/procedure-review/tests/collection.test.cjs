@@ -12565,6 +12565,27 @@ test("a missing format marker leaves a project ID reserved for correction · " +
         assert.deepEqual(approvedSuites(saved), ["Supply [core]"]);
     }
 });
+test("a filename clash reserves all similar matches on either side in both row orders", () => {
+    for (const reverse of [false, true]) for (const byFile of [false, true])
+    for (const occupied of [false, true]) for (const name of ["Power Supply", "Power_Supply"]) {
+        const w = world(), p = M.project(name);
+        M.apply(p, { type: "import", data: draft("core") });
+        review(p);
+        const suites = [{ id: "one", name: "Power-Supply" }, { id: "two", name: "Power_Supply" }];
+        if (reverse) suites.reverse();
+        suites.push({ id: "three", name: "Other", ...(occupied && { draft: draft("original") }) });
+        const misplaced = M.project(byFile ? "Other" : "Power Supply");
+        M.apply(misplaced, { type: "import", data: draft("misplaced") });
+        const entries = { [(byFile ? "Power Supply" : "Other") + ".json"]: M.record(misplaced), second: M.record(p) };
+        const opened = files.open(Buffer.from(JSON.stringify({ ...w.file(), suites, entries })), M.readable);
+        assert.ok(opened.data.suites.slice(0, 2).every((s) => s.needsDraft));
+        const plan = w.load([{ ...opened, file: "rack.json" }]);
+        assert.match(plan.problems[0].message, /file name fits/);
+        assert.deepEqual(plan.without, suites.slice(0, occupied ? 2 : 3).map((s) => s.name));
+        assert.deepEqual(w.col.suites.map((s) => s.key), [null, null, occupied ? "original" : null, "core"]);
+        assert.deepEqual(approvedSuites(w), [name === "Power Supply" ? name : name + " [core]"]);
+    }
+});
 test("a filename clash protects every equivalent listing from a separate signed backup", () => {
     for (const [a, b] of [["Power Supply", "Power  Supply"], ["Mètre A", "Me\u0300tre A"]])
     for (const reverse of [false, true]) for (const byFile of [false, true]) {

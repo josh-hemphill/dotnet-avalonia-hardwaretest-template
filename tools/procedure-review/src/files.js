@@ -887,7 +887,15 @@ const reviewFiles = (() => {
         const referenced = (s, x) => s.hints?.some((hint) => pointsTo(hint, x));
         const exact = (s, x) =>
             hasName(x.names, s.name) || (x.reference && s.id === x.reference) || referenced(s, x);
-        const conflict = (among, x) => x.file && apart(similar(among, [x.file], x.reference), contentMatches(among, x.inside));
+        function conflict(among, x) {
+            if (!x.file) return;
+            const filed = similar(among, [x.file], x.reference);
+            const meant = contentMatches(among, x.inside);
+            const clash = apart(filed, meant);
+            // The diagnostic names one example per side. Reserve every
+            // candidate, or a tie could be broken by the order of the rows.
+            if (clash) return { clash, affected: new Set([...filed, ...meant].map((s) => displayedName(s.name))) };
+        }
         const byId = (s, x) => typeof x.key === "string" && s.id === x.key;
         const byLabel = (s, x) => (x.label || x.entryKey) === s.id;
         // Not when the exact name is taken, as in `closest`.
@@ -949,11 +957,11 @@ const reviewFiles = (() => {
             // Only a suite whose own ID is the project ID settles it.
             for (const x of matches === byId ? [] : loose.filter((x) => !x.placed && x.file)) {
                 // A suite that already has its draft can be the one the contents fit.
-                const clash = conflict(free, x) ?? conflict(suites, x);
-                if (!clash) continue;
+                const found = conflict(free, x) ?? conflict(suites, x);
+                if (!found) continue;
                 for (const s of free)
-                    if (hasName([clash.filed, clash.meant], s.name)) s.needsDraft = true;
-                clashes.push({ file: x.label, ...clash });
+                    if (found.affected.has(displayedName(s.name))) s.needsDraft = true;
+                clashes.push({ file: x.label, ...found.clash });
                 // A stored project ID or review history can still settle
                 // this when the receiving collection is known.
                 unplaced.push({ looseFile: x.label, [x.field]: x.data, ...(x.sourceTable && { sourceTable: x.sourceTable }) });

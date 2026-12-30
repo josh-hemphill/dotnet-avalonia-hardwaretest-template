@@ -1897,7 +1897,7 @@ async function run(browser, part) {
         "partialforeign", "partialgap", "partialcase", "partialsource", "partialbatch", "partialfinding", "partialdraft", "partialcross",
         "partialthird", "partialspare", "partialclone", "partialalias", "partiallocal", "partialonly", "partialordinal",
         "partialnewer", "partialwithdraw", "partialupper", "partialsnapshot", "partiallabel",
-        "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase"];
+        "manualretry", "manualretrycopy", "manualretrylocal", "manualretrycase", "clashsiblings"];
     if (["secondaryid", "standaloneid", "freshloose", "loosechoice", "literalkey", "unlisted", "notekey", "historyversion", "backuplevel", ...damaged].includes(part)) {
         await p.goto(url);
         await p.waitForSelector("button.choice");
@@ -1982,6 +1982,40 @@ async function run(browser, part) {
             return ctx.close();
         }
         if (damaged.includes(part)) {
+            if (part === "clashsiblings") {
+                for (const reverse of [false, true]) {
+                    if (reverse) await p.evaluate(async () => {
+                        const data = C.create("Reversed");
+                        await saveCollection(data, [], { version: 0 });
+                        await openCollection(data.id);
+                    });
+                    const suites = [{ id: "one", name: "Power-Supply" }, { id: "two", name: "Power_Supply" }];
+                    if (reverse) suites.reverse();
+                    suites.push({ id: "three", name: "Other" });
+                    const entries = { "Power Supply.json": { ...example, project: "Other" },
+                        second: { ...signed.suites[0].project, name: "Power_Supply" } };
+                    await p.getByRole("button", { name: "Import files", exact: true }).first().click();
+                    await p.setInputFiles("[name=file]", pack({ ...signed, suites, entries }));
+                    await inDialog("Import");
+                    await inDialog("Load decisions");
+                    await p.waitForFunction(() => !busy);
+                    const report = await p.innerText("dialog");
+                    assert.match(report, /file name fits/);
+                    const missing = report.split("Still without a draft")[1] ?? "";
+                    for (const s of suites) assert.ok(missing.includes(s.name), report);
+                    await close();
+                    await p.reload();
+                    await p.waitForSelector(".suites");
+                    assert.deepEqual(await p.evaluate(() => {
+                        const rows = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                        const tests = C.sheets(audit.data, rows).find((s) => s.name === "Tests").rows;
+                        return [rows.map((s) => s.key), tests.filter((r) => r.includes("Mel")).map((r) => r[0])];
+                    }), [[null, null, null, "core"], ["Power_Supply [core]"]]);
+                }
+                assert.deepEqual(errors, []);
+                console.log("PASS · filename conflicts preserve all similar rows in both orders");
+                return ctx.close();
+            }
             const supply = part === "unreadspaces" ? "Supply A" : part === "unreadaccent" ? "Supply Å" : "Supply";
             const second = { ...signed.suites[0].project, name: supply };
             if (part === "tablepriority") {
@@ -6995,6 +7029,7 @@ async function run(browser, part) {
         await run(browser, "unreadname");
         await run(browser, "unreadspaces");
         await run(browser, "unreadaccent");
+        await run(browser, "clashsiblings");
         await run(browser, "localname");
         await run(browser, "splitfiles");
         await run(browser, "emptyfile");
