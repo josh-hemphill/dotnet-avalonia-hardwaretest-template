@@ -1201,6 +1201,7 @@ async function run(browser, part) {
         "manualnamesakedraftidboundoldcopy",
         "manualnamesakedraftidforkcopy", "manualnamesakedraftidlooseforkcopy",
         "manualnamesakedraftduplicate", "manualnamesakedraftunicode", "manualnamesakeshadowcase", "manualnamesakedraftshadowcase",
+        "manualnamesakepopulated", "manualnamesakedraftpopulated", "manualnamesakemicro",
         "manualnamesakeoldshadowcase", "manualnamesakedraftoldshadowcase",
         "manualnamesakeaccentshadowcase", "manualnamesakespaceshadowcase",
         "manualfolderduplicate", "manualfolderdated", "manualfolderrenamed", "manualfolderrenamedduplicate",
@@ -1231,6 +1232,14 @@ async function run(browser, part) {
             M.apply(own, { type: "edit", id: 1, name: "Meter", group: "Own", intent: "Read", config: "",
                 depends: [], legacy, target: { ...legacy, file: "Meter.cs" } });
             M.apply(own, { type: "review", id: 1, actor: "Mel" });
+            if (part.endsWith("micro")) {
+                const rack = C.expect(C.create("Rack"), ["Load 10 μA"]);
+                await saveCollection(rack, [], { version: 0 });
+                await openCollection(rack.id);
+                const signed = structuredClone({ ...M.record(own), name: "Load 10 µA" });
+                M.apply(own, { type: "reopen", id: 1 });
+                return [signed, { ...M.record(own), name: "Load 10 μA" }];
+            }
             const input = C.record(data, new Map());
             if (part.endsWith("draftidfresh")) {
                 const fresh = C.create("New rack");
@@ -1249,6 +1258,13 @@ async function run(browser, part) {
                 data.suites[0].key = "meter-other";
             }
             await store.put("manual", 0, M.record(local));
+            if (part.endsWith("populated")) {
+                C.renameSuite(data.suites[0], draft ? alternative : "Power  Supply", local);
+                const other = M.project(alternative);
+                M.apply(other, { type: "add", names: ["Other"], group: "Old" });
+                data.suites[1].project = "other";
+                await store.put("other", 0, M.record(other));
+            }
             if (part.endsWith("blankcopy")) {
                 data.suites[1].project = "blank";
                 await store.put("blank", 0, M.record(M.project(alternative)));
@@ -1261,7 +1277,7 @@ async function run(browser, part) {
                     if (!draft) input.suites[1].needsDraft = true;
                 }
                 if (draft) M.apply(own, { type: "import", data: draft });
-                if (part === "manualnamesakedraftentry" || part.endsWith("draftduplicate") || part.endsWith("unicode"))
+                if (part === "manualnamesakedraftentry" || part.endsWith("draftduplicate") || part.endsWith("unicode") || part.endsWith("populated"))
                     M.apply(own, { type: "reopen", id: 1 });
                 else if (draft) M.apply(own, { type: "review", id: 2, actor: "Lee" });
                 else M.apply(own, { type: "reopen", id: 1 });
@@ -1298,8 +1314,28 @@ async function run(browser, part) {
             const idMatch = part.includes("draftid");
             const backup = data.backup ?? data.entries?.[0] ?? data.suites?.[0].project ?? data;
             const draftId = idMatch ? "power-supply" : "meter-draft";
-            if (part.endsWith("draftduplicate") || part.endsWith("unicode")) {
-                const name = data.name;
+            if (part.endsWith("micro")) {
+                await click("Import files");
+                await p.setInputFiles("[name=file]", data.map((x, i) => ({ ...pack(x), name: "review" + i + ".json" })));
+                await inDialog("Import");
+                await inDialog("Load decisions");
+                await p.waitForFunction(() => !busy);
+                assert.match(await p.innerText("dialog"), /predates the newer backup/);
+                await close();
+                await p.reload();
+                await p.waitForSelector(".suites");
+                assert.deepEqual(await p.evaluate(() => {
+                    const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
+                    const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
+                    return [suites.length, suites[0].project.events, rows.some((row) => row.includes("Mel"))];
+                }), [1, data[1].events, false]);
+                assert.deepEqual(errors, []);
+                console.log("PASS · the withdrawal wins across equivalent micro symbols");
+                return ctx.close();
+            }
+            const populated = part.endsWith("populated");
+            if (part.endsWith("draftduplicate") || part.endsWith("unicode") || populated) {
+                const name = populated && !firstDraft ? "Power  Supply" : data.name;
                 await click("Import files");
                 await p.setInputFiles("[name=file]", pack(data));
                 await inDialog("Import");
@@ -1320,8 +1356,9 @@ async function run(browser, part) {
                 assert.ok((await p.innerText("dialog")).includes(name + " · row 1 [" + ids[0] + "]"));
                 await inDialog("Load decisions");
                 await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
-                assert.ok((await p.innerText("dialog")).includes(name + " · row 1 [" + ids[0] + "]"));
-                assert.ok((await p.innerText("dialog")).includes(" · row 2 [" + ids[1] + "]"));
+                const report = await p.innerText("dialog");
+                assert.ok(report.replace(/ +/g, " ").includes(name.replace(/ +/g, " ") + " · row 1 [" + ids[0] + "]"), report);
+                if (!populated) assert.ok((await p.innerText("dialog")).includes(" · row 2 [" + ids[1] + "]"));
                 await close();
                 await p.reload();
                 await p.waitForSelector(".suites");
@@ -1329,7 +1366,7 @@ async function run(browser, part) {
                     const suites = audit.data.suites.map((s) => ({ ...s, project: audit.projects.get(s.project) }));
                     const rows = C.sheets(audit.data, suites).find((s) => s.name === "Tests").rows;
                     return [suites[0].project.events, suites[0].key, !!suites[1].project, rows.some((row) => row.includes("Mel"))];
-                }), [data.events, draftId, false, false]);
+                }), [data.events, firstDraft ? draftId : null, populated, false]);
                 assert.deepEqual(errors, []);
                 console.log("PASS · identical names require an explicit suite for a manual withdrawal · " + part);
                 return ctx.close();
@@ -4220,16 +4257,17 @@ async function run(browser, part) {
         console.log("PASS · confirm signed suite placement before saving · " + part);
         return ctx.close();
     }
-    if (part === "details") {
+    if (part === "details" || part === "twindetails") {
         await p.goto(url);
         await p.waitForSelector("button.choice");
-        const original = await p.evaluate(async () => {
+        const original = await p.evaluate(async (twins) => {
             const data = C.expect(C.create("Rack", "Mel", "Local <decision>", "rack"), ["Supply"]);
             data.suites[0].id = "psu";
+            if (twins) data.suites.push({ ...data.suites[0], id: "other" });
             await saveCollection(data, [], { version: 0 });
             await openCollection("rack");
             return C.record(data, new Map());
-        });
+        }, part === "twindetails");
         const open = async (data) => {
             await click("Projects");
             await inDialog("Open a file");
@@ -4242,6 +4280,20 @@ async function run(browser, part) {
         const before = await stored();
         const peer = { ...original, summary: "", edited: new Date(Date.parse(original.edited) + 1000).toISOString(),
             suites: [{ ...original.suites[0], name: "Lab <supply>" }] };
+        if (part === "twindetails") {
+            for (const i of [0, 1]) {
+                peer.suites = structuredClone(original.suites);
+                peer.suites[i].name = "Lab";
+                await open(peer);
+                const text = await p.innerText("dialog");
+                assert.ok(text.includes("Saved here · Supply · row " + (i + 1) + " [" + peer.suites[i].id + "]"), text);
+                await inDialog("Cancel");
+                assert.deepEqual(await stored(), before);
+            }
+            assert.deepEqual(errors, []);
+            console.log("PASS · identify which duplicate suite will be renamed before saving");
+            return ctx.close();
+        }
         await open(peer);
         assert.equal(await p.innerText("#dialogTitle"), "Replace saved details?");
         const warning = await p.innerText("dialog");
@@ -6750,6 +6802,9 @@ async function run(browser, part) {
         await run(browser, "manualnamesakedraftidforkcopy");
         await run(browser, "manualnamesakedraftidlooseforkcopy");
         await run(browser, "manualnamesakedraftduplicate");
+        await run(browser, "manualnamesakepopulated");
+        await run(browser, "manualnamesakedraftpopulated");
+        await run(browser, "manualnamesakemicro");
         await run(browser, "manualnamesakedraftunicode");
         await run(browser, "manualnamesakeshadowcase");
         await run(browser, "manualnamesakedraftshadowcase");
@@ -7037,6 +7092,7 @@ async function run(browser, part) {
         await run(browser, "idrename");
         await run(browser, "namerename");
         await run(browser, "details");
+        await run(browser, "twindetails");
         await run(browser, "cancel");
         await run(browser, "paired");
         // On its own, so its times mean something.

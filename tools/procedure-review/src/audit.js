@@ -370,9 +370,12 @@ function detailChanges(before, after) {
     compare("collection name", before.name, after.name);
     compare("auditor", before.auditor, after.auditor);
     compare("scope and conclusions", before.summary, after.summary);
-    const names = new Map(before.suites.map((s) => [s.id, s.name]));
-    for (const s of after.suites)
-        if (names.has(s.id)) compare("suite names", names.get(s.id), s.name);
+    const positions = new Map(before.suites.map((s, i) => [s.id, i]));
+    for (const [i, s] of after.suites.entries()) {
+        const old = positions.get(s.id);
+        if (old !== undefined && before.suites[old].name !== s.name)
+            changes.push({ label: "suite names", saved: suiteTitle(before.suites, old), incoming: suiteTitle(after.suites, i) });
+    }
     return changes;
 }
 // Sharing the initial setup does not mean that a decision was copied.

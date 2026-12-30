@@ -12585,6 +12585,49 @@ test("a filename clash protects every equivalent listing from a separate signed 
         assert.deepEqual(approvedSuites(w), [a + " [core]"]);
     }
 });
+test("a withdrawal supersedes a manual sign-off across equivalent name spellings", () => {
+    for (const [a, b] of [["Load 10 µA", "Load 10 μA"], ["Mètre A", "Me\u0300tre A"], ["Power Supply", "Power  Supply"]])
+    for (const [first, last] of [[a, b], [b, a]]) {
+        const old = signedManual(first), withdrawn = structuredClone(old);
+        withdrawn.name = last;
+        M.apply(withdrawn, { type: "reopen", id: 1 });
+        for (const name of [a, b]) for (const reverse of [false, true]) {
+            const w = world(C.expect(C.create("Rack"), [name]));
+            const inputs = [manualBackup(old), manualBackup(withdrawn)];
+            const result = w.load(reverse ? inputs.reverse() : inputs);
+            assert.deepEqual(w.col.suites.map((s) => s.name), [name]);
+            assert.deepEqual(w.project(name).events, withdrawn.events);
+            assert.deepEqual(approvedSuites(w), []);
+            assert.match(result.problems[0].message, /predates the newer backup/);
+        }
+        const local = world();
+        local.load([manualBackup(old)]);
+        assert.deepEqual(local.load([manualBackup(withdrawn)]).problems, []);
+        assert.deepEqual(local.project(first).events, withdrawn.events);
+        assert.equal(local.project(first).name, first);
+    }
+});
+test("populated namesakes identify the destination before a renamed or first-draft withdrawal", () => {
+    for (const rename of [false, true]) for (const firstDraft of [false, true]) for (const reverse of [false, true]) {
+        if (!rename && !firstDraft) continue;
+        const w = world(), p = signedManual("Power Supply"), q = M.project("Power  Supply");
+        M.apply(q, { type: "add", names: ["Other"], group: "Old" });
+        const suites = [{ id: "first", name: p.name, project: M.record(p) }, { id: "second", name: q.name, project: M.record(q) }];
+        if (reverse) suites.reverse();
+        w.load([file({ ...w.file(), suites }, "rack.json", "collection")]);
+        const index = reverse ? 1 : 0;
+        if (rename) C.renameSuite(w.col.suites[index], q.name, p);
+        if (firstDraft) M.apply(p, { type: "import", data: draft("new") });
+        M.apply(p, { type: "reopen", id: 1 });
+        const before = w.file();
+        const result = C.plan(w.col, w.projects, [manualBackup(p)]);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.changes[0].suite, index);
+        assert.equal(result.changes[0].confirmMatch, w.col.suites[index].name);
+        assert.deepEqual(result.changes[0].sameNameIds, ["second"]);
+        assert.deepEqual(w.file(), before);
+    }
+});
 test("a populated manual namesake needs an explicit choice even with equivalent spelling", () => {
     for (const [a, b] of [["Power Supply", "Power  Supply"], ["Mètre A", "Me\u0300tre A"]])
     for (const reverse of [false, true]) {

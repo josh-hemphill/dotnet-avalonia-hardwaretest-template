@@ -286,7 +286,8 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
     // listed ones did not fit. The file name counts when the contents fit no suite. One that
     // cannot be loaded fits nothing, so it never keeps a suite from the others.
     // A project made by hand has no ID, so its name stands for it.
-    const same = (kind, data) => packedKey({ [kind === "backup" ? "project" : "draft"]: data }) ?? "\0" + data.name;
+    const same = (kind, data) => packedKey({ [kind === "backup" ? "project" : "draft"]: data }) ?? "\0" + displayedName(data.name);
+    const sameLabel = (a, b) => displayedName(a) === displayedName(b);
     // Browsers append a repeat count before the final extension.
     // Strip it only from the app's project download suffix.
     const downloadName = (file) => file.replace(/(\.project)(?: ?\(\d+\))+(?=\.json$)/i, "$1");
@@ -452,7 +453,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 // project name. A truncated label alone cannot establish this.
                 const shortened = s.name !== p.name && s.name === suiteLabel(p.name);
                 if (p.name !== name && !transition && shortened && plain(s.name) === plain(label ?? suiteLabel(name))) continue;
-                const sameName = p.name === name || ((transition || common) && (s.name === name || s.name === label));
+                const sameName = sameLabel(p.name, name) || ((transition || common) && hasName([name, label], s.name));
                 if (!sameName && (!common || copyPair(p.name, name) || copyPair(s.name, name))) continue;
                 // A former name still needs an explicit destination when
                 // both reviewers have added work since their shared start.
@@ -1633,27 +1634,27 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
         // carry the same template name.
         const supersede = (x, y) => {
             if (x.p === y.p) return true;
-            const sameName = x.p.name === y.p.name;
+            const sameName = sameLabel(x.p.name, y.p.name);
             const owner = y.named[0] ?? y.stored ?? x.stored;
             // A separate listed name or the vacated slot of a renamed
             // project can account for an inferred alias in this manifest.
             const namedTogether = x.input === y.input && sameName && (
-                packed(x.input).some((s) => s !== y.entry && !s.loose && s.name === x.p.name) ||
-                (!y.named.length && owner && owner === y.stored && x.entry.name === owner.name && label(y) === x.p.name));
+                packed(x.input).some((s) => s !== y.entry && !s.loose && sameLabel(s.name, x.p.name)) ||
+                (!y.named.length && owner && owner === y.stored && sameLabel(x.entry.name, owner.name) && sameLabel(label(y), x.p.name)));
             const board = y.fileBoard ?? label(y);
             const names = [board, ...knownNames(owner)];
             // A standalone backup may be saved under a date or a note.
             // Generated download names, collection keys and filenames
             // matching a listed suite carry board labels.
-            const sameProject = names.includes(x.p.name) || (sameName && !!y.fileBoard);
+            const sameProject = hasName(names, x.p.name) || (sameName && !!y.fileBoard);
             // Exact filenames can distinguish two listed suites even
             // when their labels differ only in punctuation.
-            const matchesBoard = x.fileBoard && y.fileBoard ? x.fileBoard === y.fileBoard :
+            const matchesBoard = x.fileBoard && y.fileBoard ? sameLabel(x.fileBoard, y.fileBoard) :
                 x.filed && fits(x, names);
             const differentFile = x.filed && !namedTogether &&
                 (x.generated || x.entry.looseFile || x.fileBoard || !sameProject) && !matchesBoard;
             const differentProject = !x.explicit && y.explicit && owner && sameName &&
-                !namedTogether && !names.includes(x.p.name) && projects.get(owner.project)?.name !== x.p.name;
+                !namedTogether && !hasName(names, x.p.name) && !sameLabel(projects.get(owner.project)?.name, x.p.name);
             if (differentFile || differentProject) {
                 conflict(x, differentFile ? x.fileBoard ?? x.filed : x.p.name, board);
                 return false;
@@ -1662,7 +1663,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             return true;
         };
         const fromCopy = (x, original) => {
-            if (x.p.name === original.p.name) return false;
+            if (sameLabel(x.p.name, original.p.name)) return false;
             // A project downloaded from a renamed suite bears the suite
             // label. Its packed counterpart still has the former name.
             if (x.explicit && label(x) !== suiteLabel(x.p.name) && label(x) === label(original)) return false;
@@ -1700,7 +1701,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 x.stored = destination(x);
                 // An empty board has no history for backupHolder to find.
                 // Its name can keep two files separate, never authorize a save.
-                x.named = col.suites.filter((s) => s.name === label(x));
+                x.named = col.suites.filter((s) => sameLabel(s.name, label(x)));
             }
             // Check loose files before choosing a duplicate or continuation.
             // A collection arriving in the same batch can identify a renamed
@@ -1776,7 +1777,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 const exact = entries.find((y) => y.entry.id === x.entry.id);
                 if (exact) return exact;
                 const candidates = entries.filter((y) => !copies(x, y));
-                const named = candidates.filter((y) => y.p.name === x.p.name || y.entry.name === x.entry.name);
+                const named = candidates.filter((y) => sameLabel(y.p.name, x.p.name) || sameLabel(y.entry.name, x.entry.name));
                 if (named.length === 1) return named[0];
                 const linked = (named.length ? named : candidates).filter((y) =>
                     startsWith(x.p.events, y.p.events) || startsWith(y.p.events, x.p.events));
@@ -1808,7 +1809,9 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 // label by inference. It can still follow a renamed owner
                 // with the same internal project name.
                 const independent = (x.explicit || x.entry === x.input) && (y.explicit || y.entry === y.input);
-                if (!sameRow && label(x) !== label(y) && (independent || x.p.name !== y.p.name) &&
+                const different = !sameLabel(label(x), label(y));
+                const sameProject = sameLabel(x.p.name, y.p.name);
+                if (!sameRow && different && (independent || !sameProject) &&
                     !renamedOwner(x, y) && !renamedOwner(y, x)) {
                     const a = boards(label(x)), b = boards(label(y));
                     if (a.some((row, i) => row && b[i] && row !== b[i])) return false;
@@ -1818,14 +1821,14 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 // even if neither board has a history of its own yet.
                 // The project inside B can still be named A after a copy.
                 // That inferred owner cannot erase A's separate listing.
-                const distinct = label(x) !== label(y) && x.named.length && y.named.length;
-                if (distinct && (x.input !== y.input || x.p.name !== y.p.name)) return false;
+                const distinct = different && x.named.length && y.named.length;
+                if (distinct && (x.input !== y.input || !sameProject)) return false;
                 // A suite ID is scoped to its collection. Different rows in
                 // two snapshots of that collection are separate boards too.
                 if (separateRows(x, y)) return false;
                 // A one-row manifest from a peer is not proof of a rename.
                 // Check for a link to the locally identified board first.
-                if (x.explicit && y.explicit && x.input.data.id !== y.input.data.id && label(x) !== label(y)) {
+                if (x.explicit && y.explicit && x.input.data.id !== y.input.data.id && different) {
                     // A renamed suite can still be identified by its saved
                     // listing even when neither incoming label is current.
                     const [known, other] = x.named.length || (!y.named.length && x.stored) ? [x, y] : [y, x];
@@ -1833,15 +1836,14 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                     if (candidates.length && !candidates.some((s) => knownNames(s).includes(label(other)) ||
                         continuesBoard(other.entry, s, col, projects, replayed))) return false;
                 }
-                if (label(x) !== label(y) && (reusesId(x, y) || reusesId(y, x))) return false;
+                if (different && (reusesId(x, y) || reusesId(y, x))) return false;
                 if (x.stored && y.stored) return x.stored === y.stored;
                 // A differently named download may carry the only copy of
                 // a sibling's findings. Keep it for the placement check.
                 if (!x.explicit || !y.explicit) {
                     if (distinct) return false;
                     if (!x.named.length && !y.named.length && !x.stored && !y.stored) return true;
-                    return x.p.name === y.p.name || label(x) === label(y) ||
-                        label(x) === y.p.name || label(y) === x.p.name;
+                    return sameProject || !different || sameLabel(label(x), y.p.name) || sameLabel(label(y), x.p.name);
                 }
                 if (x.entry.id === y.entry.id) return true;
                 if (x.input === y.input) return false;
@@ -1870,7 +1872,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                 // Separate snapshots can reuse a display name for two IDs.
                 // If both claim one local slot, neither file gets to write
                 // first merely because its filename or ID sorts earlier.
-                if (x.named.length === 1 && listed.some((y) => separateRows(x, y) && label(x) === label(y) &&
+                if (x.named.length === 1 && listed.some((y) => separateRows(x, y) && sameLabel(label(x), label(y)) &&
                     (!x.stored || !y.stored || x.stored === y.stored) &&
                     (x.p.events.length !== y.p.events.length || !startsWith(x.p.events, y.p.events)))) {
                     refuse(x, "Different suite IDs share the name “" + label(x) +
@@ -1921,7 +1923,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             const downloads = [];
             for (const x of group.filter((x) => x.input === x.entry && !rejected.has(x.entry) &&
                 (x.named.length || x.stored || x.fileBoard)).sort((a, b) => Number(!!a.filed) - Number(!!b.filed))) {
-                const duplicate = downloads.find((y) => x.p.name === y.p.name && sameListing(x, y) &&
+                const duplicate = downloads.find((y) => sameLabel(x.p.name, y.p.name) && sameListing(x, y) &&
                     x.p.events.length === y.p.events.length && startsWith(x.p.events, y.p.events));
                 if (!duplicate) downloads.push(x);
                 else if (supersede(x, duplicate))
@@ -1935,7 +1937,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
                     if (x === y || copies(x, y)) return false;
                     if (!y.key && y.p.events.length < p.events.length && startsWith(p.events, y.p.events)) return false;
                     if (!y.key && y.p.events.length === p.events.length && startsWith(p.events, y.p.events) &&
-                        suiteLabel(y.p.name) === suiteLabel(p.name)) return false;
+                        sameLabel(suiteLabel(y.p.name), suiteLabel(p.name))) return false;
                     return sameListing(x, y);
                 });
                 if (!matches.length) continue;
@@ -3365,12 +3367,21 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             if (s.unreadBlank && s.needsDraft) problems.push({ file: s.name, message: unreadMessage([s.unreadBlank]) });
             delete s.unreadBlank;
         }
-        // Every confirmation must distinguish equal display names, even
-        // when both suites have work. Use the final rows after alias removal.
-        for (const c of changes) if (c.confirmMatch) {
+        // Check the original binding and the final rows after alias removal.
+        // An incoming first draft or retained project name can identify a
+        // history without telling the reviewer which namesake will change.
+        for (const c of changes) {
             const row = next.suites[c.suite];
-            const ids = sameNameIds(next.suites, row, c.confirmMatch) ?? sameNameIds(col.suites, row, c.confirmMatch);
-            if (ids) c.sameNameIds = ids;
+            const prior = target === null && c.kind === "backup" && c.action === "updated" &&
+                col.suites.find((s) => s.id === row.id);
+            const manual = prior && !prior.key && manualHistory(projects.get(prior.project));
+            if (!manual && !c.confirmMatch) continue;
+            const ids = sameNameIds(next.suites, row, c.confirmMatch) ??
+                sameNameIds(col.suites, prior || row, c.confirmMatch);
+            if (ids) {
+                c.confirmMatch ??= row.name;
+                c.sameNameIds = ids;
+            }
         }
         const withoutRows = next.suites.flatMap((s, i) => !touched.has(s) && !current(s) ? [i] : []);
         return { next, changes, problems, withoutRows, without: withoutRows.map((i) => next.suites[i].name) };
@@ -3654,7 +3665,7 @@ function createCollections(M, { displayedName, hasName, plain, suiteLabel, copyN
             // when its readable sibling has already used that suite.
             // The broken copy must not reserve the suite if it comes first.
             if (damaged && !known) {
-                const matches = stored.filter((x) => x.project && x.name === s.name);
+                const matches = stored.filter((x) => x.project && sameLabel(x.name, s.name));
                 if (matches.length === 1) {
                     queued.push({ file: s.name, name: s.name, kind: s.project ? "backup" : "draft", data: packed });
                     continue;
