@@ -14,6 +14,7 @@ import {
     archiveName,
     hashFile,
     packNativePayload,
+    publishReportWorkers,
     readBuildIdentity,
     releaseSdkIds,
     stageSample,
@@ -235,6 +236,7 @@ async function build(kit: string, options: Inputs): Promise<void> {
             commit,
             repository,
         );
+        const reportWorkers = await publishReportWorkers(root, join(stage, "report-worker-package"), sourceProperties, env);
         for (const id of releaseSdkIds) {
             await run([
                 "dotnet",
@@ -248,6 +250,7 @@ async function build(kit: string, options: Inputs): Promise<void> {
                 "-o",
                 join(candidate, "sdk"),
                 ...sourceProperties,
+                ...(id === "HardwareTest.Reporting.Pdf" ? [reportWorkers] : []),
             ], { cwd: root, env });
         }
         if (await hashFile(config) !== nugetConfigSha256) {
