@@ -135,7 +135,8 @@ function validateReview(data, schema, packed) {
     return data;
 }
 // Tests of one suite often cite the same helpers. A draft can hold such code once in
-// `texts`, and each excerpt then names its place there. Nothing else ever sees that form.
+// `texts`, and each excerpt then names its place there. Saved files keep that form, and
+// everything behind the validation reads the full one.
 function expandReview(data, check) {
     const { texts = [], ...rest } = data;
     const used = new Set();
@@ -148,12 +149,13 @@ function expandReview(data, check) {
             check(shared === undefined || shared < texts.length, label + " · unknown shared text");
             if (shared !== undefined) used.add(shared);
             const text = e.text ?? texts[shared];
-            // A small file must not be able to fill the memory.
-            check((characters += text.length) <= 64 * 1024 * 1024, "Split into smaller review files");
+            // One small draft must not be able to fill the memory.
+            check((characters += text.length) <= 64 * 1024 * 1024, "The tests show too much code together. Split into smaller review files");
             return { ...e, text };
         }),
     }));
-    check(used.size === texts.length, "Unused shared text");
+    const spare = texts.findIndex((_, i) => !used.has(i));
+    check(spare < 0, "texts[" + spare + "] · no test shows this code. Run the extractor again");
     return { ...rest, tests };
 }
 // The reverse. The same draft always gives the same result, so two copies can be compared.

@@ -5191,6 +5191,73 @@ test("drafts with repeated code are packed small and match their older form", ()
     assert.deepEqual(actions(w.load([file(old("a")), file(old("b"))])), ["a unchanged", "b unchanged"]);
     assert.ok(w.project("a").tests[0].review);
 });
+// Two tests that cite the same code, which a saved review holds once.
+const repeated = (id, change = () => {}) =>
+    draft(id, (d) => {
+        const [first] = d.tests;
+        d.tests = ["a", "b"].map((t) => ({ ...structuredClone(first), id: t, name: "Test " + t, notes: [] }));
+        change(d);
+    });
+// A backup as version 3 wrote it, with the code repeated in every test.
+const version3 = (p) => {
+    const old = { ...structuredClone(M.record(p)), level: 3 };
+    for (const { cmd } of old.events) if (cmd.type === "import") cmd.data = validate.expand(cmd.data);
+    assert.ok(M.size(old) > M.size(M.record(p)));
+    return old;
+};
+test("a backup from version 3 keeps its reviews over a packed copy and when it is packed", () => {
+    const p = M.project("psu");
+    M.apply(p, { type: "import", data: repeated("psu") });
+    review(p);
+    const old = version3(p);
+    assert.deepEqual(M.replay(old), p);
+    const reviewed = (w) => assert.equal(w.project("psu").tests[0].review.actor, "Mel");
+    const alone = world();
+    assert.deepEqual(actions(alone.load([file(structuredClone(old), "old.json", "backup")])), ["psu new"]);
+    reviewed(alone);
+    // The same history in both forms.
+    for (const next of [old, M.record(p)])
+        assert.deepEqual(actions(alone.load([file(structuredClone(next), "again.json", "backup")])), ["psu unchanged"]);
+    reviewed(alone);
+    const one = C.pack("Audit", [{ file: "old.json", kind: "backup", data: old }]);
+    assert.deepEqual(one.suites[0].project, M.record(p));
+    const opened = world();
+    assert.deepEqual(opened.load([file(one, "all.json", "collection")]).problems, []);
+    reviewed(opened);
+});
+// The same with every piece of code in the list, as another packing rule could write it.
+const otherwise = (p) => {
+    const file = version3(p);
+    for (const { cmd } of file.events) if (cmd.type === "import") {
+        const texts = [...new Set(cmd.data.tests.flatMap((t) => t.excerpts.map((e) => e.text)))].reverse();
+        for (const t of cmd.data.tests) t.excerpts = t.excerpts.map(({ text, ...e }) => ({ ...e, shared: texts.indexOf(text) }));
+        cmd.data.texts = texts;
+    }
+    assert.notDeepEqual(file.events, p.events);
+    return file;
+};
+test("a file from version 3 with moved labels finds the same boards", () => {
+    const at = (s) => new Date(Date.UTC(2030, 0, 1, 0, 0, s)).toISOString();
+    const board = (name, key) => {
+        const p = M.project(name);
+        M.apply(p, { type: "add", names: ["Measure"], group: "Base" }, at(1));
+        if (key) M.apply(p, { type: "import", data: repeated(key) }, at(2));
+        return p;
+    };
+    const boards = [board("Rack A"), board("Rack B"), board("Rack C", "supply")];
+    for (const record of [M.record, version3, otherwise]) {
+        const w = world(C.attach(C.create("Mine"), new Map(), boards.map((p, i) => ["p" + i, p])));
+        w.projects = new Map(boards.map((p, i) => ["p" + i, structuredClone(p)]));
+        const ids = w.col.suites.map((s) => s.id), [a, b] = boards.map(M.record), c = record(boards[2]);
+        const peer = { ...world().file(), id: "peer", suites: [
+            { id: ids[2], name: "Rack C", project: c }, { id: ids[1], name: "Rack C", project: b }, { id: ids[0], name: "Rack B", project: a },
+        ] };
+        const r = w.load([file(structuredClone(peer), "peer.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r).sort(), ["Rack A unchanged", "Rack B unchanged", "Rack C unchanged"], record.name);
+        assert.equal(w.col.suites.length, 3);
+    }
+});
 test("one collection file creates and later updates the whole collection", () => {
     const w = world(C.expect(C.create("Audit", "Mel", "Rack 4 only"), ["Calibration"]));
     w.load([file(draft("a")), file(draft("b"))]);

@@ -203,7 +203,20 @@ function createCollections(M, files) {
         return next;
     }
     // Formatting a backup can reorder object keys without changing the review.
-    const sameEvent = (a, b) => a === b || (a.at === b.at && a.cmd.type === b.cmd.type && M.canonical(a) === M.canonical(b));
+    const sameEvent = (a, b) => a === b || (a.at === b.at && a.cmd.type === b.cmd.type &&
+        (M.canonical(a) === M.canonical(b) || sameLoad(a, b)));
+    // A file from before version 4 repeats the code that a saved review holds once, and a
+    // later version could choose other code to hold once. Some comparisons read a file
+    // before its replay, so its drafts can still be in the form in which they were written.
+    function sameLoad(a, b) {
+        if (a.cmd.type !== "import" || (!a.cmd.data?.texts && !b.cmd.data?.texts)) return false;
+        const text = (e) => M.canonical({ ...e, cmd: { ...e.cmd, data: M.compact(e.cmd.data) } });
+        try {
+            return text(a) === text(b);
+        } catch {
+            return false;
+        }
+    }
     const startsWith = (long, short) =>
         short.length <= long.length && short.every((e, i) => sameEvent(e, long[i]));
 
@@ -4117,13 +4130,15 @@ function createCollections(M, files) {
             }
         };
         const suites = inputs.map(({ file, kind, data }) => {
-            const key = kind === "backup" ? keyOf(M.replay(data)) : data.project;
+            // Saved again, because an older backup can repeat its code.
+            const backup = kind === "backup" && M.replay(data);
+            const key = backup ? keyOf(backup) : data.project;
             if (!key) throw Error("“" + data.name + "” was created by hand. Add it in the app instead.");
             if (holders.has(key))
                 throw Error("Two files hold the suite " + key + ": " + holders.get(key) + " and " + file + ". Keep one of them.");
             holders.set(key, file);
-            return kind === "backup"
-                ? { id: key, name: suiteLabel(data.name), project: data }
+            return backup
+                ? { id: key, name: suiteLabel(data.name), project: M.record(backup) }
                 : { id: key, name: key, draft: small(data) };
         });
         const file = { format, level: M.level, id, edited: at, ...details(name), suites };

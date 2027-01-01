@@ -41,7 +41,7 @@ function construct(plan, dir) {
             if (e.to > src.lines.length) throw Error(e.file + " · requested lines exceed file length");
             e.text = src.lines.slice(e.from - 1, e.to).join("\n");
             e.sha256 = src.sha256;
-            if ((characters += e.text.length) > 64 * 1024 * 1024) throw Error("Split into smaller review files");
+            if ((characters += e.text.length) > 64 * 1024 * 1024) throw Error("The tests show too much code together. Split into smaller review files");
         }
     validate(plan, review, true);
     // Code that several tests cite is written once.

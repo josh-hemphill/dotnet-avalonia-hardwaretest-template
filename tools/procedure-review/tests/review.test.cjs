@@ -630,7 +630,7 @@ test("a draft whose shared code does not fit is refused", () => {
         [(d) => (excerpt(d).text = "x"), /expected either text or shared/],
         [(d) => delete excerpt(d).shared, /expected either text or shared/],
         [(d) => delete d.texts, /unknown shared text/],
-        [(d) => d.texts.push("nobody cites this"), /Unused shared text/],
+        [(d) => d.texts.push("nobody cites this"), /texts\[\d+\] · no test shows this code/],
         [(d) => (d.texts[0] = " "), /texts\[0\] · Invalid value/],
         [(d) => (d.texts[0] += "\r"), /Invalid line break/],
     ]) {
