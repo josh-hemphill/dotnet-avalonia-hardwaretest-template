@@ -753,6 +753,27 @@ test("the extractor measures a draft like the app, and shares short code when it
     );
     const same = verify(60000);
     assert.equal(same.status, 0, String(same.stderr));
+    // Windows PowerShell 5.1 writes two bytes for each character, and the app opens that file too.
+    fs.writeFileSync(path.join(dir, "draft.json"), Buffer.from("\ufeff" + near, "utf16le"));
+    assert.equal(verify(60000).status, 0);
+    // It also ends each line with two characters. This is the largest draft that still has its indentation.
+    let most = 20;
+    for (let step = 256; step >= 1; step /= 2) if (extract(make(most + step), root).startsWith("{\n")) most += step;
+    const redirected = Buffer.from("\ufeff" + extract(make(most), root).replace(/\n/g, "\r\n"), "utf16le");
+    assert.ok(redirected.length > 2 * limit + 2, String(redirected.length));
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(make(most)));
+    fs.writeFileSync(path.join(dir, "draft.json"), redirected);
+    assert.equal(verify(60000).status, 0);
+    // An indented plan can be larger than the draft that it gives.
+    const long = JSON.stringify(make(400), null, 4);
+    assert.ok(Buffer.byteLength(long) > limit);
+    fs.writeFileSync(path.join(dir, "plan.json"), long);
+    fs.writeFileSync(path.join(dir, "draft.json"), extract(make(400), root));
+    assert.equal(verify(60000).status, 0);
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(make(290)));
+    // The app would refuse this one.
+    fs.writeFileSync(path.join(dir, "draft.json"), JSON.stringify(validate(JSON.parse(over), schema, true)));
+    assert.match(String(verify(60000).stderr), /^Review exceeds 4 MiB\.\n$/);
     // A large review that differs is refused at once.
     fs.writeFileSync(path.join(dir, "draft.json"), over);
     const refused = verify(20000);

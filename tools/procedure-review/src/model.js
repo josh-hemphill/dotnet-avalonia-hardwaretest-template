@@ -647,10 +647,17 @@ function createModel(validateReview, schema) {
         const bytes = valid && size(file);
         requireValue(valid && bytes <= backupLimit(file), "Invalid or oversized project backup.");
         const p = project(file.name);
+        let larger = false;
         for (const event of file.events) {
             requireValue(typeof event?.at === "string", "Missing review timestamp.");
             requireValue(apply(p, event.cmd, event.at, bytes <= maxDraft), "Unexpected empty project operation.");
+            // Another tool can share code that this app writes out in each test, or number it in another order.
+            const { type, data } = event.cmd;
+            if (type !== "import" || !data.texts) continue;
+            const { cmd: { data: kept } } = p.events.at(-1);
+            larger ||= data.texts.some((text, i) => text !== kept.texts?.[i]);
         }
+        requireValue(!larger || size(record(p)) <= maxBytes, "Project backup exceeds 24 MiB in the form that this app keeps.");
         return p;
     }
     function concern(q) {
@@ -758,6 +765,7 @@ function createModel(validateReview, schema) {
         size,
         canonical,
         maxBytes,
+        maxDraft,
         versionBytes,
     };
 }

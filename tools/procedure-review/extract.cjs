@@ -10,6 +10,9 @@ function read(file, max = limit) {
     if (!stat.isFile() || stat.size > max) throw Error("Expected a bounded regular file · " + file);
     return fs.readFileSync(file);
 }
+// A plan or draft can be indented, and Windows PowerShell 5.1 writes two bytes for each character and a
+// longer line end. The limit counts for what is in the file.
+const written = 4 * limit + 4;
 function decode(bytes, file) {
     try {
         return new TextDecoder("utf8", { fatal: true }).decode(bytes);
@@ -58,12 +61,14 @@ if (require.main === module)
         const [plan, dir, flag, file] = process.argv.slice(2);
         if (!dir || (flag && (flag !== "--verify" || !file)))
             throw Error("Usage: node extract.cjs PLAN.json SOURCE_ROOT [--verify REVIEW.json]");
-        const built = construct(JSON.parse(files.decode(read(plan))), dir);
+        const built = construct(JSON.parse(files.decode(read(plan, written))), dir);
         if (!flag) process.stdout.write(built);
         else {
+            const saved = JSON.parse(files.decode(read(file, written)));
+            if (validate.size(saved) > limit) throw Error("Review exceeds 4 MiB.");
             // Not assert.deepEqual: on a difference it lines up both texts first, which takes minutes for a large review.
             const same = require("node:util").isDeepStrictEqual(
-                validate(JSON.parse(files.decode(read(file))), review, true),
+                validate(saved, review, true),
                 validate(JSON.parse(built), review, true),
             );
             if (!same) throw Error("Review differs from re-extraction");

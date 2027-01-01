@@ -4121,17 +4121,24 @@ function createCollections(M, files) {
                 .slice(0, 80)
                 .replace(/^-|-$/g, "") || "collection";
         const holders = new Map();
-        // One that cannot be loaded stays as it is and is reported below.
+        // One that cannot be loaded stays as it is and is reported below. That is also so
+        // for one that is too large in either form, like when the app opens it.
         const small = (data) => {
             try {
-                return M.compact(data);
+                const kept = M.compact(data);
+                return [data, kept].every((x) => M.size(x) <= M.maxDraft) ? kept : data;
             } catch {
                 return data;
             }
         };
         const suites = inputs.map(({ file, kind, data }) => {
             // Saved again, because an older backup can repeat its code.
-            const backup = kind === "backup" && M.replay(data);
+            let backup = false;
+            try {
+                backup = kind === "backup" && M.replay(data);
+            } catch (error) {
+                throw Error(file + " · " + error.message);
+            }
             const key = backup ? keyOf(backup) : data.project;
             if (!key) throw Error("“" + data.name + "” was created by hand. Add it in the app instead.");
             if (holders.has(key))
