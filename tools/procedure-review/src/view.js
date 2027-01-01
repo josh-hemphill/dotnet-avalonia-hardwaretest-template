@@ -205,7 +205,7 @@ function remark(t, note, c, shown) {
               if (!shown.includes(M.versionOf(e))) return [];
               return button(
                   "cite",
-                  esc(e.file.split("/").at(-1)) + " " + M.where(other),
+                  esc(e.kind === "procedure" ? M.passage(e) : e.file.split("/").at(-1)) + " " + M.where(other),
                   "link",
                   i,
                   'title="Go to ' + esc(M.short(e)) + '"',
@@ -233,6 +233,7 @@ function excerpt(t, v, e, note, shown) {
     const cited = note?.citations.filter((c) => c.excerpt === e.id) || [];
     const directed = note?.citations.some((c) => v.refs.some((r) => r.id === c.excerpt));
     const several = v.refs.length > 1;
+    const written = e.kind === "procedure";
     // The note directs which files open. The entry point always does.
     const open = !several || (folds.get(e.id) ?? (!directed || cited.length > 0 || e === v.refs[0]));
     const others = t.notes.flatMap((n, i) =>
@@ -255,13 +256,14 @@ function excerpt(t, v, e, note, shown) {
         })
         .join("");
     return `<section data-ref="${esc(e.id)}" ${cited.length ? "data-cited" : ""}><div class="between filehead"><div class="flex">
- ${several ? button("fold", icon("down"), "square", e.id, `aria-expanded="${open}" aria-label="Code from ${esc(e.file + " " + M.where(e))}" title="${open ? "Hide" : "Show"} code"`) : ""}
+ ${several ? button("fold", icon("down"), "square", e.id, `aria-expanded="${open}" aria-label="${written ? "Procedure" : "Code"} from ${esc(M.locationName(e) + " " + M.where(e))}" title="${open ? "Hide" : "Show"} ${written ? "procedure" : "code"}"`) : ""}
  ${button("ref", esc(e.file) + " <small>" + (e.symbol ? esc(e.symbol) + " · " : "") + M.where(e) + "</small>", "quiet file", e.id, 'title="' + esc(M.short(e)) + '"')}</div>
  ${several && directed && !cited.length ? "<small>Not in this note</small>" : ""}</div>${open ? `<pre>${lines}</pre>` : ""}</section>`;
 }
 function versionPane(t, v, note, shown, title, controls = "") {
-    return `<article data-version="${esc(v.key)}"><header>${title}<div class="flex">${v.refs.length > 1 ? "<small>" + v.refs.length + " excerpts</small>" : ""}${controls}</div></header>
- <div class="codeframe"><div class="code" tabindex="0" role="group" aria-label="${esc(v.label)} code">${v.refs.map((e) => excerpt(t, v, e, note, shown)).join("")}</div><div class="rail" aria-hidden="true" hidden></div></div></article>`;
+    const written = v.refs[0].kind === "procedure";
+    return `<article data-version="${esc(v.key)}"${written ? ' class="procedure"' : ""}><header>${title}<div class="flex">${v.refs.length > 1 ? "<small>" + v.refs.length + " excerpts</small>" : ""}${controls}</div></header>
+ <div class="codeframe"><div class="code" tabindex="0" role="group" aria-label="${esc(v.label)} ${written ? "written procedure" : "code"}">${v.refs.map((e) => excerpt(t, v, e, note, shown)).join("")}</div><div class="rail" aria-hidden="true" hidden></div></div></article>`;
 }
 function layout(t) {
     // Two versions by default. The primary stays beside another one only on request.
@@ -281,7 +283,11 @@ function panes(t, note) {
     const picker =
         choices.length > 1
             ? `<select id="compare" aria-label="Version to compare">${choices
-                  .map((v) => option(v.key, v.label + (v === primary ? " · primary" : ""), left.key))
+                  .map((v) => {
+                      const e = v.refs[0];
+                      const label = e.kind === "procedure" && !e.sha256 ? e.file + " · " + e.revision : v.label;
+                      return option(v.key, label + (v === primary ? " · primary" : ""), left.key);
+                  })
                   .join("")}</select>`
             : left && name(left);
     return `<div class="panes ${beside ? "three" : ""}">
@@ -344,12 +350,13 @@ function explain(t, n) {
  ${n.citations
      .map((c, i) => {
          const e = t.refs.find((e) => e.id === c.excerpt);
-         const file = t.refs.some((r) => r !== e && M.versionOf(r) === M.versionOf(e))
-             ? " · " + esc(e.file.split("/").at(-1))
-             : "";
+         const several = t.refs.some((r) => r !== e && M.versionOf(r) === M.versionOf(e));
+         const label = e.kind === "procedure"
+             ? M.passage(e)
+             : e.label + (several ? " · " + e.file.split("/").at(-1) : "");
          return button(
              "cite",
-             badge(c) + esc(e.label) + file + " · " + M.where(c),
+             badge(c) + esc(label) + " · " + M.where(c),
              "link",
              i,
              'title="' + esc(M.short(e)) + '"',
@@ -462,6 +469,9 @@ function reader() {
         );
     else if (!left || !right)
         action = t.key ? button("import", "Refresh draft") : button("edit", "Add code", "primary");
+
+    if (!left && !t.key && !open.length && !why)
+        action = `<div class="actions">${button("procedure", "Add written procedure")}${action}</div>`;
 
     const nav = `<nav class="between">${button("back", icon("left") + "Checklist", "quiet")}
  <div class="flex"><small>${idx + 1} of ${order.length}${order.length !== project.tests.length ? " filtered" : ""}</small>

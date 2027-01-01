@@ -26,6 +26,20 @@ The example is synthetic. Open **Check loaded output**, expand **Evidence and ne
 6. To correct something you saved, choose **Edit review** on a reviewed test or **••• → Edit saved entries**. You can change the reviewer, answers, your own open questions, findings and evidence, or withdraw a question, finding or evidence entry. To change who added an evidence entry, withdraw it and add it again. A correction keeps the sign-off and records who made it with the earlier wording. If the decision itself changed, choose **Reopen review**. Your earlier answers are filled in for you to confirm.
 7. Record run IDs, scenario, scope, observations or calibration references under **••• → Record or inspect evidence**. Raise a question for any discrepancy. This app records references only. It never runs a plan, verifies runtime equivalence or grants physical qualification.
 
+## Compare a written procedure with code
+
+On a test without a source, choose **Add written procedure**. If you already entered the source, use **Test actions → Edit test and setup** and change **Source type** to **Written procedure**. Enter the document name, revision, first line, section or step, and the exact text. Enter the HardwareTest implementation in the other half of the form. You can save the procedure before the implementation is available.
+
+The reader wraps prose without changing its line numbers. Use **Test actions → Add written procedure** to add another excerpt. Steps from the same document and revision share a pane. Another document or revision appears in the version list, even when code has the same revision label. Use the document name to inspect the source and **Make primary** to change the basis for review.
+
+The confirmation lists the steps and implementation lines covered by sign-off. Changing a source reopens the review and any tests that depend on it. Previewing another version leaves the decision intact. Use **Expected behavior and source references** for your own summary. A summary alone cannot stand in for the original passage.
+
+For an agent draft, mark the source with `"kind": "procedure"` and put the section or step in each excerpt’s `symbol`. Use `"role": "legacy"` for a procedure that can be primary. List it first for a direct comparison with the implementation. Use `"role": "context"` for supporting documents outside sign-off. In the example, open **Check loaded output** and choose **Fixture guide** to see a supporting passage and its citations. On **Compare paired voltage results**, choose the guide and follow the link between the required result rows and the C# method.
+
+**Edit test and setup** opens the current primary excerpt. To change a different manual excerpt, select its document name in the reader or under **Sources and decision history** and choose **Edit or remove excerpt**. Removing a primary selects another step from the same version when available, then the first remaining source. Editing and removing excerpts keeps the history and reopens affected reviews.
+
+Within one test, overlapping excerpts from the same document and revision must agree on the text of every shared line. Use the original first line for each step. A written procedure sign-off must list all covered steps and implementation excerpts, including when restoring a backup.
+
 ## Audit several suites
 
 A collection tracks many test suites together. Each suite is an ordinary project with its own history.
@@ -225,7 +239,7 @@ If a name like `Module 3E 2` does not match `module-3e-2`, open the intended sui
 
 ## Save and share
 
-Use version 3 of Procedure Review on every workstation before sharing new backups or collections. It opens version 2 files and older unmarked files. Version 2 cannot replay some corrections that move text between the author and the finding, so it asks for an upgrade when it sees a version 3 file. Export your existing reviews before replacing the page. Keep those exports if you need to return to an older build.
+Use version 5 or later on every workstation before sharing new backups or collections. Version 5 records which excerpt an edit applies to. Earlier builds could apply that edit to the wrong source. This build reads earlier valid files, including unmarked backups. It rejects conflicting manual passages and incomplete written sign-offs. Export your existing reviews before replacing the page. Keep those exports if you need to return to an older build.
 
 Submitted changes are stored in IndexedDB in the current browser. Navigation preferences use local storage. The save stops if another tab renames or removes the suite or its collection, or changes the collection’s auditor while you are reviewing. Reopen the project from **Projects**, check the suite and review the change again. Imports also check the saved version before reporting an unchanged draft. If another tab changed it, reopen the project or collection and retry the import. If a save fails, the dialog stays open and the last committed project stays intact. If the browser clears its storage while a page is open, that page can still export what it shows. File mode means browser storage was unavailable. In that mode, export before closing the tab or changing projects.
 
@@ -248,6 +262,21 @@ Keep the browser profile, exports and drafts on an approved workstation. Storage
 Give an agent [the prompt](AGENT-PROMPT.md), [plan schema](plan.schema.json), [example plan](example.plan.json) and approved source snapshots. Use stable project and test IDs and list legacy versions newest first. The first represented version for each test is its default primary. Its first excerpt is the entry point. Use separate excerpts for helpers and supporting files. Either side can hold several excerpts. A citation can carry a `comment` for its lines, a `match` number shared by related sections and a `quote` copied from the cited lines. The extractor checks quotes against the cited lines and ignores whitespace, even inside string literals. If two lines differ only in spacing, check the line numbers by hand and include distinguishing context in the quote. Drafts without these fields still open. Earlier builds of the app reject drafts and backups that use them.
 
 Each note has one of four kinds. An **observation** is a fact visible in the code. An **inference** is the agent's interpretation. A **question** needs a decision about something missing or unclear. A **conflict** means two cited sources contradict each other. Questions and conflicts block sign-off. No kind is required. An observation or inference can carry an `ask`, a clarification the agent would like. The app highlights it and lists it at sign-off without blocking. Use one-based inclusive line ranges.
+
+### Target overlapping passages
+
+Citations can share any number of lines. Count absolute lines in the original file. Comments and wrapped rows never count as source lines. A numeric citation’s `quote` checks for text somewhere in the selected range, so an off-by-one range can still pass that check.
+
+For precise boundaries, put an `anchor` in a plan citation instead of `from` and `to`. Copy consecutive complete lines from the excerpt. These two citations in the example’s `port` excerpt resolve to lines 6–7 and 7–8.
+
+```json
+[
+  { "excerpt": "port", "anchor": "SetLoad(50);\nWaitMs(250);", "comment": "The delay starts after load selection." },
+  { "excerpt": "port", "anchor": "WaitMs(250);\nvar v = ReadRms();", "comment": "The read follows the delay." }
+]
+```
+
+Each anchor must match exactly once within its excerpt. The extractor ignores leading and trailing whitespace on each line and preserves internal spaces and blank lines. Start and end on nonblank lines. If a match repeats, add context or use explicit line numbers. The extractor writes ordinary absolute ranges into the review JSON. Inspect the resulting ranges and use `--verify` before handing off.
 
 From this directory, use a UTF-8 shell such as Bash or PowerShell 7.4+ and a new output path.
 
