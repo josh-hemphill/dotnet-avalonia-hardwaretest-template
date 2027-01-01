@@ -361,7 +361,8 @@ function focusControl(selector) {
     // Stacked panes can move the version picker beyond either edge of the screen.
     if (control.id === "compare") {
         const bounds = control.getBoundingClientRect();
-        if (bounds.top < main.querySelector(".reader nav").getBoundingClientRect().bottom || bounds.bottom > innerHeight)
+        const top = Math.max(0, main.querySelector(".reader nav").getBoundingClientRect().bottom);
+        if (bounds.top < top || bounds.bottom > innerHeight)
             control.scrollIntoView({ block: "center" });
     }
 }

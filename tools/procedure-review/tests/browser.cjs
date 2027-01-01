@@ -6910,13 +6910,17 @@ async function run(browser, part) {
     const pickerVisible = () => p.evaluate(() => {
         const picker = document.activeElement;
         const rect = picker.getBoundingClientRect();
-        return picker.id === "compare" && rect.bottom <= innerHeight &&
-            rect.top >= document.querySelector(".reader nav").getBoundingClientRect().bottom;
+        return picker.id === "compare" && rect.top >= 0 && rect.bottom <= innerHeight &&
+            document.elementFromPoint(rect.left + 5, rect.top + 5) === picker;
     });
-    await click("+ Column");
+    await p.getByRole("button", { name: "+ Column", exact: true }).focus();
+    await p.keyboard.press("Enter");
     assert.ok(await pickerVisible());
-    await click("Hide comparison source");
+    await p.keyboard.press("Tab");
+    assert.equal(await p.evaluate(() => document.activeElement.ariaLabel), "Hide comparison source");
+    await p.keyboard.press("Enter");
     assert.ok(await pickerVisible());
+    assert.deepEqual(await shownVersions(), ["py24", "ht"]);
     await p.setViewportSize({ width: 1366, height: 900 });
     await click("+ Column");
     assert.deepEqual(await shownVersions(), ["py24", "c18", "ht"]);
