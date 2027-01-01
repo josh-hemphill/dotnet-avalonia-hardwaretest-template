@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using HardwareTest.Core.Settings;
 using Serilog;
+using Serilog.Core;
 using Serilog.Events;
 using SerilogTracing;
 using SerilogTracing.Configuration;
@@ -15,19 +16,28 @@ public interface ILoggingBootstrap : IDisposable
 /// Configures Serilog sinks in code (AoT-safe) and bridges Activities.
 public sealed class LoggingBootstrap : ILoggingBootstrap
 {
-    private LoggingBootstrap(IDisposable activityListener) => ActivityListener = activityListener;
+    private readonly LoggingLevelSwitch _level;
+
+    private LoggingBootstrap(IDisposable activityListener, LoggingLevelSwitch level)
+    {
+        ActivityListener = activityListener;
+        _level = level;
+    }
 
     public IDisposable ActivityListener { get; }
+
+    /// Logging starts before settings.json is read. Applies the level from the loaded settings.
+    public void SetMinimumLevel(string? level) => _level.MinimumLevel = ParseLevel(level);
 
     public static LoggingBootstrap Initialize(AppSettings settings, string logDirectory)
     {
         _ = Directory.CreateDirectory(logDirectory);
-        var level = ParseLevel(settings.LogMinimumLevel);
+        var level = new LoggingLevelSwitch(ParseLevel(settings.LogMinimumLevel));
         var ring = new RingBufferSink();
         RingBufferSink.Shared = ring;
 
         var config = new LoggerConfiguration()
-            .MinimumLevel.Is(level)
+            .MinimumLevel.ControlledBy(level)
             .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
             .MinimumLevel.Override("Avalonia", LogEventLevel.Warning)
             .Filter.ByExcluding(IsNoisyAvaloniaLog)
@@ -69,8 +79,8 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
         IDisposable listener = new ActivityListenerConfiguration()
             .TraceToSharedLogger();
 
-        Log.Information("Logging initialized at {Level}; directory {LogDirectory}", level, logDirectory);
-        return new LoggingBootstrap(listener);
+        Log.Information("Logging initialized at {Level}; directory {LogDirectory}", level.MinimumLevel, logDirectory);
+        return new LoggingBootstrap(listener, level);
     }
 
     public void Dispose()

@@ -253,6 +253,7 @@
                 <TextBlock x:Name="LogLevelLabel" Text="Log level" VerticalAlignment="Center" TextWrapping="Wrap"/>
                 <ComboBox Grid.Column="1" ItemsSource="{Binding LogLevelOptions}" SelectedItem="{Binding LogMinimumLevel}" IsEnabled="{Binding !LogMinimumLevelReadOnly}" MinWidth="160" AutomationProperties.LabeledBy="{Binding #LogLevelLabel}" AutomationProperties.Name="Log level" MinHeight="40"/>
               </Grid>
+              <CheckBox Content="Record instrument commands during runs" IsChecked="{Binding TraceInstrumentIo}" IsEnabled="{Binding !TraceInstrumentIoReadOnly}" ToolTip.Tip="Writes the commands and replies of each run to instrument-io.txt in its run folder, from the next run on. Keeps recording after Engineer / debug mode is turned off. Recording stops by itself when disk space is low." MinHeight="40"/>
               <CheckBox Content="Windows Event Log" IsVisible="{Binding ShowEventLogOptions}" IsChecked="{Binding EnableOsEventSink}" IsEnabled="{Binding !EnableOsEventSinkReadOnly}" MinHeight="40"/>
               <StackPanel Spacing="10" IsVisible="{Binding ShowSyslogOptions}">
                 <CheckBox Content="Unix Syslog" IsChecked="{Binding EnableSyslogOnUnix}" IsEnabled="{Binding !EnableSyslogOnUnixReadOnly}" MinHeight="40"/>

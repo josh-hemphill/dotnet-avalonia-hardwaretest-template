@@ -93,6 +93,29 @@ public sealed class NativeGpibTransportTests
         Assert.True(visa.Disposed);
     }
 
+    [Fact]
+    public void Instrument_trace_covers_native_messages_that_bypass_the_broker()
+    {
+        using var root = new TempDataDirectory();
+        var visa = MakeVisa();
+        var native = new NativeGpibTransport([new(Address)], (_, _, _) => visa.Session);
+        using (InstrumentIoTrace.TryStart(root.Path, "native", DateTimeOffset.UnixEpoch))
+        {
+            using var io = native.RouteConnector(UnusedBroker(), Timeout).Open(Context(Address));
+            using var transaction = io.BeginTransaction()!;
+            using var scope = transaction.Enter();
+            _ = io.QueryBytes("Q?", 2);
+            io.DeviceClear();
+            transaction.Complete();
+        }
+        var text = File.ReadAllText(Path.Combine(root.Path, InstrumentIoTrace.FileName));
+        Assert.Contains($"{Address} > open", text);
+        Assert.Contains($"{Address} > query \"Q?\"", text);
+        Assert.Contains("2 bytes: 0AAB", text);
+        Assert.Contains($"{Address} > device clear", text);
+        Assert.Contains($"{Address} > close", text);
+    }
+
     [Theory]
     [InlineData(null, null, 5000, BindingSettingSource.Unspecified)]
     [InlineData(5000, null, 5000, BindingSettingSource.Plan)]

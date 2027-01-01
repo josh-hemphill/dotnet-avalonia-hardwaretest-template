@@ -359,6 +359,27 @@ For an OpenTAP `Capture` table, publish `CaptureId` to identify one acquisition 
 
 Set `AppSettings.ExportOpenTapResults` (Settings → **Export OpenTAP results (CSV)**). During each run the host writes published OpenTAP tables to `{DataDirectory}/runs/{runId}/opentap-results/{TableName}.csv`. These operator-facing CSV files are a transformed-text export: formula-like text headers, metadata, and cells are prefixed with an apostrophe so spreadsheet applications treat them as inert text, while typed numeric cells remain numeric. They are not an exact raw-text format; integrations requiring original plugin text should publish a separate non-spreadsheet artifact. Typst PDFs and `run.json` are unchanged. Default is off.
 
+### Record instrument commands
+
+To see what a run sent to its instruments, turn on Engineer / debug mode, open **Settings → Engineer tools and run options** and select **Record instrument commands during runs**. It applies from the next run, without a restart or program reload, and stays on after you leave Engineer / debug mode. Default is off.
+
+The Worker writes `{DataDirectory}/runs/{runId}/instrument-io.txt`. Scripted runs use `training-runs`. Each message has its local time, a number, the instrument address and the direction:
+
+```text
+2026-12-31 10:00:00.118 -06:00 -- step: Identify source
+2026-12-31 10:00:00.121 -06:00 #2 GPIB0::10::INSTR > query "*IDN?"
+2026-12-31 10:00:00.134 -06:00 #2 GPIB0::10::INSTR < 12.9 ms "Agilent Technologies,33220A,…"
+2026-12-31 10:00:05.140 -06:00 #3 GPIB0::10::INSTR ! 5000.4 ms IOTimeoutException: "…"
+```
+
+`>` is written before the message goes out, `<` after it succeeds and `!` after it fails. A `>` without a matching line names the message that an instrument never finished. If the last line is not `-- end of run`, the Worker ended first or recording stopped after a file error.
+
+Recording cannot fail or hold up a run. If the disk cannot keep up, lines are left out and counted in the file. After a file error, recording stops for that run. It does not start while free space is at or below `DataFreeSpaceWarnBytes`. In both cases Operator's log has a warning. Text is cut after 2,048 characters and binary replies after 256 bytes. At about 4 MB the file becomes `instrument-io.previous.txt` and a new one begins, so a long run keeps its latest messages. Run retention deletes both files with the run.
+
+**Export package** includes these files when they can be read. They contain whatever the instruments return, including serial numbers, so check them before you send a package outside your organization.
+
+The record covers managed VISA sessions and commissioned native GPIB routes. It leaves out native GPIB status polls, scripted native GPIB, station serial ports, the standalone VISA runner and custom plugins that open their own connections. For those, or for what the driver puts on the wire, use the VISA vendor's own trace tool.
+
 ### Record an intentionally skipped observation
 
 Use an explicit row for every optional check that the approved procedure permits the operator to skip. Keep the numbered metric in `Name`, even when the step publishes a separate `DisplayName`. For example, a procedure that already allows a refurbished unit to bypass an erase check can publish this table.
@@ -504,6 +525,7 @@ Env alone is enough for a sealed install. Missing or read-only `settings.json` i
 | `ThemePreference` | `HARDWARETEST_THEME_PREFERENCE` | `--theme` |
 | `EmbedPlotsInReport` | `HARDWARETEST_EMBED_PLOTS_IN_REPORT` | `--embed-plots` |
 | `ExportOpenTapResults` | `HARDWARETEST_EXPORT_OPENTAP_RESULTS` | `--export-opentap-results` |
+| `TraceInstrumentIo` | `HARDWARETEST_TRACE_INSTRUMENT_IO` | `--trace-instrument-io` |
 | `ShowDutHistoryOnRun` | `HARDWARETEST_SHOW_DUT_HISTORY_ON_RUN` | `--show-dut-history-on-run` |
 | `OperatorSessionIdleMinutes` | `HARDWARETEST_OPERATOR_SESSION_IDLE_MINUTES` | `--session-idle-minutes` |
 | `OperatorSessionIdleWarnPercent` | `HARDWARETEST_OPERATOR_SESSION_IDLE_WARN_PERCENT` | `--session-idle-warn-percent` |
@@ -532,7 +554,7 @@ Env alone is enough for a sealed install. Missing or read-only `settings.json` i
 
 Also: `--settings <path>`, `--print-config` (dump effective config + provenance and exit 0), `--validate-plan <path>` (validate and exit; `1` on errors, `0` if only warnings; bare path exits `2` with usage and does not start the UI), `--version` / `-v`. Avalonia-free equivalent: `HardwareTest.PlanValidate <path> [...] [--strict] [--format text|json|sarif] [--opentap-plugin-dirs <dir>]` (explicit plugin dirs are trusted for that process; `--strict` fails a missing sidecar). Debug builds: `--simulate-crash {fatal|recoverable|command}`. Nested lists use `HARDWARETEST_<LIST>__{n}__<PROP>` (e.g. `HARDWARETEST_PLAN_SLOT_OVERRIDES__0__RESOURCE`).
 
-Bootstrap is two-stage: stage 1 resolves `DataDirectory` + `LogMinimumLevel` from env/CLI before logging; stage 2 loads `settings.json` then re-applies overlays.
+Bootstrap is two-stage: stage 1 resolves `DataDirectory` + `LogMinimumLevel` from env/CLI before logging; stage 2 loads `settings.json`, re-applies overlays and uses the resulting `LogMinimumLevel` from then on. A level changed in Settings applies at the next Operator start. Warnings and errors of the Worker appear in Operator's log at their own level. Its other lines appear at `Debug`.
 
 Crash dossiers land under `{DataDirectory}/crashes/` (or `CrashDirectory`): `crash.json`, `log-tail.txt`, `config.json`, `session.json`. Unreviewed dossiers and recoverable faults publish to the **shell notification strip** with Export / Open folder / Dismiss. Settings → **Open crashes folder** is hidden when `AllowOsFolderBrowse` is false and Engineer debug is off.
 

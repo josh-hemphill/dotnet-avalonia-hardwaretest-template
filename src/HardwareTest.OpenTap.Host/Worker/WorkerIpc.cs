@@ -205,6 +205,8 @@ public sealed class WorkerRunRequest
     public StationIdentityTarget? IdentityTarget { get; set; }
     public OpenTapRunAdmission? Admission { get; set; }
     public string? RunId { get; set; }
+    /// The saved setting when this run starts. Init keeps its value for as long as the Worker lives.
+    public bool? TraceInstrumentIo { get; set; }
     public WorkerRunPermit? Permit { get; set; }
 }
 
@@ -215,6 +217,7 @@ public sealed class WorkerRunSelectionRequest
     public string[]? StepPaths { get; set; }
     public bool IncludeCleanup { get; set; } = true;
     public string? RunId { get; set; }
+    public bool? TraceInstrumentIo { get; set; }
     public WorkerRunPermit? Permit { get; set; }
 }
 

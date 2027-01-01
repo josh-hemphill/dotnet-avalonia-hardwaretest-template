@@ -5,6 +5,7 @@ using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
+using HardwareTest.Core.Storage;
 using HardwareTest.Core.Time;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
@@ -571,6 +572,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             var abortedRetries = new List<string>();
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
+            using var instrumentTrace = StartInstrumentTrace(plan, planDisplayName, runId, started);
             var planRun = await RunInEngineContextAsync(() =>
                 {
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector = inheritedConnector;
@@ -608,6 +610,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         using var abort = _cancelExecuteWithToken ? Control.Token.Register(() => engineThread.Abort()) : default;
                         _interventionEngine = engineThread;
                         plan.BreakOffered += journal.Starting;
+                        if (instrumentTrace is not null) plan.BreakOffered += MarkStartingStep;
                         try
                         {
                             using var deadline = new Timer(
@@ -625,6 +628,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         finally
                         {
                             plan.BreakOffered -= journal.Starting;
+                            plan.BreakOffered -= MarkStartingStep;
                             _interventionEngine = null;
                             if (Shutdown is null) RunIndependentSafetyCleanup(plan, deviceFailures.Enqueue);
                             else Shutdown.Finish(deviceFailures.Enqueue);
@@ -653,6 +657,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                     }
                 }).ConfigureAwait(false);
 
+            // The engine has closed its instruments. Finish the file before the run is reported.
+            instrumentTrace?.Dispose();
             var guidance = _events.LastOrDefault(mark => string.Equals(mark.Name, "OperatorGuidance", StringComparison.OrdinalIgnoreCase))?.Label;
 
             var verdict = planRun.Verdict;
@@ -938,6 +944,22 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             Steps = [.. _steps],
             Verdict = verdict,
         };
+
+    private InstrumentIoTrace? StartInstrumentTrace(TestPlan plan, string? planDisplayName, string runId, DateTimeOffset started)
+    {
+        if (!_settings.TraceInstrumentIo || string.IsNullOrWhiteSpace(_settings.DataDirectory)) return null;
+        // Read on the trace's own thread. Traces must never be what fills the disk and blocks the next run.
+        var storage = new StorageHealthService(_settings, _settings.DataDirectory);
+        return InstrumentIoTrace.TryStart(
+            Path.Combine(RunSimulationEvidence.RunsDirectory(_settings.DataDirectory, _settings.NativeGpibSimulation is not null), SanitizeRunId(runId)),
+            $"Instrument I/O of run {runId}, program {planDisplayName ?? plan.Name}", started,
+            () => storage.GetDataVolumeHealth().Level == StorageHealthLevel.Ok, _logger);
+    }
+
+    private static void MarkStartingStep(object? sender, BreakOfferedEventArgs args)
+    {
+        if (args.IsTestStepStarting) InstrumentIoTrace.Mark("step: " + args.TestStepRun?.TestStepName);
+    }
 
     private static string SanitizeRunId(string runId)
         => PortableFileNames.Sanitize(runId);

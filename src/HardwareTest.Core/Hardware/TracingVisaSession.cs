@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using HardwareTest.Core.Logging;
 using Serilog;
+using Serilog.Events;
 
 namespace HardwareTest.Core.Hardware;
 
@@ -30,20 +31,26 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
             async ct =>
             {
                 using var activity = TestTracing.StartVisa("Write", ResourceName);
+                var trace = InstrumentIoTrace.Begin(ResourceName, "write", command);
                 var sw = Stopwatch.StartNew();
                 try
                 {
                     await _inner.WriteAsync(command, ct).ConfigureAwait(false);
                     sw.Stop();
-                    _logger.Debug(
-                        "VISA WRITE {DurationMs}ms cmd={Command} hex={Hex}",
-                        sw.Elapsed.TotalMilliseconds,
-                        Truncate(command),
-                        ToHexPreview(command));
+                    trace.Complete();
+                    if (_logger.IsEnabled(LogEventLevel.Debug))
+                    {
+                        _logger.Debug(
+                            "VISA WRITE {DurationMs}ms cmd={Command} hex={Hex}",
+                            sw.Elapsed.TotalMilliseconds,
+                            Truncate(command),
+                            ToHexPreview(command));
+                    }
                 }
                 catch (Exception ex)
                 {
                     sw.Stop();
+                    trace.Fail(ex);
                     _ = (activity?.SetStatus(ActivityStatusCode.Error, ex.Message));
                     _logger.Error(
                         ex,
@@ -57,27 +64,37 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
     }
 
     public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
+        => TraceQueryAsync(command, token => _inner.QueryAsync(command, token), cancellationToken);
+
+    private Task<string> TraceQueryAsync(string command, Func<CancellationToken, Task<string>> query, CancellationToken cancellationToken)
     {
         return _gate.RunAsync(
             async ct =>
             {
                 using var activity = TestTracing.StartVisa("Query", ResourceName);
+                var trace = InstrumentIoTrace.Begin(ResourceName, "query", command);
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    var response = await _inner.QueryAsync(command, ct).ConfigureAwait(false);
+                    var response = await query(ct).ConfigureAwait(false);
                     sw.Stop();
-                    _logger.Debug(
-                        "VISA QUERY {DurationMs}ms cmd={Command} response={Response} hex={Hex}",
-                        sw.Elapsed.TotalMilliseconds,
-                        Truncate(command),
-                        Truncate(response),
-                        ToHexPreview(response));
+                    trace.Complete(response);
+                    // A bounded reply can hold a whole capture. Do not format it for a disabled level.
+                    if (_logger.IsEnabled(LogEventLevel.Debug))
+                    {
+                        _logger.Debug(
+                            "VISA QUERY {DurationMs}ms cmd={Command} response={Response} hex={Hex}",
+                            sw.Elapsed.TotalMilliseconds,
+                            Truncate(command),
+                            Truncate(response),
+                            ToHexPreview(response));
+                    }
                     return response;
                 }
                 catch (Exception ex)
                 {
                     sw.Stop();
+                    trace.Fail(ex);
                     _ = (activity?.SetStatus(ActivityStatusCode.Error, ex.Message));
                     _logger.Error(
                         ex,
@@ -93,7 +110,7 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
     public bool SupportsBoundedQuery => _inner is IBoundedVisaQuery { SupportsBoundedQuery: true };
 
     public Task<string> QueryBoundedAsync(string command, int maxBytes, CancellationToken cancellationToken)
-        => _gate.RunAsync(token => ((IBoundedVisaQuery)_inner).QueryBoundedAsync(command, maxBytes, token), cancellationToken);
+        => TraceQueryAsync(command, token => ((IBoundedVisaQuery)_inner).QueryBoundedAsync(command, maxBytes, token), cancellationToken);
 
     public IDisposable BeginOperation(CancellationToken cancellationToken) => _gate.BeginOperation(cancellationToken);
 

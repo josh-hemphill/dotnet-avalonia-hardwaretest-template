@@ -151,6 +151,9 @@ internal static class Program
             return PlanContractCli.Run([parsed.ValidatePlanPath], store.AppSettings, Console.Out);
         }
 
+        // The commands above print to the console, so only the app itself uses the saved level.
+        logging.SetMinimumLevel(store.AppSettings.LogMinimumLevel);
+
 #if DEBUG
         if (!string.IsNullOrWhiteSpace(parsed.SimulateCrash))
         {

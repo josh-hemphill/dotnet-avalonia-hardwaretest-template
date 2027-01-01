@@ -156,6 +156,11 @@ public partial class SettingsViewModel
                 s.ExportOpenTapResults = ExportOpenTapResults;
             }
 
+            if (!TraceInstrumentIoReadOnly)
+            {
+                s.TraceInstrumentIo = TraceInstrumentIo;
+            }
+
             if (!ShowDutHistoryOnRunReadOnly)
             {
                 s.ShowDutHistoryOnRun = ShowDutHistoryOnRun;
@@ -296,6 +301,7 @@ public partial class SettingsViewModel
             nameof(ThemePreference) => ThemePreferenceReadOnly,
             nameof(EmbedPlotsInReport) => EmbedPlotsInReportReadOnly,
             nameof(ExportOpenTapResults) => ExportOpenTapResultsReadOnly,
+            nameof(TraceInstrumentIo) => TraceInstrumentIoReadOnly,
             nameof(ShowDutHistoryOnRun) => ShowDutHistoryOnRunReadOnly,
             nameof(IsEngineerDebugMode) => IsEngineerDebugModeReadOnly,
             nameof(OperatorSessionIdleMinutes) => OperatorSessionIdleMinutesReadOnly,

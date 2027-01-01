@@ -361,6 +361,7 @@ public sealed class SettingsViewModelTests
             UseMockVisa = false,
             LogMinimumLevel = "Warning",
             PlotRefreshHz = 12,
+            TraceInstrumentIo = true,
         };
 
         await vm.SaveCommand.ExecuteAsync();
@@ -368,6 +369,7 @@ public sealed class SettingsViewModelTests
         Assert.False(store.AppSettings.UseMockVisa);
         Assert.Equal("Warning", store.AppSettings.LogMinimumLevel);
         Assert.Equal(12, store.AppSettings.PlotRefreshHz);
+        Assert.True(store.AppSettings.TraceInstrumentIo);
         Assert.True(store.SaveAppCount >= 1);
         Assert.Contains("Saved", vm.Status, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(vm.LogLevelOptions, l => l == "Information");
