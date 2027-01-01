@@ -707,6 +707,57 @@ test("a draft that loads also fits when its project opens again", () => {
     const small = crowded("x".repeat(80), { tests: 2 });
     assert.ok(!("texts" in M.compact(small)) && "texts" in M.compact(crowded("x".repeat(81), { tests: 2 })));
 });
+test("the extractor measures a draft like the app, and shares short code when it needs the room", (t) => {
+    const limit = 4 * 1024 * 1024,
+        dir = tmp(t),
+        root = path.join(dir, "source");
+    fs.cpSync(fixtures, root, { recursive: true });
+    fs.writeFileSync(path.join(root, "signs.py"), Array.from({ length: 40 }, (_, i) => ("check channel " + i + " ").padEnd(70, "x")).join("\n") + "\n");
+    const make = (tests) => {
+        const wide = plan(),
+            [first] = wide.tests,
+            source = wide.sources.find((s) => s.role === "legacy").id;
+        wide.tests = Array.from({ length: tests }, (_, i) => ({
+            ...structuredClone(first),
+            id: "t" + i,
+            excerpts: [
+                ...structuredClone(first.excerpts),
+                ...Array.from({ length: 40 }, (_, n) => ({ id: "s" + n, source, file: "signs.py", symbol: "s", from: n + 1, to: n + 1 })),
+            ],
+        }));
+        return wide;
+    };
+    const sizes = (built) => {
+        const full = validate(JSON.parse(built), schema, true);
+        return [M.size(full), Buffer.byteLength(JSON.stringify(full, null, 2))];
+    };
+    // Room for everything, room only without indentation, and room only with the short lines shared.
+    const few = extract(make(20), root);
+    assert.ok(few.startsWith("{\n") && !JSON.parse(few).texts?.some((x) => x.startsWith("check")));
+    const near = extract(make(290), root);
+    assert.ok(sizes(near)[0] < limit && sizes(near)[1] > limit, String(sizes(near)));
+    assert.ok(!near.includes("\n") && !JSON.parse(near).texts?.some((x) => x.startsWith("check")));
+    const over = extract(make(360), root);
+    assert.ok(sizes(over)[0] > limit, String(sizes(over)));
+    assert.ok(JSON.parse(over).texts.some((x) => x.startsWith("check")));
+    for (const built of [few, near, over]) {
+        assert.ok(Buffer.byteLength(built) <= limit);
+        const p = M.project("x");
+        M.apply(p, { type: "import", data: JSON.parse(built) });
+        assert.deepEqual(M.replay(M.record(p)), p);
+    }
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(make(290)));
+    fs.writeFileSync(path.join(dir, "draft.json"), near);
+    const verify = (timeout) => spawnSync(
+        process.execPath, [path.join(__dirname, "../extract.cjs"), path.join(dir, "plan.json"), root, "--verify", path.join(dir, "draft.json")], { timeout },
+    );
+    const same = verify(60000);
+    assert.equal(same.status, 0, String(same.stderr));
+    // A large review that differs is refused at once.
+    fs.writeFileSync(path.join(dir, "draft.json"), over);
+    const refused = verify(20000);
+    assert.deepEqual([refused.status, String(refused.stderr)], [1, "Review differs from re-extraction\n"]);
+});
 test("a draft that would not fit again is refused before anything changes", () => {
     // Sharing three characters saves nothing in the form that is kept, so this one grows past the limit.
     let low = 1, high = 1000;
@@ -721,7 +772,7 @@ test("a draft that would not fit again is refused before anything changes", () =
     answer(p, 2);
     approve(p, 2);
     const before = JSON.stringify(p);
-    assert.throws(() => M.apply(p, { type: "import", data: d }), /Review exceeds 4 MiB/);
+    assert.throws(() => M.apply(p, { type: "import", data: d }), /exceeds 4 MiB in the form that this app keeps.*extract\.cjs/);
     assert.equal(JSON.stringify(p), before);
     // The same in a backup that somebody else packed. It opens completely or not at all.
     const backup = M.record(M.project("x"));

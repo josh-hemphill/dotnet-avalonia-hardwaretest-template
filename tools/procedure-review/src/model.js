@@ -372,7 +372,7 @@ function createModel(validateReview, schema) {
                 const kept = validateReview.compact(data);
                 // A draft packed by another tool can grow in this form. It must fit again when the
                 // project opens, so nothing changes before that is certain.
-                requireValue(!cmd.data.texts || size(kept) <= maxDraft, "Review exceeds 4 MiB.");
+                requireValue(!cmd.data.texts || size(kept) <= maxDraft, "Review exceeds 4 MiB in the form that this app keeps. Write it with extract.cjs, or split it.");
                 cmd = { ...cmd, data: kept };
                 const rows = [];
                 for (const dto of data.tests) {

@@ -45,7 +45,10 @@ function construct(plan, dir) {
         }
     validate(plan, review, true);
     // Code that several tests cite is written once.
-    const output = JSON.stringify(validate.compact(plan), null, 2) + "\n";
+    const draft = validate.compact(plan);
+    const indented = JSON.stringify(draft, null, 2) + "\n";
+    // The app measures a draft without indentation, so one near the limit is written like that.
+    const output = Buffer.byteLength(indented) <= limit ? indented : JSON.stringify(draft);
     if (Buffer.byteLength(output) > limit) throw Error("Split into smaller review files");
     return output;
 }
@@ -58,11 +61,12 @@ if (require.main === module)
         const built = construct(JSON.parse(files.decode(read(plan))), dir);
         if (!flag) process.stdout.write(built);
         else {
-            require("node:assert/strict").deepEqual(
+            // Not assert.deepEqual: on a difference it lines up both texts first, which takes minutes for a large review.
+            const same = require("node:util").isDeepStrictEqual(
                 validate(JSON.parse(files.decode(read(file))), review, true),
                 validate(JSON.parse(built), review, true),
-                "Review differs from re-extraction",
             );
+            if (!same) throw Error("Review differs from re-extraction");
             console.log("Review matches plan and local source files.");
         }
     } catch (e) {
