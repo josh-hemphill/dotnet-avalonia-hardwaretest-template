@@ -6906,6 +6906,18 @@ async function run(browser, part) {
     const shownVersions = () =>
         p.locator(".panes article").evaluateAll((all) => all.map((el) => el.dataset.version));
     assert.deepEqual(await shownVersions(), ["py24", "ht"]);
+    await p.setViewportSize({ width: 844, height: 390 });
+    const pickerVisible = () => p.evaluate(() => {
+        const picker = document.activeElement;
+        const rect = picker.getBoundingClientRect();
+        return picker.id === "compare" && rect.bottom <= innerHeight &&
+            rect.top >= document.querySelector(".reader nav").getBoundingClientRect().bottom;
+    });
+    await click("+ Column");
+    assert.ok(await pickerVisible());
+    await click("Hide comparison source");
+    assert.ok(await pickerVisible());
+    await p.setViewportSize({ width: 1366, height: 900 });
     await click("+ Column");
     assert.deepEqual(await shownVersions(), ["py24", "c18", "ht"]);
     assert.equal(await p.evaluate(() => document.activeElement.id), "compare");

@@ -358,6 +358,12 @@ function focusControl(selector) {
     const section = control.closest("details");
     if (section && !control.matches("summary")) section.open = true;
     control.focus({ preventScroll: true });
+    // Stacked panes can move the version picker beyond either edge of the screen.
+    if (control.id === "compare") {
+        const bounds = control.getBoundingClientRect();
+        if (bounds.top < main.querySelector(".reader nav").getBoundingClientRect().bottom || bounds.bottom > innerHeight)
+            control.scrollIntoView({ block: "center" });
+    }
 }
 // The first line showing in each pane, so the same code can stay put after a redraw.
 function places() {
