@@ -542,7 +542,7 @@ test("the version covers everything a saved file can hold", () => {
     const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
     // When this fails, a file may now hold something older apps cannot read. If so,
     // raise `level` in src/model.js. Then record the new pair here.
-    assert.deepEqual([M.level, digest], [5, "e811c9cb369d"]);
+    assert.deepEqual([M.level, digest], [6, "4c7e85db5236"]);
 });
 test("two dropped questions that differ only in a comment can be told apart", () => {
     const data = packet();
@@ -566,6 +566,275 @@ test("two dropped questions that differ only in a comment can be told apart", ()
     check(again);
     assert.match(again.tests[0].history.at(-1).message, /Upper limit[^]*Upper only/);
 });
+test("code that several tests cite is written once and read as before", (t) => {
+    const dir = tmp(t),
+        root = path.join(dir, "source"),
+        lines = (name) => Array.from({ length: 250 }, (_, i) => name + " line " + (i + 1) + " of this helper").join("\n");
+    fs.cpSync(fixtures, root, { recursive: true });
+    const helpers = ["setup", "clear", "warmup", "read"];
+    for (const h of helpers) fs.writeFileSync(path.join(root, h + ".py"), lines(h) + "\n");
+    const wide = plan(),
+        [first] = wide.tests,
+        source = wide.sources.find((s) => s.role === "legacy").id;
+    wide.tests = Array.from({ length: 146 }, (_, i) => ({
+        ...structuredClone(first),
+        id: "t" + i,
+        name: "Test " + i,
+        excerpts: [
+            ...structuredClone(first.excerpts),
+            ...helpers.map((h) => ({ id: h, source, file: h + ".py", symbol: h, from: 1, to: 250 })),
+        ],
+    }));
+    const built = extract(structuredClone(wide), root),
+        small = JSON.parse(built),
+        full = validate(small, schema, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(full)) > 4 * 1024 * 1024);
+    assert.ok(Buffer.byteLength(built) < 2 * 1024 * 1024, Buffer.byteLength(built) + " bytes");
+    assert.equal(full.tests[145].excerpts.find((e) => e.id === "read").text, lines("read"));
+    assert.ok(!("texts" in full) && full.tests.every((x) => x.excerpts.every((e) => !("shared" in e))));
+    assert.deepEqual(validate.compact(full), small);
+    assert.ok(Object.keys(small).indexOf("texts") < Object.keys(small).indexOf("tests"));
+
+    // A draft in the older form loads, keeps its reviews and verifies against its plan.
+    const few = { ...wide, tests: wide.tests.slice(0, 3) },
+        now = JSON.parse(extract(structuredClone(few), root)),
+        older = validate(now, schema, true);
+    const p = M.project("x");
+    M.apply(p, { type: "import", data: older });
+    assert.equal(M.apply(p, { type: "import", data: now }), false);
+    assert.ok(M.size(M.record(p)) * 2 < M.size(older));
+    assert.deepEqual(M.replay(M.record(p)), p);
+    assert.deepEqual(M.signatures(older), M.signatures(now));
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(few));
+    const verify = (data) => {
+        fs.writeFileSync(path.join(dir, "draft.json"), JSON.stringify(data));
+        return spawnSync(process.execPath, [
+            path.join(__dirname, "../extract.cjs"), path.join(dir, "plan.json"), root, "--verify", path.join(dir, "draft.json"),
+        ]).status;
+    };
+    assert.deepEqual([verify(now), verify(older)], [0, 0]);
+    now.texts[0] += " ";
+    assert.equal(verify(now), 1);
+});
+test("a change of a shared written step reopens the tests that show it, and no others", (t) => {
+    const root = tmp(t);
+    const write = (wait) => fs.writeFileSync(path.join(root, "guide.txt"),
+        `Connect the fixture to J4 and close the lid before you continue.\nWait ${wait} ms for the output to settle.\nRecord the reading in the worksheet.\n`);
+    fs.writeFileSync(path.join(root, "other.txt"), "Switch off the supply, open the lid and remove the unit from the fixture.\nSign the worksheet.\n");
+    fs.writeFileSync(path.join(root, "Load.cs"), "SetLoad(50);\nWaitMs(250);\n");
+    const wide = plan(), target = wide.sources.find((s) => s.role === "target");
+    wide.sources = [{ id: "sop", name: "Guide", kind: "procedure", revision: "C", role: "legacy" }, target];
+    wide.tests = ["first", "second", "third"].map((id, i) => ({
+        ...structuredClone(wide.tests[0]), id, name: id,
+        excerpts: [
+            i < 2 ? { id: "step", source: "sop", file: "guide.txt", symbol: "Step 2", from: 1, to: 3 } :
+                { id: "step", source: "sop", file: "other.txt", symbol: "Step 9", from: 1, to: 2 },
+            { id: "code", source: target.id, file: "Load.cs", symbol: "Load", from: 1, to: 2 },
+        ],
+        notes: [{ kind: "observation", title: "Worksheet", explanation: "See the last line.", impact: "None.", next: "None.", citations: [
+            { excerpt: "step", anchor: i < 2 ? "Record the reading in the worksheet." : "Sign the worksheet." },
+        ] }],
+    }));
+    const build = () => JSON.parse(extract(structuredClone(wide), root));
+    write(200);
+    const before = build(), steps = (d) => d.tests.map((x) => x.excerpts.find((e) => e.id === "step"));
+    assert.deepEqual(steps(before).map((e) => e.shared), [0, 0, undefined]);
+    assert.deepEqual(before.tests.map((x) => [x.notes[0].citations[0].from, x.notes[0].citations[0].to]), [[3, 3], [3, 3], [2, 2]]);
+    const p = M.project("Guide");
+    M.apply(p, { type: "import", data: before });
+    for (const id of [1, 2, 3]) M.apply(p, { type: "review", id, actor: "Sam", excerpts: ["step", "code"] });
+    write(900);
+    const after = build();
+    assert.deepEqual(steps(after).map((e) => e.shared), [0, 0, undefined]);
+    M.apply(p, { type: "import", data: after });
+    assert.deepEqual(p.tests.map((x) => M.status(p, x)), ["Recheck", "Recheck", "Reviewed"]);
+    assert.match(M.primary(p.tests[1]).text, /900 ms/);
+    assert.deepEqual(M.replay(JSON.parse(JSON.stringify(M.record(p)))), p);
+});
+test("a draft whose shared code does not fit is refused", () => {
+    const shared = () => {
+        const d = packet(),
+            [first] = d.tests;
+        d.tests = [first, { ...structuredClone(first), id: "second" }];
+        return validate.compact(validate(d, schema, true));
+    };
+    const excerpt = (d) => d.tests[1].excerpts.find((e) => "shared" in e);
+    assert.ok(validate(shared(), schema, true));
+    for (const [change, message] of [
+        [(d) => (excerpt(d).shared = d.texts.length), /unknown shared text/],
+        [(d) => (excerpt(d).text = "x"), /expected either text or shared/],
+        [(d) => delete excerpt(d).shared, /expected either text or shared/],
+        [(d) => delete d.texts, /unknown shared text/],
+        [(d) => d.texts.push("nobody cites this"), /texts\[\d+\] · no test shows this code/],
+        [(d) => (d.texts[0] = " "), /texts\[0\] · Invalid value/],
+        [(d) => (d.texts[0] += "\r"), /Invalid line break/],
+    ]) {
+        const d = shared();
+        change(d);
+        assert.throws(() => validate(d, schema, true), message);
+    }
+    // 1000 tests that each show 50 times the longest text would need 1.5 GB.
+    const bomb = shared();
+    const wide = { ...excerpt(bomb), shared: 0, from: 1, to: 1 };
+    bomb.texts = ["x".repeat(30000)];
+    bomb.tests = Array.from({ length: 1000 }, (_, i) => ({
+        ...bomb.tests[0], id: "t" + i, notes: [], excerpts: Array.from({ length: 50 }, (_, n) => ({ ...wide, id: "e" + n })),
+    }));
+    assert.throws(() => validate(bomb, schema, true), /Split into smaller review files/);
+});
+test("the published format asks for either text or shared, like the app", () => {
+    const d = packet();
+    d.tests.push({ ...structuredClone(d.tests[0]), id: "second" });
+    const packed = validate.compact(validate(d, schema, true));
+    const rule = schema.properties.tests.items.properties.excerpts.items;
+    // What a JSON Schema validator does with these two keywords.
+    const has = (x, { required }) => required.every((k) => Object.hasOwn(x, k));
+    const published = (x) => has(x, rule) && rule.oneOf.filter((one) => has(x, one)).length === 1;
+    for (const [fields, good] of [[["text"], true], [["shared"], true], [["text", "shared"], false], [[], false]]) {
+        const draft = structuredClone(packed),
+            e = draft.tests.at(-1).excerpts.find((x) => "shared" in x),
+            both = { text: draft.texts[e.shared], shared: e.shared };
+        delete e.shared;
+        for (const f of fields) e[f] = both[f];
+        assert.equal(published(e), good, fields.join());
+        const app = () => validate(draft, schema, true);
+        if (good) app();
+        else assert.throws(app, /expected either text or shared/);
+    }
+});
+// Drafts that another tool packed. `line` is one line of code that most excerpts show.
+function crowded(line, { tests = 400, each = 50, prefix = "t" } = {}) {
+    const d = packet(),
+        [legacy] = d.sources.filter((s) => s.role === "legacy");
+    const e = { source: legacy.id, file: "a", symbol: "a", from: 1, to: 1, sha256: "a".repeat(64) };
+    return {
+        format: d.format, project: d.project, generator: d.generator, sources: [legacy], texts: [line],
+        tests: Array.from({ length: tests }, (_, i) => ({
+            ...structuredClone(d.tests[0]), id: prefix + i, name: prefix + i, notes: [],
+            excerpts: Array.from({ length: each }, (_, n) => ({ ...e, id: "e" + n, shared: 0 })),
+        })),
+    };
+}
+test("a draft that loads also fits when its project opens again", () => {
+    const limit = 4 * 1024 * 1024;
+    const inline = (d) => ({ ...d, texts: undefined, tests: d.tests.map((t) => ({ ...t, excerpts: t.excerpts.map(({ shared, ...e }) => ({ ...e, text: d.texts[shared] })) })) });
+    // As many tests as fit. Five signs of three bytes each take more room than their place in the list.
+    for (const line of ["x".repeat(20), "x".repeat(79), "x".repeat(80), "x".repeat(81), "測定電圧値"]) {
+        const tests = Math.floor(limit / (M.size(crowded(line, { tests: 100 })) / 100)) - 1;
+        const d = crowded(line, { tests }), { length } = line;
+        assert.ok(M.size(d) < limit, "the file itself fits");
+        assert.ok(M.size(inline(d)) > limit, "and it does not without sharing");
+        // Once over work that is already reviewed.
+        for (const p of length === 80 ? [M.project("new"), sample()] : [M.project("new")]) {
+            if (p.tests.length) (answer(p, 2), approve(p, 2));
+            const before = p.tests.length;
+            M.apply(p, { type: "import", data: d });
+            assert.equal(p.tests.length, before + tests);
+            const kept = p.events.at(-1).cmd.data;
+            assert.ok(M.size(kept) <= limit, length + ": " + M.size(kept));
+            assert.deepEqual(M.replay(JSON.parse(JSON.stringify(M.record(p)))), p);
+            // One form, whoever packed the draft.
+            assert.deepEqual(M.compact(kept), kept);
+            assert.equal(M.apply(p, { type: "import", data: structuredClone(d) }), false);
+        }
+    }
+    // Short code stays in its place as long as there is room.
+    const small = crowded("x".repeat(80), { tests: 2 });
+    assert.ok(!("texts" in M.compact(small)) && "texts" in M.compact(crowded("x".repeat(81), { tests: 2 })));
+});
+test("the extractor measures a draft like the app, and shares short code when it needs the room", (t) => {
+    const limit = 4 * 1024 * 1024,
+        dir = tmp(t),
+        root = path.join(dir, "source");
+    fs.cpSync(fixtures, root, { recursive: true });
+    fs.writeFileSync(path.join(root, "signs.py"), Array.from({ length: 40 }, (_, i) => ("check channel " + i + " ").padEnd(70, "x")).join("\n") + "\n");
+    const make = (tests) => {
+        const wide = plan(),
+            [first] = wide.tests,
+            source = wide.sources.find((s) => s.role === "legacy").id;
+        wide.tests = Array.from({ length: tests }, (_, i) => ({
+            ...structuredClone(first),
+            id: "t" + i,
+            excerpts: [
+                ...structuredClone(first.excerpts),
+                ...Array.from({ length: 40 }, (_, n) => ({ id: "s" + n, source, file: "signs.py", symbol: "s", from: n + 1, to: n + 1 })),
+            ],
+        }));
+        return wide;
+    };
+    const sizes = (built) => {
+        const full = validate(JSON.parse(built), schema, true);
+        return [M.size(full), Buffer.byteLength(JSON.stringify(full, null, 2))];
+    };
+    // Room for everything, room only without indentation, and room only with the short lines shared.
+    const few = extract(make(20), root);
+    assert.ok(few.startsWith("{\n") && !JSON.parse(few).texts?.some((x) => x.startsWith("check")));
+    const near = extract(make(290), root);
+    assert.ok(sizes(near)[0] < limit && sizes(near)[1] > limit, String(sizes(near)));
+    assert.ok(!near.includes("\n") && !JSON.parse(near).texts?.some((x) => x.startsWith("check")));
+    const over = extract(make(360), root);
+    assert.ok(sizes(over)[0] > limit, String(sizes(over)));
+    assert.ok(JSON.parse(over).texts.some((x) => x.startsWith("check")));
+    for (const built of [few, near, over]) {
+        assert.ok(Buffer.byteLength(built) <= limit);
+        const p = M.project("x");
+        M.apply(p, { type: "import", data: JSON.parse(built) });
+        assert.deepEqual(M.replay(M.record(p)), p);
+    }
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(make(290)));
+    fs.writeFileSync(path.join(dir, "draft.json"), near);
+    const verify = (timeout) => spawnSync(
+        process.execPath, [path.join(__dirname, "../extract.cjs"), path.join(dir, "plan.json"), root, "--verify", path.join(dir, "draft.json")], { timeout },
+    );
+    const same = verify(60000);
+    assert.equal(same.status, 0, String(same.stderr));
+    // Windows PowerShell 5.1 writes two bytes for each character, and the app opens that file too.
+    fs.writeFileSync(path.join(dir, "draft.json"), Buffer.from("\ufeff" + near, "utf16le"));
+    assert.equal(verify(60000).status, 0);
+    // It also ends each line with two characters. This is the largest draft that still has its indentation.
+    let most = 20;
+    for (let step = 256; step >= 1; step /= 2) if (extract(make(most + step), root).startsWith("{\n")) most += step;
+    const redirected = Buffer.from("\ufeff" + extract(make(most), root).replace(/\n/g, "\r\n"), "utf16le");
+    assert.ok(redirected.length > 2 * limit + 2, String(redirected.length));
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(make(most)));
+    fs.writeFileSync(path.join(dir, "draft.json"), redirected);
+    assert.equal(verify(60000).status, 0);
+    // An indented plan can be larger than the draft that it gives.
+    const long = JSON.stringify(make(400), null, 4);
+    assert.ok(Buffer.byteLength(long) > limit);
+    fs.writeFileSync(path.join(dir, "plan.json"), long);
+    fs.writeFileSync(path.join(dir, "draft.json"), extract(make(400), root));
+    assert.equal(verify(60000).status, 0);
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(make(290)));
+    // The app would refuse this one.
+    fs.writeFileSync(path.join(dir, "draft.json"), JSON.stringify(validate(JSON.parse(over), schema, true)));
+    assert.match(String(verify(60000).stderr), /^Review exceeds 4 MiB\.\n$/);
+    // A large review that differs is refused at once.
+    fs.writeFileSync(path.join(dir, "draft.json"), over);
+    const refused = verify(20000);
+    assert.deepEqual([refused.status, String(refused.stderr)], [1, "Review differs from re-extraction\n"]);
+});
+test("a draft that would not fit again is refused before anything changes", () => {
+    // Sharing three characters saves nothing in the form that is kept, so this one grows past the limit.
+    let low = 1, high = 1000;
+    while (high - low > 1) {
+        const middle = (low + high) >> 1;
+        if (M.size(crowded("xyz", { tests: middle })) <= 4 * 1024 * 1024) low = middle;
+        else high = middle;
+    }
+    const d = crowded("xyz", { tests: low });
+    assert.ok(M.size(d) <= 4 * 1024 * 1024);
+    const p = sample();
+    answer(p, 2);
+    approve(p, 2);
+    const before = JSON.stringify(p);
+    assert.throws(() => M.apply(p, { type: "import", data: d }), /exceeds 4 MiB in the form that this app keeps.*extract\.cjs/);
+    assert.equal(JSON.stringify(p), before);
+    // The same in a backup that somebody else packed. It opens completely or not at all.
+    const backup = M.record(M.project("x"));
+    backup.events.push({ at: new Date(0).toISOString(), cmd: { type: "import", data: d } });
+    assert.throws(() => M.replay(backup), /Review exceeds 4 MiB/);
+});
 test("a backup from a newer app is refused, and older ones still open", () => {
     const old = packet();
     for (const source of old.sources) delete source.kind;
@@ -574,7 +843,7 @@ test("a backup from a newer app is refused, and older ones still open", () => {
     const backup = M.record(project);
     assert.equal(backup.level, M.level);
     assert.deepEqual(M.replay({ ...backup, level: 3 }), project);
-    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 5/);
+    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 6/);
     assert.deepEqual(M.replay({ ...backup, level: 2 }), M.replay(backup));
     assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
     assert.throws(() => M.replay({ ...backup, level: null }), /Invalid version/);

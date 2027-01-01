@@ -1,4 +1,5 @@
-// These two fixed schemas use only the keywords implemented here.
+// These two fixed schemas use only the keywords implemented here, and one `oneOf`, which
+// expandReview checks to name the excerpt.
 function validateReview(data, schema, packed) {
     function check(condition, message) {
         if (!condition) throw new Error(message);
@@ -44,7 +45,7 @@ function validateReview(data, schema, packed) {
                     (rule.enum && !rule.enum.includes(x))
                 )
                     fail("Invalid value");
-                if (path.endsWith(".text") || path.endsWith(".anchor") ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
+                if (/\.(text|anchor)$|\.texts\[\d+\]$/.test(path) ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
                     fail("Invalid line break or NUL");
                 break;
             default:
@@ -52,6 +53,7 @@ function validateReview(data, schema, packed) {
         }
     }
     visit(data, schema, "review");
+    if (packed) data = expandReview(data, check);
     const index = (list, where) => {
         const map = new Map(list.map((x) => [x.id, x]));
         check(map.size === list.length, where + " · duplicate ID");
@@ -141,6 +143,62 @@ function validateReview(data, schema, packed) {
     );
     return data;
 }
+// Tests of one suite often cite the same helpers. A draft can hold such code once in
+// `texts`, and each excerpt then names its place there. Saved files keep that form, and
+// everything behind the validation reads the full one.
+function expandReview(data, check) {
+    const { texts = [], ...rest } = data;
+    const used = new Set();
+    let characters = 0;
+    const tests = data.tests.map((t) => ({
+        ...t,
+        excerpts: t.excerpts.map(({ shared, ...e }) => {
+            const label = t.id + " / " + e.id;
+            check((shared === undefined) !== (e.text === undefined), label + " · expected either text or shared");
+            check(shared === undefined || shared < texts.length, label + " · unknown shared text");
+            if (shared !== undefined) used.add(shared);
+            const text = e.text ?? texts[shared];
+            // One small draft must not be able to fill the memory.
+            check((characters += text.length) <= 64 * 1024 * 1024, "The tests show too much code together. Split into smaller review files");
+            return { ...e, text };
+        }),
+    }));
+    const spare = texts.findIndex((_, i) => !used.has(i));
+    check(spare < 0, "texts[" + spare + "] · no test shows this code. Run the extractor again");
+    return { ...rest, tests };
+}
+// The reverse. The same draft always gives the same result, so two copies can be compared.
+function compactReview(data) {
+    const count = new Map();
+    for (const t of data.tests) for (const e of t.excerpts) count.set(e.text, (count.get(e.text) ?? 0) + 1);
+    const repeated = [...count].filter(([, n]) => n > 1);
+    const long = repeated.filter(([text]) => text.length > 80);
+    const usual = shareTexts(data, long);
+    if (long.length === repeated.length || draftSize(usual) <= draftLimit) return usual;
+    // Short code stays readable in its place unless the draft would be too large to load
+    // again. Then everything moves that is longer than its share of `"shared":49999`.
+    return shareTexts(data, repeated.filter(([text, n]) => n * (draftSize(text) - 7) > draftSize(text) + 1));
+}
+function shareTexts(data, chosen) {
+    if (!chosen.length) return data;
+    const texts = chosen.map(([text]) => text);
+    const place = new Map(texts.map((text, i) => [text, i]));
+    const tests = data.tests.map((t) => ({
+        ...t,
+        excerpts: t.excerpts.map(({ text, ...e }) => (place.has(text) ? { ...e, shared: place.get(text) } : { ...e, text })),
+    }));
+    // Before the tests, because an older app names the first field it does not know and
+    // then says that the draft needs a newer one.
+    const { format, ...rest } = data;
+    return { format, texts, ...rest, tests };
+}
+const draftLimit = 4 * 1024 * 1024;
+const draftSize = (data) => new TextEncoder().encode(JSON.stringify(data)).length;
+// Only for a draft that passed validation before.
+validateReview.expand = (data) => (data.texts ? expandReview(data, () => {}) : data);
+validateReview.compact = compactReview;
+validateReview.limit = draftLimit;
+validateReview.size = draftSize;
 // An agent can miscount lines. A quote proves the citation points at the code it means.
 function misquote(e, c) {
     const plain = (text) => text.replace(/\s+/g, "");

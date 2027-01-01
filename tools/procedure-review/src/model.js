@@ -9,7 +9,9 @@ function createModel(validateReview, schema) {
     // text appear unchanged even though both fields have changed.
     // Version 4 adds written procedures to pasted sources and agent drafts.
     // Earlier readers always applied edits to the first manually entered source.
-    const level = 5;
+    // Version 5 cannot read a draft that holds repeated code only once.
+    const level = 6;
+    const { limit: maxDraft, size } = validateReview;
     function readable(file) {
         const needs = file?.level === undefined ? 1 : file.level;
         requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");
@@ -27,7 +29,6 @@ function createModel(validateReview, schema) {
     const versionBytes = size({ level }) - 1;
     const maxBytes = 24 * 1024 * 1024 + versionBytes;
     const backupLimit = (file) => maxBytes - (Object.hasOwn(file, "level") ? 0 : versionBytes);
-    const maxDraft = 4 * 1024 * 1024;
     function requireValue(ok, message) {
         if (!ok) throw Error(message);
     }
@@ -296,9 +297,6 @@ function createModel(validateReview, schema) {
                     "Line " + n + " conflicts with " + short(other) + ". Check the text, first line and revision.");
         }
     }
-    function size(data) {
-        return new TextEncoder().encode(JSON.stringify(data)).length;
-    }
     function record(p) {
         return { format, level, name: p.name, events: p.events };
     }
@@ -372,7 +370,11 @@ function createModel(validateReview, schema) {
     }
     const sign = (fields, data) => canonical({ fields, generator: data.generator });
     // What a valid draft holds for each of its tests, as [key, signature].
-    const signatures = (data) => data.tests.map((t) => [data.project + "/" + t.id, sign(draft(t, data), data)]);
+    function signatures(packed) {
+        const data = validateReview.expand(packed);
+        return data.tests.map((t) => [data.project + "/" + t.id, sign(draft(t, data), data)]);
+    }
+    const compact = (data) => validateReview.compact(validateReview(data, schema, true));
     // `sized` says that the data is known to be within the size limit.
     function apply(p, cmd, at = new Date().toISOString(), sized = false) {
         requireValue(
@@ -405,9 +407,14 @@ function createModel(validateReview, schema) {
                 for (const name of cmd.names) log(add(p, name, cmd.group), "Added to checklist");
                 break;
             case "import": {
-                const data = cmd.data;
-                requireValue(sized || size(data) <= maxDraft, "Review exceeds 4 MiB.");
-                validateReview(data, schema, true);
+                requireValue(sized || size(cmd.data) <= maxDraft, "Review exceeds 4 MiB.");
+                const data = validateReview(cmd.data, schema, true);
+                // Kept in one form, so copies of a draft stay equal and backups stay small.
+                const kept = validateReview.compact(data);
+                // A draft packed by another tool can grow in this form. It must fit again when the
+                // project opens, so nothing changes before that is certain.
+                requireValue(!cmd.data.texts || size(kept) <= maxDraft, "Review exceeds 4 MiB in the form that this app keeps. Write it with extract.cjs, or split it.");
+                cmd = { ...cmd, data: kept };
                 const rows = [];
                 for (const dto of data.tests) {
                     const key = data.project + "/" + dto.id;
@@ -685,10 +692,17 @@ function createModel(validateReview, schema) {
         const bytes = valid && size(file);
         requireValue(valid && bytes <= backupLimit(file), "Invalid or oversized project backup.");
         const p = project(file.name);
+        let larger = false;
         for (const event of file.events) {
             requireValue(typeof event?.at === "string", "Missing review timestamp.");
             requireValue(apply(p, event.cmd, event.at, bytes <= maxDraft), "Unexpected empty project operation.");
+            // Another tool can share code that this app writes out in each test, or number it in another order.
+            const { type, data } = event.cmd;
+            if (type !== "import" || !data.texts) continue;
+            const { cmd: { data: kept } } = p.events.at(-1);
+            larger ||= data.texts.some((text, i) => text !== kept.texts?.[i]);
         }
+        requireValue(!larger || size(record(p)) <= maxBytes, "Project backup exceeds 24 MiB in the form that this app keeps.");
         return p;
     }
     function concern(q) {
@@ -794,11 +808,13 @@ function createModel(validateReview, schema) {
         responses,
         earlier,
         signatures,
+        compact,
         unanswered,
         title,
         size,
         canonical,
         maxBytes,
+        maxDraft,
         versionBytes,
     };
 }

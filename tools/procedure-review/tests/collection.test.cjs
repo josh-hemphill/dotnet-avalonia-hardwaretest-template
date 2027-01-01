@@ -7,7 +7,8 @@ const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
 const extract = require("../extract.cjs");
 const schema = require("../review.schema.json");
-const M = require("../src/model.js")(require("../validate.js"), schema);
+const validate = require("../validate.js");
+const M = require("../src/model.js")(validate, schema);
 const files = require("../src/files.js");
 const C = require("../src/collection.js")(M, files);
 const workbook = require("../src/xlsx.js");
@@ -5156,8 +5157,9 @@ test("a 30 MB collection of 14 suites survives saving, reopening and copying", (
             // Each test keeps its notes and carries one more long excerpt.
             d.tests = Array.from({ length: 90 }, (_, i) => {
                 const t = structuredClone(d.tests[0]);
-                const long = { ...t.excerpts.find((e) => e.id === "caller"), id: "long", from: 1000, to: 1000 };
-                t.excerpts.push({ ...long, text: "x".repeat(24000) });
+                const long = { ...t.excerpts.find((e) => e.id === "caller"), id: "long", from: 1000 + i, to: 1000 + i };
+                // Different in each test, since code that repeats is saved only once.
+                t.excerpts.push({ ...long, text: String(i).padEnd(24000, "x") });
                 return { ...t, id: "t" + i, name: "Test " + i };
             });
         });
@@ -5171,6 +5173,167 @@ test("a 30 MB collection of 14 suites survives saving, reopening and copying", (
     assert.deepEqual(other.load([{ file: "all.json", ...opened }]).problems, []);
     assert.deepEqual(other.file(), w.file());
     assert.ok(workbook.build(C.sheets(other.col, other.col.suites.map((s) => ({ name: s.name, project: other.projects.get(s.project) })))).length);
+});
+test("drafts with repeated code are packed small and match their older form", () => {
+    const wide = (id) =>
+        draft(id, (d) => {
+            const [first] = d.tests;
+            d.tests = Array.from({ length: 40 }, (_, i) => ({ ...structuredClone(first), id: "t" + i, name: "Test " + i }));
+        });
+    // As written by an extractor that repeats the code in every test.
+    const old = (id) => validate(wide(id), schema, true);
+    const one = C.pack("Audit", ["a", "b"].map((id) => ({ file: id + ".json", kind: "draft", data: old(id) })));
+    assert.ok(M.size(one) < M.size({ ...one, suites: one.suites.map((s) => ({ ...s, draft: old(s.id) })) }));
+    const w = world(C.expect(C.create("Audit", "Mel"), []));
+    assert.deepEqual(w.load([file(one, "all.json", "collection")]).problems, []);
+    review(w.project("a"));
+    // The older form of a draft is the same draft, so no review reopens.
+    assert.deepEqual(actions(w.load([file(old("a")), file(old("b"))])), ["a unchanged", "b unchanged"]);
+    assert.ok(w.project("a").tests[0].review);
+});
+// Two tests that cite the same code, which a saved review holds once.
+const repeated = (id, change = () => {}) =>
+    draft(id, (d) => {
+        const [first] = d.tests;
+        d.tests = ["a", "b"].map((t) => ({ ...structuredClone(first), id: t, name: "Test " + t, notes: [] }));
+        change(d);
+    });
+// A backup as version 5 wrote it, with the code repeated in every test.
+const version5 = (p) => {
+    const old = { ...structuredClone(M.record(p)), level: 5 };
+    for (const { cmd } of old.events) if (cmd.type === "import") cmd.data = validate.expand(cmd.data);
+    assert.ok(M.size(old) > M.size(M.record(p)));
+    return old;
+};
+test("a backup from version 5 keeps its reviews over a packed copy and when it is packed", () => {
+    const p = M.project("psu");
+    M.apply(p, { type: "import", data: repeated("psu") });
+    review(p);
+    const old = version5(p);
+    assert.deepEqual(M.replay(old), p);
+    const reviewed = (w) => assert.equal(w.project("psu").tests[0].review.actor, "Mel");
+    const alone = world();
+    assert.deepEqual(actions(alone.load([file(structuredClone(old), "old.json", "backup")])), ["psu new"]);
+    reviewed(alone);
+    // The same history in both forms.
+    for (const next of [old, M.record(p)])
+        assert.deepEqual(actions(alone.load([file(structuredClone(next), "again.json", "backup")])), ["psu unchanged"]);
+    reviewed(alone);
+    const one = C.pack("Audit", [{ file: "old.json", kind: "backup", data: old }]);
+    assert.deepEqual(one.suites[0].project, M.record(p));
+    const opened = world();
+    assert.deepEqual(opened.load([file(one, "all.json", "collection")]).problems, []);
+    reviewed(opened);
+});
+// The same with every piece of code in the list, as another packing rule could write it.
+const otherwise = (p) => {
+    const file = version5(p);
+    for (const { cmd } of file.events) if (cmd.type === "import") {
+        const texts = [...new Set(cmd.data.tests.flatMap((t) => t.excerpts.map((e) => e.text)))].reverse();
+        for (const t of cmd.data.tests) t.excerpts = t.excerpts.map(({ text, ...e }) => ({ ...e, shared: texts.indexOf(text) }));
+        cmd.data.texts = texts;
+    }
+    assert.notDeepEqual(file.events, p.events);
+    return file;
+};
+test("a file from version 5 with moved labels finds the same boards", () => {
+    const at = (s) => new Date(Date.UTC(2030, 0, 1, 0, 0, s)).toISOString();
+    const board = (name, key) => {
+        const p = M.project(name);
+        M.apply(p, { type: "add", names: ["Measure"], group: "Base" }, at(1));
+        if (key) M.apply(p, { type: "import", data: repeated(key) }, at(2));
+        return p;
+    };
+    const boards = [board("Rack A"), board("Rack B"), board("Rack C", "supply")];
+    for (const record of [M.record, version5, otherwise]) {
+        const w = world(C.attach(C.create("Mine"), new Map(), boards.map((p, i) => ["p" + i, p])));
+        w.projects = new Map(boards.map((p, i) => ["p" + i, structuredClone(p)]));
+        const ids = w.col.suites.map((s) => s.id), [a, b] = boards.map(M.record), c = record(boards[2]);
+        const peer = { ...world().file(), id: "peer", suites: [
+            { id: ids[2], name: "Rack C", project: c }, { id: ids[1], name: "Rack C", project: b }, { id: ids[0], name: "Rack B", project: a },
+        ] };
+        const r = w.load([file(structuredClone(peer), "peer.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(actions(r).sort(), ["Rack A unchanged", "Rack B unchanged", "Rack C unchanged"], record.name);
+        assert.equal(w.col.suites.length, 3);
+    }
+});
+test("a collection with a draft that another tool packed opens again", () => {
+    const limit = 4 * 1024 * 1024;
+    const crowded = (line, tests) => {
+        const d = draft("psu"), e = { ...d.tests[0].excerpts[0], from: 1, to: 1, file: "a", symbol: "a" };
+        delete e.text;
+        return { ...d, texts: [line], tests: Array.from({ length: tests }, (_, i) => ({
+            ...d.tests[0], id: "t" + i, notes: [], excerpts: Array.from({ length: 50 }, (_, n) => ({ ...e, id: "e" + n, shared: 0 })),
+        })) };
+    };
+    const big = crowded("x".repeat(80), 400), cut = (d, to) => ({ ...d, tests: d.tests.slice(0, to) });
+    assert.ok(M.size(big) < limit);
+    const w = world();
+    w.load([file(draft("psu")), file(draft("other"))]);
+    review(w.project("psu"));
+    assert.deepEqual(actions(w.load([file(big)])), ["psu updated"]);
+    for (const again of [w.file(), C.pack("Audit", [file(M.record(w.project("psu")), "psu.json", "backup")])]) {
+        const opened = world(), r = opened.load([file(again, "all.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(opened.project("psu"), w.project("psu"));
+    }
+    // Three characters take less room than their place in the list, so this one grows in the form that is kept.
+    const most = crowded("xyz", 1000), { length } = most.tests;
+    const fits = Math.floor((length * limit) / M.size(most)) - 1;
+    assert.ok(M.size(cut(most, fits)) < limit);
+    const before = JSON.stringify(w.file()), refused = w.load([file(cut(most, fits), "most.json")]);
+    assert.match(JSON.stringify(refused.problems), /most\.json[^]*Review exceeds 4 MiB/);
+    assert.equal(JSON.stringify(w.file()), before);
+    // Packing a folder refuses what the app refuses, with the same words.
+    const pack = (d) => C.pack("Agent", [file(d, "most.json")]);
+    assert.throws(() => pack(cut(most, fits)), /exceeds 4 MiB in the form that this app keeps.*extract\.cjs/);
+    // One helper is shared and another one is not, so the file is too large and its small form would fit.
+    const helper = "y".repeat(29000), half = (tests) => {
+        const d = crowded("x".repeat(81), tests);
+        for (const t of d.tests) {
+            const { shared, ...e } = t.excerpts[1];
+            t.excerpts = [t.excerpts[0], { ...e, text: helper, file: "b" }];
+        }
+        return d;
+    };
+    assert.ok(M.size(half(146)) > limit && M.size(M.compact(half(146))) < limit / 10);
+    assert.throws(() => M.apply(M.project("x"), { type: "import", data: half(146) }), /Review exceeds 4 MiB\.$/);
+    assert.throws(() => pack(half(146)), /Review exceeds 4 MiB\.$/);
+    const opened = world();
+    assert.deepEqual(actions(opened.load([file(pack(half(140)), "all.json", "collection")])), ["psu new"]);
+    assert.deepEqual(opened.project("psu").tests.at(-1).refs.map((r) => r.text.length).sort(), [29000, 81]);
+});
+test("a backup that grows past the project limit does not keep the others out", () => {
+    const d = draft("psu"), { text, ...e } = { ...d.tests[0].excerpts[0], from: 1, to: 1, file: "a", symbol: "a" };
+    // Another tool shared a line of 80 characters. The app writes it out in each test, because each draft still fits.
+    const backup = (times) => ({ ...M.record(M.project("Psu")), events: Array.from({ length: times }, (_, n) => ({ at: new Date(1e12 + n).toISOString(), cmd: { type: "import", data: {
+        ...d, generator: "tool " + n, texts: ["x".repeat(80)],
+        tests: Array.from({ length: 300 }, (_, i) => ({ ...d.tests[0], id: "t" + i, notes: [], excerpts: Array.from({ length: 50 }, (_, k) => ({ ...e, id: "e" + k, shared: 0 })) })),
+    } } })) });
+    const kept = (times) => M.size(M.compact(backup(times).events[0].cmd.data)) * times;
+    let times = 1;
+    while (kept(times) < M.maxBytes) times++;
+    assert.ok(M.size(backup(times)) < M.maxBytes && kept(1) < 4 * 1024 * 1024, "the file and each of its drafts fit");
+    assert.throws(() => M.replay(backup(times)), /backup exceeds 24 MiB in the form that this app keeps/);
+    assert.throws(() => C.pack("All", [file(draft("other")), file(backup(times), "psu.json", "backup")]), /^Error: psu\.json · .*exceeds 24 MiB/);
+    const w = world(), r = w.load([file(backup(times), "psu.json", "backup"), file(draft("other"))]);
+    assert.deepEqual(actions(r), ["other new"]);
+    assert.match(JSON.stringify(r.problems), /psu\.json[^]*exceeds 24 MiB/);
+    // Here every line stays shared. The tool gave the most frequent one the number 0, and the app counts by first use.
+    const lines = Array.from({ length: 101 }, (_, i) => ("line " + i + " ").padEnd(90, "x"));
+    const numbered = (tests) => ({ ...d, texts: lines, tests: Array.from({ length: tests }, (_, i) => ({ ...d.tests[0], id: "t" + i, notes: [],
+        excerpts: Array.from({ length: 50 }, (_, k) => (i < 4 ? (i % 2) * 50 + k + 1 : 0)).map((shared, k) => ({ ...e, id: "e" + k, file: "f" + shared, shared })) })) });
+    const grown = (tests) => M.size(M.compact(numbered(tests))), each = (grown(300) - grown(200)) / 100;
+    const whole = 200 + Math.floor((4 * 1024 * 1024 - grown(200)) / each) - 1, count = Math.floor(M.maxBytes / grown(whole));
+    const last = 200 + Math.ceil((M.maxBytes - count * grown(whole) - grown(200)) / each) + 1;
+    const order = { ...M.record(M.project("Psu")), events: Array.from({ length: count + 1 }, (_, n) => ({ at: new Date(1e12 + n).toISOString(),
+        cmd: { type: "import", data: { ...numbered(n < count ? whole : last), generator: "tool " + n } } })) };
+    assert.ok(grown(whole) <= 4 * 1024 * 1024 && last > 4 && M.size(order) < M.maxBytes, [whole, count, last, M.size(order)].join());
+    assert.throws(() => M.replay(order), /backup exceeds 24 MiB in the form that this app keeps/);
+    assert.deepEqual(actions(world().load([file(order, "psu.json", "backup"), file(draft("other"))])), ["other new"]);
+    const fits = M.replay(backup(times - 2));
+    assert.deepEqual(M.replay(M.record(fits)), fits);
 });
 test("one collection file creates and later updates the whole collection", () => {
     const w = world(C.expect(C.create("Audit", "Mel", "Rack 4 only"), ["Calibration"]));

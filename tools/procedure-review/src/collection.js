@@ -203,7 +203,20 @@ function createCollections(M, files) {
         return next;
     }
     // Formatting a backup can reorder object keys without changing the review.
-    const sameEvent = (a, b) => a === b || (a.at === b.at && a.cmd.type === b.cmd.type && M.canonical(a) === M.canonical(b));
+    const sameEvent = (a, b) => a === b || (a.at === b.at && a.cmd.type === b.cmd.type &&
+        (M.canonical(a) === M.canonical(b) || sameLoad(a, b)));
+    // A file from before version 6 repeats the code that a saved review holds once, and a
+    // later version could choose other code to hold once. Some comparisons read a file
+    // before its replay, so its drafts can still be in the form in which they were written.
+    function sameLoad(a, b) {
+        if (a.cmd.type !== "import" || (!a.cmd.data?.texts && !b.cmd.data?.texts)) return false;
+        const text = (e) => M.canonical({ ...e, cmd: { ...e.cmd, data: M.compact(e.cmd.data) } });
+        try {
+            return text(a) === text(b);
+        } catch {
+            return false;
+        }
+    }
     const startsWith = (long, short) =>
         short.length <= long.length && short.every((e, i) => sameEvent(e, long[i]));
 
@@ -4108,15 +4121,32 @@ function createCollections(M, files) {
                 .slice(0, 80)
                 .replace(/^-|-$/g, "") || "collection";
         const holders = new Map();
+        // One that cannot be loaded stays as it is and is reported below. That is also so
+        // for one that is too large in either form, like when the app opens it.
+        const small = (data) => {
+            try {
+                const kept = M.compact(data);
+                return [data, kept].every((x) => M.size(x) <= M.maxDraft) ? kept : data;
+            } catch {
+                return data;
+            }
+        };
         const suites = inputs.map(({ file, kind, data }) => {
-            const key = kind === "backup" ? keyOf(M.replay(data)) : data.project;
+            // Saved again, because an older backup can repeat its code.
+            let backup = false;
+            try {
+                backup = kind === "backup" && M.replay(data);
+            } catch (error) {
+                throw Error(file + " · " + error.message);
+            }
+            const key = backup ? keyOf(backup) : data.project;
             if (!key) throw Error("“" + data.name + "” was created by hand. Add it in the app instead.");
             if (holders.has(key))
                 throw Error("Two files hold the suite " + key + ": " + holders.get(key) + " and " + file + ". Keep one of them.");
             holders.set(key, file);
-            return kind === "backup"
-                ? { id: key, name: suiteLabel(data.name), project: data }
-                : { id: key, name: key, draft: data };
+            return backup
+                ? { id: key, name: suiteLabel(data.name), project: M.record(backup) }
+                : { id: key, name: key, draft: small(data) };
         });
         const file = { format, level: M.level, id, edited: at, ...details(name), suites };
         const { next, changes, problems } = plan(read(file), new Map(), [{ file: name, kind: "collection", data: file }]);

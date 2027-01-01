@@ -63,7 +63,7 @@
           "role"
         ]
       },
-      "description": "List legacy sources in descending rewrite order. First represented legacy source per test is the default primary. Supply at most one target source."
+      "description": "List legacy sources in descending rewrite order. First represented legacy source per test is the default primary, the version that opens for comparison. List an unfinished rewrite after a finished older version. Supply at most one target source."
     },
     "tests": {
       "type": "array",
@@ -142,6 +142,12 @@
                 "sha256": {
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$"
+                },
+                "shared": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 49999,
+                  "description": "Position in texts, in place of text."
                 }
               },
               "required": [
@@ -151,8 +157,19 @@
                 "symbol",
                 "from",
                 "to",
-                "text",
                 "sha256"
+              ],
+              "oneOf": [
+                {
+                  "required": [
+                    "text"
+                  ]
+                },
+                {
+                  "required": [
+                    "shared"
+                  ]
+                }
               ]
             },
             "description": "Inclusive one-based line ranges. First excerpt for each version is its entry point. Source revisions must identify snapshots."
@@ -278,6 +295,18 @@
           "notes"
         ]
       }
+    },
+    "texts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50000,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 30000,
+        "pattern": "\\S"
+      },
+      "description": "Code that more than one excerpt holds, written once by the extractor. Each excerpt has either text or shared."
     }
   },
   "required": [
