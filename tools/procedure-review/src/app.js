@@ -6,6 +6,7 @@ let project,
     reviewerFor,
     view,
     peek = "",
+    keepPrimary = false,
     folds = new Map(),
     noteIndex = 0,
     expanded = false,
@@ -68,6 +69,7 @@ function navigate(id = 0) {
     // tests differently. Keep the draft identity with the local cursor.
     view.testKey = id ? selected().key : undefined;
     peek = "";
+    keepPrimary = false;
     folds.clear();
     noteIndex = id ? firstNote(selected()) : 0;
     expanded = false;
@@ -472,10 +474,11 @@ function act(action, arg) {
             return editTest();
         case "ref":
             return refDialog(arg);
-        case "keep":
-            view.keep = !view.keep;
+        case "addColumn":
+        case "closeColumn":
+            peek = arg;
+            keepPrimary = action === "addColumn";
             jump = null;
-            remember();
             return redrawReader("#compare");
         case "fold": {
             const section = main.querySelector('[data-ref="' + arg + '"]');
@@ -583,6 +586,7 @@ main.addEventListener("change", (event) => {
     }
     if (event.target.id === "compare") {
         peek = event.target.value;
+        if (peek === M.versionOf(M.primary(selected()))) keepPrimary = false;
         jump = null;
         redrawReader("#compare");
     }

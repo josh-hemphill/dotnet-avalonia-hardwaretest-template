@@ -271,13 +271,21 @@ function layout(t) {
         target = find(M.target(t));
     const choices = all.filter((v) => v !== target);
     const left = choices.find((v) => v.key === peek) || primary;
-    const beside = !!view.keep && !!primary && left !== primary;
+    const beside = keepPrimary && !!primary && left !== primary;
     return { primary, target, choices, left, beside };
 }
 function panes(t, note) {
     const { primary, target, choices, left, beside } = layout(t);
     const shown = [beside && primary, left, target].filter(Boolean).map((v) => v.key);
     const name = (v) => "<b>" + esc(v.label) + "</b>";
+    let controls = "";
+    if (beside) controls = glyph("closeColumn", "close", "Hide comparison source");
+    else if (choices.length > 1 && primary) {
+        const extra = left === primary ? choices.find((v) => v !== primary) : left;
+        controls = left === primary
+            ? button("addColumn", "+ Column", "link", extra.key, 'title="Compare another source alongside the primary and target"')
+            : button("addColumn", "+ Primary", "link", extra.key, 'title="Also show the primary source"');
+    }
     const picker =
         choices.length > 1
             ? `<select id="compare" aria-label="Version to compare">${choices
@@ -285,19 +293,10 @@ function panes(t, note) {
                   .join("")}</select>`
             : left && name(left);
     return `<div class="panes ${beside ? "three" : ""}">
- ${beside ? versionPane(t, primary, note, shown, name(primary), glyph("keep", "close", "Hide primary source")) : ""}
+ ${beside ? versionPane(t, primary, note, shown, name(primary), glyph("closeColumn", "close", "Hide primary source", left.key)) : ""}
  ${
      left
-         ? versionPane(
-               t,
-               left,
-               note,
-               shown,
-               picker,
-               left !== primary && !beside
-                   ? button("keep", "+ Primary", "link", "", 'title="Also show the primary source"')
-                   : "",
-           )
+         ? versionPane(t, left, note, shown, picker, controls)
          : '<article><header><b>Legacy source</b></header><div class="missing">Add a reference and code when available.</div></article>'
  }
  ${target ? versionPane(t, target, note, shown, name(target)) : '<article><header><b>HardwareTest</b></header><div class="missing">No implementation supplied.</div></article>'}</div>`;
