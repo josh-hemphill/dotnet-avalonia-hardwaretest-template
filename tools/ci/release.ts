@@ -315,6 +315,35 @@ async function verifyPdfPackage(
     }
 }
 
+// The PDF package carries the report worker of every supported system, so these come before its pack.
+// Returns the property that tells the pack where they are.
+export async function publishReportWorkers(
+    root: string,
+    workerRoot: string,
+    properties: string[] = [],
+    env?: Record<string, string>,
+): Promise<string> {
+    for (const workerRid of reportWorkerRids) {
+        await run([
+            "dotnet",
+            "publish",
+            "src/HardwareTest.Report.Worker",
+            "-c",
+            "Release",
+            "-r",
+            workerRid,
+            "--no-restore",
+            "-p:PublishSelfContained=true",
+            "-p:PublishSingleFile=false",
+            "-p:PublishTrimmed=false",
+            "-o",
+            join(workerRoot, workerRid),
+            ...properties,
+        ], { cwd: root, env });
+    }
+    return `-p:ReportWorkerPublishRoot=${workerRoot}/`;
+}
+
 async function verifyPdfWorkerPackage(
     rid: ReportWorkerRid,
     requestedTag?: string,
@@ -327,23 +356,7 @@ async function verifyPdfWorkerPackage(
     );
     try {
         const workerRoot = join(scratch, "report-worker-package");
-        for (const workerRid of reportWorkerRids) {
-            await run([
-                "dotnet",
-                "publish",
-                "src/HardwareTest.Report.Worker",
-                "-c",
-                "Release",
-                "-r",
-                workerRid,
-                "--no-restore",
-                "-p:PublishSelfContained=true",
-                "-p:PublishSingleFile=false",
-                "-p:PublishTrimmed=false",
-                "-o",
-                join(workerRoot, workerRid),
-            ], { cwd: root });
-        }
+        const reportWorkers = await publishReportWorkers(root, workerRoot);
         await run([
             "dotnet",
             "pack",
@@ -354,7 +367,7 @@ async function verifyPdfWorkerPackage(
             "-r",
             rid,
             `-p:PackageVersion=${tag.slice(1)}`,
-            `-p:ReportWorkerPublishRoot=${workerRoot}/`,
+            reportWorkers,
             "-o",
             scratch,
         ], { cwd: root });
@@ -1059,24 +1072,7 @@ async function bundle(
                     ];
                     if (id === "HardwareTest.Reporting.Pdf") {
                         const workerRoot = join(scratch, "report-worker-package");
-                        for (const workerRid of reportWorkerRids) {
-                            await run([
-                                "dotnet",
-                                "publish",
-                                "src/HardwareTest.Report.Worker",
-                                "-c",
-                                "Release",
-                                "-r",
-                                workerRid,
-                                "--no-restore",
-                                "-p:PublishSelfContained=true",
-                                "-p:PublishSingleFile=false",
-                                "-p:PublishTrimmed=false",
-                                "-o",
-                                join(workerRoot, workerRid),
-                            ], { cwd: root });
-                        }
-                        packArguments.push(`-p:ReportWorkerPublishRoot=${workerRoot}/`);
+                        packArguments.push(await publishReportWorkers(root, workerRoot));
                     }
                     await run(packArguments, { cwd: root });
                     const file = sdkFileName(id, tag);
