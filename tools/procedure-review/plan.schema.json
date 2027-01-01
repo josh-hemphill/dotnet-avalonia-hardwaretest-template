@@ -58,7 +58,7 @@
           "role"
         ]
       },
-      "description": "List legacy sources in descending rewrite order. First represented legacy source per test is the default primary. Supply at most one target source."
+      "description": "List legacy sources in descending rewrite order. First represented legacy source per test is the default primary, the version that opens for comparison. List an unfinished rewrite after a finished older version. Supply at most one target source."
     },
     "tests": {
       "type": "array",

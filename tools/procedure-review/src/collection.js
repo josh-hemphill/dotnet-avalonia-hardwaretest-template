@@ -4108,6 +4108,14 @@ function createCollections(M, files) {
                 .slice(0, 80)
                 .replace(/^-|-$/g, "") || "collection";
         const holders = new Map();
+        // One that cannot be loaded stays as it is and is reported below.
+        const small = (data) => {
+            try {
+                return M.compact(data);
+            } catch {
+                return data;
+            }
+        };
         const suites = inputs.map(({ file, kind, data }) => {
             const key = kind === "backup" ? keyOf(M.replay(data)) : data.project;
             if (!key) throw Error("“" + data.name + "” was created by hand. Add it in the app instead.");
@@ -4116,7 +4124,7 @@ function createCollections(M, files) {
             holders.set(key, file);
             return kind === "backup"
                 ? { id: key, name: suiteLabel(data.name), project: data }
-                : { id: key, name: key, draft: data };
+                : { id: key, name: key, draft: small(data) };
         });
         const file = { format, level: M.level, id, edited: at, ...details(name), suites };
         const { next, changes, problems } = plan(read(file), new Map(), [{ file: name, kind: "collection", data: file }]);

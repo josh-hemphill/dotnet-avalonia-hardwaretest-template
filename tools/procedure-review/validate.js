@@ -44,7 +44,7 @@ function validateReview(data, schema, packed) {
                     (rule.enum && !rule.enum.includes(x))
                 )
                     fail("Invalid value");
-                if (path.endsWith(".text") ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
+                if (/\.text$|\.texts\[\d+\]$/.test(path) ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
                     fail("Invalid line break or NUL");
                 break;
             default:
@@ -52,6 +52,7 @@ function validateReview(data, schema, packed) {
         }
     }
     visit(data, schema, "review");
+    if (packed) data = expandReview(data, check);
     const index = (list, where) => {
         const map = new Map(list.map((x) => [x.id, x]));
         check(map.size === list.length, where + " · duplicate ID");
@@ -133,6 +134,47 @@ function validateReview(data, schema, packed) {
     );
     return data;
 }
+// Tests of one suite often cite the same helpers. A draft can hold such code once in
+// `texts`, and each excerpt then names its place there. Nothing else ever sees that form.
+function expandReview(data, check) {
+    const { texts = [], ...rest } = data;
+    const used = new Set();
+    let characters = 0;
+    const tests = data.tests.map((t) => ({
+        ...t,
+        excerpts: t.excerpts.map(({ shared, ...e }) => {
+            const label = t.id + " / " + e.id;
+            check((shared === undefined) !== (e.text === undefined), label + " · expected either text or shared");
+            check(shared === undefined || shared < texts.length, label + " · unknown shared text");
+            if (shared !== undefined) used.add(shared);
+            const text = e.text ?? texts[shared];
+            // A small file must not be able to fill the memory.
+            check((characters += text.length) <= 64 * 1024 * 1024, "Split into smaller review files");
+            return { ...e, text };
+        }),
+    }));
+    check(used.size === texts.length, "Unused shared text");
+    return { ...rest, tests };
+}
+// The reverse. The same draft always gives the same result, so two copies can be compared.
+function compactReview(data) {
+    const count = new Map();
+    for (const t of data.tests) for (const e of t.excerpts) count.set(e.text, (count.get(e.text) ?? 0) + 1);
+    const texts = [...count].filter(([text, n]) => n > 1 && text.length > 80).map(([text]) => text);
+    if (!texts.length) return data;
+    const place = new Map(texts.map((text, i) => [text, i]));
+    const tests = data.tests.map((t) => ({
+        ...t,
+        excerpts: t.excerpts.map(({ text, ...e }) => (place.has(text) ? { ...e, shared: place.get(text) } : { ...e, text })),
+    }));
+    // Before the tests, because an older app names the first field it does not know and
+    // then says that the draft needs a newer one.
+    const { format, ...rest } = data;
+    return { format, texts, ...rest, tests };
+}
+// Only for a draft that passed validation before.
+validateReview.expand = (data) => (data.texts ? expandReview(data, () => {}) : data);
+validateReview.compact = compactReview;
 // An agent can miscount lines. A quote proves the citation points at the code it means.
 function misquote(e, c) {
     const plain = (text) => text.replace(/\s+/g, "");

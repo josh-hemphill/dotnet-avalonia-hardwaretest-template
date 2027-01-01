@@ -7,7 +7,8 @@ function createModel(validateReview, schema) {
     // Files without it come from before version 2 and still open.
     // Version 2 cannot replay a correction when the combined author and
     // text appear unchanged even though both fields have changed.
-    const level = 3;
+    // Version 3 cannot read a draft that holds repeated code only once.
+    const level = 4;
     function readable(file) {
         const needs = file?.level === undefined ? 1 : file.level;
         requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");
@@ -331,7 +332,11 @@ function createModel(validateReview, schema) {
     }
     const sign = (fields, data) => canonical({ fields, generator: data.generator });
     // What a valid draft holds for each of its tests, as [key, signature].
-    const signatures = (data) => data.tests.map((t) => [data.project + "/" + t.id, sign(draft(t, data), data)]);
+    function signatures(packed) {
+        const data = validateReview.expand(packed);
+        return data.tests.map((t) => [data.project + "/" + t.id, sign(draft(t, data), data)]);
+    }
+    const compact = (data) => validateReview.compact(validateReview(data, schema, true));
     // `sized` says that the data is known to be within the size limit.
     function apply(p, cmd, at = new Date().toISOString(), sized = false) {
         requireValue(
@@ -364,9 +369,10 @@ function createModel(validateReview, schema) {
                 for (const name of cmd.names) log(add(p, name, cmd.group), "Added to checklist");
                 break;
             case "import": {
-                const data = cmd.data;
-                requireValue(sized || size(data) <= maxDraft, "Review exceeds 4 MiB.");
-                validateReview(data, schema, true);
+                requireValue(sized || size(cmd.data) <= maxDraft, "Review exceeds 4 MiB.");
+                const data = validateReview(cmd.data, schema, true);
+                // Kept in one form, so copies of a draft stay equal and backups stay small.
+                cmd = { ...cmd, data: validateReview.compact(data) };
                 const rows = [];
                 for (const dto of data.tests) {
                     const key = data.project + "/" + dto.id;
@@ -745,6 +751,7 @@ function createModel(validateReview, schema) {
         responses,
         earlier,
         signatures,
+        compact,
         unanswered,
         title,
         size,

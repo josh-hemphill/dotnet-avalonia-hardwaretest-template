@@ -542,7 +542,7 @@ test("the version covers everything a saved file can hold", () => {
     const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
     // When this fails, a file may now hold something older apps cannot read. If so,
     // raise `level` in src/model.js. Then record the new pair here.
-    assert.deepEqual([M.level, digest], [3, "64341e1f1e7b"]);
+    assert.deepEqual([M.level, digest], [4, "32c9fde201ef"]);
 });
 test("two dropped questions that differ only in a comment can be told apart", () => {
     const data = packet();
@@ -566,10 +566,91 @@ test("two dropped questions that differ only in a comment can be told apart", ()
     check(again);
     assert.match(again.tests[0].history.at(-1).message, /Upper limit[^]*Upper only/);
 });
+test("code that several tests cite is written once and read as before", (t) => {
+    const dir = tmp(t),
+        root = path.join(dir, "source"),
+        lines = (name) => Array.from({ length: 250 }, (_, i) => name + " line " + (i + 1) + " of this helper").join("\n");
+    fs.cpSync(fixtures, root, { recursive: true });
+    const helpers = ["setup", "clear", "warmup", "read"];
+    for (const h of helpers) fs.writeFileSync(path.join(root, h + ".py"), lines(h) + "\n");
+    const wide = plan(),
+        [first] = wide.tests,
+        source = wide.sources.find((s) => s.role === "legacy").id;
+    wide.tests = Array.from({ length: 146 }, (_, i) => ({
+        ...structuredClone(first),
+        id: "t" + i,
+        name: "Test " + i,
+        excerpts: [
+            ...structuredClone(first.excerpts),
+            ...helpers.map((h) => ({ id: h, source, file: h + ".py", symbol: h, from: 1, to: 250 })),
+        ],
+    }));
+    const built = extract(structuredClone(wide), root),
+        small = JSON.parse(built),
+        full = validate(small, schema, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(full)) > 4 * 1024 * 1024);
+    assert.ok(Buffer.byteLength(built) < 2 * 1024 * 1024, Buffer.byteLength(built) + " bytes");
+    assert.equal(full.tests[145].excerpts.find((e) => e.id === "read").text, lines("read"));
+    assert.ok(!("texts" in full) && full.tests.every((x) => x.excerpts.every((e) => !("shared" in e))));
+    assert.deepEqual(validate.compact(full), small);
+    assert.ok(Object.keys(small).indexOf("texts") < Object.keys(small).indexOf("tests"));
+
+    // A draft in the older form loads, keeps its reviews and verifies against its plan.
+    const few = { ...wide, tests: wide.tests.slice(0, 3) },
+        now = JSON.parse(extract(structuredClone(few), root)),
+        older = validate(now, schema, true);
+    const p = M.project("x");
+    M.apply(p, { type: "import", data: older });
+    assert.equal(M.apply(p, { type: "import", data: now }), false);
+    assert.ok(M.size(M.record(p)) * 2 < M.size(older));
+    assert.deepEqual(M.replay(M.record(p)), p);
+    assert.deepEqual(M.signatures(older), M.signatures(now));
+    fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(few));
+    const verify = (data) => {
+        fs.writeFileSync(path.join(dir, "draft.json"), JSON.stringify(data));
+        return spawnSync(process.execPath, [
+            path.join(__dirname, "../extract.cjs"), path.join(dir, "plan.json"), root, "--verify", path.join(dir, "draft.json"),
+        ]).status;
+    };
+    assert.deepEqual([verify(now), verify(older)], [0, 0]);
+    now.texts[0] += " ";
+    assert.equal(verify(now), 1);
+});
+test("a draft whose shared code does not fit is refused", () => {
+    const shared = () => {
+        const d = packet(),
+            [first] = d.tests;
+        d.tests = [first, { ...structuredClone(first), id: "second" }];
+        return validate.compact(validate(d, schema, true));
+    };
+    const excerpt = (d) => d.tests[1].excerpts.find((e) => "shared" in e);
+    assert.ok(validate(shared(), schema, true));
+    for (const [change, message] of [
+        [(d) => (excerpt(d).shared = d.texts.length), /unknown shared text/],
+        [(d) => (excerpt(d).text = "x"), /expected either text or shared/],
+        [(d) => delete excerpt(d).shared, /expected either text or shared/],
+        [(d) => delete d.texts, /unknown shared text/],
+        [(d) => d.texts.push("nobody cites this"), /Unused shared text/],
+        [(d) => (d.texts[0] = " "), /texts\[0\] · Invalid value/],
+        [(d) => (d.texts[0] += "\r"), /Invalid line break/],
+    ]) {
+        const d = shared();
+        change(d);
+        assert.throws(() => validate(d, schema, true), message);
+    }
+    // 1000 tests that each show 50 times the longest text would need 1.5 GB.
+    const bomb = shared();
+    const wide = { ...excerpt(bomb), shared: 0, from: 1, to: 1 };
+    bomb.texts = ["x".repeat(30000)];
+    bomb.tests = Array.from({ length: 1000 }, (_, i) => ({
+        ...bomb.tests[0], id: "t" + i, notes: [], excerpts: Array.from({ length: 50 }, (_, n) => ({ ...wide, id: "e" + n })),
+    }));
+    assert.throws(() => validate(bomb, schema, true), /Split into smaller review files/);
+});
 test("a backup from a newer app is refused, and older ones still open", () => {
     const backup = M.record(sample());
     assert.equal(backup.level, M.level);
-    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 3/);
+    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 4/);
     assert.deepEqual(M.replay({ ...backup, level: 2 }), M.replay(backup));
     assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
     assert.throws(() => M.replay({ ...backup, level: null }), /Invalid version/);

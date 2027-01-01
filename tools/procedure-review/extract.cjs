@@ -2,6 +2,7 @@ const fs = require("node:fs"),
     path = require("node:path"),
     crypto = require("node:crypto");
 const validate = require("./validate.js");
+const review = require("./review.schema.json");
 const files = require("./src/files.js");
 const limit = 4 * 1024 * 1024;
 function read(file, max = limit) {
@@ -40,10 +41,11 @@ function construct(plan, dir) {
             if (e.to > src.lines.length) throw Error(e.file + " · requested lines exceed file length");
             e.text = src.lines.slice(e.from - 1, e.to).join("\n");
             e.sha256 = src.sha256;
-            if ((characters += e.text.length) > limit) throw Error("Split into smaller review files");
+            if ((characters += e.text.length) > 64 * 1024 * 1024) throw Error("Split into smaller review files");
         }
-    validate(plan, require("./review.schema.json"), true);
-    const output = JSON.stringify(plan, null, 2) + "\n";
+    validate(plan, review, true);
+    // Code that several tests cite is written once.
+    const output = JSON.stringify(validate.compact(plan), null, 2) + "\n";
     if (Buffer.byteLength(output) > limit) throw Error("Split into smaller review files");
     return output;
 }
@@ -57,8 +59,8 @@ if (require.main === module)
         if (!flag) process.stdout.write(built);
         else {
             require("node:assert/strict").deepEqual(
-                JSON.parse(files.decode(read(file))),
-                JSON.parse(built),
+                validate(JSON.parse(files.decode(read(file))), review, true),
+                validate(JSON.parse(built), review, true),
                 "Review differs from re-extraction",
             );
             console.log("Review matches plan and local source files.");

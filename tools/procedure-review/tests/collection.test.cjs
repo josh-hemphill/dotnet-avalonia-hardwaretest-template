@@ -7,7 +7,8 @@ const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
 const extract = require("../extract.cjs");
 const schema = require("../review.schema.json");
-const M = require("../src/model.js")(require("../validate.js"), schema);
+const validate = require("../validate.js");
+const M = require("../src/model.js")(validate, schema);
 const files = require("../src/files.js");
 const C = require("../src/collection.js")(M, files);
 const workbook = require("../src/xlsx.js");
@@ -5156,8 +5157,9 @@ test("a 30 MB collection of 14 suites survives saving, reopening and copying", (
             // Each test keeps its notes and carries one more long excerpt.
             d.tests = Array.from({ length: 90 }, (_, i) => {
                 const t = structuredClone(d.tests[0]);
-                const long = { ...t.excerpts.find((e) => e.id === "caller"), id: "long", from: 1000, to: 1000 };
-                t.excerpts.push({ ...long, text: "x".repeat(24000) });
+                const long = { ...t.excerpts.find((e) => e.id === "caller"), id: "long", from: 1000 + i, to: 1000 + i };
+                // Different in each test, since code that repeats is saved only once.
+                t.excerpts.push({ ...long, text: String(i).padEnd(24000, "x") });
                 return { ...t, id: "t" + i, name: "Test " + i };
             });
         });
@@ -5171,6 +5173,23 @@ test("a 30 MB collection of 14 suites survives saving, reopening and copying", (
     assert.deepEqual(other.load([{ file: "all.json", ...opened }]).problems, []);
     assert.deepEqual(other.file(), w.file());
     assert.ok(workbook.build(C.sheets(other.col, other.col.suites.map((s) => ({ name: s.name, project: other.projects.get(s.project) })))).length);
+});
+test("drafts with repeated code are packed small and match their older form", () => {
+    const wide = (id) =>
+        draft(id, (d) => {
+            const [first] = d.tests;
+            d.tests = Array.from({ length: 40 }, (_, i) => ({ ...structuredClone(first), id: "t" + i, name: "Test " + i }));
+        });
+    // As written by an extractor that repeats the code in every test.
+    const old = (id) => validate(wide(id), schema, true);
+    const one = C.pack("Audit", ["a", "b"].map((id) => ({ file: id + ".json", kind: "draft", data: old(id) })));
+    assert.ok(M.size(one) < M.size({ ...one, suites: one.suites.map((s) => ({ ...s, draft: old(s.id) })) }));
+    const w = world(C.expect(C.create("Audit", "Mel"), []));
+    assert.deepEqual(w.load([file(one, "all.json", "collection")]).problems, []);
+    review(w.project("a"));
+    // The older form of a draft is the same draft, so no review reopens.
+    assert.deepEqual(actions(w.load([file(old("a")), file(old("b"))])), ["a unchanged", "b unchanged"]);
+    assert.ok(w.project("a").tests[0].review);
 });
 test("one collection file creates and later updates the whole collection", () => {
     const w = world(C.expect(C.create("Audit", "Mel", "Rack 4 only"), ["Calibration"]));

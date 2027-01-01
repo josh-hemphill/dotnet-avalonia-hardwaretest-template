@@ -587,7 +587,9 @@ async function run(browser, part) {
             data.project = "suite-" + n;
             data.tests = Array.from({ length: 45 }, (_, i) => {
                 const t = structuredClone(base);
-                t.excerpts.push({ ...caller, id: "long", from: 1000, to: 1000, text: "x".repeat(24000) });
+                // Different in each test, since code that repeats is saved only once.
+                const text = String(i).padEnd(24000, "x");
+                t.excerpts.push({ ...caller, id: "long", from: 1000 + i, to: 1000 + i, text });
                 return { ...t, id: "t" + i, name: "Test " + i };
             });
             return { id: "s" + n, name: "Suite " + n, draft: data };
@@ -5707,7 +5709,7 @@ async function run(browser, part) {
                 await openCollection("rack");
                 if (suite) await loadProject("own");
             }, suite);
-            for (const [name, message] of [["Broken", "Missing review timestamp"], ["Future", "This needs version 4"]]) {
+            for (const [name, message] of [["Broken", "Missing review timestamp"], ["Future", `This needs version ${await p.evaluate(() => M.level + 1)}`]]) {
                 await click("Projects");
                 await p.locator("dialog .saved .item", { hasText: name }).click();
                 await p.locator(".dialogError", { hasText: message }).waitFor();
@@ -6762,8 +6764,8 @@ async function run(browser, part) {
                 };
                 const records = [
                     ["missing.json", { format: "procedure-review/1" }],
-                    ["future.json", { format: "hardwaretest-review/1", level: 4 }],
-                    ["future-collection.json", { ...damaged, level: 4 }],
+                    ["future.json", { format: "hardwaretest-review/1", level: M.level + 1 }],
+                    ["future-collection.json", { ...damaged, level: M.level + 1 }],
                     ["damaged.json", damaged],
                     ["broken.json", "{"],
                     ["valid.json", { ...example, project: "power-supply" }],
@@ -6777,8 +6779,9 @@ async function run(browser, part) {
             }, { reverse, example });
             const text = await p.innerText("dialog");
             assert.match(text, /2 new · 0 updated · 0 unchanged · 5 not loaded/);
-            assert.match(text, /future.json\s+This needs version 4/);
-            assert.match(text, /future-collection.json\s+This needs version 4/);
+            const newer = `\\s+This needs version ${await p.evaluate(() => M.level + 1)}`;
+            assert.match(text, new RegExp("future.json" + newer));
+            assert.match(text, new RegExp("future-collection.json" + newer));
             assert.match(text, /damaged.json\s+Invalid suite ID in the collection file/);
             assert.match(text, /broken.json\s+This file contains incomplete or invalid JSON/);
             assert.ok(text.includes("missing.json"));
