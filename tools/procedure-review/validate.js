@@ -45,7 +45,7 @@ function validateReview(data, schema, packed) {
                     (rule.enum && !rule.enum.includes(x))
                 )
                     fail("Invalid value");
-                if (/\.text$|\.texts\[\d+\]$/.test(path) ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
+                if (/\.(text|anchor)$|\.texts\[\d+\]$/.test(path) ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
                     fail("Invalid line break or NUL");
                 break;
             default:
@@ -64,6 +64,8 @@ function validateReview(data, schema, packed) {
         lines = new Map();
     index(data.tests, "tests");
     check(data.sources.filter((x) => x.role === "target").length <= 1, "Only one target is supported");
+    for (const source of data.sources)
+        check(source.kind !== "procedure" || source.role !== "target", "A written procedure cannot be the HardwareTest target");
     const misquoted = [];
     for (const t of data.tests) {
         const excerpts = index(t.excerpts, t.id);
@@ -116,6 +118,12 @@ function validateReview(data, schema, packed) {
                 );
             for (const c of n.citations) {
                 const e = excerpts.get(c.excerpt);
+                // The plan schema allows an exact anchor OR an absolute line range.
+                if (!packed && c.anchor !== undefined) {
+                    check(e, t.id + " · unknown excerpt " + c.excerpt);
+                    check(c.from === undefined && c.to === undefined, t.id + " · use anchor or from/to, not both");
+                    continue;
+                }
                 check(
                     e && e.from <= c.from && c.from <= c.to && c.to <= e.to,
                     t.id + " · unresolved or out-of-range citation " + c.excerpt,

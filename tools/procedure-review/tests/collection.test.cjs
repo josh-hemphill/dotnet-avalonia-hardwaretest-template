@@ -5198,18 +5198,18 @@ const repeated = (id, change = () => {}) =>
         d.tests = ["a", "b"].map((t) => ({ ...structuredClone(first), id: t, name: "Test " + t, notes: [] }));
         change(d);
     });
-// A backup as version 3 wrote it, with the code repeated in every test.
-const version3 = (p) => {
-    const old = { ...structuredClone(M.record(p)), level: 3 };
+// A backup as version 5 wrote it, with the code repeated in every test.
+const version5 = (p) => {
+    const old = { ...structuredClone(M.record(p)), level: 5 };
     for (const { cmd } of old.events) if (cmd.type === "import") cmd.data = validate.expand(cmd.data);
     assert.ok(M.size(old) > M.size(M.record(p)));
     return old;
 };
-test("a backup from version 3 keeps its reviews over a packed copy and when it is packed", () => {
+test("a backup from version 5 keeps its reviews over a packed copy and when it is packed", () => {
     const p = M.project("psu");
     M.apply(p, { type: "import", data: repeated("psu") });
     review(p);
-    const old = version3(p);
+    const old = version5(p);
     assert.deepEqual(M.replay(old), p);
     const reviewed = (w) => assert.equal(w.project("psu").tests[0].review.actor, "Mel");
     const alone = world();
@@ -5227,7 +5227,7 @@ test("a backup from version 3 keeps its reviews over a packed copy and when it i
 });
 // The same with every piece of code in the list, as another packing rule could write it.
 const otherwise = (p) => {
-    const file = version3(p);
+    const file = version5(p);
     for (const { cmd } of file.events) if (cmd.type === "import") {
         const texts = [...new Set(cmd.data.tests.flatMap((t) => t.excerpts.map((e) => e.text)))].reverse();
         for (const t of cmd.data.tests) t.excerpts = t.excerpts.map(({ text, ...e }) => ({ ...e, shared: texts.indexOf(text) }));
@@ -5236,7 +5236,7 @@ const otherwise = (p) => {
     assert.notDeepEqual(file.events, p.events);
     return file;
 };
-test("a file from version 3 with moved labels finds the same boards", () => {
+test("a file from version 5 with moved labels finds the same boards", () => {
     const at = (s) => new Date(Date.UTC(2030, 0, 1, 0, 0, s)).toISOString();
     const board = (name, key) => {
         const p = M.project(name);
@@ -5245,7 +5245,7 @@ test("a file from version 3 with moved labels finds the same boards", () => {
         return p;
     };
     const boards = [board("Rack A"), board("Rack B"), board("Rack C", "supply")];
-    for (const record of [M.record, version3, otherwise]) {
+    for (const record of [M.record, version5, otherwise]) {
         const w = world(C.attach(C.create("Mine"), new Map(), boards.map((p, i) => ["p" + i, p])));
         w.projects = new Map(boards.map((p, i) => ["p" + i, structuredClone(p)]));
         const ids = w.col.suites.map((s) => s.id), [a, b] = boards.map(M.record), c = record(boards[2]);
@@ -16095,4 +16095,29 @@ test("a newly imported suite does not turn a matching loose file into a conflict
         assert.deepEqual(r.problems, []);
         assert.deepEqual(w.col.suites.map((s) => [s.name, s.key]), [["Rail_A", "Rail_A"], ["Rail-A", "k1"]]);
     }
+});
+test("workbook identifies the written step in the reviewed source and note citations", () => {
+    const project = M.project("Manual");
+    const data = draft("load");
+    const guide = data.sources.find((s) => s.id === "sop");
+    guide.role = "legacy";
+    data.sources = [guide, ...data.sources.filter((s) => s !== guide)];
+    M.apply(project, { type: "import", data });
+    const sheets = C.sheets(C.create("Rack"), [{ name: "Load", project }]);
+    const rows = (name) => sheets.find((s) => s.name === name).rows;
+    assert.equal(rows("Tests")[1][14], "spec/fixture.txt · Load conditions L1–3");
+    assert.match(JSON.stringify(rows("Agent notes")), /spec\/fixture.txt · Load conditions L3–3/);
+    assert.match(JSON.stringify(rows("Questions")), /spec\/fixture.txt · Load conditions @ C L2–3/);
+});
+test("procedure citations in the workbook distinguish revisions sharing a step and line", () => {
+    const data = draft("load");
+    data.sources.push({ ...data.sources.find((s) => s.id === "sop"), id: "sopD", revision: "D" });
+    const test = data.tests[0];
+    test.excerpts.push({ ...test.excerpts.find((e) => e.id === "guide"), id: "guideD", source: "sopD" });
+    test.notes[0].citations = ["guide", "guideD"].map((excerpt) => ({ excerpt, from: 3, to: 3 }));
+    const project = M.project("Bench");
+    M.apply(project, { type: "import", data });
+    const sheets = C.sheets(C.create("Rack"), [{ name: "Load", project }]);
+    assert.deepEqual(sheets.find((s) => s.name === "Agent notes").rows[1].at(-2).split("\n"),
+        ["C", "D"].map((revision) => "Fixture guide · Rev " + revision + " · spec/fixture.txt · Load conditions L3–3"));
 });

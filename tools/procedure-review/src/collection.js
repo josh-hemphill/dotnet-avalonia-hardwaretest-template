@@ -205,7 +205,7 @@ function createCollections(M, files) {
     // Formatting a backup can reorder object keys without changing the review.
     const sameEvent = (a, b) => a === b || (a.at === b.at && a.cmd.type === b.cmd.type &&
         (M.canonical(a) === M.canonical(b) || sameLoad(a, b)));
-    // A file from before version 4 repeats the code that a saved review holds once, and a
+    // A file from before version 6 repeats the code that a saved review holds once, and a
     // later version could choose other code to hold once. Some comparisons read a file
     // before its replay, so its drafts can still be in the form in which they were written.
     function sameLoad(a, b) {
@@ -4157,7 +4157,7 @@ function createCollections(M, files) {
         return file;
     }
     const date = (at) => (at ? new Date(at) : "");
-    const where = (e) => (e ? e.file + " L" + e.from + "–" + e.to : "");
+    const where = (e) => (e ? M.locationName(e) + " L" + e.from + "–" + e.to : "");
     // Two suites can share a name. Tell them apart the same way on every sheet. The longer
     // name must not be the name of another suite either.
     function labelled(listed) {
@@ -4312,9 +4312,7 @@ function createCollections(M, files) {
                             .map((c) => {
                                 const e = t.refs.find((r) => r.id === c.excerpt);
                                 return (
-                                    e.label +
-                                    " · " +
-                                    e.file +
+                                    (e.kind === "procedure" ? M.passage(e) : e.label + " · " + e.file) +
                                     " L" +
                                     c.from +
                                     "–" +

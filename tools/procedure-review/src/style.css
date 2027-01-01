@@ -168,6 +168,20 @@ textarea {
         Consolas,
         monospace;
 }
+/* Keep the same fields and their contents when switching source types. */
+.snapshot:not(:has(option[value="procedure"]:checked)) .forProcedure,
+.snapshot:has(option[value="procedure"]:checked) .forCode {
+    display: none;
+}
+.snapshot:has(option[value="procedure"]:checked) textarea,
+.procedure pre {
+    font-family: inherit;
+    font-size: 1rem;
+    line-height: 1.65;
+}
+.procedure .line > span {
+    max-width: 72ch;
+}
 label {
     font-size: 14px;
     font-weight: 600;

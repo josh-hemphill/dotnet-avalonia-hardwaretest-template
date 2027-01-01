@@ -20,6 +20,34 @@ function decode(bytes, file) {
         throw Error("Expected UTF-8 source text · " + file);
     }
 }
+// Resolve every citation against the unchanged source excerpt. Displayed
+// comments, other highlights and wrapped rows never consume line numbers.
+function resolveAnchors(test) {
+    const excerpts = new Map(test.excerpts.map((e) => [e.id, e]));
+    const normalize = (s) => s.split("\n").map((line) => line.trim()).join("\n");
+    for (const note of test.notes) {
+        for (const c of note.citations) {
+            if (c.anchor === undefined) continue;
+            const e = excerpts.get(c.excerpt);
+            const label = test.id + " · " + note.title + " · " + e.file + " (" + e.id + ")";
+            const anchor = normalize(c.anchor);
+            if (anchor.startsWith("\n") || anchor.endsWith("\n"))
+                throw Error(label + " · start and end the anchor with nonblank lines");
+            const source = "\n" + normalize(e.text) + "\n";
+            const block = "\n" + anchor + "\n";
+            const at = source.indexOf(block);
+            if (at < 0) throw Error(label + " · anchor not found. Copy complete consecutive lines from the excerpt.");
+            const lineAt = (index) => e.from + source.slice(0, index).split("\n").length - 1;
+            const next = source.indexOf(block, at + 1);
+            if (next >= 0)
+                throw Error(label + " · ambiguous anchor at L" + lineAt(at) + " and L" + lineAt(next) +
+                    ". Include more context or specify absolute from/to lines.");
+            c.from = lineAt(at);
+            c.to = c.from + anchor.split("\n").length - 1;
+            delete c.anchor;
+        }
+    }
+}
 function construct(plan, dir) {
     const root = fs.realpathSync(dir);
     validate(plan, require("./plan.schema.json"), false);
@@ -46,6 +74,7 @@ function construct(plan, dir) {
             e.sha256 = src.sha256;
             if ((characters += e.text.length) > 64 * 1024 * 1024) throw Error("The tests show too much code together. Split into smaller review files");
         }
+    for (const t of plan.tests) resolveAnchors(t);
     validate(plan, review, true);
     // Code that several tests cite is written once.
     const draft = validate.compact(plan);

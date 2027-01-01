@@ -22,20 +22,30 @@ function area(name, label, value = "", attrs = 'required maxlength="3000"', rows
 const item = (action, label, arg = "") => button(action, esc(label), "item", arg);
 const actor = (label = "Reviewer") => input("actor", label, reviewer);
 function snapshot(key, label, e) {
-    return `<h3>${label}</h3>${input(key + "File", "File and symbol", e?.file, 'maxlength="300"')}
+    const target = key === "target";
+    const kind = target ? "" : `<label>Source type<select name="${key}Kind">
+ <option value="code">Code</option>
+ <option value="procedure" ${e?.kind === "procedure" ? "selected" : ""}>Written procedure</option>
+ </select></label>`;
+    const caption = (code, written) => target ? code :
+        `<span class="forCode">${code}</span><span class="forProcedure">${written}</span>`;
+    return `<div class="snapshot"><h3>${label}</h3>${kind}
+ ${input(key + "File", caption("File and symbol", "Document name"), e?.file, 'maxlength="300"')}
  <div class="cols">${input(key + "Revision", "Revision", e?.revision, 'maxlength="180"')}
  ${input(key + "From", "First line", e?.from || 1, 'type="number" required min="1" max="10000000"')}</div>
- ${area(key + "Text", "Code excerpt", e?.text, 'maxlength="30000" spellcheck="false"', 5)}`;
+ ${target ? "" : '<div class="forProcedure">' + input(key + "Step", "Section or step", e?.symbol, 'maxlength="200"') + '</div>'}
+ ${area(key + "Text", caption("Code excerpt", "Procedure text"), e?.text, 'maxlength="30000" spellcheck="false"', 5)}</div>`;
 }
 function snap(data, key) {
     return {
+        ...(data[key + "Kind"] === "procedure" ? { kind: "procedure", symbol: data[key + "Step"].trim() } : {}),
         file: data[key + "File"].trim(),
         revision: data[key + "Revision"].trim(),
         from: Number(data[key + "From"]),
         text: data[key + "Text"],
     };
 }
-function editTest() {
+function editTest(written = false, source = M.primary(selected())) {
     const t = selected();
     const fields = t.key
         ? "<p>Refresh the agent draft to update imported code and configuration.</p>"
@@ -46,9 +56,10 @@ function editTest() {
         ? ""
         : snapshot(
               "legacy",
-              "Legacy source",
-              t.refs.find((e) => e.id === "legacy"),
-          ) + snapshot("target", "HardwareTest implementation", M.target(t));
+              "Source to compare",
+              source ?? (written ? { kind: "procedure" } : undefined),
+          ) + (source ? '<label class="tick"><input type="checkbox" name="removeSource">Remove this excerpt on save</label>' : "") +
+          snapshot("target", "HardwareTest implementation", M.target(t));
     const choices = project.tests.filter((x) => x !== t);
     const deps = choices.length
         ? `<details><summary>Required setup (${t.depends.length})</summary>
@@ -76,7 +87,8 @@ function editTest() {
                           name: data.name,
                           group: data.group,
                           config: data.config,
-                          legacy: snap(data, "legacy"),
+                          ...(source ? { ref: source.id } : {}),
+                          legacy: data.removeSource ? { file: "", revision: "", text: "" } : snap(data, "legacy"),
                           target: snap(data, "target"),
                       }),
             }),
@@ -90,7 +102,7 @@ function testMenu() {
             (t.key
                 ? item("import", "Refresh agent draft")
                 : M.primary(t)
-                  ? item("older", "Add earlier rewrite")
+                  ? item("older", "Add earlier rewrite") + item("procedure", "Add written procedure")
                   : "") +
             item("flag", "Flag a question") +
             item("finding", "Record a finding") +
@@ -174,11 +186,20 @@ function humanAction(action, arg) {
         case "amend":
             amendDialog(arg);
             break;
-        case "older":
-            modal("Add earlier rewrite", snapshot("extra", "Additional reference") + actor("Added by"), "Add reference", (d) =>
-                commit({ type: "older", id: t.id, ...snap(d, "extra"), actor: d.actor }),
+        case "editSource":
+            return editTest(false, t.refs.find((e) => e.id === arg));
+        case "procedure":
+        case "older": {
+            const written = action === "procedure";
+            if (written && !M.primary(t)) return editTest(true);
+            modal(
+                written ? "Add written procedure" : "Add earlier rewrite",
+                snapshot("extra", "Additional reference", written ? { kind: "procedure" } : undefined) + actor("Added by"),
+                "Add reference",
+                (d) => commit({ type: "older", id: t.id, ...snap(d, "extra"), actor: d.actor }),
             );
             break;
+        }
         case "flag":
             modal(
                 "Flag a question",
@@ -221,8 +242,9 @@ function humanAction(action, arg) {
         }
         case "review": {
             const signed = [M.primary, M.target].map((side) => M.covered(t, side));
+            const written = M.primary(t).kind === "procedure";
             modal(
-                "Confirm code review",
+                written ? "Confirm procedure review" : "Confirm code review",
                 `<p><b>${esc(t.name)}</b> · r${t.rev}</p>
    ${signed
        .map(
@@ -239,7 +261,7 @@ function humanAction(action, arg) {
                  .join("")}</ul>`
            : ""
    }
-   <p>I reviewed the implementation, configuration, failure behavior and required outputs for this test.</p>` +
+   <p>I reviewed the implementation, configuration, failure behavior and required outputs${written ? " against the written procedure" : ""} for this test.</p>` +
                     actor(),
                 "Confirm review",
                 (d) =>
@@ -313,8 +335,9 @@ function refDialog(id) {
         t.refs.find((x) => M.versionOf(x) === M.versionOf(e)) === e;
     modal(
         "Source details",
-        `<p><b>${esc(M.short(e))}</b></p><p>${esc(e.symbol || "Manual excerpt")}</p>
+        `<p><b>${esc(M.short(e))}</b></p><p>${e.kind === "procedure" ? "Written procedure" : esc(e.symbol || "Manual excerpt")}</p>
  ${e.sha256 ? '<p>File SHA-256</p><p class="sub">' + esc(e.sha256) + '</p><p class="sub">Supplied by ' + esc(t.generator) + ". Use the extractor to verify the original file.</p>" : ""}
+ ${!t.key && e.role === "legacy" ? item("editSource", "Edit or remove excerpt", e.id) : ""}
  ${canPin ? "<p>Changing the primary reopens affected reviews. Original citations stay attached to their sources.</p>" + actor("Changed by") : ""}`,
         canPin ? "Make primary" : "",
         (d) => commit({ type: "primary", id: t.id, ref: id, ...d }),

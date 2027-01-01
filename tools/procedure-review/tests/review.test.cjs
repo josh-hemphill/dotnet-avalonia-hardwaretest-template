@@ -542,7 +542,7 @@ test("the version covers everything a saved file can hold", () => {
     const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
     // When this fails, a file may now hold something older apps cannot read. If so,
     // raise `level` in src/model.js. Then record the new pair here.
-    assert.deepEqual([M.level, digest], [4, "32c9fde201ef"]);
+    assert.deepEqual([M.level, digest], [6, "4c7e85db5236"]);
 });
 test("two dropped questions that differ only in a comment can be told apart", () => {
     const data = packet();
@@ -615,6 +615,41 @@ test("code that several tests cite is written once and read as before", (t) => {
     assert.deepEqual([verify(now), verify(older)], [0, 0]);
     now.texts[0] += " ";
     assert.equal(verify(now), 1);
+});
+test("a change of a shared written step reopens the tests that show it, and no others", (t) => {
+    const root = tmp(t);
+    const write = (wait) => fs.writeFileSync(path.join(root, "guide.txt"),
+        `Connect the fixture to J4 and close the lid before you continue.\nWait ${wait} ms for the output to settle.\nRecord the reading in the worksheet.\n`);
+    fs.writeFileSync(path.join(root, "other.txt"), "Switch off the supply, open the lid and remove the unit from the fixture.\nSign the worksheet.\n");
+    fs.writeFileSync(path.join(root, "Load.cs"), "SetLoad(50);\nWaitMs(250);\n");
+    const wide = plan(), target = wide.sources.find((s) => s.role === "target");
+    wide.sources = [{ id: "sop", name: "Guide", kind: "procedure", revision: "C", role: "legacy" }, target];
+    wide.tests = ["first", "second", "third"].map((id, i) => ({
+        ...structuredClone(wide.tests[0]), id, name: id,
+        excerpts: [
+            i < 2 ? { id: "step", source: "sop", file: "guide.txt", symbol: "Step 2", from: 1, to: 3 } :
+                { id: "step", source: "sop", file: "other.txt", symbol: "Step 9", from: 1, to: 2 },
+            { id: "code", source: target.id, file: "Load.cs", symbol: "Load", from: 1, to: 2 },
+        ],
+        notes: [{ kind: "observation", title: "Worksheet", explanation: "See the last line.", impact: "None.", next: "None.", citations: [
+            { excerpt: "step", anchor: i < 2 ? "Record the reading in the worksheet." : "Sign the worksheet." },
+        ] }],
+    }));
+    const build = () => JSON.parse(extract(structuredClone(wide), root));
+    write(200);
+    const before = build(), steps = (d) => d.tests.map((x) => x.excerpts.find((e) => e.id === "step"));
+    assert.deepEqual(steps(before).map((e) => e.shared), [0, 0, undefined]);
+    assert.deepEqual(before.tests.map((x) => [x.notes[0].citations[0].from, x.notes[0].citations[0].to]), [[3, 3], [3, 3], [2, 2]]);
+    const p = M.project("Guide");
+    M.apply(p, { type: "import", data: before });
+    for (const id of [1, 2, 3]) M.apply(p, { type: "review", id, actor: "Sam", excerpts: ["step", "code"] });
+    write(900);
+    const after = build();
+    assert.deepEqual(steps(after).map((e) => e.shared), [0, 0, undefined]);
+    M.apply(p, { type: "import", data: after });
+    assert.deepEqual(p.tests.map((x) => M.status(p, x)), ["Recheck", "Recheck", "Reviewed"]);
+    assert.match(M.primary(p.tests[1]).text, /900 ms/);
+    assert.deepEqual(M.replay(JSON.parse(JSON.stringify(M.record(p)))), p);
 });
 test("a draft whose shared code does not fit is refused", () => {
     const shared = () => {
@@ -801,9 +836,14 @@ test("a draft that would not fit again is refused before anything changes", () =
     assert.throws(() => M.replay(backup), /Review exceeds 4 MiB/);
 });
 test("a backup from a newer app is refused, and older ones still open", () => {
-    const backup = M.record(sample());
+    const old = packet();
+    for (const source of old.sources) delete source.kind;
+    const project = M.project("Earlier draft");
+    M.apply(project, { type: "import", data: old });
+    const backup = M.record(project);
     assert.equal(backup.level, M.level);
-    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 4/);
+    assert.deepEqual(M.replay({ ...backup, level: 3 }), project);
+    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 6/);
     assert.deepEqual(M.replay({ ...backup, level: 2 }), M.replay(backup));
     assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
     assert.throws(() => M.replay({ ...backup, level: null }), /Invalid version/);
@@ -1003,4 +1043,119 @@ test("two questions that differ only in a comment keep their own earlier answers
     assert.deepEqual(said(), [undefined, undefined]);
     assert.equal(t.questions.filter((q) => !q.answer).length, 2);
     assert.deepEqual(M.replay(M.record(p)), p);
+});
+test("written steps stay with their document, survive replay and reopen dependent reviews", () => {
+    const p = M.project("Bench");
+    M.apply(p, { type: "add", names: ["Set load", "Read"], group: "Fixture" });
+    const step = { kind: "procedure", file: "Load guide", revision: "C", symbol: "Step 2", from: 21,
+        text: "Connect J4.\nWait 200 ms." };
+    const change = { ...manual(1), legacy: step };
+    for (const key of ["file", "revision", "symbol", "text"])
+        assert.throws(() => M.apply(p, { ...change, legacy: { ...step, [key]: " " } }), /written procedure/);
+    assert.throws(() => M.apply(p, { ...change, target: step }), /Invalid source type/);
+    M.apply(p, change);
+    assert.equal(M.apply(p, change), false);
+    const t = p.tests[0];
+    assert.equal(M.primary(t).to, 22);
+    M.apply(p, { type: "older", id: 1, ...step, symbol: "Step 3", from: 23, text: "Read." });
+    M.apply(p, { type: "older", id: 1, ...step, file: "Other guide" });
+    M.apply(p, { type: "older", id: 1, file: "load.py", revision: "C", from: 1, text: "read()" });
+    assert.equal(M.versions(t).length, 4);
+    assert.deepEqual(M.covered(t, M.primary).map((e) => e.symbol), ["Step 2", "Step 3"]);
+    const review = { type: "review", id: 1, actor: "Sam", excerpts: ["legacy", "target"] };
+    assert.throws(() => M.apply(p, review), /omits/);
+    M.apply(p, { ...review, excerpts: t.refs.slice(0, 3).map((e) => e.id) });
+    assert.match(t.history.at(-1).message, /Load guide · Step 2 @ C L21–22.*Load guide · Step 3 L23/);
+    assert.match(M.handoff(p), /Load guide · Step 2 @ C L21–22/);
+    M.apply(p, manual(2, [1]));
+    approve(p, 2);
+    const copy = M.replay(JSON.parse(JSON.stringify(M.record(p))));
+    assert.deepEqual(copy, p);
+    M.apply(copy, { ...change, legacy: { ...step, revision: "D" } });
+    assert.deepEqual(copy.tests.map((row) => M.status(copy, row)), ["Recheck", "Blocked"]);
+    assert.equal(copy.tests[1].review, null);
+});
+test("written draft sources use their role for sign-off and section for citation identity", () => {
+    const input = plan();
+    const guide = input.sources.find((s) => s.id === "sop");
+    const target = input.sources.find((s) => s.role === "target");
+    const test = input.tests[1];
+    input.sources = [guide, target];
+    input.tests = [test];
+    test.excerpts = test.excerpts.filter((e) => [guide.id, target.id].includes(e.source));
+    const note = test.notes[0];
+    test.notes = [{ ...note, kind: "observation", citations: note.citations.filter((c) => c.excerpt !== "pair") }];
+    const packet = () => JSON.parse(extract(structuredClone(input), fixtures));
+    assert.throws(packet, /missing legacy source/);
+    guide.role = "legacy";
+    target.kind = "procedure";
+    assert.throws(packet, /cannot be the HardwareTest target/);
+    delete target.kind;
+    const p = M.project("Guide");
+    const refresh = () => M.apply(p, { type: "import", data: packet() });
+    refresh();
+    const t = p.tests[0];
+    assert.equal(M.primary(t).kind, "procedure");
+    assert.equal(M.primary(t).symbol, "Result rows");
+    M.apply(p, { type: "evidence", kind: "Response", id: 1, note: 0, actor: "Mel", text: "Checked" });
+    M.apply(p, { type: "review", id: 1, actor: "Sam", excerpts: ["spec", "target"] });
+    assert.equal(refresh(), false);
+    assert.equal(M.status(p, t), "Reviewed");
+    test.excerpts.find((e) => e.id === "spec").symbol = "Step 7";
+    refresh();
+    assert.equal(M.status(p, t), "Recheck");
+    assert.equal(M.responses(t, t.notes[0]).length, 0);
+    assert.deepEqual(M.replay(M.record(p)), p);
+});
+test("manual overlap checks run before changes and sign-off coverage survives replay", () => {
+    const p = M.project("Steps");
+    M.apply(p, { type: "add", group: "Meter", names: ["Load"] });
+    const guide = { kind: "procedure", file: "Guide", revision: "A", symbol: "Setup", from: 7,
+        text: "Connect.\nWait 200 ms." };
+    const first = { ...manual(1), legacy: guide };
+    M.apply(p, first);
+    const second = { ...guide, from: 8, text: "Wait 200 ms.\nRead.", symbol: "Reading" };
+    assert.throws(() => M.apply(p, { type: "older", id: 1, ...second, text: "Wait 500 ms." }), /Line 8 conflicts/);
+    M.apply(p, { type: "older", id: 1, ...second });
+    const t = p.tests[0], ref = t.refs.at(-1).id;
+    M.apply(p, { type: "review", id: 1, actor: "Mel", excerpts: ["legacy", ref, "target"] });
+    const saved = structuredClone(p);
+    assert.throws(() => M.apply(p, { ...first, ref, legacy: { ...second, text: "Stop." } }), /Line 8 conflicts/);
+    assert.deepEqual(p, saved);
+    const file = structuredClone(M.record(p));
+    delete file.events.at(-1).cmd.excerpts;
+    assert.throws(() => M.replay(file), /must list all/);
+    file.events.at(-1).cmd.excerpts = ["legacy", "target"];
+    assert.throws(() => M.replay(file), /omits/);
+    M.apply(p, { ...first, ref, legacy: { ...second, text: "Wait 200 ms.\nRead twice." } });
+    assert.equal(M.status(p, t), "Recheck");
+    assert.equal(M.primary(t).text, guide.text);
+    assert.equal(t.refs.at(-1).id, ref);
+    assert.deepEqual(M.replay(M.record(p)), p);
+    M.apply(p, { type: "primary", id: 1, ref });
+    M.apply(p, { ...first, ref, legacy: { file: "", text: "", revision: "" } });
+    assert.equal(M.primary(t).id, "legacy");
+    assert.deepEqual(M.replay(M.record(p)), p);
+});
+test("source anchors resolve independently across overlaps and reject ambiguous or mixed coordinates", () => {
+    const build = (...citations) => {
+        const data = plan();
+        data.tests = [data.tests[0]];
+        const test = data.tests[0];
+        test.excerpts.find((e) => e.id === "port").from = 3;
+        test.notes = [{ ...test.notes[0], citations: citations.map((c) => ({ excerpt: "port", ...c })) }];
+        return JSON.parse(extract(data, fixtures)).tests[0].notes[0].citations;
+    };
+    const a = { anchor: "SetLoad(50);\nWaitMs(250);", comment: "First" };
+    const b = { anchor: " WaitMs(250);\n  var v = ReadRms();\nPublish(\"loaded\", v, \"V\");", comment: "Second" };
+    const resolved = build(b, a, { anchor: "Route(J4);" }, { from: 9, to: 10 });
+    assert.deepEqual(resolved.map((c) => [c.from, c.to]), [[7, 9], [6, 7], [3, 3], [9, 10]]);
+    assert.equal(resolved[0].comment, "Second");
+    assert.ok(resolved.every((c) => !("anchor" in c)));
+    assert.throws(() => build({ ...a, from: 3 }), /anchor or from/);
+    assert.throws(() => build({ from: 3 }), /out-of-range/);
+    assert.throws(() => build({ anchor: "Publish(\"loaded\"" }), /anchor not found/);
+    assert.throws(() => build({ anchor: "}" }), /ambiguous anchor at L10 and L12/);
+    assert.throws(() => build({ anchor: "\nRoute(J4);" }), /nonblank/);
+    assert.throws(() => build({ ...a, quote: "Publish" }), /is not on L6–7/);
 });
