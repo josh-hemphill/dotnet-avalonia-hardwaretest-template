@@ -24,7 +24,11 @@ public sealed class LoggingBootstrapTests
             Assert.True(Log.IsEnabled(LogEventLevel.Debug));
             logging.SetMinimumLevel("Warning");
             Assert.False(Log.IsEnabled(LogEventLevel.Information));
+            Assert.Contains("Log level changes from \"Debug\" to \"Warning\"", RingBufferSink.Shared!.DrainText());
             logging.SetMinimumLevel("unknown");
+            Assert.True(Log.IsEnabled(LogEventLevel.Information));
+            logging.SetMinimumLevel("Error");
+            logging.SetMinimumLevel("9");
             Assert.True(Log.IsEnabled(LogEventLevel.Information));
         }
         finally

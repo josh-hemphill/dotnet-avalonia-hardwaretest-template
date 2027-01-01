@@ -24,8 +24,10 @@ internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.Ho
         var trace = InstrumentIoTrace.Begin(claim.OpenAddress, "open");
         try
         {
-            var message = open(); claim.MarkLive(); trace.Complete();
-            return new ClaimedNativeMessage(message, claim, trackStop?.Invoke(address));
+            var message = open(); claim.MarkLive();
+            var claimed = new ClaimedNativeMessage(message, claim, trackStop?.Invoke(address));
+            trace.Complete();
+            return claimed;
         }
         catch (Exception error) { claim.MarkUnresolved(); trace.Fail(error); throw; }
     }

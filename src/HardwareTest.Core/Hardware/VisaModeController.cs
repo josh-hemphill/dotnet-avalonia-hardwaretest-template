@@ -182,7 +182,6 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
         {
             var inner = await factory.OpenAsync(claim.OpenAddress, cancellationToken).ConfigureAwait(false);
             claim.MarkLive();
-            trace.Complete();
             // A provider that completed despite cancellation still has a real resource to close.
             if (cancellationToken.IsCancellationRequested)
             {
@@ -190,6 +189,7 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
                 claim.ReleaseAfterSuccessfulClose(); ReleaseSession();
                 cancellationToken.ThrowIfCancellationRequested();
             }
+            trace.Complete();
             return TrackSession(inner, ReleaseSession, claim);
         }
         catch (Exception error) { claim.MarkUnresolved(); trace.Fail(error); throw; }

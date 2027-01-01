@@ -6,6 +6,7 @@ using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
+using HardwareTest.Tests.Hardware;
 using OpenTap;
 using Xunit;
 using static HardwareTest.Tests.OpenTap.AlphaDevicePlanFixture;
@@ -101,10 +102,9 @@ public sealed class AlphaDeviceExecutionTests
         Assert.False(File.Exists(await RunAsync(trace: false)));
         foreach (var selection in new[] { false, true })
         {
-            var text = await File.ReadAllTextAsync(await RunAsync(trace: true, selection));
+            var text = InstrumentIoTraceTests.ReadFinished(Path.GetDirectoryName(await RunAsync(trace: true, selection))!);
             Assert.Contains("-- step: Identify source", text);
             Assert.Contains("MOCK::33220 > query \"*IDN?\"", text);
-            Assert.Contains("-- end of run", text);
         }
         Assert.False(File.Exists(await RunAsync(trace: false)));
     }

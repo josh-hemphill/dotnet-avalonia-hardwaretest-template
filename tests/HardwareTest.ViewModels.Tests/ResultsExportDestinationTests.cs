@@ -109,6 +109,7 @@ public sealed class ResultsExportDestinationTests
         await vm.ExportPackageCommand.ExecuteAsync();
 
         Assert.StartsWith("Exported package", vm.Status, StringComparison.Ordinal);
+        Assert.EndsWith("It includes the recorded instrument commands.", vm.Status, StringComparison.Ordinal);
         var package = Assert.Single(Directory.GetDirectories(fixture.FirstRoot));
         Assert.Equal("> query \"*IDN?\"", await File.ReadAllTextAsync(Path.Combine(package, InstrumentIoTrace.FileName)));
         Assert.False(File.Exists(Path.Combine(package, InstrumentIoTrace.PreviousFileName)));

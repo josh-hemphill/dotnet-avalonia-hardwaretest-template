@@ -52,7 +52,8 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
                     sw.Stop();
                     trace.Fail(ex);
                     _ = (activity?.SetStatus(ActivityStatusCode.Error, ex.Message));
-                    _logger.Error(
+                    _logger.Write(
+                        FailureLevel(ex, ct),
                         ex,
                         "VISA WRITE failed after {DurationMs}ms cmd={Command}",
                         sw.Elapsed.TotalMilliseconds,
@@ -96,7 +97,8 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
                     sw.Stop();
                     trace.Fail(ex);
                     _ = (activity?.SetStatus(ActivityStatusCode.Error, ex.Message));
-                    _logger.Error(
+                    _logger.Write(
+                        FailureLevel(ex, ct),
                         ex,
                         "VISA QUERY failed after {DurationMs}ms cmd={Command}",
                         sw.Elapsed.TotalMilliseconds,
@@ -115,6 +117,13 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
     public IDisposable BeginOperation(CancellationToken cancellationToken) => _gate.BeginOperation(cancellationToken);
 
     public ValueTask DisposeAsync() => _gate.RunCleanupAsync(_inner.DisposeAsync);
+
+    /// A stopped run and an expired transfer deadline both cancel the token. The first is no error and the second
+    /// must still reach Operator's log.
+    private static LogEventLevel FailureLevel(Exception error, CancellationToken cancellationToken)
+        => error is OperationCanceledException && cancellationToken.IsCancellationRequested
+            ? LogEventLevel.Warning
+            : LogEventLevel.Error;
 
     private static string Truncate(string value, int max = 120)
     {

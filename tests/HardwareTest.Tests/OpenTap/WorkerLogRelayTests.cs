@@ -20,6 +20,8 @@ public sealed class WorkerLogRelayTests
             ("   at A.B()", LogEventLevel.Warning),
             ("--- End of stack trace from previous location ---", LogEventLevel.Warning),
             ("plugin text", LogEventLevel.Debug),
+            ("   indented plugin text", LogEventLevel.Debug),
+            ("--- plugin heading", LogEventLevel.Debug),
             ("10:00:00.002 [ERR] Failed", LogEventLevel.Error),
             ("10:00:00.003 [INF] Next", LogEventLevel.Debug),
             ("   at Not.An.Error()", LogEventLevel.Debug),

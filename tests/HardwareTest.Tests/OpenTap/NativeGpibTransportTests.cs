@@ -6,6 +6,7 @@ using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
+using HardwareTest.Tests.Hardware;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
 using InstrumentComponents.Runtime;
@@ -108,7 +109,7 @@ public sealed class NativeGpibTransportTests
             io.DeviceClear();
             transaction.Complete();
         }
-        var text = File.ReadAllText(Path.Combine(root.Path, InstrumentIoTrace.FileName));
+        var text = InstrumentIoTraceTests.ReadFinished(root.Path);
         Assert.Contains($"{Address} > open", text);
         Assert.Contains($"{Address} > query \"Q?\"", text);
         Assert.Contains("2 bytes: 0AAB", text);

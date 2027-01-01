@@ -10,8 +10,8 @@ namespace HardwareTest.OpenTap.Host.Worker;
 public static class WorkerProtocol
 {
     // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
-    // and carry fresh saved slot overrides on explicit plan loads.
-    public const int SchemaVersion = 14;
+    // and carry fresh saved slot overrides on explicit plan loads and the trace setting on each run.
+    public const int SchemaVersion = 15;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";

@@ -19,10 +19,11 @@ internal sealed class WorkerLogRelay
         }
 
         // An exception follows its entry: one line with its type, then indented or "---" lines.
-        // Plugins also print here. Their text must not inherit the level of an earlier entry.
-        var continues = _afterHeader || char.IsWhiteSpace(line, 0) || line.StartsWith("---", StringComparison.Ordinal);
+        // Plugins also print here. Any other line ends the entry, so that none of their text inherits its level.
+        if (!_afterHeader && !char.IsWhiteSpace(line, 0) && !line.StartsWith("---", StringComparison.Ordinal))
+            _entry = LogEventLevel.Debug;
         _afterHeader = false;
-        return continues ? _entry : LogEventLevel.Debug;
+        return _entry;
     }
 
     /// Reads "HH:mm:ss.fff [WRN] ", the start of each entry in the Worker's output template.

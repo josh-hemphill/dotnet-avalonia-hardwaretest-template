@@ -19,6 +19,20 @@ public sealed class InstrumentIoTraceTests
         return reader.ReadToEnd();
     }
 
+    /// Closing a trace waits only briefly for the writer, so a busy computer can finish the file later.
+    internal static string ReadFinished(string directory)
+    {
+        var text = string.Empty;
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            // The file is briefly absent before it is created and while it rolls over.
+            try { text = Read(directory); }
+            catch (IOException) { return false; }
+            return text.EndsWith("-- end of run" + Environment.NewLine, StringComparison.Ordinal);
+        }, TimeSpan.FromSeconds(20)), "The trace never ended.");
+        return text;
+    }
+
     [Fact]
     public async Task Records_every_kind_of_managed_exchange_and_its_failure()
     {
@@ -37,7 +51,7 @@ public sealed class InstrumentIoTraceTests
             await session.DisposeAsync();
         }
 
-        var text = Read(root.Path);
+        var text = ReadFinished(root.Path);
         Assert.Contains("-- step: Measure", text);
         Assert.Contains("MOCK::TRACE > open", text);
         Assert.Contains("MOCK::TRACE > write \"*RST\"", text);
@@ -87,9 +101,11 @@ public sealed class InstrumentIoTraceTests
         }
         finally { release.Set(); }
 
-        Assert.True(SpinWait.SpinUntil(() => File.Exists(Path.Combine(root.Path, InstrumentIoTrace.FileName))
-            && Read(root.Path).Contains("-- end of run", StringComparison.Ordinal), TimeSpan.FromSeconds(20)));
-        Assert.Contains("lines lost", Read(root.Path));
+        // The queue kept the first lines, so the gap is at the end and not before the first line.
+        var lines = ReadFinished(root.Path).TrimEnd().Split(Environment.NewLine);
+        Assert.Contains("SLOW > write", lines[1]);
+        Assert.Contains($"-- {InstrumentIoTrace.QueueCapacity * 3} lines lost", lines[^2]);
+        Assert.Equal(InstrumentIoTrace.QueueCapacity + 3, lines.Length);
     }
 
     [Fact]
@@ -113,9 +129,62 @@ public sealed class InstrumentIoTraceTests
             for (var index = 0; index < 500; index++) InstrumentIoTrace.Begin("MOCK::LONG", "write", $"CMD{index}").Complete();
         }
 
+        var latest = ReadFinished(root.Path);
         Assert.Equal(2, Directory.GetFiles(root.Path).Length);
-        Assert.Contains("\"CMD499\"", Read(root.Path) + Read(root.Path, InstrumentIoTrace.PreviousFileName));
+        Assert.Contains("\"CMD499\"", latest + Read(root.Path, InstrumentIoTrace.PreviousFileName));
         Assert.All(Directory.GetFiles(root.Path), path => Assert.InRange(new FileInfo(path).Length, 1, limit + 512));
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_rolled_over_keeps_the_latest_messages()
+    {
+        using var root = new TempDataDirectory();
+        // A folder with the previous file's name makes the move fail on every platform.
+        var blocker = Directory.CreateDirectory(Path.Combine(root.Path, InstrumentIoTrace.PreviousFileName)).FullName;
+        const int limit = 40 * 1024;
+        using (InstrumentIoTrace.TryStart(root.Path, "run", Started, null, null,
+            path => new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete), limit))
+        {
+            for (var index = 0; index < 500; index++) InstrumentIoTrace.Begin("MOCK::LONG", "write", $"CMD{index}").Complete();
+        }
+
+        var text = ReadFinished(root.Path);
+        Assert.InRange(text.Length, limit, limit * 2);
+        Assert.Contains("\"CMD0\"", text);
+        Assert.Contains("\"CMD499\"", text);
+        Assert.True(Directory.Exists(blocker));
+    }
+
+    [Fact]
+    public async Task A_cancelled_query_ends_its_record_and_is_a_warning_and_the_next_run_gets_its_own_file()
+    {
+        using var root = new TempDataDirectory();
+        var levels = new List<Serilog.Events.LogEventLevel>();
+        using var logger = new Serilog.LoggerConfiguration().MinimumLevel.Information().WriteTo.Sink(new LevelSink(levels)).CreateLogger();
+        await using var session = new TracingVisaSession(new Scripted("MOCK::STOP"), new VisaSessionGate(), logger);
+        foreach (var run in new[] { "first", "second" })
+        {
+            using var stop = new CancellationTokenSource();
+            using (InstrumentIoTrace.TryStart(Path.Combine(root.Path, run), run, Started))
+            {
+                var pending = session.QueryAsync("WAIT?", stop.Token);
+                await stop.CancelAsync();
+                _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            }
+            var text = ReadFinished(Path.Combine(root.Path, run));
+            Assert.Contains("-- " + run, text);
+            Assert.Contains("#1 MOCK::STOP > query \"WAIT?\"", text);
+            Assert.Matches("#1 MOCK::STOP ! [0-9.]+ ms TaskCanceledException", text);
+        }
+        Assert.Equal([Serilog.Events.LogEventLevel.Warning, Serilog.Events.LogEventLevel.Warning], levels);
+
+        _ = await Assert.ThrowsAsync<IOException>(() => session.QueryBoundedAsync("FAIL?", 10, CancellationToken.None));
+        Assert.Equal(Serilog.Events.LogEventLevel.Error, levels[^1]);
+    }
+
+    private sealed class LevelSink(List<Serilog.Events.LogEventLevel> levels) : Serilog.Core.ILogEventSink
+    {
+        public void Emit(Serilog.Events.LogEvent logEvent) => levels.Add(logEvent.Level);
     }
 
     [Fact]
@@ -128,7 +197,7 @@ public sealed class InstrumentIoTraceTests
             InstrumentIoTrace.Begin("MOCK::BIN", "query", "RAW?").Complete(new byte[5000]);
         }
 
-        var text = Read(root.Path);
+        var text = ReadFinished(root.Path);
         Assert.Contains("\"A\\x00\\\"B\\\\\"", text);
         Assert.Contains("(1000000 characters)", text);
         Assert.Contains("5000 bytes: 0000", text);
@@ -158,7 +227,11 @@ public sealed class InstrumentIoTraceTests
         public int IoTimeoutMilliseconds { get; set; }
         public bool SupportsBoundedQuery => true;
         public Task WriteAsync(string command, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default) => Task.FromResult("reply\nto " + command);
+        public async Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
+        {
+            if (command == "WAIT?") await Task.Delay(Timeout.Infinite, cancellationToken);
+            return "reply\nto " + command;
+        }
         public Task<string> QueryBoundedAsync(string command, int maxBytes, CancellationToken cancellationToken)
             => command == "FAIL?" ? Task.FromException<string>(new IOException("no answer")) : Task.FromResult("bounded");
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

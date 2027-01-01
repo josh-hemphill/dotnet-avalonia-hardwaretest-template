@@ -27,7 +27,14 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
     public IDisposable ActivityListener { get; }
 
     /// Logging starts before settings.json is read. Applies the level from the loaded settings.
-    public void SetMinimumLevel(string? level) => _level.MinimumLevel = ParseLevel(level);
+    public void SetMinimumLevel(string? level)
+    {
+        var next = ParseLevel(level);
+        if (next == _level.MinimumLevel) return;
+        // Written first: after a change to Error, nothing else would explain the short log.
+        Log.Information("Log level changes from {Previous} to {Level}, as set for this station.", _level.MinimumLevel, next);
+        _level.MinimumLevel = next;
+    }
 
     public static LoggingBootstrap Initialize(AppSettings settings, string logDirectory)
     {
@@ -91,7 +98,7 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
 
     private static LogEventLevel ParseLevel(string? level)
     {
-        return Enum.TryParse(level, ignoreCase: true, out LogEventLevel parsed)
+        return Enum.TryParse(level, ignoreCase: true, out LogEventLevel parsed) && Enum.IsDefined(parsed)
             ? parsed
             : LogEventLevel.Information;
     }

@@ -38,7 +38,7 @@ public sealed class InstrumentIoTrace : IDisposable
     private long _dropped;
     private volatile bool _stopped;
 
-    private readonly record struct Entry(TimeSpan At, long Exchange, string Resource, string Text);
+    private readonly record struct Entry(TimeSpan At, long Exchange, string Resource, string Text, long LostBefore);
 
     private InstrumentIoTrace(string directory, string title, DateTimeOffset started, Func<bool>? hasSpace,
         ILogger? logger, Func<string, Stream>? open, long maximumFileBytes)
@@ -143,8 +143,10 @@ public sealed class InstrumentIoTrace : IDisposable
     private void Add(long exchange, string resource, string text)
     {
         if (_stopped || _queue.IsAddingCompleted) return;
-        if (!_queue.TryAdd(new Entry(Stopwatch.GetElapsedTime(_startedTicks), exchange, resource, text)))
-            _ = Interlocked.Increment(ref _dropped);
+        // The next line that fits carries the count, so the file shows the gap where it happened.
+        var lost = Interlocked.Exchange(ref _dropped, 0);
+        if (!_queue.TryAdd(new Entry(Stopwatch.GetElapsedTime(_startedTicks), exchange, resource, text, lost)))
+            _ = Interlocked.Add(ref _dropped, lost + 1);
     }
 
     private void WriteQueued()
@@ -162,24 +164,36 @@ public sealed class InstrumentIoTrace : IDisposable
             _ = Directory.CreateDirectory(_directory);
             var path = Path.Combine(_directory, FileName);
             file = Open(path, out var written);
+            var rollAt = _maximumFileBytes;
             foreach (var entry in _queue.GetConsumingEnumerable())
             {
-                written += WriteDropped(file, entry.At);
+                written += WriteLost(file, entry.At, entry.LostBefore);
                 written += Write(file, entry.At, entry.Exchange == 0 ? entry.Text
                     : string.Create(CultureInfo.InvariantCulture, $"#{entry.Exchange} {entry.Resource} {entry.Text}"));
                 // Reaches the system before the next wait, so a killed Worker keeps the message it was blocked on.
                 if (_queue.Count == 0) file.Flush();
-                if (written < _maximumFileBytes) continue;
+                if (written < rollAt) continue;
                 file.Dispose();
                 file = null;
-                File.Move(path, Path.Combine(_directory, PreviousFileName), overwrite: true);
+                try
+                {
+                    File.Move(path, Path.Combine(_directory, PreviousFileName), overwrite: true);
+                    rollAt = _maximumFileBytes;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException && written < _maximumFileBytes * 2)
+                {
+                    // Another program holds one of the files. Keep the newest messages and try again later.
+                    rollAt = written + Math.Max(1, _maximumFileBytes / 4);
+                }
                 file = Open(path, out written);
             }
 
             var ended = Stopwatch.GetElapsedTime(_startedTicks);
-            _ = WriteDropped(file, ended);
+            _ = WriteLost(file, ended, Interlocked.Exchange(ref _dropped, 0));
             // Its absence tells a reader that the Worker ended before the run did.
             _ = Write(file, ended, "-- end of run");
+            // Here, a full disk is still reported.
+            file.Flush();
         }
         catch (Exception error)
         {
@@ -202,12 +216,8 @@ public sealed class InstrumentIoTrace : IDisposable
         return file;
     }
 
-    private int WriteDropped(StreamWriter file, TimeSpan at)
-    {
-        var dropped = Interlocked.Exchange(ref _dropped, 0);
-        return dropped == 0 ? 0
-            : Write(file, at, string.Create(CultureInfo.InvariantCulture, $"-- {dropped} lines lost: the disk was too slow"));
-    }
+    private int WriteLost(StreamWriter file, TimeSpan at, long lost) => lost == 0 ? 0
+        : Write(file, at, string.Create(CultureInfo.InvariantCulture, $"-- {lost} lines lost: the disk was too slow"));
 
     private int Write(StreamWriter file, TimeSpan at, string text)
     {

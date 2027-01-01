@@ -185,7 +185,8 @@ public partial class ResultsViewModel
                     }
                 }
 
-                files.AddRange(CaptureInstrumentTraces(runDir, scratch));
+                var traces = CaptureInstrumentTraces(runDir, scratch);
+                files.AddRange(traces);
 
                 var snapshotPath = Path.Combine(scratch, "run.json");
                 var diagnosticsPath = Path.Combine(scratch, "diagnostics.txt");
@@ -215,7 +216,7 @@ public partial class ResultsViewModel
                     && (authorization is not null || _attestation is null
                         || !_attestation.NeedsAttestation(run, ReportAttestationService.PackageKind)), authorization);
                 var dest = _exportTargets.ExportPackage(target, $"run-{run.RunId}", files, publication);
-                Status = $"Exported package to {dest}";
+                Status = $"Exported package to {dest}" + (traces.Count == 0 ? string.Empty : ". It includes the recorded instrument commands.");
             }
             finally { TryDeleteExportScratch(scratch); }
         }
