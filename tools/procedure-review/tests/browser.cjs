@@ -7042,7 +7042,41 @@ async function run(browser, part) {
     await shot("checklist");
     await row("Check loaded");
     await shot("reader");
-    assert.equal(await p.locator(".panes article").count(), 2);
+    const shownVersions = () =>
+        p.locator(".panes article").evaluateAll((all) => all.map((el) => el.dataset.version));
+    assert.deepEqual(await shownVersions(), ["py24", "ht"]);
+    await p.setViewportSize({ width: 844, height: 390 });
+    const pickerVisible = () => p.evaluate(() => {
+        const picker = document.activeElement;
+        const rect = picker.getBoundingClientRect();
+        return picker.id === "compare" && rect.top >= 0 && rect.bottom <= innerHeight &&
+            document.elementFromPoint(rect.left + 5, rect.top + 5) === picker;
+    });
+    await p.getByRole("button", { name: "+ Column", exact: true }).focus();
+    await p.keyboard.press("Enter");
+    assert.ok(await pickerVisible());
+    await p.keyboard.press("Tab");
+    assert.equal(await p.evaluate(() => document.activeElement.ariaLabel), "Hide comparison source");
+    await p.keyboard.press("Enter");
+    assert.ok(await pickerVisible());
+    assert.deepEqual(await shownVersions(), ["py24", "ht"]);
+    await p.setViewportSize({ width: 1366, height: 900 });
+    await click("+ Column");
+    assert.deepEqual(await shownVersions(), ["py24", "c18", "ht"]);
+    assert.equal(await p.evaluate(() => document.activeElement.id), "compare");
+    assert.equal(await p.locator("[data-action=addColumn]").count(), 0);
+    await p.selectOption("#compare", "sop");
+    assert.deepEqual(await shownVersions(), ["py24", "sop", "ht"]);
+    await click("Hide comparison source");
+    assert.deepEqual(await shownVersions(), ["py24", "ht"]);
+    await click("+ Column");
+    await click("Next test");
+    assert.deepEqual(await shownVersions(), ["py24", "ht"]);
+    // Several files from one version still belong in a single column.
+    await click("+ Column");
+    assert.deepEqual(await shownVersions(), ["py24", "sop", "ht"]);
+    await click("Previous test");
+    assert.deepEqual(await shownVersions(), ["py24", "ht"]);
     assert.equal(await p.locator("details[open]").count(), 0);
     await p.locator("#explain summary").click();
     const checkCitation = async (id) => {
@@ -7080,8 +7114,6 @@ async function run(browser, part) {
         assert(title.includes(e.file) && title.includes(source.revision));
         console.log("verified", title, name);
     };
-    const shownVersions = () =>
-        p.locator(".panes article").evaluateAll((all) => all.map((el) => el.dataset.version));
     for (const id of ["latest", "port", "middle", "first"]) await checkCitation(id);
     // Another version replaces the primary unless the reviewer keeps both.
     assert.deepEqual(await shownVersions(), ["bas12", "ht"]);
@@ -7289,6 +7321,7 @@ async function run(browser, part) {
     await submit("Save changes");
     assert.deepEqual(await p.evaluate(() => selected().refs), original.refs);
     await shot("manual");
+    assert.equal(await p.locator("[data-action=addColumn]").count(), 0);
     await p.setViewportSize({ width: 390, height: 844 });
     await shot("manual-mobile");
     await action("Add earlier rewrite");
@@ -7310,6 +7343,10 @@ async function run(browser, part) {
         assert.equal(await p.getByRole("button", { name: "Make primary" }).count(), offered, name);
         await close();
     }
+    await click("+ Column");
+    assert.deepEqual(await shownVersions(), ["legacy rev-1", "legacy 2012", "target rev-1"]);
+    await shot("manual-mobile-three");
+    await click("Hide comparison source");
     await p.selectOption("#compare", { label: "2012" });
     await shot("manual-mobile-extra");
     await p.setViewportSize({ width: 1366, height: 900 });

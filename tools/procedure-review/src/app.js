@@ -6,6 +6,7 @@ let project,
     reviewerFor,
     view,
     peek = "",
+    keepPrimary = false,
     folds = new Map(),
     noteIndex = 0,
     expanded = false,
@@ -68,6 +69,7 @@ function navigate(id = 0) {
     // tests differently. Keep the draft identity with the local cursor.
     view.testKey = id ? selected().key : undefined;
     peek = "";
+    keepPrimary = false;
     folds.clear();
     noteIndex = id ? firstNote(selected()) : 0;
     expanded = false;
@@ -356,6 +358,13 @@ function focusControl(selector) {
     const section = control.closest("details");
     if (section && !control.matches("summary")) section.open = true;
     control.focus({ preventScroll: true });
+    // Stacked panes can move the version picker beyond either edge of the screen.
+    if (control.id === "compare") {
+        const bounds = control.getBoundingClientRect();
+        const top = Math.max(0, main.querySelector(".reader nav").getBoundingClientRect().bottom);
+        if (bounds.top < top || bounds.bottom > innerHeight)
+            control.scrollIntoView({ block: "center" });
+    }
 }
 // The first line showing in each pane, so the same code can stay put after a redraw.
 function places() {
@@ -472,10 +481,11 @@ function act(action, arg) {
             return editTest();
         case "ref":
             return refDialog(arg);
-        case "keep":
-            view.keep = !view.keep;
+        case "addColumn":
+        case "closeColumn":
+            peek = arg;
+            keepPrimary = action === "addColumn";
             jump = null;
-            remember();
             return redrawReader("#compare");
         case "fold": {
             const section = main.querySelector('[data-ref="' + arg + '"]');
@@ -583,6 +593,7 @@ main.addEventListener("change", (event) => {
     }
     if (event.target.id === "compare") {
         peek = event.target.value;
+        if (peek === M.versionOf(M.primary(selected()))) keepPrimary = false;
         jump = null;
         redrawReader("#compare");
     }
