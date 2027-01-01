@@ -542,7 +542,7 @@ test("the version covers everything a saved file can hold", () => {
     const digest = crypto.createHash("sha256").update(holds).digest("hex").slice(0, 12);
     // When this fails, a file may now hold something older apps cannot read. If so,
     // raise `level` in src/model.js. Then record the new pair here.
-    assert.deepEqual([M.level, digest], [3, "64341e1f1e7b"]);
+    assert.deepEqual([M.level, digest], [4, "1048236640b2"]);
 });
 test("two dropped questions that differ only in a comment can be told apart", () => {
     const data = packet();
@@ -567,9 +567,14 @@ test("two dropped questions that differ only in a comment can be told apart", ()
     assert.match(again.tests[0].history.at(-1).message, /Upper limit[^]*Upper only/);
 });
 test("a backup from a newer app is refused, and older ones still open", () => {
-    const backup = M.record(sample());
+    const old = packet();
+    for (const source of old.sources) delete source.kind;
+    const project = M.project("Earlier draft");
+    M.apply(project, { type: "import", data: old });
+    const backup = M.record(project);
     assert.equal(backup.level, M.level);
-    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 3/);
+    assert.deepEqual(M.replay({ ...backup, level: 3 }), project);
+    assert.throws(() => M.replay({ ...backup, level: M.level + 1 }), /this is version 4/);
     assert.deepEqual(M.replay({ ...backup, level: 2 }), M.replay(backup));
     assert.throws(() => M.replay({ ...backup, level: "3" }), /Invalid version/);
     assert.throws(() => M.replay({ ...backup, level: null }), /Invalid version/);
@@ -768,5 +773,68 @@ test("two questions that differ only in a comment keep their own earlier answers
     M.apply(p, load(...others));
     assert.deepEqual(said(), [undefined, undefined]);
     assert.equal(t.questions.filter((q) => !q.answer).length, 2);
+    assert.deepEqual(M.replay(M.record(p)), p);
+});
+test("written steps stay with their document, survive replay and reopen dependent reviews", () => {
+    const p = M.project("Bench");
+    M.apply(p, { type: "add", names: ["Set load", "Read"], group: "Fixture" });
+    const step = { kind: "procedure", file: "Load guide", revision: "C", symbol: "Step 2", from: 21,
+        text: "Connect J4.\nWait 200 ms." };
+    const change = { ...manual(1), legacy: step };
+    for (const key of ["file", "revision", "symbol", "text"])
+        assert.throws(() => M.apply(p, { ...change, legacy: { ...step, [key]: " " } }), /written procedure/);
+    assert.throws(() => M.apply(p, { ...change, target: step }), /Invalid source type/);
+    M.apply(p, change);
+    assert.equal(M.apply(p, change), false);
+    const t = p.tests[0];
+    assert.equal(M.primary(t).to, 22);
+    M.apply(p, { type: "older", id: 1, ...step, symbol: "Step 3", from: 23, text: "Read." });
+    M.apply(p, { type: "older", id: 1, ...step, file: "Other guide" });
+    M.apply(p, { type: "older", id: 1, file: "load.py", revision: "C", from: 1, text: "read()" });
+    assert.equal(M.versions(t).length, 4);
+    assert.deepEqual(M.covered(t, M.primary).map((e) => e.symbol), ["Step 2", "Step 3"]);
+    const review = { type: "review", id: 1, actor: "Sam", excerpts: ["legacy", "target"] };
+    assert.throws(() => M.apply(p, review), /omits/);
+    M.apply(p, { ...review, excerpts: t.refs.slice(0, 3).map((e) => e.id) });
+    assert.match(t.history.at(-1).message, /Load guide · Step 2 @ C L21–22.*Load guide · Step 3 L23/);
+    assert.match(M.handoff(p), /Load guide · Step 2 @ C L21–22/);
+    M.apply(p, manual(2, [1]));
+    approve(p, 2);
+    const copy = M.replay(JSON.parse(JSON.stringify(M.record(p))));
+    assert.deepEqual(copy, p);
+    M.apply(copy, { ...change, legacy: { ...step, revision: "D" } });
+    assert.deepEqual(copy.tests.map((row) => M.status(copy, row)), ["Recheck", "Blocked"]);
+    assert.equal(copy.tests[1].review, null);
+});
+test("written draft sources use their role for sign-off and section for citation identity", () => {
+    const input = plan();
+    const guide = input.sources.find((s) => s.id === "sop");
+    const target = input.sources.find((s) => s.role === "target");
+    const test = input.tests[1];
+    input.sources = [guide, target];
+    input.tests = [test];
+    test.excerpts = test.excerpts.filter((e) => [guide.id, target.id].includes(e.source));
+    const note = test.notes[0];
+    test.notes = [{ ...note, kind: "observation", citations: note.citations.filter((c) => c.excerpt !== "pair") }];
+    const packet = () => JSON.parse(extract(structuredClone(input), fixtures));
+    assert.throws(packet, /missing legacy source/);
+    guide.role = "legacy";
+    target.kind = "procedure";
+    assert.throws(packet, /cannot be the HardwareTest target/);
+    delete target.kind;
+    const p = M.project("Guide");
+    const refresh = () => M.apply(p, { type: "import", data: packet() });
+    refresh();
+    const t = p.tests[0];
+    assert.equal(M.primary(t).kind, "procedure");
+    assert.equal(M.primary(t).symbol, "Result rows");
+    M.apply(p, { type: "evidence", kind: "Response", id: 1, note: 0, actor: "Mel", text: "Checked" });
+    M.apply(p, { type: "review", id: 1, actor: "Sam", excerpts: ["spec", "target"] });
+    assert.equal(refresh(), false);
+    assert.equal(M.status(p, t), "Reviewed");
+    test.excerpts.find((e) => e.id === "spec").symbol = "Step 7";
+    refresh();
+    assert.equal(M.status(p, t), "Recheck");
+    assert.equal(M.responses(t, t.notes[0]).length, 0);
     assert.deepEqual(M.replay(M.record(p)), p);
 });

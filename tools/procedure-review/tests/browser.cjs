@@ -987,6 +987,91 @@ async function run(browser, part) {
         console.log("PASS · populated suites with identical names disclose the selected row and IDs");
         return ctx.close();
     }
+    if (part === "written") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await p.evaluate(async () => {
+            const own = M.project("Bench procedure");
+            M.apply(own, { type: "add", names: ["Check load"], group: "Output" });
+            await newProject(own);
+            navigate(1);
+        });
+        await click("Add written procedure");
+        const kind = p.locator("[name=legacyKind]");
+        assert.equal(await kind.inputValue(), "procedure");
+        const text = "Connect the 50 Ω load to J4.\nWait at least 200 ms before reading the RMS voltage.";
+        await p.getByLabel("Document name").fill("Bench instructions");
+        await fill("legacyRevision", "C");
+        await fill("legacyFrom", "21");
+        await p.getByLabel("Procedure text").fill(text);
+        await kind.selectOption("code");
+        assert.equal(await p.locator("[name=legacyStep]").isVisible(), false);
+        await kind.selectOption("procedure");
+        assert.equal(await p.inputValue("[name=legacyText]"), text);
+        await fill("targetFile", "Output.cs");
+        await fill("targetRevision", "C");
+        await fill("targetText", "SetLoad(50);\nWaitMs(250);\nReadRms();");
+        await fill("actor", "Mel");
+        await click("Save changes");
+        await p.locator(".dialogError", { hasText: "Section or step" }).waitFor();
+        await p.getByLabel("Section or step").fill("Step 4.2");
+        await submit("Save changes");
+        await shot("written");
+        const lines = p.locator(".procedure .line");
+        assert.deepEqual(await lines.locator("i").allTextContents(), ["21", "22"]);
+        assert.deepEqual(await lines.locator("span").allTextContents(), text.split("\n"));
+        await p.setViewportSize({ width: 390, height: 844 });
+        await shot("written-mobile");
+        await p.setViewportSize({ width: 1366, height: 900 });
+        await click("Mark reviewed & next");
+        assert.deepEqual(await p.locator(".signed li").allInnerTexts(), [
+            "Bench instructions · Step 4.2 · L21–22", "Output.cs · L1–3",
+        ]);
+        await submit("Confirm review");
+        await p.reload();
+        await row("Check load");
+        await action("Edit test and setup");
+        assert.equal(await kind.inputValue(), "procedure");
+        assert.equal(await p.inputValue("[name=legacyStep]"), "Step 4.2");
+        await fill("legacyRevision", "D");
+        await fill("actor", "Mel");
+        await submit("Save changes");
+        assert.match(await p.innerText("footer"), /Recheck/);
+        await action("Add written procedure");
+        await fill("extraFile", "Bench instructions");
+        await fill("extraRevision", "D");
+        await fill("extraStep", "Step 4.3");
+        await fill("extraFrom", "23");
+        await fill("extraText", "Remove the load.");
+        await submit("Add reference");
+        assert.equal(await p.locator(".procedure section").count(), 2);
+
+        // With no earlier code, the written instructions can be the primary source.
+        await p.evaluate(async (data) => {
+            const guide = data.sources.find((s) => s.id === "sop");
+            guide.role = "legacy";
+            const test = data.tests[1];
+            data.tests = [test];
+            data.sources = [guide, data.sources.find((s) => s.role === "target")];
+            test.excerpts = test.excerpts.filter((e) => ["sop", "ht"].includes(e.source));
+            const note = test.notes[0];
+            test.notes = [note];
+            note.explanation = "The guide calls for a signed difference. The method shows only left and right.";
+            note.citations = note.citations.filter((c) => c.excerpt !== "pair");
+            const own = M.project("Fixture guide");
+            M.apply(own, { type: "import", data });
+            await newProject(own);
+            navigate(1);
+        }, example);
+        await click("Result rows L4");
+        assert.match(await p.innerText(".procedure .chosen"), /signed left minus right/);
+        await click("Analog.cs L19–20");
+        assert.equal(await p.locator("[data-ref=target] .chosen").count(), 2);
+        await shot("written-draft");
+        assert.deepEqual(errors, []);
+        console.log("PASS · written procedure entry, wrapping, confirmation, reload and revision change");
+        return ctx.close();
+    }
     if (part === "wrappedheader") {
         await p.setViewportSize({ width: 1024, height: 720 });
         await p.goto(url);
@@ -5707,7 +5792,7 @@ async function run(browser, part) {
                 await openCollection("rack");
                 if (suite) await loadProject("own");
             }, suite);
-            for (const [name, message] of [["Broken", "Missing review timestamp"], ["Future", "This needs version 4"]]) {
+            for (const [name, message] of [["Broken", "Missing review timestamp"], ["Future", "This needs version 5"]]) {
                 await click("Projects");
                 await p.locator("dialog .saved .item", { hasText: name }).click();
                 await p.locator(".dialogError", { hasText: message }).waitFor();
@@ -6762,8 +6847,8 @@ async function run(browser, part) {
                 };
                 const records = [
                     ["missing.json", { format: "procedure-review/1" }],
-                    ["future.json", { format: "hardwaretest-review/1", level: 4 }],
-                    ["future-collection.json", { ...damaged, level: 4 }],
+                    ["future.json", { format: "hardwaretest-review/1", level: M.level + 1 }],
+                    ["future-collection.json", { ...damaged, level: M.level + 1 }],
                     ["damaged.json", damaged],
                     ["broken.json", "{"],
                     ["valid.json", { ...example, project: "power-supply" }],
@@ -6777,8 +6862,8 @@ async function run(browser, part) {
             }, { reverse, example });
             const text = await p.innerText("dialog");
             assert.match(text, /2 new · 0 updated · 0 unchanged · 5 not loaded/);
-            assert.match(text, /future.json\s+This needs version 4/);
-            assert.match(text, /future-collection.json\s+This needs version 4/);
+            assert.match(text, /future.json\s+This needs version 5/);
+            assert.match(text, /future-collection.json\s+This needs version 5/);
             assert.match(text, /damaged.json\s+Invalid suite ID in the collection file/);
             assert.match(text, /broken.json\s+This file contains incomplete or invalid JSON/);
             assert.ok(text.includes("missing.json"));
@@ -6913,7 +6998,7 @@ async function run(browser, part) {
         const source = example.sources.find((x) => x.id === e.source);
         const several = refs.filter((x) => x.source === e.source).length > 1;
         const lines = "L" + loc.from + (loc.to === loc.from ? "" : "–" + loc.to);
-        const name = [source.name, several && path.basename(e.file), lines].filter(Boolean).join(" · ");
+        const name = [source.name, source.kind === "procedure" ? e.symbol : several && path.basename(e.file), lines].filter(Boolean).join(" · ");
         await click(name);
         const panel = p.locator('[data-ref="' + id + '"]');
         const expected = fs
@@ -6959,6 +7044,7 @@ async function run(browser, part) {
     await checkCitation("first");
     await shot("older");
     await checkCitation("guide");
+    assert.match(await p.innerText(".procedure .file"), /Load conditions/);
     await shot("guide");
     await click("Next note");
     // The focus stays on the button, so a screen reader hears which note is shown.
@@ -7465,6 +7551,7 @@ async function run(browser, part) {
 (async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
     try {
+        await run(browser, "written");
         // Each part has its own browser context and storage, so they can run together.
         await Promise.all([run(browser, "collections"), run(browser, "projects"), run(browser, "tabs")]);
         await run(browser, "linked");

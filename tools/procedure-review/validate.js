@@ -62,6 +62,8 @@ function validateReview(data, schema, packed) {
         lines = new Map();
     index(data.tests, "tests");
     check(data.sources.filter((x) => x.role === "target").length <= 1, "Only one target is supported");
+    for (const source of data.sources)
+        check(source.kind !== "procedure" || source.role !== "target", "A written procedure cannot be the HardwareTest target");
     const misquoted = [];
     for (const t of data.tests) {
         const excerpts = index(t.excerpts, t.id);

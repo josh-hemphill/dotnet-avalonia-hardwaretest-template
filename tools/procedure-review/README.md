@@ -26,6 +26,18 @@ The example is synthetic. Open **Check loaded output**, expand **Evidence and ne
 6. To correct something you saved, choose **Edit review** on a reviewed test or **••• → Edit saved entries**. You can change the reviewer, answers, your own open questions, findings and evidence, or withdraw a question, finding or evidence entry. To change who added an evidence entry, withdraw it and add it again. A correction keeps the sign-off and records who made it with the earlier wording. If the decision itself changed, choose **Reopen review**. Your earlier answers are filled in for you to confirm.
 7. Record run IDs, scenario, scope, observations or calibration references under **••• → Record or inspect evidence**. Raise a question for any discrepancy. This app records references only. It never runs a plan, verifies runtime equivalence or grants physical qualification.
 
+## Compare a written procedure with code
+
+On a test without a source, choose **Add written procedure**. If you already entered the source, use **Test actions → Edit test and setup** and change **Source type** to **Written procedure**. Enter the document name, revision, first line, section or step, and the exact text. Enter the HardwareTest implementation in the other half of the form. You can save the procedure before the implementation is available.
+
+The reader wraps prose without changing its line numbers. Use **Test actions → Add written procedure** to add another excerpt. Steps from the same document and revision share a pane. Another document or revision appears in the version list, even when code has the same revision label. Use the document name to inspect the source and **Make primary** to change the basis for review.
+
+The confirmation lists the steps and implementation lines covered by sign-off. Changing a source reopens the review and any tests that depend on it. Previewing another version leaves the decision intact. Use **Expected behavior and source references** for your own summary. A summary alone cannot stand in for the original passage.
+
+For an agent draft, mark the source with `"kind": "procedure"` and put the section or step in each excerpt’s `symbol`. Use `"role": "legacy"` for a procedure that can be primary. List it first for a direct comparison with the implementation. Use `"role": "context"` for supporting documents outside sign-off. In the example, open **Check loaded output** and choose **Fixture guide** to see a supporting passage and its citations. On **Compare paired voltage results**, choose the guide and follow the link between the required result rows and the C# method.
+
+Version 4 reads earlier projects and collections. Use version 4 or later to open new backups, collections and drafts containing written procedures.
+
 ## Audit several suites
 
 A collection tracks many test suites together. Each suite is an ordinary project with its own history.
