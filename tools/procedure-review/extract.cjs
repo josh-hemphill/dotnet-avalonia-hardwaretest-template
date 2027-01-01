@@ -66,7 +66,7 @@ if (require.main === module)
         else {
             const saved = JSON.parse(files.decode(read(file, written)));
             if (validate.size(saved) > limit) throw Error("Review exceeds 4 MiB.");
-            // Not assert.deepEqual: on a difference it lines up both texts first, which takes minutes for a large review.
+            // Not assert.deepEqual: on a difference it lines up both texts first, which can take a minute for a large review.
             const same = require("node:util").isDeepStrictEqual(
                 validate(saved, review, true),
                 validate(JSON.parse(built), review, true),
