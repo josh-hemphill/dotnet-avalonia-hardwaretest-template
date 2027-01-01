@@ -153,6 +153,18 @@
                 "from",
                 "to",
                 "sha256"
+              ],
+              "oneOf": [
+                {
+                  "required": [
+                    "text"
+                  ]
+                },
+                {
+                  "required": [
+                    "shared"
+                  ]
+                }
               ]
             },
             "description": "Inclusive one-based line ranges. First excerpt for each version is its entry point. Source revisions must identify snapshots."

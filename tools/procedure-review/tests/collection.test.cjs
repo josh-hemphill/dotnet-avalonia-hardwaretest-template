@@ -5258,6 +5258,34 @@ test("a file from version 3 with moved labels finds the same boards", () => {
         assert.equal(w.col.suites.length, 3);
     }
 });
+test("a collection with a draft that another tool packed opens again", () => {
+    const limit = 4 * 1024 * 1024;
+    const crowded = (line, tests) => {
+        const d = draft("psu"), e = { ...d.tests[0].excerpts[0], from: 1, to: 1, file: "a", symbol: "a" };
+        delete e.text;
+        return { ...d, texts: [line], tests: Array.from({ length: tests }, (_, i) => ({
+            ...d.tests[0], id: "t" + i, notes: [], excerpts: Array.from({ length: 50 }, (_, n) => ({ ...e, id: "e" + n, shared: 0 })),
+        })) };
+    };
+    const big = crowded("x".repeat(80), 400), cut = (d, to) => ({ ...d, tests: d.tests.slice(0, to) });
+    assert.ok(M.size(big) < limit);
+    const w = world();
+    w.load([file(draft("psu")), file(draft("other"))]);
+    review(w.project("psu"));
+    assert.deepEqual(actions(w.load([file(big)])), ["psu updated"]);
+    for (const again of [w.file(), C.pack("Audit", [file(M.record(w.project("psu")), "psu.json", "backup")])]) {
+        const opened = world(), r = opened.load([file(again, "all.json", "collection")]);
+        assert.deepEqual(r.problems, []);
+        assert.deepEqual(opened.project("psu"), w.project("psu"));
+    }
+    // Three characters take less room than their place in the list, so this one grows in the form that is kept.
+    const most = crowded("xyz", 1000), { length } = most.tests;
+    const fits = Math.floor((length * limit) / M.size(most)) - 1;
+    assert.ok(M.size(cut(most, fits)) < limit);
+    const before = JSON.stringify(w.file()), refused = w.load([file(cut(most, fits), "most.json")]);
+    assert.match(JSON.stringify(refused.problems), /most\.json[^]*Review exceeds 4 MiB/);
+    assert.equal(JSON.stringify(w.file()), before);
+});
 test("one collection file creates and later updates the whole collection", () => {
     const w = world(C.expect(C.create("Audit", "Mel", "Rack 4 only"), ["Calibration"]));
     w.load([file(draft("a")), file(draft("b"))]);

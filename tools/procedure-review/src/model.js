@@ -9,6 +9,7 @@ function createModel(validateReview, schema) {
     // text appear unchanged even though both fields have changed.
     // Version 3 cannot read a draft that holds repeated code only once.
     const level = 4;
+    const { limit: maxDraft, size } = validateReview;
     function readable(file) {
         const needs = file?.level === undefined ? 1 : file.level;
         requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");
@@ -26,7 +27,6 @@ function createModel(validateReview, schema) {
     const versionBytes = size({ level }) - 1;
     const maxBytes = 24 * 1024 * 1024 + versionBytes;
     const backupLimit = (file) => maxBytes - (Object.hasOwn(file, "level") ? 0 : versionBytes);
-    const maxDraft = 4 * 1024 * 1024;
     function requireValue(ok, message) {
         if (!ok) throw Error(message);
     }
@@ -256,9 +256,6 @@ function createModel(validateReview, schema) {
             label: role === "target" ? "HardwareTest" : revision,
         };
     }
-    function size(data) {
-        return new TextEncoder().encode(JSON.stringify(data)).length;
-    }
     function record(p) {
         return { format, level, name: p.name, events: p.events };
     }
@@ -372,7 +369,11 @@ function createModel(validateReview, schema) {
                 requireValue(sized || size(cmd.data) <= maxDraft, "Review exceeds 4 MiB.");
                 const data = validateReview(cmd.data, schema, true);
                 // Kept in one form, so copies of a draft stay equal and backups stay small.
-                cmd = { ...cmd, data: validateReview.compact(data) };
+                const kept = validateReview.compact(data);
+                // A draft packed by another tool can grow in this form. It must fit again when the
+                // project opens, so nothing changes before that is certain.
+                requireValue(!cmd.data.texts || size(kept) <= maxDraft, "Review exceeds 4 MiB.");
+                cmd = { ...cmd, data: kept };
                 const rows = [];
                 for (const dto of data.tests) {
                     const key = data.project + "/" + dto.id;

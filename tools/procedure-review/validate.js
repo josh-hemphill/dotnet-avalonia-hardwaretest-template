@@ -1,4 +1,5 @@
-// These two fixed schemas use only the keywords implemented here.
+// These two fixed schemas use only the keywords implemented here, and one `oneOf`, which
+// expandReview checks to name the excerpt.
 function validateReview(data, schema, packed) {
     function check(condition, message) {
         if (!condition) throw new Error(message);
@@ -162,8 +163,17 @@ function expandReview(data, check) {
 function compactReview(data) {
     const count = new Map();
     for (const t of data.tests) for (const e of t.excerpts) count.set(e.text, (count.get(e.text) ?? 0) + 1);
-    const texts = [...count].filter(([text, n]) => n > 1 && text.length > 80).map(([text]) => text);
-    if (!texts.length) return data;
+    const repeated = [...count].filter(([, n]) => n > 1);
+    const long = repeated.filter(([text]) => text.length > 80);
+    const usual = shareTexts(data, long);
+    if (long.length === repeated.length || draftSize(usual) <= draftLimit) return usual;
+    // Short code stays readable in its place unless the draft would be too large to load
+    // again. Then everything moves that is longer than its share of `"shared":49999`.
+    return shareTexts(data, repeated.filter(([text, n]) => n * (draftSize(text) - 7) > draftSize(text) + 1));
+}
+function shareTexts(data, chosen) {
+    if (!chosen.length) return data;
+    const texts = chosen.map(([text]) => text);
     const place = new Map(texts.map((text, i) => [text, i]));
     const tests = data.tests.map((t) => ({
         ...t,
@@ -174,9 +184,13 @@ function compactReview(data) {
     const { format, ...rest } = data;
     return { format, texts, ...rest, tests };
 }
+const draftLimit = 4 * 1024 * 1024;
+const draftSize = (data) => new TextEncoder().encode(JSON.stringify(data)).length;
 // Only for a draft that passed validation before.
 validateReview.expand = (data) => (data.texts ? expandReview(data, () => {}) : data);
 validateReview.compact = compactReview;
+validateReview.limit = draftLimit;
+validateReview.size = draftSize;
 // An agent can miscount lines. A quote proves the citation points at the code it means.
 function misquote(e, c) {
     const plain = (text) => text.replace(/\s+/g, "");

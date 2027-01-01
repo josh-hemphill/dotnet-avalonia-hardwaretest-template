@@ -647,6 +647,87 @@ test("a draft whose shared code does not fit is refused", () => {
     }));
     assert.throws(() => validate(bomb, schema, true), /Split into smaller review files/);
 });
+test("the published format asks for either text or shared, like the app", () => {
+    const d = packet();
+    d.tests.push({ ...structuredClone(d.tests[0]), id: "second" });
+    const packed = validate.compact(validate(d, schema, true));
+    const rule = schema.properties.tests.items.properties.excerpts.items;
+    // What a JSON Schema validator does with these two keywords.
+    const has = (x, { required }) => required.every((k) => Object.hasOwn(x, k));
+    const published = (x) => has(x, rule) && rule.oneOf.filter((one) => has(x, one)).length === 1;
+    for (const [fields, good] of [[["text"], true], [["shared"], true], [["text", "shared"], false], [[], false]]) {
+        const draft = structuredClone(packed),
+            e = draft.tests.at(-1).excerpts.find((x) => "shared" in x),
+            both = { text: draft.texts[e.shared], shared: e.shared };
+        delete e.shared;
+        for (const f of fields) e[f] = both[f];
+        assert.equal(published(e), good, fields.join());
+        const app = () => validate(draft, schema, true);
+        if (good) app();
+        else assert.throws(app, /expected either text or shared/);
+    }
+});
+// Drafts that another tool packed. `line` is one line of code that most excerpts show.
+function crowded(line, { tests = 400, each = 50, prefix = "t" } = {}) {
+    const d = packet(),
+        [legacy] = d.sources.filter((s) => s.role === "legacy");
+    const e = { source: legacy.id, file: "a", symbol: "a", from: 1, to: 1, sha256: "a".repeat(64) };
+    return {
+        format: d.format, project: d.project, generator: d.generator, sources: [legacy], texts: [line],
+        tests: Array.from({ length: tests }, (_, i) => ({
+            ...structuredClone(d.tests[0]), id: prefix + i, name: prefix + i, notes: [],
+            excerpts: Array.from({ length: each }, (_, n) => ({ ...e, id: "e" + n, shared: 0 })),
+        })),
+    };
+}
+test("a draft that loads also fits when its project opens again", () => {
+    const limit = 4 * 1024 * 1024;
+    const inline = (d) => ({ ...d, texts: undefined, tests: d.tests.map((t) => ({ ...t, excerpts: t.excerpts.map(({ shared, ...e }) => ({ ...e, text: d.texts[shared] })) })) });
+    // As many tests as fit. Five signs of three bytes each take more room than their place in the list.
+    for (const line of ["x".repeat(20), "x".repeat(79), "x".repeat(80), "x".repeat(81), "測定電圧値"]) {
+        const tests = Math.floor(limit / (M.size(crowded(line, { tests: 100 })) / 100)) - 1;
+        const d = crowded(line, { tests }), { length } = line;
+        assert.ok(M.size(d) < limit, "the file itself fits");
+        assert.ok(M.size(inline(d)) > limit, "and it does not without sharing");
+        // Once over work that is already reviewed.
+        for (const p of length === 80 ? [M.project("new"), sample()] : [M.project("new")]) {
+            if (p.tests.length) (answer(p, 2), approve(p, 2));
+            const before = p.tests.length;
+            M.apply(p, { type: "import", data: d });
+            assert.equal(p.tests.length, before + tests);
+            const kept = p.events.at(-1).cmd.data;
+            assert.ok(M.size(kept) <= limit, length + ": " + M.size(kept));
+            assert.deepEqual(M.replay(JSON.parse(JSON.stringify(M.record(p)))), p);
+            // One form, whoever packed the draft.
+            assert.deepEqual(M.compact(kept), kept);
+            assert.equal(M.apply(p, { type: "import", data: structuredClone(d) }), false);
+        }
+    }
+    // Short code stays in its place as long as there is room.
+    const small = crowded("x".repeat(80), { tests: 2 });
+    assert.ok(!("texts" in M.compact(small)) && "texts" in M.compact(crowded("x".repeat(81), { tests: 2 })));
+});
+test("a draft that would not fit again is refused before anything changes", () => {
+    // Sharing three characters saves nothing in the form that is kept, so this one grows past the limit.
+    let low = 1, high = 1000;
+    while (high - low > 1) {
+        const middle = (low + high) >> 1;
+        if (M.size(crowded("xyz", { tests: middle })) <= 4 * 1024 * 1024) low = middle;
+        else high = middle;
+    }
+    const d = crowded("xyz", { tests: low });
+    assert.ok(M.size(d) <= 4 * 1024 * 1024);
+    const p = sample();
+    answer(p, 2);
+    approve(p, 2);
+    const before = JSON.stringify(p);
+    assert.throws(() => M.apply(p, { type: "import", data: d }), /Review exceeds 4 MiB/);
+    assert.equal(JSON.stringify(p), before);
+    // The same in a backup that somebody else packed. It opens completely or not at all.
+    const backup = M.record(M.project("x"));
+    backup.events.push({ at: new Date(0).toISOString(), cmd: { type: "import", data: d } });
+    assert.throws(() => M.replay(backup), /Review exceeds 4 MiB/);
+});
 test("a backup from a newer app is refused, and older ones still open", () => {
     const backup = M.record(sample());
     assert.equal(backup.level, M.level);

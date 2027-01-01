@@ -2,9 +2,9 @@ const fs = require("node:fs"),
     path = require("node:path"),
     crypto = require("node:crypto");
 const validate = require("./validate.js");
+const { limit } = validate;
 const review = require("./review.schema.json");
 const files = require("./src/files.js");
-const limit = 4 * 1024 * 1024;
 function read(file, max = limit) {
     const stat = fs.statSync(file);
     if (!stat.isFile() || stat.size > max) throw Error("Expected a bounded regular file · " + file);
