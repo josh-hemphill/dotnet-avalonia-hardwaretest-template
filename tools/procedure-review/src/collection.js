@@ -4127,7 +4127,7 @@ function createCollections(M, files) {
         return file;
     }
     const date = (at) => (at ? new Date(at) : "");
-    const where = (e) => (e ? e.file + " L" + e.from + "–" + e.to : "");
+    const where = (e) => (e ? M.locationName(e) + " L" + e.from + "–" + e.to : "");
     // Two suites can share a name. Tell them apart the same way on every sheet. The longer
     // name must not be the name of another suite either.
     function labelled(listed) {
@@ -4282,9 +4282,7 @@ function createCollections(M, files) {
                             .map((c) => {
                                 const e = t.refs.find((r) => r.id === c.excerpt);
                                 return (
-                                    e.label +
-                                    " · " +
-                                    e.file +
+                                    (e.kind === "procedure" ? M.passage(e) : e.label + " · " + e.file) +
                                     " L" +
                                     c.from +
                                     "–" +

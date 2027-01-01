@@ -30,6 +30,7 @@
     {
       "id": "sop",
       "name": "Fixture guide",
+      "kind": "procedure",
       "revision": "C",
       "role": "context"
     }
@@ -264,6 +265,7 @@
               "from": 19,
               "to": 20,
               "quote": "Publish(\"left\", left, \"V\");",
+              "match": 1,
               "comment": "Publishes two rows. No difference row is visible here."
             },
             {
@@ -271,6 +273,7 @@
               "from": 4,
               "to": 4,
               "quote": "Record both channels and the signed left minus",
+              "match": 1,
               "comment": "Requires the signed difference."
             }
           ]
