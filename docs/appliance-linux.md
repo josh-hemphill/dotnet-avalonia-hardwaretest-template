@@ -16,7 +16,7 @@ appliance/
     (optional) Plugins/  # third-party OpenTAP DLLs; add path to OpenTapPluginDirectories
   data/                # writable root (map HARDWARETEST_DATA_DIRECTORY here)
     settings.json      # optional; env/CLI alone is enough on a sealed image
-    logs/              # Serilog files
+    logs/              # Serilog files; to send them to syslog, see adapting.md
     runs/              # run folders + Typst PDFs
     reports/           # optional Typst overrides (see adapting.md)
 ```

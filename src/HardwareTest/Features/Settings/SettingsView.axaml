@@ -253,16 +253,19 @@
                 <TextBlock x:Name="LogLevelLabel" Text="Log level" VerticalAlignment="Center" TextWrapping="Wrap"/>
                 <ComboBox Grid.Column="1" ItemsSource="{Binding LogLevelOptions}" SelectedItem="{Binding LogMinimumLevel}" IsEnabled="{Binding !LogMinimumLevelReadOnly}" MinWidth="160" AutomationProperties.LabeledBy="{Binding #LogLevelLabel}" AutomationProperties.Name="Log level" MinHeight="40"/>
               </Grid>
-              <CheckBox Content="Record instrument commands during runs" IsChecked="{Binding TraceInstrumentIo}" IsEnabled="{Binding !TraceInstrumentIoReadOnly}" ToolTip.Tip="Writes the commands and replies of each run to instrument-io.txt in its run folder, from the next run on. Keeps recording after Engineer / debug mode is turned off. Does not start when disk space is low." MinHeight="40"/>
-              <CheckBox Content="Windows Event Log" IsVisible="{Binding ShowEventLogOptions}" IsChecked="{Binding EnableOsEventSink}" IsEnabled="{Binding !EnableOsEventSinkReadOnly}" MinHeight="40"/>
+              <CheckBox Content="Record instrument commands during runs" IsChecked="{Binding TraceInstrumentIo}" IsEnabled="{Binding !TraceInstrumentIoReadOnly}" AutomationProperties.HelpText="{Binding #TraceHint.Text}" MinHeight="40"/>
+              <TextBlock x:Name="TraceHint" Text="Writes the commands and replies of each run to instrument-io.txt in its run folder, from the next run on. Keeps recording after Engineer / debug mode is turned off. Does not start when disk space is low." TextWrapping="Wrap" Opacity="0.75" FontSize="12" Margin="28,0,0,8"/>
+              <CheckBox Content="Windows Event Log" IsVisible="{Binding ShowEventLogOptions}" IsChecked="{Binding EnableOsEventSink}" IsEnabled="{Binding !EnableOsEventSinkReadOnly}" AutomationProperties.HelpText="{Binding #EventLogHint.Text}" MinHeight="40"/>
+              <SelectableTextBlock x:Name="EventLogHint" IsVisible="{Binding ShowEventLogOptions}" Text="Also writes Operator's log to the Windows Application log, from the next start of Operator. An administrator must first run this once in Windows PowerShell: New-EventLog -LogName Application -Source HardwareTest" TextWrapping="Wrap" Opacity="0.75" FontSize="12" Margin="28,0,0,8"/>
               <StackPanel Spacing="10" IsVisible="{Binding ShowSyslogOptions}">
-                <CheckBox Content="Unix Syslog" IsChecked="{Binding EnableSyslogOnUnix}" IsEnabled="{Binding !EnableSyslogOnUnixReadOnly}" MinHeight="40"/>
+                <CheckBox Content="Unix Syslog" IsChecked="{Binding EnableSyslogOnUnix}" IsEnabled="{Binding !EnableSyslogOnUnixReadOnly}" AutomationProperties.HelpText="{Binding #SyslogHint.Text}" MinHeight="40"/>
+                <TextBlock x:Name="SyslogHint" Text="Also sends Operator's log to the syslog server below, from the next start of Operator. The server must accept UDP. Messages are not encrypted, and Operator cannot tell whether they arrive." TextWrapping="Wrap" Opacity="0.75" FontSize="12" Margin="28,0,0,8"/>
                 <Grid ColumnDefinitions="180,*" ColumnSpacing="12">
                   <TextBlock x:Name="SyslogHostLabel" Text="Syslog host" VerticalAlignment="Center" TextWrapping="Wrap"/>
                   <TextBox Grid.Column="1" Text="{Binding SyslogHost}" IsReadOnly="{Binding SyslogHostReadOnly}" AutomationProperties.LabeledBy="{Binding #SyslogHostLabel}" AutomationProperties.Name="Syslog host" MinHeight="40"/>
                 </Grid>
                 <Grid ColumnDefinitions="180,*" ColumnSpacing="12">
-                  <TextBlock x:Name="SyslogPortLabel" Text="Syslog port" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="SyslogPortLabel" Text="Syslog port (1–65535)" VerticalAlignment="Center" TextWrapping="Wrap"/>
                   <TextBox Grid.Column="1" Text="{Binding SyslogPort}" IsReadOnly="{Binding SyslogPortReadOnly}" AutomationProperties.LabeledBy="{Binding #SyslogPortLabel}" AutomationProperties.Name="Syslog port" MinHeight="40"/>
                 </Grid>
               </StackPanel>

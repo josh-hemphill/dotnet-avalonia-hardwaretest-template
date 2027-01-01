@@ -17,17 +17,26 @@ public interface ILoggingBootstrap : IDisposable
 public sealed class LoggingBootstrap : ILoggingBootstrap
 {
     private readonly LoggingLevelSwitch _level;
+    private readonly SystemLogSink _systemLog;
 
-    private LoggingBootstrap(IDisposable activityListener, LoggingLevelSwitch level)
+    private LoggingBootstrap(IDisposable activityListener, LoggingLevelSwitch level, SystemLogSink systemLog)
     {
         ActivityListener = activityListener;
         _level = level;
+        _systemLog = systemLog;
     }
 
     public IDisposable ActivityListener { get; }
 
-    /// Logging starts before settings.json is read. Applies the level from the loaded settings.
-    public void SetMinimumLevel(string? level)
+    /// Logging starts before settings.json is read. Applies the level and the system log from the loaded settings.
+    /// The returned task ends when the system log is connected or has failed. It never fails itself.
+    public Task ApplySettings(AppSettings settings)
+    {
+        SetMinimumLevel(settings.LogMinimumLevel);
+        return _systemLog.Connect(settings);
+    }
+
+    private void SetMinimumLevel(string? level)
     {
         var next = ParseLevel(level);
         if (next == _level.MinimumLevel) return;
@@ -41,6 +50,7 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
         _ = Directory.CreateDirectory(logDirectory);
         var level = new LoggingLevelSwitch(ParseLevel(settings.LogMinimumLevel));
         var ring = new RingBufferSink();
+        var systemLog = new SystemLogSink();
         RingBufferSink.Shared = ring;
 
         var config = new LoggerConfiguration()
@@ -54,6 +64,7 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
             .Enrich.WithThreadId()
             .Enrich.WithProperty("Application", "HardwareTest")
             .WriteTo.Sink(ring)
+            .WriteTo.Sink(systemLog)
             .WriteTo.Console(
                 outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] ({TestRunId}) {Message:lj}{NewLine}{Exception}")
             .WriteTo.File(
@@ -62,32 +73,13 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
                 retainedFileCountLimit: 14,
                 shared: true);
 
-        if (settings.EnableOsEventSink && OperatingSystem.IsWindows())
-        {
-            _ = config.WriteTo.EventLog(
-                source: "HardwareTest",
-                logName: "Application",
-                manageEventSource: false);
-        }
-
-        if (settings.EnableSyslogOnUnix
-            && !OperatingSystem.IsWindows()
-            && !string.IsNullOrWhiteSpace(settings.SyslogHost))
-        {
-            _ = config.WriteTo.UdpSyslog(
-                settings.SyslogHost,
-                port: settings.SyslogPort,
-                appName: "HardwareTest",
-                format: Serilog.Sinks.Syslog.SyslogFormat.RFC5424);
-        }
-
         Log.Logger = config.CreateLogger();
 
         IDisposable listener = new ActivityListenerConfiguration()
             .TraceToSharedLogger();
 
         Log.Information("Logging initialized at {Level}; directory {LogDirectory}", level.MinimumLevel, logDirectory);
-        return new LoggingBootstrap(listener, level);
+        return new LoggingBootstrap(listener, level, systemLog);
     }
 
     public void Dispose()
