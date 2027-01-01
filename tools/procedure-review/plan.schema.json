@@ -216,6 +216,13 @@
                         "minimum": 1,
                         "maximum": 10000000
                       },
+                      "anchor": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4000,
+                        "pattern": "\\S",
+                        "description": "Instead of from/to, copy one or more consecutive complete source lines unique in this excerpt. Separate lines with LF. Leading and trailing whitespace on each line is ignored."
+                      },
                       "match": {
                         "type": "integer",
                         "minimum": 1,
@@ -237,10 +244,10 @@
                         "description": "A short piece of code copied from the cited lines. Extraction fails when it is not there. Spacing is ignored."
                       }
                     },
-                    "required": [
-                      "excerpt",
-                      "from",
-                      "to"
+                    "required": ["excerpt"],
+                    "oneOf": [
+                      { "required": ["from", "to"], "not": { "required": ["anchor"] } },
+                      { "required": ["anchor"], "not": { "anyOf": [{ "required": ["from"] }, { "required": ["to"] }] } }
                     ]
                   }
                 }

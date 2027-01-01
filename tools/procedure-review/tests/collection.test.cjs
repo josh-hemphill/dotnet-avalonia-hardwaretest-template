@@ -15946,3 +15946,15 @@ test("workbook identifies the written step in the reviewed source and note citat
     assert.match(JSON.stringify(rows("Agent notes")), /spec\/fixture.txt · Load conditions L3–3/);
     assert.match(JSON.stringify(rows("Questions")), /spec\/fixture.txt · Load conditions @ C L2–3/);
 });
+test("procedure citations in the workbook distinguish revisions sharing a step and line", () => {
+    const data = draft("load");
+    data.sources.push({ ...data.sources.find((s) => s.id === "sop"), id: "sopD", revision: "D" });
+    const test = data.tests[0];
+    test.excerpts.push({ ...test.excerpts.find((e) => e.id === "guide"), id: "guideD", source: "sopD" });
+    test.notes[0].citations = ["guide", "guideD"].map((excerpt) => ({ excerpt, from: 3, to: 3 }));
+    const project = M.project("Bench");
+    M.apply(project, { type: "import", data });
+    const sheets = C.sheets(C.create("Rack"), [{ name: "Load", project }]);
+    assert.deepEqual(sheets.find((s) => s.name === "Agent notes").rows[1].at(-2).split("\n"),
+        ["C", "D"].map((revision) => "Fixture guide · Rev " + revision + " · spec/fixture.txt · Load conditions L3–3"));
+});

@@ -8,7 +8,8 @@ function createModel(validateReview, schema) {
     // Version 2 cannot replay a correction when the combined author and
     // text appear unchanged even though both fields have changed.
     // Version 4 adds written procedures to pasted sources and agent drafts.
-    const level = 4;
+    // Earlier readers always applied edits to the first manually entered source.
+    const level = 5;
     function readable(file) {
         const needs = file?.level === undefined ? 1 : file.level;
         requireValue(Number.isInteger(needs) && needs > 0, "Invalid version in this file.");
@@ -80,6 +81,7 @@ function createModel(validateReview, schema) {
         return "L" + c.from + (c.to !== c.from ? "–" + c.to : "");
     }
     const locationName = (e) => e.kind === "procedure" ? e.file + " · " + e.symbol : e.file;
+    const passage = (e) => e.label + " · Rev " + e.revision + " · " + locationName(e);
     function short(e) {
         return e ? e.label + " · " + locationName(e) + " @ " + e.revision + " L" + e.from + "–" + e.to : "Missing";
     }
@@ -277,6 +279,22 @@ function createModel(validateReview, schema) {
             ...(written ? { kind, symbol: single(symbol, 200) } : {}),
             label: written ? "Written procedure" : role === "target" ? "HardwareTest" : revision,
         };
+    }
+    // Match the consistency rule for overlapping lines in an extracted draft.
+    // Check only the changed passage, before mutating any part of the test.
+    function checkPassage(t, proposed) {
+        if (proposed.kind !== "procedure") return;
+        const lines = proposed.text.split("\n");
+        for (const other of t.refs) {
+            if (other.id === proposed.id || other.kind !== "procedure" ||
+                other.file !== proposed.file || other.revision !== proposed.revision) continue;
+            const start = Math.max(proposed.from, other.from), end = Math.min(proposed.to, other.to);
+            if (start > end) continue;
+            const existing = other.text.split("\n");
+            for (let n = start; n <= end; n++)
+                requireValue(lines[n - proposed.from] === existing[n - other.from],
+                    "Line " + n + " conflicts with " + short(other) + ". Check the text, first line and revision.");
+        }
     }
     function size(data) {
         return new TextEncoder().encode(JSON.stringify(data)).length;
@@ -493,18 +511,25 @@ function createModel(validateReview, schema) {
                     fields.name = single(cmd.name);
                     fields.group = single(cmd.group);
                     fields.config = field(cmd.config, 1000, true);
-                    const refs = [];
-                    for (const [key, role] of [
-                        ["legacy", "legacy"],
-                        ["target", "target"],
-                    ]) {
-                        const v = cmd[key];
-                        if (v.text || v.file || v.revision || v.kind) refs.push(manualRef(key, role, v));
+                    // Historical edits always addressed "legacy", even after a primary change.
+                    const ref = cmd.ref === undefined ? "legacy" : cmd.ref;
+                    const original = t.refs.find((e) => e.id === ref && e.role === "legacy");
+                    requireValue(ref === "legacy" || original, "Unknown source to edit.");
+                    const refs = new Map(t.refs.map((e) => [e.id, e]));
+                    for (const [id, role, v] of [[ref, "legacy", cmd.legacy], ["target", "target", cmd.target]]) {
+                        if (v.text || v.file || v.revision || v.kind) {
+                            const next = manualRef(id, role, v);
+                            checkPassage(t, next);
+                            refs.set(id, next);
+                        } else refs.delete(id);
                     }
-                    fields.refs = [...refs, ...t.refs.filter((e) => !["legacy", "target"].includes(e.id))];
-                    fields.primary = fields.refs.some((e) => e.id === t.primary)
-                        ? t.primary
-                        : (fields.refs.find((e) => e.role === "legacy")?.id ?? null);
+                    // Preserve canonical order for replay and keep each additional excerpt's ID.
+                    fields.refs = [refs.get("legacy"), refs.get("target"),
+                        ...t.refs.filter((e) => e.id !== "legacy" && e.id !== "target").map((e) => refs.get(e.id))
+                    ].filter(Boolean);
+                    const remaining = fields.refs.filter((e) => e.role === "legacy");
+                    const sibling = original && remaining.find((e) => versionOf(e) === versionOf(original));
+                    fields.primary = refs.has(t.primary) ? t.primary : (cmd.ref !== undefined && sibling ? sibling : remaining[0])?.id ?? null;
                 }
                 const edits = Object.keys(fields).filter((k) => canonical(fields[k]) !== canonical(t[k]));
                 if (!edits.length) return false;
@@ -529,6 +554,7 @@ function createModel(validateReview, schema) {
                 requireValue(!t.key, "Refresh the imported draft to change its sources.");
                 const e = manualRef("older" + p.events.length, "legacy", cmd);
                 requireValue(!!primary(t), "Add the primary source first.");
+                checkPassage(t, e);
                 t.refs.push(e);
                 mark(t, "Earlier source added" + byline(cmd) + " · " + short(e));
                 break;
@@ -568,6 +594,8 @@ function createModel(validateReview, schema) {
                 const why = obstacle(p, t);
                 requireValue(!why && !t.review, why || "Already reviewed.");
                 const actor = single(cmd.actor);
+                requireValue(primary(t).kind !== "procedure" || Array.isArray(cmd.excerpts),
+                    "Written procedure sign-off must list all reviewed excerpts.");
                 // Sign-offs made before excerpts were listed keep their original wording.
                 const sides = [primary, target].map((side) => {
                     const lead = side(t);
@@ -756,6 +784,7 @@ function createModel(validateReview, schema) {
         listed,
         where,
         locationName,
+        passage,
         short,
         blocked,
         status,

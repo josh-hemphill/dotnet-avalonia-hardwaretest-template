@@ -4282,9 +4282,7 @@ function createCollections(M, files) {
                             .map((c) => {
                                 const e = t.refs.find((r) => r.id === c.excerpt);
                                 return (
-                                    e.label +
-                                    " · " +
-                                    M.locationName(e) +
+                                    (e.kind === "procedure" ? M.passage(e) : e.label + " · " + e.file) +
                                     " L" +
                                     c.from +
                                     "–" +

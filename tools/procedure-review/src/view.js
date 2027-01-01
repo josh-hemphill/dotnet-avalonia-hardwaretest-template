@@ -205,7 +205,7 @@ function remark(t, note, c, shown) {
               if (!shown.includes(M.versionOf(e))) return [];
               return button(
                   "cite",
-                  esc(e.kind === "procedure" ? e.symbol : e.file.split("/").at(-1)) + " " + M.where(other),
+                  esc(e.kind === "procedure" ? M.passage(e) : e.file.split("/").at(-1)) + " " + M.where(other),
                   "link",
                   i,
                   'title="Go to ' + esc(M.short(e)) + '"',
@@ -350,14 +350,13 @@ function explain(t, n) {
  ${n.citations
      .map((c, i) => {
          const e = t.refs.find((e) => e.id === c.excerpt);
-         const file = e.kind === "procedure"
-             ? " · " + esc(e.symbol)
-             : t.refs.some((r) => r !== e && M.versionOf(r) === M.versionOf(e))
-               ? " · " + esc(e.file.split("/").at(-1))
-               : "";
+         const several = t.refs.some((r) => r !== e && M.versionOf(r) === M.versionOf(e));
+         const label = e.kind === "procedure"
+             ? M.passage(e)
+             : e.label + (several ? " · " + e.file.split("/").at(-1) : "");
          return button(
              "cite",
-             badge(c) + esc(e.label) + file + " · " + M.where(c),
+             badge(c) + esc(label) + " · " + M.where(c),
              "link",
              i,
              'title="' + esc(M.short(e)) + '"',

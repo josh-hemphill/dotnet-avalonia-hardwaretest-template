@@ -44,7 +44,7 @@ function validateReview(data, schema, packed) {
                     (rule.enum && !rule.enum.includes(x))
                 )
                     fail("Invalid value");
-                if (path.endsWith(".text") ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
+                if (path.endsWith(".text") || path.endsWith(".anchor") ? /[\r\0]/.test(x) : /[\r\n\0]/.test(x))
                     fail("Invalid line break or NUL");
                 break;
             default:
@@ -116,6 +116,12 @@ function validateReview(data, schema, packed) {
                 );
             for (const c of n.citations) {
                 const e = excerpts.get(c.excerpt);
+                // The plan schema allows an exact anchor OR an absolute line range.
+                if (!packed && c.anchor !== undefined) {
+                    check(e, t.id + " · unknown excerpt " + c.excerpt);
+                    check(c.from === undefined && c.to === undefined, t.id + " · use anchor or from/to, not both");
+                    continue;
+                }
                 check(
                     e && e.from <= c.from && c.from <= c.to && c.to <= e.to,
                     t.id + " · unresolved or out-of-range citation " + c.excerpt,

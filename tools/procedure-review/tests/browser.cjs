@@ -1041,10 +1041,39 @@ async function run(browser, part) {
         await fill("extraFile", "Bench instructions");
         await fill("extraRevision", "D");
         await fill("extraStep", "Step 4.3");
-        await fill("extraFrom", "23");
+        await fill("extraFrom", "22");
         await fill("extraText", "Remove the load.");
+        await click("Add reference");
+        await p.locator(".dialogError", { hasText: "Line 22 conflicts" }).waitFor();
+        await fill("extraFrom", "23");
         await submit("Add reference");
         assert.equal(await p.locator(".procedure section").count(), 2);
+
+        // Correct a second step, then promote it as a distinct revision.
+        await p.locator(".procedure .file").last().click();
+        await click("Edit or remove excerpt");
+        assert.equal(await p.inputValue("[name=legacyStep]"), "Step 4.3");
+        await fill("legacyRevision", "E");
+        await submit("Save changes");
+        await p.selectOption("#compare", { label: "Bench instructions · E" });
+        await p.locator(".procedure .file").click();
+        await submit("Make primary");
+        await p.reload();
+        await p.waitForSelector(".procedure .file");
+        await action("Edit test and setup");
+        assert.equal(await p.inputValue("[name=legacyStep]"), "Step 4.3");
+        await fill("actor", "Mel");
+        await fill("legacyText", "Disconnect the load.");
+        await submit("Save changes");
+        assert.match(await p.innerText(".procedure pre"), /Disconnect the load/);
+        await p.selectOption("#compare", { label: "Bench instructions · D" });
+        assert.match(await p.innerText(".procedure pre"), /Connect the 50/);
+        await p.locator(".procedure .file").click();
+        await click("Edit or remove excerpt");
+        await p.check("[name=removeSource]");
+        await submit("Save changes");
+        assert.equal(await p.locator("#compare").count(), 0);
+        assert.match(await p.innerText(".procedure pre"), /Disconnect the load/);
 
         // With no earlier code, the written instructions can be the primary source.
         await p.evaluate(async (data) => {
@@ -1063,11 +1092,33 @@ async function run(browser, part) {
             await newProject(own);
             navigate(1);
         }, example);
-        await click("Result rows L4");
+        await click("Fixture guide · Rev C · spec/fixture.txt · Result rows L4");
         assert.match(await p.innerText(".procedure .chosen"), /signed left minus right/);
         await click("Analog.cs L19–20");
         assert.equal(await p.locator("[data-ref=target] .chosen").count(), 2);
         await shot("written-draft");
+        await p.evaluate(async (data) => {
+            data.tests = [data.tests[0]];
+            const test = data.tests[0];
+            test.notes = [{ ...test.notes[0], citations: [
+                { excerpt: "port", from: 5, to: 7, comment: "First range" },
+                { excerpt: "port", from: 7, to: 9, comment: "Overlapping range" },
+                { excerpt: "port", from: 8, to: 9, comment: "Same end" },
+            ] }];
+            const own = M.project("Overlaps");
+            M.apply(own, { type: "import", data });
+            await newProject(own);
+            navigate(1);
+        }, example);
+        await p.locator("#explain summary").click();
+        await click("HardwareTest · L7–9");
+        const port = p.locator("[data-ref=port]");
+        assert.deepEqual(await port.locator(".chosen i").allTextContents(), ["7", "8", "9"]);
+        assert.deepEqual(await port.locator(".remark").evaluateAll((all) =>
+            all.map((el) => el.previousElementSibling.dataset.line || el.previousElementSibling.previousElementSibling.dataset.line)),
+            ["7", "9", "9"]);
+        await click("HardwareTest · L8–9");
+        assert.deepEqual(await port.locator(".chosen i").allTextContents(), ["8", "9"]);
         assert.deepEqual(errors, []);
         console.log("PASS · written procedure entry, wrapping, confirmation, reload and revision change");
         return ctx.close();
@@ -5792,7 +5843,7 @@ async function run(browser, part) {
                 await openCollection("rack");
                 if (suite) await loadProject("own");
             }, suite);
-            for (const [name, message] of [["Broken", "Missing review timestamp"], ["Future", "This needs version 5"]]) {
+            for (const [name, message] of [["Broken", "Missing review timestamp"], ["Future", "This needs version 6"]]) {
                 await click("Projects");
                 await p.locator("dialog .saved .item", { hasText: name }).click();
                 await p.locator(".dialogError", { hasText: message }).waitFor();
@@ -6862,8 +6913,8 @@ async function run(browser, part) {
             }, { reverse, example });
             const text = await p.innerText("dialog");
             assert.match(text, /2 new · 0 updated · 0 unchanged · 5 not loaded/);
-            assert.match(text, /future.json\s+This needs version 5/);
-            assert.match(text, /future-collection.json\s+This needs version 5/);
+            assert.match(text, /future.json\s+This needs version 6/);
+            assert.match(text, /future-collection.json\s+This needs version 6/);
             assert.match(text, /damaged.json\s+Invalid suite ID in the collection file/);
             assert.match(text, /broken.json\s+This file contains incomplete or invalid JSON/);
             assert.ok(text.includes("missing.json"));
@@ -6998,7 +7049,9 @@ async function run(browser, part) {
         const source = example.sources.find((x) => x.id === e.source);
         const several = refs.filter((x) => x.source === e.source).length > 1;
         const lines = "L" + loc.from + (loc.to === loc.from ? "" : "–" + loc.to);
-        const name = [source.name, source.kind === "procedure" ? e.symbol : several && path.basename(e.file), lines].filter(Boolean).join(" · ");
+        const name = (source.kind === "procedure"
+            ? [source.name, "Rev " + source.revision, e.file, e.symbol, lines]
+            : [source.name, several && path.basename(e.file), lines]).filter(Boolean).join(" · ");
         await click(name);
         const panel = p.locator('[data-ref="' + id + '"]');
         const expected = fs
