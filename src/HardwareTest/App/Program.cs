@@ -191,7 +191,7 @@ internal static class Program
         catch (Exception ex)
         {
             CrashHandler.Capture(ex, isFatal: true, source: "Program.Main");
-            Log.Fatal(ex, "Application terminated unexpectedly");
+            // The process hook logs the fatal entry, as for a crash on any other thread.
             throw;
         }
     }

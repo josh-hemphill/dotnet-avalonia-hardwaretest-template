@@ -4,6 +4,7 @@ using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Settings;
 using ReactiveUI;
 using Serilog;
+using Serilog.Events;
 
 namespace HardwareTest.Crash;
 
@@ -64,7 +65,7 @@ public static class CrashHandler
         {
             try
             {
-                _ = Handle(e.ExceptionObject as Exception, isFatal: true, source: "AppDomain.UnhandledException");
+                OnUnhandledException(e.ExceptionObject as Exception);
             }
             catch
             {
@@ -85,6 +86,14 @@ public static class CrashHandler
                 // must not throw
             }
         };
+    }
+
+    /// Ends every crash, on any thread, with one fatal entry, even when crash dossiers are off.
+    internal static void OnUnhandledException(Exception? exception)
+    {
+        // First, because it attempts the safe stop. A log that hangs must not hold that up.
+        _ = Handle(exception, isFatal: true, source: "AppDomain.UnhandledException");
+        Log.Fatal(exception, "Application terminated unexpectedly");
     }
 
     /// Dispatcher + RxApp — call after ReactiveUI / DI are ready.
@@ -294,7 +303,8 @@ public static class CrashHandler
             {
                 try
                 {
-                    Log.Warning(
+                    Log.Write(
+                        isFatal ? LogEventLevel.Error : LogEventLevel.Warning,
                         "Crash dossier written to {DossierPath} fatal={Fatal} source={Source}: {ExceptionType}: {Message}",
                         dir,
                         isFatal,
