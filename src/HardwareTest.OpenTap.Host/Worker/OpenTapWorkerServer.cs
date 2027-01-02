@@ -309,6 +309,7 @@ public static class OpenTapWorkerServer
                         var identityRequest = method == WorkerProtocol.QueryStationIdentity;
                         if (identityRequest != (req.IdentityTarget is not null))
                             throw new InvalidOperationException("Identity requests require an explicit program slot and separate method.");
+                        if (req.TraceInstrumentIo is { } traceRun) getSettings().TraceInstrumentIo = traceRun;
                         var progress = new SynchronousProgress<OpenTapProgress>(
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                         // The Worker owns this token before dispatch. Abort can cancel the attempt
@@ -330,6 +331,7 @@ public static class OpenTapWorkerServer
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                         if ((req.StepPath is null) == (req.StepPaths is null))
                             throw new InvalidOperationException("Supply exactly one selected step or a diagnostic list.");
+                        if (req.TraceInstrumentIo is { } traceSelection) getSettings().TraceInstrumentIo = traceSelection;
                         // Cooperative cancel is Abort; see Run above.
                         var summary = await requireSession()
                             .RunWorkerAsync(progress, admittedRunControl!, req.RunId,
@@ -1078,6 +1080,7 @@ public static class OpenTapWorkerServer
         dest.DataDirectory = src.DataDirectory;
         dest.OpenTapPluginDirectories = src.OpenTapPluginDirectories;
         dest.ExportOpenTapResults = src.ExportOpenTapResults;
+        dest.TraceInstrumentIo = src.TraceInstrumentIo;
         dest.IsEngineerDebugMode = src.IsEngineerDebugMode;
         dest.LogMinimumLevel = src.LogMinimumLevel;
         dest.OpenTapWorkerKillTimeoutMilliseconds = src.OpenTapWorkerKillTimeoutMilliseconds;

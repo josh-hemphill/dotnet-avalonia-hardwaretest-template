@@ -69,10 +69,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapAdmissionSession
         var id = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId;
         var paths = admission?.Evidence.Roots?.Paths();
         var summary = stepPath is null && paths is null
-            ? await RunCoreAsync(WorkerProtocol.Run, new WorkerRunRequest { RunId = id, Admission = admission },
+            ? await RunCoreAsync(WorkerProtocol.Run, new WorkerRunRequest { RunId = id, Admission = admission, TraceInstrumentIo = _settings.TraceInstrumentIo },
                 WorkerJsonContext.Default.WorkerRunRequest, progress, cancellationToken, id).ConfigureAwait(false)
             : await RunCoreAsync(WorkerProtocol.RunSelection, new WorkerRunSelectionRequest
             {
+                TraceInstrumentIo = _settings.TraceInstrumentIo,
                 StepPath = stepPath,
                 StepPaths = paths,
                 IncludeCleanup = includeCleanup,

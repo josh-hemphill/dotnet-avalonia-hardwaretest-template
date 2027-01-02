@@ -85,6 +85,8 @@ public sealed class AppSettings
 
     /// When true, attach a ResultListener that writes OpenTAP tables as CSV under runs/{runId}/opentap-results/.
     public bool ExportOpenTapResults { get; set; }
+    /// When true, the Worker records instrument messages under runs/{runId}/instrument-io.txt.
+    public bool TraceInstrumentIo { get; set; }
     /// When true, show DUT history summary on the Run board after Pass/Fail (default off; use Results).
     public bool ShowDutHistoryOnRun { get; set; }
     /// Canonical idle window in minutes before Operator Session becomes Stale (default 240 = 4h).

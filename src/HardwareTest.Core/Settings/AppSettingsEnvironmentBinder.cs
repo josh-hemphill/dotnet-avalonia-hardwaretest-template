@@ -388,6 +388,12 @@ public static class AppSettingsEnvironmentBinder
                 env: ["HARDWARETEST_EXPORT_OPENTAP_RESULTS"],
                 cli: ["--export-opentap-results"]),
             SettingBinding.Bool(
+                nameof(AppSettings.TraceInstrumentIo),
+                s => s.TraceInstrumentIo,
+                (s, v) => s.TraceInstrumentIo = v,
+                env: ["HARDWARETEST_TRACE_INSTRUMENT_IO"],
+                cli: ["--trace-instrument-io"]),
+            SettingBinding.Bool(
                 "ShowDutHistoryOnRun",
                 s => s.ShowDutHistoryOnRun,
                 (s, v) => s.ShowDutHistoryOnRun = v,

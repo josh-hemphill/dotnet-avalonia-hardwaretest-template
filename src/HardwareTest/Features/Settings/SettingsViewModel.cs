@@ -82,6 +82,7 @@ public partial class SettingsViewModel : ReactiveObject
         EmbedPlotsInReport = s.EmbedPlotsInReport;
         LoadReportPlotSettings(s);
         ExportOpenTapResults = s.ExportOpenTapResults;
+        TraceInstrumentIo = s.TraceInstrumentIo;
         ShowDutHistoryOnRun = s.ShowDutHistoryOnRun;
         IsEngineerDebugMode = s.IsEngineerDebugMode;
         OperatorSessionIdleMinutes = OperatorSessionIdle.ClampMinutes(s.OperatorSessionIdleMinutes);
@@ -129,6 +130,7 @@ public partial class SettingsViewModel : ReactiveObject
         ThemePreferenceReadOnly = settingsStore.IsOverridden(nameof(AppSettings.ThemePreference));
         EmbedPlotsInReportReadOnly = settingsStore.IsOverridden(nameof(AppSettings.EmbedPlotsInReport));
         ExportOpenTapResultsReadOnly = settingsStore.IsOverridden(nameof(AppSettings.ExportOpenTapResults));
+        TraceInstrumentIoReadOnly = settingsStore.IsOverridden(nameof(AppSettings.TraceInstrumentIo));
         ShowDutHistoryOnRunReadOnly = settingsStore.IsOverridden(nameof(AppSettings.ShowDutHistoryOnRun));
         IsEngineerDebugModeReadOnly = settingsStore.IsOverridden(nameof(AppSettings.IsEngineerDebugMode));
         OperatorSessionIdleMinutesReadOnly =
@@ -233,6 +235,7 @@ public partial class SettingsViewModel : ReactiveObject
                 or nameof(SyslogHostReadOnly) or nameof(SyslogPortReadOnly)
                 or nameof(PlotRefreshHzReadOnly) or nameof(ThemePreferenceReadOnly)
                 or nameof(EmbedPlotsInReportReadOnly) or nameof(ExportOpenTapResultsReadOnly)
+                or nameof(TraceInstrumentIoReadOnly)
                 or nameof(ShowDutHistoryOnRunReadOnly) or nameof(IsEngineerDebugModeReadOnly)
                 or nameof(OperatorSessionIdleMinutesReadOnly)
                 or nameof(OperatorSessionIdleWarnPercentReadOnly)
@@ -333,6 +336,7 @@ public partial class SettingsViewModel : ReactiveObject
     [Reactive] private string _themePreference = "System";
     [Reactive] private bool _embedPlotsInReport = true;
     [Reactive] private bool _exportOpenTapResults;
+    [Reactive] private bool _traceInstrumentIo;
     [Reactive] private bool _showDutHistoryOnRun;
     [Reactive] private bool _isEngineerDebugMode;
     [Reactive] private bool _allowOsFolderBrowse;
@@ -362,6 +366,7 @@ public partial class SettingsViewModel : ReactiveObject
     [Reactive] private bool _themePreferenceReadOnly;
     [Reactive] private bool _embedPlotsInReportReadOnly;
     [Reactive] private bool _exportOpenTapResultsReadOnly;
+    [Reactive] private bool _traceInstrumentIoReadOnly;
     [Reactive] private bool _showDutHistoryOnRunReadOnly;
     [Reactive] private bool _isEngineerDebugModeReadOnly;
     [Reactive] private bool _operatorSessionIdleMinutesReadOnly;

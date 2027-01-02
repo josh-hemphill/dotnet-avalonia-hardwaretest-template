@@ -10,8 +10,8 @@ namespace HardwareTest.OpenTap.Host.Worker;
 public static class WorkerProtocol
 {
     // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
-    // and carry fresh saved slot overrides on explicit plan loads.
-    public const int SchemaVersion = 14;
+    // and carry fresh saved slot overrides on explicit plan loads and the trace setting on each run.
+    public const int SchemaVersion = 15;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -205,6 +205,8 @@ public sealed class WorkerRunRequest
     public StationIdentityTarget? IdentityTarget { get; set; }
     public OpenTapRunAdmission? Admission { get; set; }
     public string? RunId { get; set; }
+    /// The saved setting when this run starts. Init keeps its value for as long as the Worker lives.
+    public bool? TraceInstrumentIo { get; set; }
     public WorkerRunPermit? Permit { get; set; }
 }
 
@@ -215,6 +217,7 @@ public sealed class WorkerRunSelectionRequest
     public string[]? StepPaths { get; set; }
     public bool IncludeCleanup { get; set; } = true;
     public string? RunId { get; set; }
+    public bool? TraceInstrumentIo { get; set; }
     public WorkerRunPermit? Permit { get; set; }
 }
 

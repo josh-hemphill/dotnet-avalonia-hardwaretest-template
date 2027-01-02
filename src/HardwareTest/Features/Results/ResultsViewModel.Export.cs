@@ -1,4 +1,5 @@
 using HardwareTest.Core.Credentials;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Storage;
 using HardwareTest.OpenTap.Host;
@@ -184,6 +185,9 @@ public partial class ResultsViewModel
                     }
                 }
 
+                var traces = CaptureInstrumentTraces(runDir, scratch);
+                files.AddRange(traces);
+
                 var snapshotPath = Path.Combine(scratch, "run.json");
                 var diagnosticsPath = Path.Combine(scratch, "diagnostics.txt");
                 File.WriteAllBytes(snapshotPath, snapshot.Json);
@@ -212,7 +216,7 @@ public partial class ResultsViewModel
                     && (authorization is not null || _attestation is null
                         || !_attestation.NeedsAttestation(run, ReportAttestationService.PackageKind)), authorization);
                 var dest = _exportTargets.ExportPackage(target, $"run-{run.RunId}", files, publication);
-                Status = $"Exported package to {dest}";
+                Status = $"Exported package to {dest}" + (traces.Count == 0 ? string.Empty : ". It includes the recorded instrument commands.");
             }
             finally { TryDeleteExportScratch(scratch); }
         }
@@ -226,6 +230,25 @@ public partial class ResultsViewModel
             IsBusy = false;
             _ = _busyGate.Release();
         }
+    }
+
+    /// Support files, not evidence: one that cannot be read must not stop the export.
+    private static List<(string SourcePath, string RelativeName)> CaptureInstrumentTraces(string runDir, string scratch)
+    {
+        var captured = new List<(string, string)>();
+        foreach (var name in new[] { InstrumentIoTrace.FileName, InstrumentIoTrace.PreviousFileName })
+        {
+            try
+            {
+                var source = Path.Combine(runDir, name);
+                if (!File.Exists(source)) continue;
+                var copy = Path.Combine(scratch, Guid.NewGuid().ToString("N"));
+                RunEvidenceFiles.CopyTo(runDir, source, RunEvidenceLocation.RunRoot, copy);
+                captured.Add((copy, name));
+            }
+            catch (Exception error) { Serilog.Log.Warning(error, "Exporting without {TraceFile}.", name); }
+        }
+        return captured;
     }
 
     private static IReadOnlyList<string> EnumerateOwnedCsvFiles(string root)

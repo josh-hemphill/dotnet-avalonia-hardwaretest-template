@@ -95,7 +95,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapStationIdentity
                 RequireCurrent(verifyFile: false);
                 var id = Guid.NewGuid().ToString("N");
                 var summary = await worker.RunCoreAsync(WorkerProtocol.QueryStationIdentity,
-                    new WorkerRunRequest { RunId = id, Admission = admission, IdentityTarget = target },
+                    new WorkerRunRequest { RunId = id, Admission = admission, IdentityTarget = target, TraceInstrumentIo = false },
                     WorkerJsonContext.Default.WorkerRunRequest, null, token, id).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (summary.RunId != id || summary.Result != RunResult.Passed || summary.StationIdentity is not { } result

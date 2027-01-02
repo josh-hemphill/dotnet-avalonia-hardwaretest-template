@@ -156,6 +156,11 @@ public partial class SettingsViewModel
                 s.ExportOpenTapResults = ExportOpenTapResults;
             }
 
+            if (!TraceInstrumentIoReadOnly)
+            {
+                s.TraceInstrumentIo = TraceInstrumentIo;
+            }
+
             if (!ShowDutHistoryOnRunReadOnly)
             {
                 s.ShowDutHistoryOnRun = ShowDutHistoryOnRun;
@@ -266,7 +271,7 @@ public partial class SettingsViewModel
                 ? visaApplyStatus
                 : visaApplyStatus is not null
                     ? $"Saved at {FormatSavedAt()}. {visaApplyStatus}"
-                    : $"Saved at {FormatSavedAt()}. Restart may be required for logging sink changes.";
+                    : $"Saved at {FormatSavedAt()}. Log settings apply at the next start of Operator.";
             if (nativeEndpoints is not null || serial is not null) Status += " Restart Operator to apply station endpoint changes.";
             if (staleIdentities is not null)
                 Status += $" Recorded instrument identities could not be updated ({staleIdentities}). Query the instruments again.";
@@ -296,6 +301,7 @@ public partial class SettingsViewModel
             nameof(ThemePreference) => ThemePreferenceReadOnly,
             nameof(EmbedPlotsInReport) => EmbedPlotsInReportReadOnly,
             nameof(ExportOpenTapResults) => ExportOpenTapResultsReadOnly,
+            nameof(TraceInstrumentIo) => TraceInstrumentIoReadOnly,
             nameof(ShowDutHistoryOnRun) => ShowDutHistoryOnRunReadOnly,
             nameof(IsEngineerDebugMode) => IsEngineerDebugModeReadOnly,
             nameof(OperatorSessionIdleMinutes) => OperatorSessionIdleMinutesReadOnly,

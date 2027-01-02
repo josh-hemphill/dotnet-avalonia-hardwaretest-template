@@ -517,6 +517,7 @@ public sealed class SettingsStore : ISettingsStore
         target.ThemePreference = source.ThemePreference;
         target.PlotOverrides = source.PlotOverrides;
         target.ExportOpenTapResults = source.ExportOpenTapResults;
+        target.TraceInstrumentIo = source.TraceInstrumentIo;
         target.ShowDutHistoryOnRun = source.ShowDutHistoryOnRun;
         target.OperatorSessionIdleMinutes = source.OperatorSessionIdleMinutes;
         target.OperatorSessionIdleWarnPercent = source.OperatorSessionIdleWarnPercent;

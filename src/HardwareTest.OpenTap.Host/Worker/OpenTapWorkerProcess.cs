@@ -192,12 +192,13 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
         psi.Environment["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "false";
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        var relay = new WorkerLogRelay();
         process.ErrorDataReceived += (_, eventArgs) =>
         {
             if (string.IsNullOrEmpty(eventArgs.Data)) return;
             if (!ReferenceEquals(Volatile.Read(ref _process), process)) return;
             AppendStderr(eventArgs.Data);
-            _logger.Debug("OpenTAP worker stderr: {Line}", eventArgs.Data);
+            _logger.Write(relay.LevelOf(eventArgs.Data), "OpenTAP worker stderr: {Line}", eventArgs.Data);
         };
         long? generation = null;
         try

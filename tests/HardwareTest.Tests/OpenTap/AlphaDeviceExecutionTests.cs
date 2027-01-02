@@ -6,6 +6,7 @@ using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
+using HardwareTest.Tests.Hardware;
 using OpenTap;
 using Xunit;
 using static HardwareTest.Tests.OpenTap.AlphaDevicePlanFixture;
@@ -71,6 +72,74 @@ public sealed class AlphaDeviceExecutionTests
         Assert.Contains("HardwareTestLimitHigh", index);
         Assert.Contains($"{sample.StepRunId:D},{publication.PublicationId},1,PowerLineCycle,NPLC,Valid",
             File.ReadAllText(Path.Combine(results, publication.Table + ".csv")));
+    }
+
+    [Fact]
+    public async Task Saved_trace_setting_applies_to_the_next_run_of_a_running_Worker()
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "traced.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Name = "Identify source",
+            Operation = "QueryIdentity",
+            Instrument = new RegisteredInstrument { Name = "Source", DriverId = "keysight.33220a", VisaAddress = "MOCK::33220" },
+        });
+        plan.Save(path);
+        var settings = new AppSettings { UseMockVisa = true, DataDirectory = root.Path };
+        using var worker = new OpenTapWorkerClient(settings);
+        await worker.LoadPlanAsync(path);
+
+        async Task<string> RunAsync(bool trace, bool selection = false)
+        {
+            settings.TraceInstrumentIo = trace;
+            var run = await (selection ? worker.RunSelectionAsync("Identify source") : worker.RunAsync()).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+            return Path.Combine(root.Path, "runs", run.RunId, InstrumentIoTrace.FileName);
+        }
+
+        Assert.False(File.Exists(await RunAsync(trace: false)));
+        foreach (var selection in new[] { false, true })
+        {
+            var text = InstrumentIoTraceTests.ReadFinished(Path.GetDirectoryName(await RunAsync(trace: true, selection))!);
+            Assert.Contains("-- step: Identify source", text);
+            Assert.Contains("MOCK::33220 > query \"*IDN?\"", text);
+        }
+        Assert.False(File.Exists(await RunAsync(trace: false)));
+    }
+
+    [Fact]
+    public async Task Trace_file_error_leaves_the_run_alone_and_reaches_the_operator_log_as_a_warning()
+    {
+        using var root = new TempDataDirectory();
+        // A folder in the place of the file makes the Worker's open fail on every platform.
+        _ = Directory.CreateDirectory(Path.Combine(root.Path, "runs", "blocked", InstrumentIoTrace.FileName));
+        var entries = new System.Collections.Concurrent.ConcurrentQueue<Serilog.Events.LogEvent>();
+        using var logger = new Serilog.LoggerConfiguration().MinimumLevel.Information().WriteTo.Sink(new QueueSink(entries)).CreateLogger();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = root.Path, TraceInstrumentIo = true }, logger);
+        var path = Path.Combine(root.Path, "blocked.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Name = "Identify source",
+            Operation = "QueryIdentity",
+            Instrument = new RegisteredInstrument { Name = "Source", DriverId = "keysight.33220a", VisaAddress = "MOCK::33220" },
+        });
+        plan.Save(path);
+        await worker.LoadPlanAsync(path);
+
+        var run = await worker.RunAsync(runId: "blocked").WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+        Assert.True(SpinWait.SpinUntil(() => entries.Any(entry => entry.Level == Serilog.Events.LogEventLevel.Warning
+            && entry.RenderMessage().Contains("Instrument I/O trace stopped", StringComparison.Ordinal)), TimeSpan.FromSeconds(10)));
+        Assert.DoesNotContain(entries, entry => entry.RenderMessage().Contains("[INF]", StringComparison.Ordinal));
+    }
+
+    private sealed class QueueSink(System.Collections.Concurrent.ConcurrentQueue<Serilog.Events.LogEvent> entries) : Serilog.Core.ILogEventSink
+    {
+        public void Emit(Serilog.Events.LogEvent logEvent) => entries.Enqueue(logEvent);
     }
 
     [Fact]

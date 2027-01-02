@@ -1,5 +1,6 @@
 using System.Text.Json;
 using HardwareTest.Core.Credentials;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
@@ -93,6 +94,25 @@ public sealed class ResultsExportDestinationTests
         await File.WriteAllBytesAsync(snapshot, original);
         await vm.ExportPackageCommand.ExecuteAsync();
         fixture.AssertPackage(fixture.FirstRoot);
+    }
+
+    [Fact]
+    public async Task Export_includes_a_readable_instrument_trace_and_skips_an_unreadable_one()
+    {
+        using var fixture = new ExportFixture();
+        var run = Path.GetDirectoryName(fixture.RunJsonPath)!;
+        await File.WriteAllTextAsync(Path.Combine(run, InstrumentIoTrace.FileName), "> query \"*IDN?\"");
+        if (!OperatingSystem.IsWindows())
+            _ = File.CreateSymbolicLink(Path.Combine(run, InstrumentIoTrace.PreviousFileName), fixture.RunJsonPath);
+        var vm = await fixture.OpenAsync();
+
+        await vm.ExportPackageCommand.ExecuteAsync();
+
+        Assert.StartsWith("Exported package", vm.Status, StringComparison.Ordinal);
+        Assert.EndsWith("It includes the recorded instrument commands.", vm.Status, StringComparison.Ordinal);
+        var package = Assert.Single(Directory.GetDirectories(fixture.FirstRoot));
+        Assert.Equal("> query \"*IDN?\"", await File.ReadAllTextAsync(Path.Combine(package, InstrumentIoTrace.FileName)));
+        Assert.False(File.Exists(Path.Combine(package, InstrumentIoTrace.PreviousFileName)));
     }
 
     [Fact]
