@@ -109,7 +109,7 @@ public sealed class AppSettings
     public List<PlanParameterOverride> PlanParameterOverrides { get; set; } = [];
     /// Last explicit per-rule golden-reference choices; never substitute another profile.
     public List<BenchReferenceSelectionSetting> BenchReferenceSelections { get; set; } = [];
-    /// When false, crash capture surfaces are no-ops.
+    /// When false, no crash dossiers are written. The safe stop and the fatal log entry still happen.
     public bool CrashEnabled { get; set; } = true;
     /// Crash dossier root; empty means {DataDirectory}/crashes.
     public string CrashDirectory { get; set; } = string.Empty;
