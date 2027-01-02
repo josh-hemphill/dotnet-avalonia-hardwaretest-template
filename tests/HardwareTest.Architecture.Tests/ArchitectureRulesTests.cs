@@ -471,6 +471,7 @@ public sealed class ArchitectureRulesTests
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Completion.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Pipeline.cs"),
             Path.Combine("src", "HardwareTest", "Crash", "CrashHandler.cs"),
+            Path.Combine("src", "HardwareTest", "Crash", "CrashSafeStop.cs"),
         ];
         string[] needles = ["INtpTimeSource", "ClockSkewDetector", "UdpNtpTimeSource", "NtpHost"];
         var offenders = new List<string>();

@@ -336,8 +336,19 @@ public static class CrashHandler
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            var task = Task.Run(() => withEvidence is not null ? withEvidence(observation) : safeStop!(), cts.Token);
+            var attempt = withEvidence is not null ? () => withEvidence(observation) : safeStop!;
+            Task<SafeStopOutcome> task;
+            try
+            {
+                // A thread of its own: a crash may leave the thread pool without a free one.
+                task = Task.Factory.StartNew(attempt, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+            catch (TaskSchedulerException)
+            {
+                // The system has no thread left. The pool may still have one.
+                task = Task.Run(attempt);
+            }
+
             if (!task.Wait(TimeSpan.FromSeconds(2)))
             {
                 return SafeStopOutcome.TimedOut;
