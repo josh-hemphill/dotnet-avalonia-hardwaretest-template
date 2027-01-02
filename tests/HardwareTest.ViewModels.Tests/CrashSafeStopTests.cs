@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using HardwareTest.Core.Crash;
 using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Engine;
+using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Crash;
 using Xunit;
@@ -17,14 +19,15 @@ public sealed class CrashSafeStopTests
     {
         using var release = new ManualResetEventSlim();
         var started = new ConcurrentQueue<string>();
-        var observation = new SafetyAttemptObservation();
+        var pooled = true;
         var root = Directory.CreateTempSubdirectory("ht-crash-stop-").FullName;
         var store = new SettingsStore(root);
         var ended = false;
         try
         {
-            CrashHandler.Configure(store, BuildInfo.FromEntryAssembly(), safeStopWithEvidence: _ =>
+            CrashHandler.Configure(store, BuildInfo.FromEntryAssembly(), safeStopWithEvidence: observation =>
             {
+                pooled = Thread.CurrentThread.IsThreadPoolThread;
                 var outcome = CrashSafeStop.Attempt(observation,
                     () => new Adapter(() => { started.Enqueue("adapter"); release.Wait(); }),
                     () => { started.Enqueue("run stop"); release.Wait(); },
@@ -33,12 +36,14 @@ public sealed class CrashSafeStopTests
                 return outcome;
             });
 
-            _ = CrashHandler.Capture(new InvalidOperationException("crash"), isFatal: true, source: "test");
+            var dossier = CrashHandler.Capture(new InvalidOperationException("crash"), isFatal: true, source: "test");
 
             // The crash handler has given up waiting, and the process would end here.
             Assert.False(Volatile.Read(ref ended));
             Assert.Equal(["adapter", "run stop", "abort"], started);
-            Assert.Equal(SafetyAttemptStatus.Unverified, observation.Status);
+            Assert.False(pooled);
+            var report = JsonSerializer.Deserialize(File.ReadAllText(Path.Combine(dossier!, "crash.json")), AppJsonContext.Default.CrashReportDocument)!;
+            Assert.Equal((SafeStopOutcome.TimedOut, SafetyAttemptStatus.Unverified), (report.SafeStopOutcome, report.SafetyAttempt));
         }
         finally
         {
@@ -56,7 +61,7 @@ public sealed class CrashSafeStopTests
         var observation = new SafetyAttemptObservation();
 
         var outcome = CrashSafeStop.Attempt(observation,
-            () => new Adapter(() => { steps.Enqueue("adapter"); Thread.Sleep(50); steps.Enqueue("adapter done"); }),
+            () => new Adapter(() => { steps.Enqueue("adapter"); _ = Thread.Yield(); steps.Enqueue("adapter done"); }),
             () => steps.Enqueue("run stop"),
             () => steps.Enqueue("abort"));
 
@@ -95,6 +100,28 @@ public sealed class CrashSafeStopTests
 
         Assert.Equal(["run stop", "abort"], steps);
         Assert.Equal((SafeStopOutcome.NotAttempted, SafetyAttemptStatus.NotAttempted), (outcome, observation.Status));
+    }
+
+    [Fact]
+    public void Crash_from_a_lack_of_threads_still_attempts_every_step()
+    {
+        var steps = new ConcurrentQueue<string>();
+
+        _ = CrashSafeStop.Attempt(new SafetyAttemptObservation(),
+            () => new Adapter(() => { steps.Enqueue("adapter"); throw new IOException("adapter"); }),
+            () => steps.Enqueue("run stop"),
+            () => steps.Enqueue("abort"),
+            new NoThreads());
+
+        Assert.Equal(["adapter", "run stop", "abort"], steps);
+    }
+
+    /// Refuses as the default scheduler does when the system cannot create a thread.
+    private sealed class NoThreads : TaskScheduler
+    {
+        protected override void QueueTask(Task task) => throw new OutOfMemoryException();
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+        protected override IEnumerable<Task> GetScheduledTasks() => [];
     }
 
     private sealed class Adapter(Action safeIdle) : ISafetyController
