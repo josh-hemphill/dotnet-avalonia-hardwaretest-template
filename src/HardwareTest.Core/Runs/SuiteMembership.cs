@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using HardwareTest.Core.IO;
+using HardwareTest.Core.Settings;
 
 namespace HardwareTest.Core.Runs;
 
@@ -92,6 +93,8 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
                     if (IsAggregate(requested.Run))
                         throw new InvalidOperationException("A saved suite member cannot become a suite aggregate.");
                     RunSimulationEvidence.RequireMode(requested.Run, member.Simulation is not null);
+                    if (requested.Run.InitialPlotPolicy != member.InitialPlotPolicy)
+                        throw new InvalidOperationException("Reload the original run to preserve its saved plot policy.");
                     if (requested.Run.Selection != member.Selection)
                         throw new InvalidOperationException("Reload the original run to preserve its saved step selection.");
                     if (requested.Run.IsDiagnosticSelection != (member.ExecutionScope == RunExecutionScopes.DiagnosticSelection))
@@ -155,7 +158,8 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
     }
 }
 
-internal sealed record SuiteMemberId(string? RunId, string? ExecutionScope, int SchemaVersion, RunSimulationEvidence? Simulation, RunSelectionEvidence? Selection)
+internal sealed record SuiteMemberId(string? RunId, string? ExecutionScope, int SchemaVersion,
+    RunSimulationEvidence? Simulation, RunSelectionEvidence? Selection, ReportPlotPolicy? InitialPlotPolicy)
 {
     internal string? PortableName { get; } = string.IsNullOrWhiteSpace(RunId)
         ? null : PortableFileNames.Sanitize(RunId).TrimEnd('.', ' ');

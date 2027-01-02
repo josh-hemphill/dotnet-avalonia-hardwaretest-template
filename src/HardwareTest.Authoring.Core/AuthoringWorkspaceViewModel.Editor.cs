@@ -191,19 +191,21 @@ public sealed partial class AuthoringWorkspaceViewModel
                 }
 
                 var keys = existing.InputChannelKeys;
+                var limits = metric.Limits;
                 try
                 {
                     var ast = FormulaParser.Parse(value);
-                    keys = FormulaExprWalk.Identifiers(ast.Root)
+                    keys = ast.Channels
                         .Where(name => !string.Equals(name, metric.ChannelKey, StringComparison.OrdinalIgnoreCase))
                         .ToArray();
+                    limits = FormulaLowerer.CarryLimits(ast, limits);
                 }
                 catch (AuthoringWorkspaceException)
                 {
                     // Keep previous keys while the formula is still incomplete.
                 }
 
-                return metric with { Source = existing with { InputChannelKeys = keys, Source = value } };
+                return metric with { Limits = limits, Source = existing with { InputChannelKeys = keys, Source = value } };
             });
         }
     }
@@ -376,6 +378,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             MetricNode metric => $"{metric.Metric.Name} [{metric.Metric.DisplayRole}] {metric.Metric.ChannelKey}",
             RepeatNode repeat => $"Repeat x{repeat.Count}",
             SectionNode section => section.Name,
+            WaitNode wait => wait.Wait.Name,
             RawStepNode raw => raw.TypeName,
             _ => node.GetType().Name,
         };
@@ -532,6 +535,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         OnPropertyChanged(nameof(FormulaCompletions));
         RefreshInstrumentSlots();
         OnPropertyChanged(nameof(Instruments));
+        RaiseWaitProperties();
         OnPropertyChanged(nameof(PromptMessage));
         OnPropertyChanged(nameof(PromptRequiresRestoration));
         OnPropertyChanged(nameof(PromptRestorationActionId));

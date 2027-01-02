@@ -49,7 +49,7 @@ export async function verifyNativeGpibInstaller(
         }],
         nativeGpibSimulation: { source: join(source, "transcript.json"), sha256: fixtureHashes["transcript.json"] },
         serialEndpoints: [
-            { slot: "Installer fixture serial", address: "com61", baudRate: 19200, timeoutMilliseconds: 500 },
+            { slot: "Installer fixture serial", address: "mock::fixture", baudRate: 19200, timeoutMilliseconds: 500 },
             { slot: "Installer mock serial", address: "mock::serial", baudRate: 115200, timeoutMilliseconds: 1000 },
         ],
         reportPlotPolicy: { embedPlots: true, typedCap: 6, logFrequency: true, prioritizeAcceptance: true },
@@ -93,7 +93,7 @@ export async function verifyNativeGpibInstaller(
     const settings = JSON.parse(await fs.readFile(join(payload, "seed", "settings.json"), "utf8"));
     const serial = settings.serialEndpoints?.[0];
     const mockSerial = settings.serialEndpoints?.[1];
-    if (settings.serialEndpoints?.length !== 2 || serial?.slot !== "Installer fixture serial" || serial?.address !== "COM61"
+    if (settings.serialEndpoints?.length !== 2 || serial?.slot !== "Installer fixture serial" || serial?.address !== "MOCK::FIXTURE"
         || serial?.baudRate !== 19200 || serial?.timeoutMilliseconds !== 500 || settings.embedPlotsInReport !== true
         || mockSerial?.slot !== "Installer mock serial" || mockSerial?.address !== "MOCK::SERIAL"
         || settings.reportTypedPlotCap !== 6 || settings.reportLogFrequency !== true || settings.prioritizeAcceptanceReportPlots !== true) {
@@ -160,4 +160,53 @@ export async function verifyNativeGpibInstaller(
     };
     console.info(`Verified installed native GPIB smoke ${JSON.stringify(proof)}`);
     return proof;
+}
+
+export type ScenarioApproval = { programId: string; scenario: string; sha256: string };
+
+// Source kits and archived releases must return evidence for the actual
+// approved profile of every program, even when a tool exits successfully.
+export async function verifyScenarioSmoke(evidence: string, approvals: ScenarioApproval[]) {
+    const batch = JSON.parse(await fs.readFile(join(evidence, "smoke-receipt.json"), "utf8"));
+    if (batch.schemaVersion !== 2 || batch.complete !== true || !/^[a-f0-9]{32}$/.test(batch.batchId)
+        || "runId" in batch || "simulation" in batch || batch.result !== "Passed" || !Array.isArray(batch.programs) || batch.programs.length !== approvals.length
+        || !approvals.length || new Set(approvals.map(item => item.programId)).size !== approvals.length) {
+        throw new Error("Incomplete native GPIB scenario smoke batch.");
+    }
+    for (const { programId, scenario, sha256 } of approvals) {
+        const matching = batch.programs.filter((item: { id: string }) => item.id === programId);
+        const result = matching[0];
+        if (!/^[a-zA-Z0-9_-]+$/.test(programId) || matching.length !== 1 || result.result !== "Passed" || result.error != null
+            || !/^[a-f0-9]{32}$/.test(result.runId) || result.simulation?.programId !== programId
+            || result.simulation.scenario !== scenario || result.simulation.sha256 !== sha256.toLowerCase()) {
+            throw new Error(`Unverified native GPIB smoke result for ${programId}.`);
+        }
+        const record = JSON.parse(await fs.readFile(
+            join(evidence, programId, "training-runs", result.runId, "run.json"), "utf8"));
+        if (record.planId !== programId || record.runId !== result.runId || record.result !== "Passed" || record.simulation?.mode !== "native-gpib"
+            || record.simulation.scenario !== scenario || record.simulation.digest !== sha256.toLowerCase()
+            || record.executionScope !== "full-suite" || record.selection?.executionScope !== record.executionScope
+            || record.selection.changedStepIds !== ""
+            || record.defaultReportKind !== "status" || record.reports?.some((report: { kind: string }) => report.kind !== "status")) {
+            throw new Error(`Incorrect native GPIB training evidence for ${programId}.`);
+        }
+    }
+}
+
+export async function verifyNativeGpibScenarios(root: string, scratch: string, deploy: string, releaseLock: string) {
+    const work = join(scratch, "native-scenarios");
+    const source = join(work, "input");
+    await fs.cp(join(root, "starters", "test-set", "native-scenarios"), source, { recursive: true });
+    const recipe = join(source, "station.json");
+    const input = JSON.parse(await fs.readFile(recipe, "utf8"));
+    const payload = join(work, "payload");
+    const station = join(work, "station");
+    const evidence = join(work, "evidence");
+    await run([deploy, "assemble", recipe, payload, "--release-lock", resolve(releaseLock)], { cwd: work });
+    await fs.rename(source, join(work, "withheld-source"));
+    await run([deploy, "install", payload, station], { cwd: work });
+    await run([deploy, "verify", station], { cwd: work });
+    await run([deploy, "smoke", await smokeStation(root, scratch, station), evidence], { cwd: work });
+    await verifyScenarioSmoke(evidence, input.nativeGpibSimulations);
+    console.info("Verified installed station health and voltage scenarios on eight scripted native GPIB routes.");
 }

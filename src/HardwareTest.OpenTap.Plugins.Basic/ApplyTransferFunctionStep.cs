@@ -33,6 +33,9 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
     [Display("Method", Order: 5, Description: "filter or filtfilt (lowercase).")]
     public string Method { get; set; } = "filter";
 
+    [Display("Refuse other publishers", Order: 6, Description: "Fail when another step also published the input channel. Publish Timed Sample steps may share one. HardwareTest.Authoring turns this on when it saves a plan, except in an imported procedure that it keeps as the original file.")]
+    public bool RefuseOtherPublishers { get; set; }
+
     /// OpenTAP auto-wires public IResultSink members via ResultSinkListener before listeners are sealed.
     [Browsable(false)]
     [XmlIgnore]
@@ -45,6 +48,7 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
         PlanRun?.WaitForResults();
         try
         {
+            if (RefuseOtherPublishers) _capture.RequireOnePublisher(InputChannel, StepRun, this, joinTimedSamples: true);
             var rows = _capture.RowsFor(InputChannel, StepRun, this);
             var values = rows.Select(r => r.Value).ToArray();
             var elapsed = rows.Select(r => r.ElapsedMs).ToArray();
@@ -84,7 +88,7 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
         }
 
         TransferFunctionGrid.RequireUniform(elapsedMs, TsSeconds);
-        var y = Dispatch(Method, Numerator, Denominator, values);
+        var y = TransferFunctionFilter.Apply(Method, Numerator, Denominator, values);
         var result = new (double Value, double ElapsedMs)[y.Length];
         for (var i = 0; i < y.Length; i++)
         {
@@ -92,25 +96,5 @@ public sealed class ApplyTransferFunctionStep : RuntimeAwareTestStep
         }
 
         return result;
-    }
-
-    private static double[] Dispatch(
-        string method,
-        IReadOnlyList<double> numerator,
-        IReadOnlyList<double> denominator,
-        IReadOnlyList<double> values)
-    {
-        if (string.Equals(method, "filtfilt", StringComparison.Ordinal))
-        {
-            return TransferFunctionFilter.FiltFilt(numerator, denominator, values);
-        }
-
-        if (string.Equals(method, "filter", StringComparison.Ordinal))
-        {
-            return TransferFunctionFilter.Filter(numerator, denominator, values);
-        }
-
-        throw new InvalidOperationException(
-            "TF_METHOD: method must be lowercase filter or filtfilt.");
     }
 }

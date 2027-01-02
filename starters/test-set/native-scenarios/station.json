@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 2,
+  "releaseLock": "hardwaretest-release.json",
+  "nativeGpibEndpoints": [
+    {
+      "address": "GPIB247::1::INSTR",
+      "driverId": "keysight.34461a"
+    },
+    {
+      "address": "GPIB247::2::INSTR",
+      "driverId": "keysight.34461a"
+    },
+    {
+      "address": "GPIB247::3::INSTR",
+      "driverId": "keysight.34461a"
+    },
+    {
+      "address": "GPIB247::4::INSTR",
+      "driverId": "keysight.34461a"
+    },
+    {
+      "address": "GPIB247::5::INSTR",
+      "driverId": "keysight.34461a"
+    },
+    {
+      "address": "GPIB247::6::INSTR",
+      "driverId": "keysight.34461a"
+    },
+    {
+      "address": "GPIB247::7::INSTR",
+      "driverId": "keysight.34401a",
+      "commissioning": "GpibScpiRevision2Confirmed"
+    },
+    {
+      "address": "GPIB247::8::INSTR",
+      "driverId": "keysight.34461a"
+    }
+  ],
+  "nativeGpibSimulations": [
+    {
+      "programId": "meter-health",
+      "scenario": "meter-id",
+      "source": "meter-id.json",
+      "sha256": "05afb31e3eea1f4d0898d24935d46e18881e2b21b9f28fe9f44d35f7d0d18559"
+    },
+    {
+      "programId": "meter-acceptance",
+      "scenario": "measure-voltage",
+      "source": "measure-voltage.json",
+      "sha256": "83708ae0532c25f5d1ad977beb4f68005146ebb4c9a76d561fa549637465d526"
+    }
+  ],
+  "programs": [
+    {
+      "id": "meter-health",
+      "programDirectory": ".",
+      "smoke": {
+        "dutSerial": "",
+        "useApprovedNativeGpibSimulation": true,
+        "reports": [
+          "status"
+        ]
+      }
+    },
+    {
+      "id": "meter-acceptance",
+      "programDirectory": ".",
+      "smoke": {
+        "dutSerial": "DEMO-DUT-1",
+        "useApprovedNativeGpibSimulation": true,
+        "reports": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

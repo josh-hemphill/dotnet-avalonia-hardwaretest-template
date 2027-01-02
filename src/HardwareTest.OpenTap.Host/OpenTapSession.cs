@@ -227,7 +227,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
             spectrumEnvelopes = sidecar.SpectrumEnvelopes ?? [];
             simulationScenario = sidecar.NativeGpibSimulationScenario;
-            if ((ProgramSidecar.SpectrumDeclarationError(spectrumEnvelopes, sidecar.SessionFields)
+            if ((sidecar.SessionDeclarationError()
                  ?? ProgramSpectrumDeclarations.ProducerError(spectrumEnvelopes, plan)) is { } spectrumError)
             {
                 throw new InvalidOperationException(spectrumError);
@@ -241,6 +241,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 throw new InvalidOperationException("OPERATOR_REFERENCE_GUARD_MISSING: This program declares reference acceptance but its compiled plan has no operator capability guard. Recompile with the current authoring app and prepare the complete program again.");
             }
         }
+        if (_settings.NativeGpibSimulation?.Scenarios is [{ } selected]
+            && (selected.ProgramId != Path.GetFileNameWithoutExtension(tapPlanPath) || selected.Scenario != simulationScenario))
+        {
+            throw new InvalidDataException("The program and its native GPIB scenario differ from the approved Worker selection.");
+        }
         _bindFixtureDevices?.Invoke(plan);
         var admission = PlanExecutionAdmission.ForFile(tapPlanPath, source, sidecarSource, sidecar, plan);
         BindAdmittedPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
@@ -250,6 +255,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     private IReadOnlyList<SpectrumEnvelope> _spectrumEnvelopes = [];
     private string? _simulationScenario;
+    internal string? NativeGpibSimulationScenario => _catalog.Simulation?.Scenario;
     internal string? NativeGpibSimulationDigest => _catalog.Simulation?.Digest;
     private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
     private readonly string _serialDataDirectory;
@@ -336,7 +342,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var dut = OpenTapStepTree.FindDut(plan);
             var tree = OpenTapStepTree.Build(plan, physical: PlanExecutionAdmission.RequiresPhysicalAdmission(_settings));
             var authored = AuthoredSteps(plan);
-            var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
+            var addresses = StationDeviceContext.SavedSlotAddresses(admission.ProgramId, _settings.PlanSlotOverrides);
+            var slots = DescribeStationSlots(plan, admission.ProgramId, addresses);
             _referenceAcceptancePrepared = false; ReferenceAcquisition = false;
             _rootPaths = new();
             _planGeneration = checked(_planGeneration + 1);
@@ -344,9 +351,12 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             InvalidateRunChallenge();
             admission.BindGeneration(plan, _planGeneration);
             _plan = plan; _executionAdmission = admission; _bindingRestoreFailure = null;
+            // Prior program inputs cannot supply a newly loaded plan's session evidence.
+            if (_dutIdentity is { SessionFields.Count: > 0 } prior)
+                _dutIdentity = prior with { SessionFields = FrozenDictionary<string, JsonElement>.Empty };
             _authored = authored;
             PlanLoadId = Guid.NewGuid();
-            _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
+            _stationSlotAddresses = addresses;
             _simulationScenario = simulationScenario;
             _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
             LoadedPlanPath = path; LoadedPlanName = displayName;
@@ -381,7 +391,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             // changing the live projection or DUT fields.
             var addresses = station.SlotToResource.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
-            var identity = dut with { SessionFields = dut.SessionFields.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
+            var identity = dut with
+            {
+                SessionFields = dut.SessionFields.ToDictionary(pair => pair.Key, pair => pair.Value.Clone(), StringComparer.OrdinalIgnoreCase)
+                    .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            };
             var slots = DescribeStationSlots_NoLock(addresses);
             if (_dut is not null)
             {
@@ -403,11 +417,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     }
 
     private List<OpenTapInstrumentSlot> DescribeStationSlots_NoLock(IReadOnlyDictionary<string, string> addresses)
+        => _plan is null ? [] : DescribeStationSlots(_plan, _executionAdmission!.ProgramId, addresses);
+
+    private List<OpenTapInstrumentSlot> DescribeStationSlots(TestPlan plan, string planId, IReadOnlyDictionary<string, string> addresses)
     {
-        var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
         var context = _catalog.NativeGpib?.CreateContext(planId, addresses)
-            ?? new StationDeviceContext(planId, [], addresses, HostBusOwnership.SnapshotApprovedAliases());
-        return _plan is null ? [] : [.. InstrumentSlotCollector.FromPlan(_plan, context, planId, _serialEndpoints, _catalog.Simulation is not null)];
+            ?? StationDeviceContext.ForStation(planId, [], addresses);
+        return [.. InstrumentSlotCollector.FromPlan(plan, context, planId, _serialEndpoints, _catalog.Simulation is not null)];
     }
 
     private async Task<OpenTapRunSummary> RunSelectionUnderGateAsync(
@@ -509,15 +525,15 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     internal Task<OpenTapRunSummary> RunWorkerAsync(IProgress<OpenTapProgress> progress, OpenTapRunControlState control,
         string? runId, string? selectionPath = null, bool includeCleanup = true, Worker.WorkerRunPermit? permit = null,
-        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null)
-        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control, permit, expected, stepPaths);
+        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null, StationIdentityTarget? identity = null)
+        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control, permit, expected, stepPaths, identity);
 
     private async Task<OpenTapRunSummary> RunAsyncCore(
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         string? runId = null, string? selectionPath = null, bool includeCleanup = true,
         OpenTapRunControlState? workerControl = null, Worker.WorkerRunPermit? permit = null,
-        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null)
+        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null, StationIdentityTarget? identity = null)
     {
         IDisposable? benchLease = null;
         if (_bench is not null && !_bench.TryEnter(BenchOperation.Run, out benchLease, out var busy))
@@ -561,7 +577,14 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
                 Raise(nameof(IsExecuting));
                 RequireSelectionMode(admission.Evidence);
-                if (selectionPath is not null || diagnostic is not null)
+                if (identity is not null)
+                {
+                    if (selectionPath is not null || diagnostic is not null)
+                        throw new InvalidOperationException("An identity query cannot execute a step or diagnostic list.");
+                    summary = await QueryIdentityUnderGateAsync(identity, runId ?? string.Empty, acceptedStop.Token,
+                        permit, admission.Evidence).ConfigureAwait(false);
+                }
+                else if (selectionPath is not null || diagnostic is not null)
                 {
                     summary = await RunSelectionUnderGateAsync(restoration, admission.Evidence, diagnostic, progress, acceptedStop.Token,
                         runId, workerControl, permit).ConfigureAwait(false);
@@ -804,15 +827,20 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public void ResumeTransport() => Resume(null, transportOnly: true);
 
-    private void Resume(OperatorInteractionResponse? response, bool transportOnly)
+    Task<bool> IOpenTapRunSession.SubmitOperatorResponseAsync(OperatorInteractionResponse response)
+        => Task.FromResult(Resume(response, transportOnly: false));
+
+    private bool Resume(OperatorInteractionResponse? response, bool transportOnly)
     {
+        bool accepted;
         lock (_sync)
         {
             _pausedBeforeRun = false;
-            _activeContext?.Resume(response, transportOnly);
+            accepted = _activeContext?.Control.TryResume(response, transportOnly) == true;
         }
 
         RaiseOperatorState();
+        return accepted;
     }
 
     public void Abort(bool safetyStop = false)

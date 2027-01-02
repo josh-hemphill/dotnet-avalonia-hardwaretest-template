@@ -27,6 +27,9 @@ public abstract class RuntimeAwareTestStep : TestStep, IRuntimeAwareStep
 
     protected void WaitIfPaused() => _runtime?.WaitIfPaused();
 
+    /// <inheritdoc cref="IStepRuntime.HoldOtherSteps"/>
+    protected IDisposable? HoldOtherSteps() => _runtime?.HoldOtherSteps();
+
     protected void ReserveHardwareOperations(int count)
         => (_runtime as IExecutionResourceBudget)?.ReserveHardwareOperations(count);
 

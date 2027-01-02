@@ -44,10 +44,23 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
         else if (settings.NativeGpibSimulation is { } profile)
         {
             if (nativeOpen is not null) throw new InvalidDataException("A scripted native profile cannot override a transport fixture.");
-            Simulation = new NativeGpibSimulation(profile.Resolve(settings.DataDirectory), routes, _logger);
+            Simulation = LoadSimulation(settings, profile, routes, _logger);
             _visaBroker = HostBusOwnership.RestrictToExplicitMock(visaBroker);
             NativeGpib = new NativeGpibTransport(routes, simulation: Simulation);
         }
+    }
+
+    internal static NativeGpibSimulation LoadSimulation(AppSettings settings, NativeGpibSimulationProfile profile,
+        NativeGpibEndpoint[] routes, ILogger? logger = null)
+    {
+        if (!profile.IsMapped) return new NativeGpibSimulation(profile.Resolve(settings.DataDirectory), routes, logger);
+        if (profile.Scenarios is not [{ } single] || PlanExecutionAdmission.RequiresPhysicalAdmission(settings)
+            || routes.Length == 0 || routes.Any(route => route.EnableInterfaceClearOnSafetyStop))
+        {
+            throw new InvalidDataException("Select one scenario, mock-only endpoints and no physical interface clear.");
+        }
+        var selected = profile.Select(single.ProgramId);
+        return new NativeGpibSimulation(new(selected.TranscriptPath(settings.DataDirectory), selected.Sha256), routes, logger, selected);
     }
 
     public static void ValidateNativeGpibEndpoints(IEnumerable<NativeGpibEndpoint> endpoints)

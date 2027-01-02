@@ -306,6 +306,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 EndTransportPause();
                 _runControl.DetachRun();
                 _host.IsRunning = false;
+                _stepTree.EndFullRun();
                 _interaction.IsAwaitingOperator = false;
                 _interaction.OperatorPromptMessage = null;
                 _interaction.Clear();

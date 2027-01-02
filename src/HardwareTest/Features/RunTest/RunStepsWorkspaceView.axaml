@@ -5,7 +5,14 @@
              x:Class="HardwareTest.Features.RunTest.RunStepsWorkspaceView"
              x:DataType="vm:RunTestViewModel">
   <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="4">
-    <StackPanel>
+    <!-- A small window gives this space to the list while a wait card is open, so the waiting step stays visible. -->
+    <StackPanel x:Name="StageSelector">
+      <StackPanel.IsVisible>
+        <MultiBinding Converter="{x:Static BoolConverters.Or}">
+          <Binding Path="!IsCompactHeight"/>
+          <Binding Path="!Interaction.IsWait"/>
+        </MultiBinding>
+      </StackPanel.IsVisible>
     <ListBox ItemsSource="{Binding StepTree.Stages}"
              SelectedItem="{Binding StepTree.SelectedStage}"
              IsVisible="{Binding Workspace.ShowInlineStageChips}"
@@ -48,8 +55,14 @@
       </ComboBox>
     </StackPanel>
 
-    <Border Grid.Row="1" Padding="8,4" CornerRadius="4"
+    <Border x:Name="ScopeBar" Grid.Row="1" Padding="8,4" CornerRadius="4"
             Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+      <Border.IsVisible>
+        <MultiBinding Converter="{x:Static BoolConverters.Or}">
+          <Binding Path="!IsCompactHeight"/>
+          <Binding Path="!Interaction.IsWait"/>
+        </MultiBinding>
+      </Border.IsVisible>
       <StackPanel Spacing="2">
         <ItemsControl ItemsSource="{Binding StepTree.ScopeAncestors}" AutomationProperties.Name="Test sequence path">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
@@ -79,7 +92,14 @@
       </StackPanel>
     </Border>
 
-    <WrapPanel Grid.Row="2">
+    <WrapPanel Grid.Row="2" x:Name="StepFilters">
+      <WrapPanel.IsVisible>
+        <MultiBinding Converter="{x:Static BoolConverters.Or}">
+          <Binding Path="!IsCompactHeight"/>
+          <Binding Path="!Interaction.IsWait"/>
+          <Binding Path="StepTree.IsStatusFilterActive"/>
+        </MultiBinding>
+      </WrapPanel.IsVisible>
       <Button Content="Run Selected"
               Command="{Binding Run.RunSelectedCommand}"
               Classes="operator"
@@ -141,6 +161,7 @@
                       CommandParameter="{x:Static vm:StepStatusFilter.Pending}" />
             <MenuItem Header="Show errors" Command="{Binding StepTree.SetStepFilterCommand}" CommandParameter="{x:Static vm:StepStatusFilter.Error}" />
             <MenuItem Header="Show cancelled steps" Command="{Binding StepTree.SetStepFilterCommand}" CommandParameter="{x:Static vm:StepStatusFilter.Cancelled}" />
+            <MenuItem Header="Show skipped steps" Command="{Binding StepTree.SetStepFilterCommand}" CommandParameter="{x:Static vm:StepStatusFilter.Skipped}" />
             <MenuItem Header="Search steps" Command="{Binding StepTree.FocusStepSearchCommand}" />
           </MenuFlyout>
         </Button.Flyout>

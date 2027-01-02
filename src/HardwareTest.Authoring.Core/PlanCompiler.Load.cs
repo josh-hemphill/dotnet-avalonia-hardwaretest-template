@@ -70,9 +70,10 @@ public sealed partial class PlanCompiler
             throw new AuthoringWorkspaceException("REFERENCE_REQUIREMENTS_MISSING: This compiled program requires operator reference acceptance, but its reference declarations are missing. Restore the matching sidecar before importing it.");
         }
 
+        var usedNames = FlattenSteps(plan).SelectMany(step => ReadChannels(step).Concat(ValueNames(step))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var step in plan.ChildTestSteps)
         {
-            Walk(step, instruments, setup, measure, ref cleanup, xmlById);
+            Walk(step, instruments, setup, measure, ref cleanup, xmlById, usedNames);
         }
 
         // Resources which OpenTAP cannot materialize still belong to the source document.
@@ -120,8 +121,10 @@ public sealed partial class PlanCompiler
         List<SetupAction> setup,
         List<MeasureNode> measure,
         ref CleanupPolicy cleanup,
-        IReadOnlyDictionary<string, XElement> xmlById)
+        IReadOnlyDictionary<string, XElement> xmlById,
+        HashSet<string> usedNames)
     {
+        var inSetup = step.Parent is TestGroupStep { Name: SetupGroupName } group && group.Id != MeasureGroupNamedSetup;
         if (step is RequireOperatorReferenceAcceptanceStep) return;
         if (IsColdLibraryCarrier(step, xmlById))
         {
@@ -132,13 +135,13 @@ public sealed partial class PlanCompiler
 
         if (!step.Enabled)
         {
-            measure.Add(DecompileMeasure(step, instruments, xmlById));
+            measure.Add(DecompileMeasure(step, instruments, xmlById, usedNames));
             return;
         }
 
         if (step is TestGroupStep { AuthoringSection: true })
         {
-            measure.Add(DecompileMeasure(step, instruments, xmlById));
+            measure.Add(DecompileMeasure(step, instruments, xmlById, usedNames));
             return;
         }
 
@@ -146,7 +149,7 @@ public sealed partial class PlanCompiler
         {
             foreach (var child in step.ChildTestSteps)
             {
-                Walk(child, instruments, setup, measure, ref cleanup, xmlById);
+                Walk(child, instruments, setup, measure, ref cleanup, xmlById, usedNames);
             }
 
             return;
@@ -157,14 +160,14 @@ public sealed partial class PlanCompiler
             var children = new List<MeasureNode>();
             foreach (var child in repeat.ChildTestSteps)
             {
-                children.Add(DecompileMeasure(child, instruments, xmlById));
+                children.Add(DecompileMeasure(child, instruments, xmlById, usedNames));
             }
 
             measure.Add(new RepeatNode(repeat.Count, children) { NodeId = step.Id });
             return;
         }
 
-        if (OpenTapStepKinds.IsIdentity(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "QueryIdentity" } && step.Parent is TestGroupStep { Name: SetupGroupName }))
+        if (OpenTapStepKinds.IsIdentity(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "QueryIdentity" } && inSetup))
         {
             setup.Add(new IdentitySetup(ImportedInstrumentSlot(step, xmlById)) { NodeId = step.Id });
             return;
@@ -199,6 +202,12 @@ public sealed partial class PlanCompiler
             return;
         }
 
+        if (step is TimedWaitStep wait && inSetup)
+        {
+            setup.Add(new TimedWaitSetup(ToWait(wait)) { NodeId = step.Id });
+            return;
+        }
+
         if (OpenTapStepKinds.IsKnownSafeShutdown(step) || (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "Shutdown" } && step.Parent is TestGroupStep { Name: CleanupGroupName }))
         {
             var slots = cleanup.InstrumentSlots.ToList();
@@ -213,13 +222,14 @@ public sealed partial class PlanCompiler
             return;
         }
 
-        measure.Add(DecompileMeasure(step, instruments, xmlById));
+        measure.Add(DecompileMeasure(step, instruments, xmlById, usedNames));
     }
 
     private static MeasureNode DecompileMeasure(
         ITestStep step,
         Dictionary<string, InstrumentRef> instruments,
-        IReadOnlyDictionary<string, XElement> xmlById)
+        IReadOnlyDictionary<string, XElement> xmlById,
+        HashSet<string> usedNames)
     {
         if (IsColdLibraryCarrier(step, xmlById)) return ToRaw(step, xmlById);
         CollectInstrument(step, instruments);
@@ -231,9 +241,24 @@ public sealed partial class PlanCompiler
             return ToRaw(step, xmlById);
         }
 
+        // A typed node has one name for its channel and for its results. Keep a step that has two when another step uses one of them.
+        if (SampleChannel(step) is { } channel && OpenTapPresentation.TryReadMixin(step)?.ChannelKey is { } shown
+            && !string.Equals(channel, shown, StringComparison.OrdinalIgnoreCase) && (usedNames.Contains(channel) || usedNames.Contains(shown)))
+        {
+            return ToRaw(step, xmlById);
+        }
+
         if (OpenTapStepKinds.IsApplyTransferFunction(step) && step is ApplyTransferFunctionStep tfStep)
         {
             return new MetricNode(ToTransferFunctionMetric(tfStep)) { NodeId = step.Id };
+        }
+
+        // A Formula Check opens in the formula editor. A filter there never runs, so keep that step as imported.
+        if (step is FormulaCheckStep check)
+        {
+            return FormulaParser.TryParse(check.Formula, out var ast, out _) && ast!.ContainsFilter
+                ? ToRaw(step, xmlById)
+                : new MetricNode(ToFormulaMetric(check)) { NodeId = step.Id };
         }
 
         if (step is RepeatLoopStep repeat)
@@ -241,7 +266,7 @@ public sealed partial class PlanCompiler
             var children = new List<MeasureNode>();
             foreach (var child in repeat.ChildTestSteps)
             {
-                children.Add(DecompileMeasure(child, instruments, xmlById));
+                children.Add(DecompileMeasure(child, instruments, xmlById, usedNames));
             }
 
             return new RepeatNode(repeat.Count, children) { NodeId = step.Id };
@@ -250,10 +275,12 @@ public sealed partial class PlanCompiler
         if (step is TestGroupStep)
         {
             if (step is TestGroupStep { AuthoringSection: true })
-                return new SectionNode(step.Name, step.ChildTestSteps.Select(child => DecompileMeasure(child, instruments, xmlById)).ToArray()) { NodeId = step.Id };
+                return new SectionNode(step.Name, step.ChildTestSteps.Select(child => DecompileMeasure(child, instruments, xmlById, usedNames)).ToArray()) { NodeId = step.Id };
             // Imported groups retain their opaque wrapper unless explicitly authored as sections.
             return ToRaw(step, xmlById);
         }
+
+        if (step is TimedWaitStep wait) return new WaitNode(ToWait(wait)) { NodeId = step.Id };
 
         if (AuthoringFunctionCatalog.TryGetByStep(step, out var spec))
         {
@@ -262,6 +289,9 @@ public sealed partial class PlanCompiler
 
         return ToRaw(step, xmlById);
     }
+
+    private static TimedWaitDraft ToWait(TimedWaitStep step)
+        => new(step.Name, step.Message, step.DurationSeconds, step.Skip, step.Pause);
 
     private static MetricDraft ToMetricDraft(ITestStep step, AuthoringFunctionSpec spec, IReadOnlyDictionary<string, XElement> xmlById)
     {
@@ -373,6 +403,27 @@ public sealed partial class PlanCompiler
                 step.Denominator ?? [1],
                 step.TsSeconds,
                 string.IsNullOrWhiteSpace(step.Method) ? "filter" : step.Method));
+    }
+
+    /// The filter in a step that was kept as imported, under the channel that other steps read; null for another step or one that is switched off.
+    internal static MetricNode? ImportedFilter(RawStepNode raw)
+        => raw.TypeName == typeof(ApplyTransferFunctionStep).FullName && LoadRawStep(raw) is ApplyTransferFunctionStep { Enabled: true } filter
+            ? new(ToTransferFunctionMetric(filter) with { ChannelKey = filter.Channel }) { NodeId = raw.NodeId }
+            : null;
+
+    private static MetricDraft ToFormulaMetric(FormulaCheckStep step)
+    {
+        var hints = OpenTapPresentation.TryReadMixin(step);
+        return new MetricDraft(
+            step.Name,
+            hints?.ChannelKey ?? step.Channel,
+            hints?.DisplayRole ?? string.Empty,
+            hints?.YUnit ?? step.Unit,
+            ReadLimits(step),
+            hints is null
+                ? null
+                : new HistorySpec(hints.HistoryEnabled, hints.HistoryWatchPercent, hints.HistoryAlertPercent),
+            new ExpressionAlgorithm(FormulaChannels(step.Formula), step.Formula));
     }
 
     private static LimitSpec? ReadLimits(ITestStep step)

@@ -57,16 +57,30 @@ public sealed class BenchReferenceEvaluatorTests
         Timestamp = Now.AddSeconds(-90),
     };
 
-    [Fact]
-    public void Diagnostic_runs_cannot_qualify_but_existing_reference_acquisitions_remain_eligible()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    public void Diagnostic_runs_cannot_qualify_but_existing_reference_acquisitions_remain_eligible(int version)
     {
         var source = Source();
         source.ExecutionScope = RunExecutionScopes.DiagnosticSelection;
         _ = Assert.Throws<InvalidOperationException>(() => BenchReferenceEvaluator.Capture("Diagnostic", source, [Rule()], Now));
         var older = Source();
-        older.SchemaVersion = 5;
+        older.SchemaVersion = version;
         var profile = BenchReferenceEvaluator.Capture("Existing acquisition", older, [Rule()], Now);
         Assert.Equal(RunExecutionScopes.ReferenceAcquisition, profile.SourceScope);
+    }
+
+    /// A saved comparison is calculated again when its run is opened. One other digit, also a better one such as 2, would make that run unreadable.
+    [Fact]
+    public void The_mean_of_a_comparison_keeps_the_rounding_of_saved_runs()
+    {
+        var source = Source();
+        source.Samples = [Sample(1), Sample(0), Sample(5)];
+        Assert.Equal(1.9999999999999998, BenchReferenceEvaluator.Capture("Saved", source, [Rule()], Now).Values.Single().Value);
     }
 
     [Fact]

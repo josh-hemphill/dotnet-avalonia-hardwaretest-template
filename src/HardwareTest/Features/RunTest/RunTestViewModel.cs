@@ -96,7 +96,10 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             stationHealthGate);
         InitializeBenchReferences(benchReferenceStore, station, settingsStore);
 
-        ContinueOperatorCommand = ReactiveCommand.CreateFromTask(ContinueOperatorAsync, ObserveAwaitingOperator(Interaction));
+        ContinueOperatorCommand = ReactiveCommand.CreateFromTask(() => ContinueOperatorAsync(), ObserveAwaitingOperator(Interaction));
+        SkipWaitCommand = ReactiveCommand.CreateFromTask(() => ContinueOperatorAsync(skipWait: true), ObserveAwaitingOperator(Interaction));
+        // Always enabled: it must also resume a paused reading, and TogglePauseWait checks the rest.
+        PauseWaitCommand = ReactiveCommand.Create(TogglePauseWait);
         AddDiagnosticCommand = ReactiveCommand.Create(AddDiagnostic);
         RemoveDiagnosticCommand = ReactiveCommand.Create(RemoveDiagnostic);
         ClearDiagnosticsCommand = ReactiveCommand.Create(() => { if (CanEditDiagnostics) SetDiagnosticList(null); });
@@ -156,6 +159,8 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
     public event EventHandler? NavigateToInspectRequested;
 
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ContinueOperatorCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> SkipWaitCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> PauseWaitCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ShowCurrentStepCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> OpenLastRunResultsCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> InspectPlanCommand { get; }
@@ -332,7 +337,11 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
                 RefreshHero();
                 if (args.PropertyName == nameof(IsRunning))
                 {
-                    if (!IsRunning) RefreshSelectedStepSettings();
+                    if (!IsRunning)
+                    {
+                        ReloadChangedAssignments();
+                        RefreshSelectedStepSettings();
+                    }
                     References.RefreshState();
                     this.RaisePropertyChanged(nameof(ShowSavedResult));
                     RaiseStartGates();
@@ -417,7 +426,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
                 stepId: null,
                 CurrentStepPath,
                 CurrentStepName);
-            var fallbackChip = Interaction.IsAwaitingOperator ? "Awaiting" : "Running";
+            var fallbackChip = Interaction.IsAwaitingOperator && !Interaction.IsWaitRunning ? "Awaiting" : "Running";
             HeroChipText = live is null
                 ? fallbackChip
                 : StatusChip.FromStatus(live.StatusText, live.Verdict);
@@ -439,12 +448,15 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             HeroStatusLine = string.Empty;
             if (HeroChipText is not "Fail")
             {
-                HeroChipText = "Awaiting";
+                // A running countdown needs no operator action.
+                HeroChipText = Interaction.IsWaitFrozen ? "Paused" : Interaction.IsWaitRunning ? "Running" : "Awaiting";
             }
 
             return;
         }
 
+        // A finished wait can hold the program. Its own outcome is on the step, not here.
+        if (IsRunning && _runControl.IsPaused && !StatusChip.NeedsAttention(HeroChipText)) HeroChipText = "Paused";
         HeroStatusLine = string.IsNullOrWhiteSpace(IterationText)
             ? Status
             : string.IsNullOrWhiteSpace(Status) ? $"iter {IterationText}" : $"{Status} · iter {IterationText}";
@@ -454,6 +466,11 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
     {
         StepTree.SyncFromNodes();
         RefreshHero();
+        SyncShownDetail();
+    }
+
+    private void SyncShownDetail()
+    {
         if (StepTree.SelectedStep is { } selected
             && StepDetail.DetailStep is { } shown
             && ReferenceEquals(shown, selected))

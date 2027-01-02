@@ -42,7 +42,7 @@ public partial class RunTestViewModel
         StepDetail = new StepDetailViewModel(
             () => OpenSelectedDetail(revealDetail: true),
             () => Workspace?.OpenSteps());
-        Interaction = new InteractionHostViewModel(() => ProgramSelection?.SelectedProgram?.Path);
+        Interaction = new InteractionHostViewModel(() => ProgramSelection?.SelectedProgram?.Path, () => _runControl.IsPaused, PostToUi);
         Live = new LivePresentationViewModel();
         ProgramSelection = new ProgramSelectionViewModel(
             status => Status = status,
@@ -50,7 +50,9 @@ public partial class RunTestViewModel
             token => LoadSelectedProgramAsync(cancellationToken: token),
             () => SessionPanel.RefreshSessionSummary(),
             () => IsSelectedProgramReady,
-            () => IsRunning || _runControl.IsRunning);
+            () => IsRunning || _runControl.IsRunning,
+            id => settings.NativeGpibSimulation is not { IsMapped: true } profile
+                || profile.Scenarios?.Any(item => item.ProgramId == id) == true);
         SessionPanel = new OperatorSessionPanelViewModel(
             session,
             settings,
@@ -120,6 +122,11 @@ public partial class RunTestViewModel
             if (args.PropertyName is nameof(IRunControl.IsSafetyStopping))
             {
                 PostToUi(RaiseHeaderStopCopy);
+            }
+            else if (args.PropertyName is nameof(IRunControl.IsPaused))
+            {
+                _ = Interlocked.Increment(ref _pauseChanges);
+                PostToUi(RefreshPauseState);
             }
         };
         runSession.PropertyChanged += (_, args) =>
@@ -194,13 +201,13 @@ public partial class RunTestViewModel
     {
         return Observable.Create<bool>(observer =>
         {
-            observer.OnNext(interaction.IsAwaitingOperator);
+            observer.OnNext(interaction.IsAwaitingOperator && interaction.ReadoutReady);
             void Handler(object? sender, PropertyChangedEventArgs args)
             {
                 if (string.IsNullOrEmpty(args.PropertyName)
-                    || args.PropertyName == nameof(InteractionHostViewModel.IsAwaitingOperator))
+                    || args.PropertyName is nameof(InteractionHostViewModel.IsAwaitingOperator) or nameof(InteractionHostViewModel.ReadoutReady))
                 {
-                    observer.OnNext(interaction.IsAwaitingOperator);
+                    observer.OnNext(interaction.IsAwaitingOperator && interaction.ReadoutReady);
                 }
             }
 

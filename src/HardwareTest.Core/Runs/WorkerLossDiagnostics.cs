@@ -71,6 +71,13 @@ public sealed record WorkerLossDiagnostics
                 throw new InvalidDataException("Invalid worker-loss progress sequence or sample count.");
             }
 
+            if (run.SchemaVersion < SchemaVersions.SkippedObservations
+                && (frame.Result == RunResult.Skipped || frame.Sample?.Skipped == true
+                    || frame.CaptureSamples?.Any(sample => sample.Skipped) == true))
+            {
+                throw new InvalidDataException("Recovered skips require run schema 9 or later.");
+            }
+
             var bytes = JsonSerializer.SerializeToUtf8Bytes(frame, AppJsonContext.Default.RecoveredProgress).Length;
             if (bytes > MaxFrameBytes || (size += bytes) > MaxBytes)
                 throw new InvalidDataException("Worker-loss diagnostics exceed the recovery budget.");
@@ -106,7 +113,13 @@ public sealed record RecoveredSample(
     double? CaptureCoordinate, string? CaptureCoordinateUnit, double? CaptureIntervalStart,
     double? CaptureCoordinateEnd, double? CaptureMaximum, bool TimestampIsHostReceipt,
     string? InstrumentValueText, WorkflowObservationProvenance? WorkflowObservation,
-    string? AuthoredLogicalSlot, string? ActualOwnerSlot);
+    string? AuthoredLogicalSlot, string? ActualOwnerSlot)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Skipped { get; init; }
+    public string? SkipReason { get; init; }
+    public string? MetricDisplayName { get; init; }
+}
 
 public sealed record RecoveredEvent(
     string Name, double ElapsedMs, string? Label, double? Value, string? StepPath,

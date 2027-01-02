@@ -85,13 +85,34 @@
             <TextBlock x:Name="ThemeLabel" Text="Theme" VerticalAlignment="Center" TextWrapping="Wrap"/>
             <ComboBox Grid.Column="1" ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding ThemePreference}" IsEnabled="{Binding !ThemePreferenceReadOnly}" MinWidth="160" AutomationProperties.LabeledBy="{Binding #ThemeLabel}" AutomationProperties.Name="Theme" MinHeight="40"/>
           </Grid>
-          <CheckBox Content="Embed plots in report" IsChecked="{Binding EmbedPlotsInReport}" IsEnabled="{Binding !EmbedPlotsInReportReadOnly}" MinHeight="40"/>
           <Expander Header="Report plot settings" HorizontalContentAlignment="Stretch">
-            <StackPanel Spacing="6" Margin="8,6">
-              <TextBlock Text="Plot limit per report (0–64)" TextWrapping="Wrap"/>
-              <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding CanEditReportTypedPlotCap}" AutomationProperties.Name="Report plot limit"/>
-              <CheckBox Content="Use a logarithmic frequency axis when supported" IsChecked="{Binding ReportLogFrequency}" IsEnabled="{Binding CanEditReportLogFrequency}"/>
-              <CheckBox Content="Prioritize spectrum acceptance captures" IsChecked="{Binding PrioritizeAcceptanceReportPlots}" IsEnabled="{Binding CanEditAcceptancePlotPriority}"/>
+            <StackPanel Spacing="8" Margin="8,6" IsEnabled="{Binding !IsBusy}">
+              <TextBlock Text="Choose Use program to follow the selected program’s defaults on new runs. Otherwise the station value applies. Select Save all settings to keep your choices." TextWrapping="Wrap"/>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding !EmbedPlotsInReportReadOnly}">
+                <CheckBox IsChecked="{Binding EmbedPlotsInReport}" IsEnabled="{Binding !UseProgramEmbedding}" MinHeight="40" AutomationProperties.Name="Embed plots in report">
+                  <TextBlock Text="Embed plots in report" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program plot embedding" IsChecked="{Binding UseProgramEmbedding}" MinHeight="40"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding CanEditReportTypedPlotCap}">
+                <StackPanel>
+                  <TextBlock Text="Plot limit per report (0–64)" TextWrapping="Wrap"/>
+                  <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding !UseProgramPlotCap}" AutomationProperties.Name="Report plot limit"/>
+                </StackPanel>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program plot limit" IsChecked="{Binding UseProgramPlotCap}" MinHeight="40"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding CanEditReportLogFrequency}">
+                <CheckBox IsChecked="{Binding ReportLogFrequency}" IsEnabled="{Binding !UseProgramLogFrequency}" MinHeight="40" AutomationProperties.Name="Use a logarithmic frequency axis when supported">
+                  <TextBlock Text="Use a logarithmic frequency axis when supported" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program frequency axis" IsChecked="{Binding UseProgramLogFrequency}" MinHeight="40"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding CanEditAcceptancePlotPriority}">
+                <CheckBox IsChecked="{Binding PrioritizeAcceptanceReportPlots}" IsEnabled="{Binding !UseProgramAcceptancePriority}" MinHeight="40" AutomationProperties.Name="Prioritize spectrum acceptance captures">
+                  <TextBlock Text="Prioritize spectrum acceptance captures" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program plot priority" IsChecked="{Binding UseProgramAcceptancePriority}" MinHeight="40"/>
+              </Grid>
             </StackPanel>
           </Expander>
           <CheckBox Content="DUT history on Run board" IsChecked="{Binding ShowDutHistoryOnRun}" IsEnabled="{Binding !ShowDutHistoryOnRunReadOnly}" ToolTip.Tip="When off (default), history appears only on Results. When on, show a summary banner on Run after Pass/Fail." MinHeight="40"/>
@@ -232,15 +253,19 @@
                 <TextBlock x:Name="LogLevelLabel" Text="Log level" VerticalAlignment="Center" TextWrapping="Wrap"/>
                 <ComboBox Grid.Column="1" ItemsSource="{Binding LogLevelOptions}" SelectedItem="{Binding LogMinimumLevel}" IsEnabled="{Binding !LogMinimumLevelReadOnly}" MinWidth="160" AutomationProperties.LabeledBy="{Binding #LogLevelLabel}" AutomationProperties.Name="Log level" MinHeight="40"/>
               </Grid>
-              <CheckBox Content="Windows Event Log" IsVisible="{Binding ShowEventLogOptions}" IsChecked="{Binding EnableOsEventSink}" IsEnabled="{Binding !EnableOsEventSinkReadOnly}" MinHeight="40"/>
+              <CheckBox Content="Record instrument commands during runs" IsChecked="{Binding TraceInstrumentIo}" IsEnabled="{Binding !TraceInstrumentIoReadOnly}" AutomationProperties.HelpText="{Binding #TraceHint.Text}" MinHeight="40"/>
+              <TextBlock x:Name="TraceHint" Text="Writes the commands and replies of each run to instrument-io.txt in its run folder, from the next run on. Keeps recording after Engineer / debug mode is turned off. Does not start when disk space is low." TextWrapping="Wrap" Opacity="0.75" FontSize="12" Margin="28,0,0,8"/>
+              <CheckBox Content="Windows Event Log" IsVisible="{Binding ShowEventLogOptions}" IsChecked="{Binding EnableOsEventSink}" IsEnabled="{Binding !EnableOsEventSinkReadOnly}" AutomationProperties.HelpText="{Binding #EventLogHint.Text}" MinHeight="40"/>
+              <SelectableTextBlock x:Name="EventLogHint" IsVisible="{Binding ShowEventLogOptions}" Text="Also writes Operator's log to the Windows Application log, from the next start of Operator. An administrator must first run this once in Windows PowerShell: New-EventLog -LogName Application -Source HardwareTest" TextWrapping="Wrap" Opacity="0.75" FontSize="12" Margin="28,0,0,8"/>
               <StackPanel Spacing="10" IsVisible="{Binding ShowSyslogOptions}">
-                <CheckBox Content="Unix Syslog" IsChecked="{Binding EnableSyslogOnUnix}" IsEnabled="{Binding !EnableSyslogOnUnixReadOnly}" MinHeight="40"/>
+                <CheckBox Content="Unix Syslog" IsChecked="{Binding EnableSyslogOnUnix}" IsEnabled="{Binding !EnableSyslogOnUnixReadOnly}" AutomationProperties.HelpText="{Binding #SyslogHint.Text}" MinHeight="40"/>
+                <TextBlock x:Name="SyslogHint" Text="Also sends Operator's log to the syslog server below, from the next start of Operator. The server must accept UDP. Messages are not encrypted, and Operator cannot tell whether they arrive." TextWrapping="Wrap" Opacity="0.75" FontSize="12" Margin="28,0,0,8"/>
                 <Grid ColumnDefinitions="180,*" ColumnSpacing="12">
                   <TextBlock x:Name="SyslogHostLabel" Text="Syslog host" VerticalAlignment="Center" TextWrapping="Wrap"/>
                   <TextBox Grid.Column="1" Text="{Binding SyslogHost}" IsReadOnly="{Binding SyslogHostReadOnly}" AutomationProperties.LabeledBy="{Binding #SyslogHostLabel}" AutomationProperties.Name="Syslog host" MinHeight="40"/>
                 </Grid>
                 <Grid ColumnDefinitions="180,*" ColumnSpacing="12">
-                  <TextBlock x:Name="SyslogPortLabel" Text="Syslog port" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="SyslogPortLabel" Text="Syslog port (1–65535)" VerticalAlignment="Center" TextWrapping="Wrap"/>
                   <TextBox Grid.Column="1" Text="{Binding SyslogPort}" IsReadOnly="{Binding SyslogPortReadOnly}" AutomationProperties.LabeledBy="{Binding #SyslogPortLabel}" AutomationProperties.Name="Syslog port" MinHeight="40"/>
                 </Grid>
               </StackPanel>

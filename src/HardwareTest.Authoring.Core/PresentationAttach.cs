@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Mixins;
 using OpenTap;
 
@@ -39,7 +40,7 @@ public static class PresentationAttach
             return;
         }
 
-        SetProperty(step, "LimitLow", limits.Low);
+        SetProperty(step, "LimitLow", step is FormulaCheckStep ? AuthoringCriteria.FormulaLimits(limits).Low : limits.Low);
         SetProperty(step, "LimitHigh", limits.High);
         SetProperty(step, "Threshold", limits.Threshold);
         SetProperty(step, "OffsetLimitLow", limits.Low);

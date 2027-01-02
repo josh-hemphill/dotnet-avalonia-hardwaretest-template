@@ -106,7 +106,7 @@ internal static class OpenTapParameterBridge
     /// their Message/field-label properties are prompt schema, not station overrides.
     private static OpenTapParameterRole ClassifyRole(object owner, string memberName)
     {
-        if (owner is not (OperatorInputStep or OperatorPromptStep or PhysicalInterventionStep))
+        if (owner is not (OperatorInputStep or OperatorPromptStep or PhysicalInterventionStep or TimedWaitStep))
         {
             return OpenTapParameterRole.StationOverride;
         }
@@ -171,6 +171,14 @@ internal static class OpenTapParameterBridge
             };
         }
 
+        // A station may leave a wait out, but not shorten or reword the one the author wrote. A
+        // plan-level parameter is different: the author forwarded it on purpose.
+        if (owner is TimedWaitStep && member is not IParameterMemberData
+            && ClassifyRole(owner, member.Name) != OpenTapParameterRole.StationOverride)
+        {
+            return false;
+        }
+
         if (!TryParseValue(value, kind, member.TypeDescriptor, out var parsed)
             || AnyTarget(owner, member, (source, target) => InvalidMeasurement(source, target.Name, parsed)))
         {
@@ -208,6 +216,8 @@ internal static class OpenTapParameterBridge
                 => value is not int interval || !BasicExecutionLimits.IsValidAcquisition(sweep.BitCount, interval),
             (PublishSeriesComplianceStep, nameof(PublishSeriesComplianceStep.IntervalMs))
                 => value is not int interval || !BasicExecutionLimits.IsValidInterval(interval),
+            (TimedWaitStep, nameof(TimedWaitStep.DurationSeconds))
+                => value is not double seconds || !BasicExecutionLimits.IsValidWait(seconds),
             (RepeatLoopStep, nameof(RepeatLoopStep.Count))
                 => value is not int count || !BasicExecutionLimits.IsValidRepeatCount(count),
             (AcquireVoltageStep or BitSweepAcquireStep, nameof(AcquireVoltageStep.DwellLimitMs)) => value is not (double and >= 0),

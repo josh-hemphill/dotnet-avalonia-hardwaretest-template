@@ -4,7 +4,7 @@ A program can collect typed values during Operator session confirmation and regi
 
 ## Collect a value before Run
 
-Add field definitions to the `<plan-id>.program.json` sidecar beside the saved TapPlan.
+In Authoring, select a program, open **Instruments → Session fields** and choose **Add field**. Enter the ID, label and type. Select **Required** only when this program needs an answer. Use **Check example** to see the JSON value Operator would save. Choose **Apply field**, then **Save all**. The example stays in the editor. To edit a compiled program by hand, put the definitions in its `<plan-id>.program.json` sidecar beside the saved TapPlan.
 
 ```json
 {
@@ -24,6 +24,51 @@ Add field definitions to the `<plan-id>.program.json` sidecar beside the saved T
 Field IDs are case-insensitively unique and cannot reuse `serial`, `partNumber`, `revision`, or `operator`. Enter numbers with a decimal point. Boolean entries allow either true or false. Blank optional fields are omitted. Use strings for identifiers such as an FT number or job order number to preserve leading zeros. The legacy `requiredFields` list still controls the built-in fields. Authoring preserves the custom definitions when saving the sidecar.
 
 The values are frozen when the operator confirms the session. A new session or program selection clears the prior program's confirmed entries. A procedure step can read `IStepRuntime.SessionFields` or the protected `SessionFields` property on `RuntimeAwareTestStep`. With a bound `HardwareDut`, the same values are available through `HardwareDut.SessionFields`. These dictionaries contain JSON scalar values, so a step can use `GetString()`, `GetDecimal()`, or `GetBoolean()` as appropriate. The application persists the values as `sessionFields` in `run.json`. For input collected at a particular execution step, use `IStepRuntime.RequestInteraction`.
+
+## Keep the station, fixture and DUT separate
+
+Use program-defined fields for the details a procedure needs. For example, a board acceptance program can collect the bench and fixture IDs independently of a lot number and the DUT's own serial. Each of the first three entries below can be left blank. A maintenance program can declare only the fixture entry, and a program that needs none of them can omit them all.
+
+```json
+{
+  "sessionFields": {
+    "version": 2,
+    "fields": [
+      { "id": "stationId", "label": "Station ID", "kind": "string", "choices": ["Bench A", "Bench B"] },
+      { "id": "fixtureId", "label": "Fixture ID", "kind": "string", "pattern": "FX-[0-9]{3}", "hint": "Example FX-007" },
+      { "id": "dutLot", "label": "DUT lot", "kind": "string" },
+      { "id": "workOrder", "label": "Work order", "kind": "string", "pattern": "WO-[0-9]{5}", "required": true },
+      { "id": "f_ref", "label": "Reference frequency", "kind": "integer", "minimum": 50, "maximum": 500, "unit": "Hz", "required": true }
+    ]
+  }
+}
+```
+
+For DUT serial `DUT-42`, the saved record can contain the following values.
+
+```json
+{
+  "dutSerial": "DUT-42",
+  "sessionFields": {
+    "stationId": "Bench B",
+    "fixtureId": "FX-007",
+    "dutLot": "0042",
+    "workOrder": "WO-00042",
+    "f_ref": 250
+  }
+}
+```
+
+DUT history continues to use DUT identity and the plan. Changing the fixture leaves that history together. Two DUTs tested on the same fixture keep separate histories. Enter only the real DUT serial, part number and revision in the built-in DUT fields. Station and fixture entries cannot satisfy identity requirements, configure instrument routes or change the station health profile. External physical programs still require the DUT serial and operator, including external station health programs. Serial-free station health smoke remains available when the mock program permits it.
+
+## Choose constraints and migrate existing programs
+
+- `integer` accepts an optional sign and digits. For the example above, 50 and 500 pass, while 49, 501 and 100.5 fail. `number` accepts invariant decimal input. Limits are inclusive, use decimal precision and may be one-sided. Integer limits must be whole numbers. `unit` is a numeric display label of up to 32 characters. Enter just the value in Operator.
+- `string` permits either a list of 1–64 distinct, case-sensitive choices (up to 120 characters each, one per line in Authoring) or a pattern. Patterns use the .NET non-backtracking engine with a 100 ms match timeout. Match the entire trimmed value, using at most 256 pattern characters. Lookarounds and backreferences are unsupported. For example, `WO-00042` matches the work order above and `WO-00042X` fails.
+- All kinds accept a printable `hint` of up to 240 characters. Values are trimmed and limited to 1,024 printable characters. Optional blanks are omitted, including a cleared selection. Each confirmation freezes JSON strings, numbers and booleans for this run. The same checks apply to smoke input and direct launch.
+- To bind a spectrum envelope by session value, use a `number` or `integer` field such as `f_ref`. Match the frequency unit and use **Preview resolved bands**. A string containing digits is ineligible. Choose [offset or proportional frequency scaling](advanced-instrument-workflows.md#frequency-dependent-spectrum-acceptance). Proportional scaling requires a positive value and scales the maximum sample gap along with the band edges.
+
+Existing arrays of basic fields need no migration. Authoring writes the version 2 object when an integer or any new attribute is present. When editing by hand, move the **whole** array into `sessionFields.fields` and set `sessionFields.version` to 2. Leave the smoke input map and saved run format unchanged. Older array readers reject the object. Use matching Authoring, Deployment, Operator and Worker builds and replace the complete prepared folder. Its receipt declares `session-fields-v2`, or `bench-references-v1+session-fields-v2` when golden references are also required. A binding with an explicit frequency mode adds `+spectrum-frequency-v2` to either capability. For rollback, restore the prior matched release and its complete program and receipt together.
 
 ## Bind a report kind to a template
 
@@ -50,6 +95,62 @@ reports/
 ```
 
 The program mapping takes precedence over the station mapping. The existing built-in status and certification templates apply when those kinds have no explicit mapping. An unmapped custom kind blocks Run with a configuration error. Explicit template assets are copied into the run's `report-assets/` directory at startup and recorded by SHA-256 in `run.json`. Keep that directory with the saved run to regenerate its custom PDFs after a program or station update. The bundled [Typst plot library](typst-report-chart-generation.md) is available to custom templates.
+
+## Set plot defaults for one program
+
+Add `reportPlotPolicy` to the program sidecar. For example, a station health check can request a count of eligible captures with no figures.
+
+```json
+{
+  "programKind": "stationHealth",
+  "reportPlotPolicy": { "typedCap": 0 }
+}
+```
+
+An acceptance program on the same station can request eight figures and a logarithmic frequency axis.
+
+```json
+{
+  "reportKinds": ["status", "certification"],
+  "reportPlotPolicy": {
+    "embedPlots": true,
+    "typedCap": 8,
+    "logFrequency": true,
+    "prioritizeAcceptance": true
+  }
+}
+```
+
+Supply at least one field or omit the object. Use the exact field names once each, booleans for switches and an integer from 0 through 64 for the cap. Unknown fields, wrong types and null values block loading. Authoring preserves these settings through draft, compile and export. Configure them in the source sidecar before importing the plan or in the draft's `sidecar` object before compiling. Keep the compiled pair and receipt together.
+
+Operator resolves **each field** in order of precedence. Command line wins over environment, then an explicit `settings.json` key wins over the program, then the built-in default applies.
+
+| Program field | Station key | Built-in value |
+| --- | --- | --- |
+| `embedPlots` | `embedPlotsInReport` | true |
+| `typedCap` | `reportTypedPlotCap` | 4 |
+| `logFrequency` | `reportLogFrequency` | false |
+| `prioritizeAcceptance` | `prioritizeAcceptanceReportPlots` | false |
+
+A station value wins even when it equals the built-in value. Setting the station cap to 2 selects two figures for either program when both have at least two eligible captures. When the station disables plots, the built-in report keeps the **Plots** heading and displays "Plot section disabled." It omits figures and counts. A station recipe's existing `reportPlotPolicy` sets all four keys together. Omit it to inherit the seed. To set only some keys, use the station settings seed. Check **Settings sources and diagnostics** for the source of each setting. Saving unrelated settings preserves inheritance.
+
+Built-in reports apply one cap across all eligible series. With priority enabled, exact acceptance matches come first, including failed evaluations. The report lists rendered and eligible counts, identifies each capture omitted by the cap and lists incomplete series separately. A zero cap retains those counts. The full samples and evaluation data remain in the run. Custom reports can import `report-plots` from `lib/plot/report-plots.typ` to follow this policy.
+
+Operator records the resolved policy as `initialPlotPolicy` at admission. Each working artifact stores its own `plotPolicy`. Preview, regeneration and compilation for signing keep the working policy for that kind. New report kinds on the same run use its initial policy. A suite aggregate uses the station policy for its first report and keeps that policy on regeneration. Each child retains its own settings. Diagnostic selections still allow only unsigned status reports. Issued PDFs remain unchanged.
+
+### Upgrade and rollback
+
+Upgrade Authoring, deployment tools, Operator and the report library together before exporting defaults. New Authoring drafts use schema 5 and new runs use schema 11. The current release reads older drafts and preserves writable run schemas 5 through 10. Versions 5 through 7 retain their original versions without an initial policy. Version 8 introduced that policy. Version 9 introduced explicit skipped observations. Version 10 added explicit spectrum frequency modes. Version 11 adds the planned and waited seconds of timed waits.
+
+For each report kind, regeneration uses the working copy’s saved settings, then the newest issued revision with recorded settings, then the run’s initial settings. Revision numbers determine which copy is newer, even if the list is out of order. Existing issued PDFs remain unchanged.
+
+If no policy was recorded, previewing an existing working copy keeps the legacy layout of up to four plots, a linear frequency axis and no acceptance priority. The station still controls whether plots appear. Without a working copy, preview uses the current station settings. Generating a working report in either case applies and records the current station settings for future use.
+
+Older station settings files often contain all four keys, including defaults written automatically. Operator preserves each one as an explicit station choice. Back up the file before changing it. In **Settings**, expand **Report plot settings**, check **Use program** beside the choices you want each program to supply, then select **Save all settings**. If a program omits a choice, the built-in value applies. To pin a station value again, clear **Use program** and save, even if the displayed value is already correct. Environment and command-line overrides lock their respective rows. Remove those overrides at the source and restart Operator to edit the rows.
+
+The figure limit controls how many plots are drawn. The worker still receives the complete run. Test your largest expected run with the intended template before rollout. In one scripted test, eight channels with 1,001 samples each and 64 channels with 20 samples each compiled successfully. A run with 64 channels and 1,001 samples each exhausted worker memory even when limited to eight figures. These examples describe the tested inputs and do not establish a universal size limit.
+
+The v1 bench receipt requires `report-plots-v1` or `bench-references-v1+report-plots-v1` for a program with reference rules. A reference-dependent plan still requires its runtime guard. Older receipt readers that know only standard and reference programs reject both new tokens. Loose files and old packaging tools can bypass this check and silently ignore defaults. Keep such programs in a separate installation with the matching release. For rollback, preserve upgraded data, drafts and issued evidence separately and restore the earlier tools, data copy, library, program and station settings together. Never downgrade version fields by hand.
 
 ## Read run data in large reports
 
@@ -113,3 +214,7 @@ HT_ADVANCED_DEMO_REVIEW_DIRECTORY="$stage" \
   dotnet test tests/HardwareTest.E2E.Tests -c Release -r linux-x64 \
   --filter FullyQualifiedName~AdvancedDemoSessionReportTests
 ```
+
+### Programs with several required features
+
+A bench receipt lists the required features in a single value. The order is golden-reference acceptance, report plot defaults, constrained fields, then proportional spectrum frequencies (`spectrum-frequency-v2`). For example, a program with both a plot policy and constrained fields needs `report-plots-v1+session-fields-v2`. Adding reference rules changes that requirement to `bench-references-v1+report-plots-v1+session-fields-v2`. Keep the matching Operator and Authoring release together. Programs using a single feature keep their existing receipt value.

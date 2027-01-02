@@ -1,4 +1,5 @@
 using System.Threading.Tasks;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Features.RunTest;
@@ -6,6 +7,9 @@ namespace HardwareTest.Features.RunTest;
 public partial class RunTestViewModel
 {
     private bool _submittingOperatorResponse;
+    private int _pauseChanges;
+    // The prompt that the operator answered last, and the count of pause changes at that moment.
+    private (string Id, int PauseChanges)? _answer;
 
     /// Starts Continue from desktop automation that lets the UI process the acknowledgement.
     public void ContinueOperatorAttention() => _ = ContinueOperatorAttentionAsync();
@@ -25,13 +29,17 @@ public partial class RunTestViewModel
 
     internal void RevealWaitingOperatorRequest()
     {
-        if (_runSession.PendingInteraction is { } request)
-        {
-            Interaction.Apply(request, fallbackMessage: null);
-            Interaction.IsAwaitingOperator = true;
-            _ = PinWaitingStep();
-            RefreshHero();
-        }
+        if (ShowWaitingOperatorRequest()) Interaction.RequestAttention();
+    }
+
+    private bool ShowWaitingOperatorRequest()
+    {
+        if (_runSession.PendingInteraction is not { } request) return false;
+        Interaction.Apply(request, fallbackMessage: null);
+        Interaction.IsAwaitingOperator = true;
+        _ = PinWaitingStep();
+        RefreshHero();
+        return true;
     }
 
     private bool PinWaitingStep()
@@ -51,13 +59,124 @@ public partial class RunTestViewModel
     private void ShowCurrentStep()
     {
         _ = PinWaitingStep();
+        Interaction.IsMessageExpanded = false; // The whole message can cover the list in a small window.
         Workspace.OpenSteps();
         StepTree.JumpToCurrent(changeScope: true);
     }
 
-    private async Task ContinueOperatorAsync()
+    /// The host's own word that a request is over. For an answer it can come before the reply or instead of it.
+    /// The end of a timed wait does not touch a manual pause.
+    private void FinishRequest(string requestId)
     {
-        if (_submittingOperatorResponse || (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator)) return;
+        EndPause(requestId);
+        CloseRequest(requestId);
+        // The next request can already be here, even with the same ID.
+        if (Interaction.RequestId is null) _ = ShowWaitingOperatorRequest();
+        ReportPauseAfterWait();
+        RefreshHero();
+    }
+
+    private void ReportPauseAfterWait()
+    {
+        // Another request can still be open. The step can also report its outcome first, and that line says more.
+        if (_runControl.IsPaused && !Interaction.IsAwaitingOperator && !Status.StartsWith("Paused —", StringComparison.Ordinal)) Status = "Paused. Select Resume to continue.";
+    }
+
+    /// Pause and Resume can come from the wait card, the transport bar or the host.
+    private void RefreshPauseState()
+    {
+        Interaction.RefreshPause();
+        if (OpenWaitStatus() is { } waiting) Status = waiting;
+        // No progress arrives while a countdown is frozen or covered, so its row follows the pause here.
+        var open = _runSession.PendingInteraction;
+        if (open is not null && Interaction.OpenRequests.Count > 0)
+        {
+            foreach (var (step, request) in Interaction.OpenRequests)
+            {
+                if (request.Wait is not { Running: true, Pause: WaitPausePolicy.FreezeCountdown }) continue;
+                if (step != open.ProducerStepId && StepTree.FindStepById(step.ToString()) is { } covered && StatusChip.IsTerminal(covered.ChipText)) continue;
+                _ = StepTree.ApplyLiveStep(step.ToString(), null, OpenRowStatus(request), null, null);
+            }
+
+            StepTree.RollupParentStatuses();
+        }
+
+        SyncShownDetail();
+        RefreshHero();
+    }
+
+    /// Null when no wait is open. The session decides, because the card can outlive a stopped run.
+    private string? OpenWaitStatus()
+        => _runSession.PendingInteraction is { Wait: { } wait } open
+            ? $"{(!wait.Running ? "Awaiting" : Interaction.IsWaitFrozen ? "Paused" : "Waiting")} — {open.ProducerStepName ?? "Timed wait"}" : null;
+
+    private void TogglePauseWait()
+    {
+        if (!Interaction.ActionsReady) return;
+        // The wait can end just before its card closes. The program still runs then, so the click counts.
+        var open = _runSession.PendingInteraction is { } pending ? pending.Wait is not null || Interaction.ReadoutNote is not null
+            : _runSession.IsExecuting && !_runControl.IsSafetyStopping;
+        if (!Interaction.CanPauseWait || !open) return;
+        Session.TouchActivity();
+        if (_runControl.IsPaused)
+        {
+            _runControl.Resume();
+            _runSession.ResumeTransport();
+        }
+        else
+        {
+            _runControl.Pause();
+            _runSession.Pause();
+        }
+    }
+
+    private string FrameStatus(PendingFrame frame)
+    {
+        // The step's own "Running …" line can arrive with or after its open wait.
+        if (OpenWaitStatus() is { } waiting) return waiting;
+        return _runControl.IsPaused ? $"Paused — {frame.Status}"
+            : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status!;
+    }
+
+    /// The engine can report a step as started after that step has already asked the operator.
+    private string? StepStatus(StepUpdate update)
+    {
+        if (update.Status != "Running" || _runSession.PendingInteraction is not { } open) return update.Status;
+        if (open.ProducerStepId?.ToString() == update.Id) return OpenRowStatus(open);
+        return Guid.TryParse(update.Id, out var step) && Interaction.OpenRequests.TryGetValue(step, out var covered) ? OpenRowStatus(covered) : update.Status;
+    }
+
+    private string OpenRowStatus(OperatorInteractionRequest open)
+        => open.Wait is not { Running: true } wait ? "Awaiting operator"
+            : _runControl.IsPaused && wait.Pause == WaitPausePolicy.FreezeCountdown ? "Paused" : "Running";
+
+    /// A request that another one covers from the start has a row, but no card yet.
+    private void TrackOpenRequest(OperatorInteractionRequest opened)
+    {
+        Interaction.Track(opened);
+        if (opened.ProducerStepId?.ToString() is not { } id || StepTree.FindStepById(id) is not { } row || StatusChip.IsTerminal(row.ChipText)) return;
+        _ = StepTree.ApplyLiveStep(id, null, OpenRowStatus(opened), null, null);
+        StepTree.RollupParentStatuses();
+        SyncShownDetail();
+    }
+
+    /// An answered prompt ends a pause, as it does in the host. The host keeps a pause requested during a wait, or after the answer.
+    private void EndPause(string requestId)
+    {
+        if (_answer is not { } answer || answer.Id != requestId) return;
+        _answer = null;
+        if (answer.PauseChanges == Volatile.Read(ref _pauseChanges)) _runControl.Resume();
+    }
+
+    private async Task ContinueOperatorAsync(bool skipWait = false)
+    {
+        if (Interaction.IsWaitRunning && !skipWait) return;
+        if (_submittingOperatorResponse || Interaction.IsDiagramExpanded || !Interaction.ActionsReady
+            || (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator))
+        {
+            return;
+        }
+
         var request = _runSession.PendingInteraction;
         if (!Interaction.TryCollectResponse(request, out var values))
         {
@@ -67,7 +186,9 @@ public partial class RunTestViewModel
             return;
         }
 
-        Status = "Continuing…";
+        if (skipWait && request?.Wait is not { CanSkip: true }) return;
+
+        Status = skipWait ? "Skipping wait…" : "Continuing…";
         Session.TouchActivity();
         if (request is null)
         {
@@ -78,33 +199,59 @@ public partial class RunTestViewModel
         }
 
         var acknowledged = false;
+        _answer = request.Wait is null ? (request.Id, Volatile.Read(ref _pauseChanges)) : null;
         _submittingOperatorResponse = true;
+        Interaction.Submit(request.Id);
         try
         {
             acknowledged = await _runSession.SubmitOperatorResponseAsync(
-                OperatorInteractionResponse.Continue(request.Id, values)).ConfigureAwait(false);
+                skipWait ? OperatorInteractionResponse.Skip(request.Id)
+                    : OperatorInteractionResponse.Continue(request.Id, values,
+                        request.Readout is { RequireInRange: true } ? request.ReadoutSequence : null)).ConfigureAwait(false);
         }
         finally
         {
             await RunOnUiAsync(() =>
             {
                 _submittingOperatorResponse = false;
-                if (!Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id) return;
-                if (_runSession.PendingInteraction is { } pending && pending.Id != request.Id)
+                // Another card can show a request with the same ID.
+                var sameCard = Interaction.SubmittedId == request.Id;
+                if (!acknowledged) Interaction.AnswerRefused();
+                if (!sameCard || !Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id)
                 {
-                    RevealWaitingOperatorRequest();
+                    // The program moved on before the reply arrived, for example back to a covered countdown.
+                    if (!acknowledged || Interaction.RequestId == request.Id) return;
+                    EndPause(request.Id);
+                    Interaction.Forget(request.Id);
                     return;
                 }
-                if (!acknowledged && _runSession.PendingInteraction?.Id == request.Id)
+
+                var pending = _runSession.PendingInteraction;
+                if (pending is not null && pending.Id != request.Id)
                 {
-                    const string message = "Continue was not confirmed. Your entries are retained. Select Continue to retry.";
+                    // Another request came or came back.
+                    if (acknowledged) EndPause(request.Id);
+                    RevealWaitingOperatorRequest();
+                    if (acknowledged) Interaction.Forget(request.Id);
+                    return;
+                }
+                if (!acknowledged && pending?.Id == request.Id)
+                {
+                    Interaction.Apply(pending, fallbackMessage: null);
+                    Interaction.RejectReading(request);
+                    var message = request.Wait is not null
+                        ? $"{(skipWait ? "Skip wait" : "Start wait")} was not confirmed. Select it again to retry."
+                        : request.Readout is { RequireInRange: true }
+                            ? "Continue was not confirmed. Review the latest reading and try again."
+                            : "Continue was not confirmed. Your entries are retained. Select Continue to retry.";
                     Interaction.InteractionValidationError = message;
                     Status = message;
                     return;
                 }
 
-                _runControl.Resume();
+                EndPause(request.Id);
                 CompleteOperatorResponse(request.Id);
+                ReportPauseAfterWait();
             }).ConfigureAwait(false);
         }
     }
@@ -112,8 +259,14 @@ public partial class RunTestViewModel
     private void CompleteOperatorResponse(string? requestId)
     {
         ClearPendingOperatorState(requestId);
+        CloseRequest(requestId);
+    }
+
+    private void CloseRequest(string? requestId)
+    {
+        if (requestId is not null) Interaction.Forget(requestId);
         if (Interaction.RequestId != requestId) return;
-        Interaction.Clear();
+        Interaction.CloseCard();
         Interaction.IsAwaitingOperator = false;
         Interaction.OperatorPromptMessage = null;
         ScheduleScrollToCurrentStep(changeScope: false);

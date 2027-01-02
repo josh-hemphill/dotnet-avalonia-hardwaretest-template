@@ -1,7 +1,7 @@
 # OpenTAP execution resource limits
 
 The host admits only the final enabled step selection. Before opening or dispatching
-hardware, it expands nested Basic repeat loops with saturating arithmetic and rejects
+hardware, it expands nested repeat loops and sweeps with saturating arithmetic and rejects
 plans whose declared ordinary work exceeds the station-owned operation, result,
 estimated-byte, or scheduled-dwell budget.
 
@@ -10,6 +10,14 @@ Bundled Basic steps accept these plan values:
 - sample and bit counts: 1 through 10,000;
 - intervals: 0 through 60,000 milliseconds;
 - one acquisition's scheduled dwell: at most 600,000 milliseconds;
+- timed waits: 0.001 through 1,800 seconds, counted as scheduled dwell.
+  All waits and timed acquisitions together must fit in the 30 minutes of planned dwell below,
+  which Authoring also checks. OpenTAP's own Repeat and sweep steps that contain a timed
+  wait count as often as they can run. Without a wait, their contents count once, as before.
+  A timed wait in a Repeat that only a verdict can end needs a maximum count.
+  A sweep that changes the wait time itself is counted with the time saved in the step.
+  Authoring may not count a plan that an OpenTAP **Test Plan Reference** loads from another file.
+  Operator counts it before the run;
 - Basic repeat counts: 1 through 1,000.
 
 The default run budget is 100,000 ordinary logical hardware operations, 1,024

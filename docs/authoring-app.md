@@ -83,6 +83,7 @@ HardwareTest.Authoring (Avalonia WinExe)
   → HardwareTest.Authoring.Core     (Avalonia-free)
        → HardwareTest.OpenTap.Host  (PlanContractValidator, ProgramSidecar, mixin attach)
        → HardwareTest.OpenTap.Plugins.Basic / Mixins
+       → HardwareTest.FormulaEngine (formula language and statistics, shared with Basic)
        → OpenTAP TestPlan.Load / Save / PluginManager
   → shared presentation widgets (extracted from operator Features/Widgets)
 
@@ -100,6 +101,12 @@ The workspace view model coordinates these services with the existing editors an
 Workspace catalog transactions capture the manifest and affected program content together. Undo/Redo checks the current content before restoring a transaction, protecting newer edits. Program file deletion clears related history. Selection changes and presentation refreshes do not count as edits; opening another workspace creates fresh sessions.
 
 `AuthoringDependencyIndex` projects nested channel/instrument references with stable node targets and preserves uncertainty for raw content and unresolved legacy bindings. `AuthoringIssueService` supplies editing findings separately from saved-plan contract findings. This package does not change legacy algorithm execution, the compiled-save format, or the build pipeline; durable authoring JSON and recovery remain package 06.
+
+### Program session fields
+
+Open **Instruments → Session fields** for a regular or imported procedure. Use **Add field** or select a field and choose **Edit field**. For example, add an optional string named `fixtureId` with the pattern `FX-[0-9]{3}` and check `FX-007`. Choose **Apply field** before **Save all** or exporting. Existing field IDs stay fixed. Remove dependent spectrum bindings before removing a field. Configure the built-in DUT and operator requirements separately in **Operator & reports**.
+
+Basic declarations keep the original sidecar array format. Integer fields, limits, units, hints, choices and patterns require version 2 support in the matched bench software. See [session examples, migration and receipt compatibility](session-fields-and-reports.md#choose-constraints-and-migrate-existing-programs).
 
 ### Isolated OpenTAP home
 
@@ -126,9 +133,9 @@ Product-workspace example (this template’s golden `authoring.json` **omits** I
   },
   "dependencies": [
     { "package": "OpenTAP", "version": "^9.32.2" },
-    { "package": "HardwareTest Basic", "version": "^0.2.0" },
+    { "package": "HardwareTest Basic", "version": "^0.3.0" },
     { "package": "HardwareTest Mixins", "version": "^0.1.0" },
-    { "package": "InstrumentComponents.OpenTap", "version": "0.4.0-alpha.4" }
+    { "package": "InstrumentComponents.OpenTap", "version": "0.4.0-alpha.5" }
   ],
   "optionalDependencies": [
     { "package": "Expressions", "version": "^1.5.0", "when": "planUsesExpressions" }
@@ -140,7 +147,7 @@ Product-workspace example (this template’s golden `authoring.json` **omits** I
 }
 ```
 
-`instrumentComponentsPackage` optionally overrides the bundled release with a trusted package path. Preparation prefers BootstrapOptions, then this manifest path, then `HARDWARETEST_INSTRUMENT_COMPONENTS_PACKAGE`; otherwise it installs the bundled 0.4.0-alpha.4 release offline or reuses a compatible selected home. Invalid explicit paths fail without fallback. This template workspace omits that dependency so sample/board-demo still validate without the library pack.
+`instrumentComponentsPackage` optionally overrides the bundled release with a trusted package path. Preparation prefers BootstrapOptions, then this manifest path, then `HARDWARETEST_INSTRUMENT_COMPONENTS_PACKAGE`; otherwise it installs the bundled 0.4.0-alpha.5 release offline or reuses a compatible selected home. Invalid explicit paths fail without fallback. This template workspace omits that dependency so sample/board-demo still validate without the library pack.
 
 Directory rules (same as today, plus the manifest):
 
@@ -180,6 +187,7 @@ public sealed record ProgramDraft(
 public abstract record MeasureNode;
 public sealed record MetricNode(MetricDraft Metric) : MeasureNode;
 public sealed record RepeatNode(int Count, IReadOnlyList<MeasureNode> Children) : MeasureNode;
+public sealed record WaitNode(TimedWaitDraft Wait) : MeasureNode;   // timed wait between steps
 public sealed record RawStepNode(string TypeName, string XmlFragment) : MeasureNode;
 
 public sealed record InstrumentRef(
@@ -193,6 +201,11 @@ public sealed record OperatorPromptSetup(string Name, string Message) : SetupAct
 public sealed record OperatorInputSetup(
     string Name, string Title, string Message,
     string? StringFieldId, string? NumberFieldId) : SetupAction;
+public sealed record TimedWaitSetup(TimedWaitDraft Wait) : SetupAction;
+
+public sealed record TimedWaitDraft(
+    string Name, string Message, double DurationSeconds,
+    WaitSkipPolicy Skip, WaitPausePolicy Pause);
 
 public sealed record MetricDraft(
     string Name,
@@ -229,7 +242,7 @@ Compile rules (must match [getting-started.md](getting-started.md) / plan contra
 - `timeseries` is opt-in for shape; pass criteria live on `scalar` / `passband` with limits.
 - Algorithms that need a prior series reference `InputChannelKeys` (sibling measure steps), not hidden global state.
 
-Decompile: walk `OpenTapStepTree`, read Presentation via `OpenTapPresentation.TryReadMixin`, map known Basic / InstrumentComponents type names through `OpenTapStepKinds`. Unknown or unmodeled steps become `RawStepNode` (preserve type name + inner XML) so TUI-only plugins and Repeat children are not stripped. `RepeatLoopStep` decompiles to `RepeatNode`.
+Decompile: walk `OpenTapStepTree`, read Presentation via `OpenTapPresentation.TryReadMixin`, map known Basic / InstrumentComponents type names through `OpenTapStepKinds`. Unknown or unmodeled steps become `RawStepNode` (preserve type name + inner XML) so TUI-only plugins and Repeat children are not stripped. `RepeatLoopStep` decompiles to `RepeatNode`. A typed node has one name, so a step whose Presentation name differs from its `Channel` takes the Presentation name for both. When a Formula Check, Channel Average or Apply Transfer Function uses either name, the step stays a `RawStepNode` with both, so the plan keeps reading the same channel.
 
 ## TUI compatibility
 
@@ -611,7 +624,7 @@ This template does not create those product repos. Pack’s `ship-manifest.json`
 - Unify Mixins `PresentationDisplayRoles` with operator role constants if Area 5 leaves a wrapper.
 - Authoring PluginManager must not inherit Host’s Visa project-reference search path (assert in Areas 2–3).
 - Headless `--bootstrap` / `--pack` / `--compat` use `--opentap-home` when set; otherwise `authoring-preferences.json` `OpenTapHomeOverride`. GUI Bootstrap uses the override only when `HomeDirectory` is unset.
-- AvaloniaEdit / Monaco formula IDE (overkill; Save only lowers `mean(x)` and top-level `filter`/`filtfilt`).
+- AvaloniaEdit / Monaco formula IDE (a multi-line text box with completions is enough for short calculations).
 
 ### Authoring app settings
 
@@ -635,6 +648,27 @@ When compiled plan or sidecar hashes differ from the source baseline, export pau
 
 If Save All publishes the compiled workspace manifest but cannot publish its matching workspace source, the editor reports the original catalog save failure and retains both files. Reopening detects their differing catalogs before overlaying the source and reports a workspace catalog conflict. Review `authoring.json`, `authoring-drafts/workspace.authoring.json` and their retained backups, restore the intended catalog consistently, then reopen and retry Save All. This prevents a failed second replacement from silently restoring an older catalog.
 
-`--eval-formulas` evaluates the current saved authoring source against recordings, including exploration-only formulas and programs that have no compiled artifact. It does not substitute an older compiled formula. Unsupported future schemas and corrupt source documents report an error and preserve their bytes. Validation, compatibility and packing continue to require compiled artifacts matching the saved authoring content.
+`--eval-formulas` evaluates the current saved authoring source against recordings, including exploration-only formulas and programs that have no compiled artifact. It does not substitute an older compiled formula. Each repeat in a recording is evaluated on its own samples.
 
-Channel-average checks and transfer-function sample capture support plan-root siblings and Basic Test Group/Repeat Loop execution boundaries. Other composite steps fail with `SAMPLE_SCOPE` because their hidden iteration boundaries cannot establish sample freshness. Keep each producer and its derived check in the same supported sequence. Legacy Mean GTE continues to read the instrument directly.
+What a formula reads:
+
+- A channel is found by its own name, also when the results show all or some of its samples under a display name. A step that took its display name as its channel when you opened the plan also finds its samples in a recording of the original plan, if they have a time.
+- Only samples count. Other results of a step, such as the summaries of a **Bit Sweep**, are never read as samples, also when the step had another function when the recording was made. The rows of a `Capture` table and samples without a channel name belong to no channel, so no formula reads them.
+- An exploration formula reads the whole recording, so it gives the same result wherever it stands. It may read any recorded channel, also one from a repeat, one that a later step measures, or one that holds only a scalar. When two repeats recorded the channel, it judges every repeat of both.
+- An exploration formula never reads what a filter or formula of the program gave when the recording was made. Place it after the filter or formula that calculates its channel. A **Formula Check** or **Channel Average** that is kept as imported, and everything inside an imported group, is not calculated again. Its output cannot be explored, so read the channel that it reads.
+- A formula that reads a filtered channel uses the current filter, not the filtered samples in the recording, also when the filter is kept as imported because the results show it under another name. That filter keeps the sample period of the bench step, so a recording with another period is refused; an exploration filter uses the period of the recording.
+
+What it refuses:
+
+- A channel that two steps published, as on the bench. Only a `filter` can join several steps: the **Publish Timed Sample** steps before it in its own sequence, also when it is only for exploration. A recording that was made before you corrected such a program is refused as well, so record the program again.
+- An exploration `filter` that joins several steps, when the recording also has the channel in another repeat, even from a step that you removed since then, and an exploration formula that would read two runs of one step in the same repeat.
+- A formula that the current plan could not save, such as one that reads a channel from outside its **Repeat Loop** or one whose output channel another step also publishes.
+- An older recording that numbers its repeats but does not say which run of a loop they belong to, for a **Repeat Loop** inside another one. Record the program again.
+- A **Formula Check** that was imported inside a plain OpenTAP group or with a filter in its formula, because the command cannot calculate it.
+- A `run.json` that cannot be read, that has a sample without a value, whose samples contradict each other about the repeat they belong to, or whose step results do not say which step ran.
+
+A recording cannot show what a step publishes that you add afterwards. Record the program again before you rely on the result. A value that no limit judged is marked `no verdict`; it is not a pass.
+
+Unsupported future schemas and corrupt source documents report an error and preserve their bytes. Validation, compatibility and packing continue to require compiled artifacts matching the saved authoring content.
+
+Channel-average checks, formula checks and transfer-function sample capture support plan-root siblings and Basic Test Group/Repeat Loop execution boundaries. Other composite steps fail with `SAMPLE_SCOPE` because their hidden iteration boundaries cannot establish sample freshness. Keep each producer and its derived check in the same supported sequence. Legacy Mean GTE continues to read the instrument directly.

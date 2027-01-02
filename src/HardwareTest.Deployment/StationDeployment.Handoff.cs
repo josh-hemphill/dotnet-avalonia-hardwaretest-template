@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using HardwareTest.Core.Settings;
 
 namespace HardwareTest.Deployment;
 
@@ -84,10 +85,7 @@ public sealed partial class StationDeployment
         var planHash = await DeploymentFiles.HashAsync(plan, token).ConfigureAwait(false);
         var settingsHash = await DeploymentFiles.HashAsync(sidecar, token).ConfigureAwait(false);
         using var settings = JsonDocument.Parse(await File.ReadAllTextAsync(sidecar, token).ConfigureAwait(false));
-        var capability = settings.RootElement.EnumerateObject().Any(property =>
-            property.Name.Equals("referenceRules", StringComparison.OrdinalIgnoreCase)
-            && property.Value.ValueKind == JsonValueKind.Array && property.Value.GetArrayLength() > 0)
-            ? "bench-references-v1" : string.Empty;
+        var capability = ProgramReportContract.RequiredCapability(settings.RootElement);
         if (create && !File.Exists(receipt))
         {
             var handoff = new ProgramHandoff(1, id, Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow,

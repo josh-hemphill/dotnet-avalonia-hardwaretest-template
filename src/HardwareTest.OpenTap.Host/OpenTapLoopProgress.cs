@@ -40,12 +40,7 @@ public static class OpenTapLoopProgress
             }
         }
 
-        if (TryReadEnabledRowCount(step, out var rows) && rows > 0)
-        {
-            return rows;
-        }
-
-        return null;
+        return TryReadEnabledRowCount(step, out var rows) ? rows : null;
     }
 
     public static string? FormatIteration(int index, int? total)
@@ -98,10 +93,10 @@ public static class OpenTapLoopProgress
                     value = i;
                     return true;
                 case long l:
-                    value = (int)l;
+                    value = (int)Math.Clamp(l, int.MinValue, int.MaxValue);
                     return true;
                 case uint u:
-                    value = (int)u;
+                    value = (int)Math.Min(u, int.MaxValue);
                     return true;
                 default:
                     return int.TryParse(Convert.ToString(raw), out value);
@@ -116,7 +111,7 @@ public static class OpenTapLoopProgress
     private static bool TryReadEnabledRowCount(object target, out int count)
     {
         count = 0;
-        foreach (var name in new[] { "SweepValues", "SweepRows", "Rows", "SweepParameters" })
+        foreach (var name in new[] { "EnabledRows", "SweepValues", "SweepRows", "Rows", "SweepParameters" })
         {
             var prop = target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
             if (prop?.GetValue(target) is not IEnumerable enumerable)
@@ -129,7 +124,7 @@ public static class OpenTapLoopProgress
             foreach (var row in enumerable)
             {
                 any++;
-                if (row is null)
+                if (row is null or false)
                 {
                     continue;
                 }
@@ -148,9 +143,9 @@ public static class OpenTapLoopProgress
                 }
             }
 
-            if (enabled > 0 || any > 0)
+            if (any > 0)
             {
-                count = enabled > 0 ? enabled : any;
+                count = enabled; // The engine runs nothing when every row is switched off.
                 return true;
             }
         }

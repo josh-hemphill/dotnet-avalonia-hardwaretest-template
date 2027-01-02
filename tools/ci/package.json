@@ -20,6 +20,6 @@
     "verify": "node main.ts verify",
     "all": "node main.ts all",
     "list": "node main.ts list",
-    "test": "node --test *_test.ts ../procedure-review/tests/review.test.cjs"
+    "test": "node --test *_test.ts ../procedure-review/tests/review.test.cjs ../procedure-review/tests/collection.test.cjs"
   }
 }

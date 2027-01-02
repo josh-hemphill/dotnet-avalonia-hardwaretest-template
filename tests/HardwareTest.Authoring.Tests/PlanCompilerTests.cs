@@ -256,6 +256,27 @@ public sealed class PlanCompilerTests
         Assert.DoesNotContain(File.ReadAllText(path), "DialogStep", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// A condition takes no limits, so advice to add one would break a valid check.
+    [Theory]
+    [InlineData("max(VDC) < 5", null)]
+    [InlineData("max(VDC)", 5d)]
+    public void A_complete_formula_check_is_not_told_to_add_limits(string formula, double? high)
+    {
+        var path = Path.Combine(NewTempDir(), "sample.TapPlan");
+        var draft = SampleEquivalentDraft("sample");
+        var check = new MetricNode(new MetricDraft("Check", "check", PresentationRoles.Scalar, "V", high is null ? null : new LimitSpec(null, high, null), null,
+            new ExpressionAlgorithm(["VDC"], formula)));
+        new PlanCompiler().Save(draft with { Measure = [.. draft.Measure, check] }, path);
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path).Findings, f => f.Code == PlanContractValidator.Codes.MissingLimits);
+
+        var plan = TestPlan.Load(path);
+        var step = PlanCompiler.FlattenSteps(plan).OfType<FormulaCheckStep>().Single();
+        (step.Formula, step.LimitHigh) = ("max(VDC)", null);
+        plan.Save(path);
+        var finding = Assert.Single(PlanContractValidator.ValidateFile(path).Findings, f => f.Code == PlanContractValidator.Codes.MissingLimits);
+        Assert.Contains("needs a lower or upper limit", finding.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Physical_intervention_round_trips_as_a_distinct_required_step()
     {
@@ -277,6 +298,31 @@ public sealed class PlanCompilerTests
             finding => finding.Code == PlanContractValidator.Codes.Restoration && finding.NodeId == handoff.NodeId);
         _ = Assert.Throws<InvalidDataException>(() => compiler.Save(damaged, path));
         Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Timed_wait_keeps_its_place_and_settings_through_authoring()
+    {
+        var path = Path.Combine(NewTempDir(), "wait.TapPlan");
+        var compiler = new PlanCompiler();
+        compiler.Save(SampleEquivalentDraft("wait"), path);
+        var plan = global::OpenTap.TestPlan.Load(path);
+        var measure = plan.ChildTestSteps.OfType<TestGroupStep>().First(group => group.ChildTestSteps.OfType<AcquireVoltageStep>().Any());
+        var wait = new TimedWaitStep { Name = "Settle", Message = "Supply settling", DurationSeconds = 12.5, Skip = WaitSkipPolicy.WhileWaiting, Pause = WaitPausePolicy.AfterWait };
+        measure.ChildTestSteps.Insert(1, wait);
+        plan.Save(path);
+
+        var draft = compiler.Load(path);
+        Assert.Equal(new TimedWaitDraft("Settle", "Supply settling", 12.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait),
+            Assert.Single(draft.Measure.OfType<WaitNode>()).Wait);
+        compiler.Save(draft, path);
+
+        var saved = global::OpenTap.TestPlan.Load(path).ChildTestSteps.OfType<TestGroupStep>()
+            .Single(group => group.ChildTestSteps.OfType<TimedWaitStep>().Any());
+        var kept = Assert.IsType<TimedWaitStep>(saved.ChildTestSteps[1]);
+        Assert.Equal((wait.Id, "Settle", "Supply settling", 12.5, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait),
+            (kept.Id, kept.Name, kept.Message, kept.DurationSeconds, kept.Skip, kept.Pause));
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path).Findings, finding => finding.Message.Contains("Settle", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -655,7 +701,8 @@ public sealed class PlanCompilerTests
 
     [Theory]
     [InlineData("abs(VDC)")]
-    [InlineData("mean(VDC)+1")]
+    [InlineData("1.3")]
+    [InlineData("mean(VDC)+abs(VDC)")]
     public void Unlowerable_formula_save_fails_closed(string source)
     {
         var dir = NewTempDir();

@@ -106,10 +106,15 @@ public sealed class SettingsStore : ISettingsStore
         var provenance = new List<SettingProvenance>();
         SeedDefaultProvenance(provenance, _fileBaseline);
 
+        var scripted = false;
         try
         {
+            // Set this before any other file access, so that no later failure can drop it.
+            scripted = await DescribesScriptAsync(cancellationToken).ConfigureAwait(false);
             var (loaded, status) = await CurrentDocumentFile.ReadAsync(SettingsPath, AppJsonContext.Default.AppSettings,
                 SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, cancellationToken).ConfigureAwait(false);
+            if (scripted && loaded?.NativeGpibSimulation is null)
+                throw new JsonException(NativeGpibSimulationProfile.Unusable);
             if (loaded is not null)
             {
                 if (!HasReadableReferenceSelections(loaded))
@@ -134,6 +139,9 @@ public sealed class SettingsStore : ISettingsStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
                                    or UnsupportedDocumentSchemaException or SchemaReadOnlyException)
         {
+            if (scripted) throw new InvalidDataException(UnreadableScript + ex.Message, ex);
+            // The check above could read the file, so this is an ordinary station. A backup that
+            // cannot be written back, for example, must not stop Operator.
             _settingsWriteBlocked = true;
             IsSettingsWritable = false;
             SettingsSchemaWarning = ex.Message;
@@ -156,6 +164,7 @@ public sealed class SettingsStore : ISettingsStore
             SettingSource.CommandLine,
             _commandLineOverlays,
             warn);
+        NativeGpibSimulationProfile.ValidateStation(next);
         OperatorSessionIdle.Normalize(next);
         CopyOnto(next, AppSettings);
         MachineSigningPolicyProjection.Apply(AppSettings, _machinePolicy);
@@ -181,6 +190,44 @@ public sealed class SettingsStore : ISettingsStore
             LastPersistenceError = ex.Message;
             warn?.Invoke($"Failed to read ui-state.json ({ex.Message}); saving is blocked.");
         }
+    }
+
+    private const string UnreadableScript = "settings.json describes a scripted station but cannot be read. ";
+
+    private const string UnknownStation = "settings.json cannot be opened, so it is unknown whether this station is scripted. Close the program that uses it, then start again. ";
+
+    // Whether settings.json, or the backup that would replace it, describes a scripted station.
+    // Defaults and an ordinary backup both lose the script, and with it the rule that this station
+    // uses no physical equipment. Refuse here, before recovery can write such a backup over it.
+    private async Task<bool> DescribesScriptAsync(CancellationToken cancellationToken)
+    {
+        var declared = false;
+        Exception? unreadable = null;
+        Exception? unopened = null;
+        foreach (var path in new[] { SettingsPath, SettingsPath + ".bak" })
+        {
+            if (!File.Exists(path)) continue;
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                declared |= NativeGpibSimulationProfile.IsDeclared(bytes, out var repeated);
+                // Nobody can tell which one was approved. A scripted backup is no answer either.
+                if (repeated) throw new InvalidDataException(UnreadableScript + NativeGpibSimulationProfile.Repeated);
+                _ = DocumentSchemaGate.ReadHeader(bytes, SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings, path);
+                // Reading it in full also shows whether recovery will turn to the backup.
+                if (JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)?.NativeGpibSimulation is not null) return true;
+                if (!declared && unopened is null) return false;
+                unreadable ??= new JsonException(NativeGpibSimulationProfile.Unusable);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+                                          or UnsupportedDocumentSchemaException)
+            {
+                unreadable ??= error;
+                if (error is IOException or UnauthorizedAccessException) unopened ??= error;
+            }
+        }
+        if (declared) throw new InvalidDataException(UnreadableScript + unreadable?.Message, unreadable);
+        return unopened is null ? false : throw new InvalidDataException(UnknownStation + unopened.Message, unopened);
     }
 
     public event EventHandler? AppSettingsSaved;
@@ -221,6 +268,7 @@ public sealed class SettingsStore : ISettingsStore
 
         try
         {
+            NativeGpibSimulationProfile.ValidateStation(toWrite);
             DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.AppSettings, AppSettings.SchemaVersion, SchemaVersions.AppSettings, SettingsPath);
             var directory = Path.GetDirectoryName(SettingsPath);
             if (!string.IsNullOrWhiteSpace(directory))
@@ -239,7 +287,7 @@ public sealed class SettingsStore : ISettingsStore
             AppSettingsSaved?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
-                                   or UnsupportedDocumentSchemaException or SchemaReadOnlyException)
+                                   or UnsupportedDocumentSchemaException or SchemaReadOnlyException or InvalidDataException)
         {
             IsSettingsWritable = false;
             LastPersistenceError = ex.Message;
@@ -290,6 +338,7 @@ public sealed class SettingsStore : ISettingsStore
             provenance,
             SettingSource.CommandLine,
             _commandLineOverlays);
+        NativeGpibSimulationProfile.ValidateStation(next);
         OperatorSessionIdle.Normalize(next);
         CopyOnto(next, AppSettings);
         MachineSigningPolicyProjection.Apply(AppSettings, _machinePolicy);
@@ -304,9 +353,17 @@ public sealed class SettingsStore : ISettingsStore
             RuleId = choice.RuleId,
             ReferenceId = choice.ReferenceId,
         });
+        var plots = from.PlotOverrides;
+        var baseline = to.PlotOverrides;
+        to.PlotOverrides = new(
+            IsOverridden(nameof(AppSettings.EmbedPlotsInReport)) ? baseline.EmbedPlots : plots.EmbedPlots,
+            IsOverridden(nameof(AppSettings.ReportTypedPlotCap)) ? baseline.TypedCap
+                : plots.TypedCap is { } cap ? ReportPlotPolicy.ClampTypedCap(cap) : null,
+            IsOverridden(nameof(AppSettings.ReportLogFrequency)) ? baseline.LogFrequency : plots.LogFrequency,
+            IsOverridden(nameof(AppSettings.PrioritizeAcceptanceReportPlots)) ? baseline.PrioritizeAcceptance : plots.PrioritizeAcceptance);
         foreach (var binding in AppSettingsEnvironmentBinder.Bindings)
         {
-            if (IsOverridden(binding.Key))
+            if (IsOverridden(binding.Key) || plots.IsExplicit(binding.Key) is not null)
             {
                 continue;
             }
@@ -380,7 +437,7 @@ public sealed class SettingsStore : ISettingsStore
             var effective = binding.Format(file);
             var defaults = CreateDefaultAppSettings(RootDirectory);
             var defaultValue = binding.Format(defaults);
-            if (string.Equals(effective, defaultValue, StringComparison.Ordinal))
+            if (string.Equals(effective, defaultValue, StringComparison.Ordinal) && file.PlotOverrides.IsExplicit(binding.Key) is not true)
             {
                 continue;
             }
@@ -420,7 +477,6 @@ public sealed class SettingsStore : ISettingsStore
             DataDirectory = root,
             UseMockVisa = true,
             ThemePreference = "System",
-            EmbedPlotsInReport = true,
         };
     }
 
@@ -459,11 +515,9 @@ public sealed class SettingsStore : ISettingsStore
         target.SyslogPort = source.SyslogPort;
         target.PlotRefreshHz = source.PlotRefreshHz;
         target.ThemePreference = source.ThemePreference;
-        target.EmbedPlotsInReport = source.EmbedPlotsInReport;
-        target.ReportTypedPlotCap = source.ReportTypedPlotCap;
-        target.ReportLogFrequency = source.ReportLogFrequency;
-        target.PrioritizeAcceptanceReportPlots = source.PrioritizeAcceptanceReportPlots;
+        target.PlotOverrides = source.PlotOverrides;
         target.ExportOpenTapResults = source.ExportOpenTapResults;
+        target.TraceInstrumentIo = source.TraceInstrumentIo;
         target.ShowDutHistoryOnRun = source.ShowDutHistoryOnRun;
         target.OperatorSessionIdleMinutes = source.OperatorSessionIdleMinutes;
         target.OperatorSessionIdleWarnPercent = source.OperatorSessionIdleWarnPercent;

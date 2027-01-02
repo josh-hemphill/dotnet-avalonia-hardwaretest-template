@@ -4,6 +4,7 @@ using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Settings;
 using ReactiveUI;
 using Serilog;
+using Serilog.Events;
 
 namespace HardwareTest.Crash;
 
@@ -64,7 +65,7 @@ public static class CrashHandler
         {
             try
             {
-                _ = Handle(e.ExceptionObject as Exception, isFatal: true, source: "AppDomain.UnhandledException");
+                OnUnhandledException(e.ExceptionObject as Exception);
             }
             catch
             {
@@ -85,6 +86,14 @@ public static class CrashHandler
                 // must not throw
             }
         };
+    }
+
+    /// Ends every crash, on any thread, with one fatal entry, even when crash dossiers are off.
+    internal static void OnUnhandledException(Exception? exception)
+    {
+        // First, because it attempts the safe stop. A log that hangs must not hold that up.
+        _ = Handle(exception, isFatal: true, source: "AppDomain.UnhandledException");
+        Log.Fatal(exception, "Application terminated unexpectedly");
     }
 
     /// Dispatcher + RxApp — call after ReactiveUI / DI are ready.
@@ -178,6 +187,14 @@ public static class CrashHandler
                 sessionSnapshot = _sessionSnapshot;
             }
 
+            // The safe stop comes first. It must not depend on whether a dossier is wanted or can be written.
+            var observation = new SafetyAttemptObservation();
+            var safeStopOutcome = SafeStopOutcome.NotAttempted;
+            if (isFatal)
+            {
+                safeStopOutcome = TrySafeStop(safeStop, safeStopWithEvidence, observation);
+            }
+
             if (store is not null && !store.AppSettings.CrashEnabled)
             {
                 return null;
@@ -206,13 +223,6 @@ public static class CrashHandler
                 }
 
                 _lastRecoverableWriteUtc = now;
-            }
-
-            var observation = new SafetyAttemptObservation();
-            var safeStopOutcome = SafeStopOutcome.NotAttempted;
-            if (isFatal)
-            {
-                safeStopOutcome = TrySafeStop(safeStop, safeStopWithEvidence, observation);
             }
 
             string? runId = null;
@@ -294,7 +304,8 @@ public static class CrashHandler
             {
                 try
                 {
-                    Log.Warning(
+                    Log.Write(
+                        isFatal ? LogEventLevel.Error : LogEventLevel.Warning,
                         "Crash dossier written to {DossierPath} fatal={Fatal} source={Source}: {ExceptionType}: {Message}",
                         dir,
                         isFatal,
@@ -325,8 +336,19 @@ public static class CrashHandler
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            var task = Task.Run(() => withEvidence is not null ? withEvidence(observation) : safeStop!(), cts.Token);
+            var attempt = withEvidence is not null ? () => withEvidence(observation) : safeStop!;
+            Task<SafeStopOutcome> task;
+            try
+            {
+                // A thread of its own: a crash may leave the thread pool without a free one.
+                task = Task.Factory.StartNew(attempt, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+            catch (TaskSchedulerException)
+            {
+                // The system has no thread left. The pool may still have one.
+                task = Task.Run(attempt);
+            }
+
             if (!task.Wait(TimeSpan.FromSeconds(2)))
             {
                 return SafeStopOutcome.TimedOut;

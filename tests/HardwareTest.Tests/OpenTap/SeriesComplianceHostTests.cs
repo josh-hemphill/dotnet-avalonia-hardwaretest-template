@@ -105,6 +105,57 @@ public sealed class SeriesComplianceHostTests
         Assert.Equal(4, summary.Events.Count);
     }
 
+    // Both numbers are in band, so only the text that is not a number can fail the step.
+    [Theory]
+    [InlineData(SeriesComplianceModes.AllSamples, true, RunResult.Failed)]
+    [InlineData(SeriesComplianceModes.Dwell, true, RunResult.Failed)]
+    [InlineData(SeriesComplianceModes.AllSamples, false, RunResult.Passed)]
+    [InlineData(SeriesComplianceModes.None, true, RunResult.Passed)]
+    public async Task Bit_sweep_never_passes_limits_on_text_that_is_not_a_number(string compliance, bool judged, RunResult expected)
+        => Assert.Equal(expected, (await RunIsolatedBitSweepAsync(compliance, judged, "3.30,oops,3.32", dwellLimitMs: 100, bitCount: 2)).Result);
+
+    [Fact]
+    public async Task Dwell_limit_that_is_not_a_number_never_passes()
+        => Assert.Equal(RunResult.Failed, (await RunIsolatedBitSweepAsync(SeriesComplianceModes.Dwell, true, "3.30,3.32", dwellLimitMs: double.NaN, bitCount: 2)).Result);
+
+    [Theory]
+    [InlineData(1, 1d, 3d, Verdict.Pass)]
+    [InlineData(3, 1d, 3d, Verdict.Pass)]
+    [InlineData(0.9, 1d, null, Verdict.Fail)]
+    [InlineData(3.1, null, 3d, Verdict.Fail)]
+    [InlineData(double.NaN, 1d, null, Verdict.Fail)]
+    [InlineData(double.NaN, null, 3d, Verdict.Fail)]
+    [InlineData(double.PositiveInfinity, 1d, null, Verdict.Fail)]
+    [InlineData(double.NegativeInfinity, null, 3d, Verdict.Fail)]
+    [InlineData(2, 1d, double.NaN, Verdict.Fail)]
+    public void Band_scalar_never_passes_a_value_that_is_not_a_finite_number(double value, double? low, double? high, Verdict expected)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { MetricName = "band", Value = value, LimitLow = low, LimitHigh = high });
+        Assert.Equal(expected, plan.Execute([], []).Verdict);
+    }
+
+    [Theory]
+    [InlineData("3.3, 3.4", true, true, Verdict.Pass)]
+    [InlineData("", true, true, Verdict.Fail)]
+    [InlineData("3.3, nope, 3.4", true, true, Verdict.Fail)]
+    [InlineData("3.3, , 3.4", true, true, Verdict.Fail)]
+    [InlineData("3.3, 3.4,", true, true, Verdict.Pass)]
+    [InlineData("3.3, NaN", true, true, Verdict.Fail)]
+    [InlineData("", false, true, Verdict.Pass)]
+    [InlineData("", true, false, Verdict.Pass)]
+    public void Series_compliance_never_passes_limits_on_missing_values(string values, bool limited, bool judged, Verdict expected)
+    {
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new PublishSeriesComplianceStep { Values = values, LimitLow = limited ? 3.2 : null, FailWhenOutOfBand = judged });
+        var rows = new Rows();
+        Assert.Equal(expected, plan.Execute([rows], []).Verdict);
+        // A refused list must not publish "100% in band". A NaN is a number that is out of band, so it is still summarized.
+        Assert.Equal(expected == Verdict.Pass || values.Contains("NaN", StringComparison.Ordinal), rows.Count > 0);
+    }
+
     [Fact]
     public async Task PublishSeriesComplianceStep_fails_on_scripted_out_of_band()
     {
@@ -153,6 +204,12 @@ public sealed class SeriesComplianceHostTests
                 // temp cleanup
             }
         }
+    }
+
+    private sealed class Rows : ResultListener
+    {
+        public int Count { get; private set; }
+        public override void OnResultPublished(Guid stepRunId, ResultTable result) => Count += result.Rows;
     }
 
     private static async Task<OpenTapRunSummary> RunIsolatedBitSweepAsync(

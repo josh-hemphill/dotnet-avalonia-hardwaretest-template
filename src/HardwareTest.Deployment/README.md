@@ -27,6 +27,12 @@ The SDK package is available as `HardwareTest.Deployment.<version>.nupkg` alongs
 
 Use `schemaVersion` 1 for the original single-program recipe or 2 for an ordered list of programs. `releaseLock` points at the `hardwaretest-release.json` supplied with the starter. Put the pinned release archive under `archiveDirectory`. Paths are relative to the recipe, and absolute input paths are also supported for CI.
 
+### Scripted native GPIB profiles
+
+To replay different scenarios on one mock station, use [the two-digest recipe](../../starters/test-set/native-scenarios/station.json). Schema 2 accepts either the legacy `nativeGpibSimulation` or `nativeGpibSimulations` with one unique program ID, scenario and digest per program. The plural form requires a relative source file inside the recipe directory and explicit scripted smoke for every program. Use a matched kit that confirms native GPIB v2 during validation and Worker protocol 15 during startup.
+
+Assembly writes a version 2 map under the existing `nativeGpibSimulation` settings key and stores each transcript as `native-gpib-<lowercase sha256>.json` in the seed. The per-program receipt records `simulation.programId`, `scenario` and `sha256`. Verification checks the inventory and installed scripts. Smoke checks the installed settings against the seed and retains a copy of the selected input beside isolated training evidence. A failed program keeps its saved run ID and simulation details in the batch receipt only when its child receipt matches the approved program, scenario and digest. [Limits, idle routes and diagnostics](../../docs/advanced-instrument-workflows.md#use-a-different-script-for-each-program)
+
 ### Several programs in one installation
 
 Keep the UTF-8 recipe and the generated station receipt within 4 MiB each, including whitespace. A v2 inventory takes 1 to 4096 programs. Assembly prepares a fresh validation image for each workspace build and each inspection. Measure build time and scratch space on your actual program set before choosing a batch size. Leave room for plan paths, digests, file listings and smoke settings in the receipt. The installer and runtime enforce the receipt limit independently. If assembly exceeds it, trim the inputs or split the inventory, then assemble again into a new directory.
@@ -71,7 +77,7 @@ For a product Runner, use `StationDeployment.ReadPrograms(recipePath).Programs` 
 
 ### Program sources and station settings
 
-Choose one program source. An Authoring `workspace` uses the saved programs and local package requirements through the released `--bootstrap` and strict `--pack` workflows. Use a build host with the repository SDK and the shared framework required by OpenTAP so `dotnet` can create and install the program package. Set `authoringHome` when the workspace needs dependencies from a prepared OpenTAP home. A compiled `programDirectory` supplies `<id>.TapPlan`, its `.program.json` sidecar, and files explicitly listed in `programAssets`. Asset paths are relative to the program and retain their subdirectories. For source-built plugin output, `pluginFiles` lists each source and its destination under the deployed data directory's `plugins/` folder. A `rid` selects platform-specific entries. `stationSettings` can supply a versioned `settings.json` seed. Keep credentials and per-station commissioning records in the site's provisioning system.
+Choose one program source. An Authoring `workspace` uses the saved programs and local package requirements through the released `--bootstrap` and strict `--pack` workflows. Use a build host with the repository SDK and the shared framework required by OpenTAP so `dotnet` can create and install the program package. Set `authoringHome` when the workspace needs dependencies from a prepared OpenTAP home. A compiled `programDirectory` supplies `<id>.TapPlan`, its `.program.json` sidecar, and files explicitly listed in `programAssets`. Asset paths are relative to the program and retain their subdirectories. For source-built plugin output, `pluginFiles` lists each source and its destination under the deployed data directory's `plugins/` folder. A `rid` selects platform-specific entries. `stationSettings` can supply a versioned `settings.json` seed. Keep credentials and per-station commissioning records in the site's provisioning system. If the seed turns on `enableOsEventSink`, have an administrator [register the event source](../../docs/adapting.md#configuration-reference) (**System log**) when the station is set up.
 
 Set `nativeGpibEndpoints` to a list of typed native GPIB routes in the recipe. Each route takes a canonical `address`, optional `ioTimeoutMilliseconds`, `maxMessageBytes`, `appendLineFeed` and `requireTrailingLineFeed`, and optional `driverId`, `channels`, `outputs` and `commissioning` defaults. Assembly verifies address uniqueness and message bounds, then writes the list to the installed station settings. With `stationSettings`, the list replaces that field in the seed. Omit it to inherit the seed's list, or use `[]` to clear it. For a registered device, `{"address":"GPIB0::7::INSTR","ioTimeoutMilliseconds":30000}` sets a 30-second transfer budget while the plan supplies the driver. Use 100 through 120000 whole milliseconds. Omit the field to use the plan value or the 5000 ms fallback. Explicit station and plan values must match.
 
@@ -81,7 +87,17 @@ For HP 3585B, the optional `sweepTimeoutMilliseconds` and `ungatedZeroSpanNormal
 
 For physical safety-stop qualification on a dedicated GPIB board, set `enableInterfaceClearOnSafetyStop` consistently across the board's routes. [Bench qualification procedure](../../docs/advanced-instrument-workflows.md#qualify-native-gpib-safety-stop-on-a-bench)
 
-Use `serialEndpoints` to supply each logical `slot`, physical `address`, `baudRate` and `timeoutMilliseconds` in the recipe. An omitted list inherits the seed's mappings. An empty list clears them. Assembly checks that the program's enabled serial resources resolve to the staged mappings. Automated smoke execution uses a simulation plan with mock endpoints. `reportPlotPolicy` sets `embedPlots`, `typedCap`, `logFrequency` and `prioritizeAcceptance` together. An omitted policy inherits the seed. The `typedCap` key applies to all capture plots and accepts 0–64. [Operator settings and recovery](../../docs/advanced-instrument-workflows.md)
+Use `serialEndpoints` to supply each logical `slot`, physical `address`, `baudRate` and `timeoutMilliseconds` in the recipe. An omitted list inherits the seed's mappings. An empty list clears them. Assembly checks that the program's enabled serial resources resolve to the staged mappings. Automated smoke execution uses a simulation plan with mock endpoints. [Operator settings and recovery](../../docs/advanced-instrument-workflows.md)
+
+To set only the capture plot cap in a v1 or v2 recipe, omit `reportPlotPolicy` and add `"stationSettings": "station-settings.json"` at the recipe root. Save this seed beside the recipe in `station-settings.json`.
+
+```json
+{ "schemaVersion": 1, "reportTypedPlotCap": 2 }
+```
+
+Each program keeps its own [plot defaults](../../docs/session-fields-and-reports.md#set-plot-defaults-for-one-program) for embedding, log frequency and acceptance priority. Omit a seed key to inherit it. An explicit value wins even when it matches the built-in default. The cap accepts integers from 0 through 64.
+
+Use the recipe's `reportPlotPolicy` object to replace all four station settings together. Even `"reportPlotPolicy": { "typedCap": 2 }` sets `embedPlots` to `true`, `logFrequency` to `false` and `prioritizeAcceptance` to `false`. An omitted `typedCap` in that object defaults to 4. A null field is invalid. Ship a matching Operator for programs that require `report-plots-v1`, including when combined with reference acceptance.
 
 For a station-provided Typst template, put the files under `reports/` beside the recipe. List each file relative to that directory in `reportAssets` and map each requested kind to its entry point in the `reportTemplates` object of the `stationSettings` seed. Program-scoped templates travel through `programAssets`. A smoke run supplies custom Operator inputs through `smoke.sessionFields`. [Session fields and reports](../../docs/session-fields-and-reports.md)
 
@@ -116,6 +132,12 @@ The `smoke` object uses the selected program's Operator session rules. Supply re
   }
 }
 ```
+
+For a program with [version 2 session fields](../../docs/session-fields-and-reports.md#keep-the-station-fixture-and-dut-separate), keep the same string map in the smoke recipe. For example, use `"sessionFields": { "fixtureId": "FX-007", "workOrder": "WO-00042", "f_ref": "250" }`. Omit optional station and lot values when they do not apply. The real DUT serial belongs in `dutSerial`. Smoke confirmation converts the integer to a JSON number and rejects out-of-range or incorrectly formatted entries before execution.
+
+Use matching Deployment, Authoring and Operator/Worker builds for version 2. A receipt with `session-fields-v2` (or `bench-references-v1+session-fields-v2` for a reference program) is required for the staged pair. An existing receipt with a different capability stops assembly. Prepare the program again to upgrade. Existing basic arrays and their receipts remain valid.
+
+Programs with [explicit spectrum frequency modes](../../docs/advanced-instrument-workflows.md#frequency-dependent-spectrum-acceptance) require `spectrum-frequency-v2`. This feature comes last in a combined receipt, for example `bench-references-v1+report-plots-v1+session-fields-v2+spectrum-frequency-v2`. An omitted mode keeps the original offset calculation and needs no new capability. Deploy a matched release with Worker protocol 15 and run schema 10 or later. Rebuild the complete folder and run smoke with a valid reference before deployment.
 
 ### Approved OpenTAP dependencies
 

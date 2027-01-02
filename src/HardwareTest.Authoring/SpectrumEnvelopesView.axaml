@@ -53,7 +53,10 @@
               <TextBox Text="{Binding ChangeReason}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope change reason"/>
               <Expander Header="Frequency input (optional)" AutomationProperties.Name="Spectrum frequency input" HorizontalContentAlignment="Stretch">
                 <StackPanel Spacing="6">
-                  <TextBlock Text="Leave the input key blank for fixed Hz. Set a numeric session field ID or enter a scalar metric key and the publishing step ID. The reference multiplier applies to the input frequency. Scale applies to offsets from the authored anchor." TextWrapping="Wrap"/>
+                  <TextBlock Text="For fixed Hz, leave the key blank in offset mode. To follow an input, enter a numeric session field ID or a scalar metric key with the publishing step ID." TextWrapping="Wrap"/>
+                  <TextBlock Text="Frequency mode"/>
+                  <ComboBox ItemsSource="{Binding FrequencyModes}" SelectedItem="{Binding FrequencyMode, Mode=TwoWay}" IsEnabled="{Binding !IsReadOnly}" AutomationProperties.Name="Frequency mode"/>
+                  <TextBlock Text="Offset shifts the anchor to the input times the reference multiplier and applies scale to offsets. Proportional multiplies frequencies and gaps by input Hz divided by anchor Hz. Use a positive input and anchor, scale 1 and multiplier 1." TextWrapping="Wrap"/>
                   <TextBlock Text="Input key"/>
                   <TextBox Text="{Binding FrequencyKey}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Frequency input key"/>
                   <TextBlock Text="Producer step ID (blank for session input)"/>

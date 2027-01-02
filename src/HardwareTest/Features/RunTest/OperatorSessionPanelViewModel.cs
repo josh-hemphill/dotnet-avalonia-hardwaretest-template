@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.StationHealth;
 using HardwareTest.Core.Time;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.UiThreading;
@@ -22,6 +23,7 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
     private readonly Func<bool> _isRunning;
     private readonly System.Timers.Timer _idleTimer;
     private bool _requiresFullConfirmation;
+    private bool? _stationHealthSelected;
 
     /// Test seam: routes idle-timer UI work synchronously instead of through the Avalonia dispatcher.
     public Action<Action>? UiScheduler { get; set; }
@@ -198,9 +200,7 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
             return SessionFieldDutRevision;
         }
 
-        if (RequireOperator
-            && string.IsNullOrWhiteSpace(NormalizeScan(OperatorInput))
-            && string.IsNullOrWhiteSpace(Session.OperatorName))
+        if (RequireOperator && string.IsNullOrWhiteSpace(NormalizeScan(OperatorInput)))
         {
             return SessionFieldTechnician;
         }
@@ -246,7 +246,18 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
 
     public void RefreshRequirementFlags()
     {
-        var req = CurrentRequirements;
+        var program = _getSelectedProgram();
+        if (program is not null && !_isRunning())
+        {
+            // A calibration reference and a DUT can belong to the same family.
+            // Keep the last kind across a transient empty catalog selection.
+            var stationHealth = ProgramKinds.IsStationHealth(program.ProgramKind);
+            var changed = _stationHealthSelected is bool previous && previous != stationHealth;
+            _stationHealthSelected = stationHealth;
+            if (changed) StartNewSession(preserveInputs: false);
+        }
+
+        var req = program?.Requirements ?? Session.Requirements;
         Session.ApplyProgramRequirements(req);
         RefreshCustomSessionFields(req);
         ApplyRequirementFlags(req);

@@ -49,7 +49,16 @@ public static class CoreServiceCollectionExtensions
         _ = services.AddSingleton<IDutHistoryService>(sp =>
             new DutHistoryService(sp.GetRequiredService<IRunStore>()));
         _ = services.AddSingleton<IStationIdnStore>(_ =>
-            new FileStationIdnStore(settingsStore.RootDirectory, Log.Logger));
+        {
+            var identities = new FileStationIdnStore(settingsStore.RootDirectory, Log.Logger);
+            // Settings can also change outside the application. Unreadable settings say nothing.
+            if (settingsStore.SettingsSchemaWarning is null
+                && identities.ForgetChangedRoutes(settingsStore.AppSettings.NativeGpibEndpoints) is { } failure)
+            {
+                Log.Logger.Warning("Could not forget changed instrument identities: {Reason}", failure);
+            }
+            return identities;
+        });
         _ = services.AddSingleton<IStationHealthStore>(_ =>
             new FileStationHealthStore(
                 string.IsNullOrWhiteSpace(settingsStore.AppSettings.DataDirectory)

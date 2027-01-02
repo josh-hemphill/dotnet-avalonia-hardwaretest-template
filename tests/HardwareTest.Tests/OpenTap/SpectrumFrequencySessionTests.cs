@@ -71,21 +71,136 @@ public sealed class SpectrumFrequencySessionTests
         Assert.Contains("Expected a dBV spectrum", Assert.Single(restored.SpectrumEnvelopeResults).Detail);
     }
 
+    [Fact]
+    public async Task Direct_launch_refuses_zero_even_when_the_field_range_permits_it_before_opening_resources()
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "positive-reference.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new PlanDeviceAdmissionTests.ReentrantStep());
+        plan.Save(path);
+        var profile = new SpectrumEnvelope("harmonic", 1, "trace", "dBV", "Tests", DateTimeOffset.UnixEpoch,
+            "Positive inputs only", [new(100, 0, -1, 1), new(200, 0, -1, 1)], [new("Band", 100, 200, 1, 2)])
+        {
+            FrequencyBinding = new("f_ref", "Hz", 0, 500, 100) { Mode = "proportional" },
+        };
+        var sidecar = new ProgramSidecar
+        {
+            SpectrumEnvelopes = [profile],
+            SessionFields = [new("f_ref", "Reference", ProgramSessionField.Integer, true) { Minimum = 0, Unit = "Hz" }],
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(sidecar, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        var tracked = new PlanDeviceAdmissionTests.ReadOnlyResourceStep();
+        var session = new OpenTapSession(new AppSettings { UseMockVisa = true, DataDirectory = root.Path },
+            null, null, null, false, null, null, bindFixtureDevices: loaded => loaded.ChildTestSteps.Add(tracked));
+        await session.LoadPlanAsync(path);
+        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), new DutIdentity("DUT-42")
+        {
+            SessionFields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(0) },
+        });
+        var result = await session.RunAsync();
+        Assert.Equal(RunResult.Error, result.Result);
+        Assert.Contains("positive finite reference", result.ErrorMessage);
+        Assert.Empty(tracked.Resource.OpenedAddresses);
+        Assert.Empty(result.Steps);
+    }
+
+    [Display("Declined check")]
+    public sealed class DeclinedCheckStep : TestStep
+    {
+        public override void Run() => Results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"],
+            new[] { "9.1" }, new[] { "Skipped" }, new[] { "Not fitted" });
+    }
+
+    [Display("Rejected carrier")]
+    public sealed class RejectedCarrierStep : TestStep
+    {
+        public Verdict Outcome { get; set; } = Verdict.Pass;
+        public override void Run()
+        {
+            Results.PublishTable("Scalar", ["Name", "Value", "Unit", "Verdict"],
+                new[] { "carrier" }, new[] { 10.0 }, new[] { "kHz" }, new[] { "Fail" });
+            UpgradeVerdict(Outcome);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, Verdict.Pass)]
+    [InlineData(false, Verdict.Pass)]
+    [InlineData(true, Verdict.Fail)]
+    public async Task A_failed_frequency_row_beside_a_skip_is_not_used_and_the_run_is_saved(bool skipFirst, Verdict outcome)
+    {
+        using var root = new TempDataDirectory();
+        var producer = new RejectedCarrierStep { Outcome = outcome };
+        var captureStep = new InstrumentEvidenceStep { Name = "Acquire spectrum" };
+        var plan = new TestPlan();
+        if (skipFirst) plan.ChildTestSteps.Add(new DeclinedCheckStep());
+        plan.ChildTestSteps.Add(producer);
+        plan.ChildTestSteps.Add(captureStep);
+        if (!skipFirst) plan.ChildTestSteps.Add(new DeclinedCheckStep());
+        var path = Path.Combine(root.Path, "rejected-carrier.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = true });
+        await session.LoadPlanAsync(path);
+        var capture = (await session.RunAsync()).Samples.First(row => row.IsCapture && row.CaptureCoordinateUnit == "Hz" && row.Unit == "dBV");
+        var sidecar = new ProgramSidecar
+        {
+            SpectrumEnvelopes = [new("tracking", 1, capture.EffectiveMetricKey, "dBV", "Tests", DateTimeOffset.UnixEpoch, "Verify carrier",
+                [new(4750, -30, -100, 100), new(5250, -30, -100, 100)], [new("Sweep", 4750, 5250, 100, 5)])
+            {
+                CaptureProducerStepId = captureStep.Id,
+                ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+                FrequencyBinding = new("carrier", "kHz", 9, 10, 5000, ProducerStepId: producer.Id) { Mode = "proportional" },
+            }],
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(sidecar, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        await session.LoadPlanAsync(path);
+        var result = await session.RunAsync();
+        Assert.Equal(RunResult.Error, result.Result);
+        Assert.Contains("valid earlier 'carrier' input", result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Null(Assert.Single(result.SpectrumEnvelopeResults).ResolvedFrequency);
+
+        var store = new FileRunStore(root.RunsDirectory);
+        await store.SaveAsync(new TestRunRecord
+        {
+            RunId = result.RunId,
+            PlanName = result.PlanName,
+            Result = result.Result,
+            Steps = result.Steps,
+            Samples = result.Samples,
+            SpectrumEnvelopes = result.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = result.SpectrumEnvelopeResults,
+            StartedAt = result.StartedAt,
+            CompletedAt = result.CompletedAt,
+        });
+        var saved = (await store.LoadAsync(result.RunId))!;
+        Assert.Equal(RunResult.Error, saved.Result);
+        Assert.Equal("Fail", Assert.Single(saved.Samples, row => row.EffectiveMetricKey == "carrier").RowVerdict);
+    }
+
     [Theory]
     [InlineData(false, "carrier", "kHz", true)]
+    [InlineData(false, "f_ref", "kHz", true)]
     [InlineData(true, "carrier", "kHz", true)]
     [InlineData(true, "carrier", "Hz", false)]
     [InlineData(true, "different.metric", "kHz", false)]
+    [InlineData(false, "f_ref", "Hz", true, true)]
+    [InlineData(true, "carrier", "kHz", true, true)]
     public async Task Host_resolves_frequency_from_a_confirmed_field_or_the_actual_scalar_publication(
-        bool relative, string sourceKey, string sourceUnit, bool acceptedInput)
+        bool relative, string sourceKey, string sourceUnit, bool acceptedInput, bool proportional = false)
     {
         using var root = new TempDataDirectory();
+        var integer = sourceKey == "f_ref";
         var producer = new PublishBandScalarStep { MetricName = sourceKey, Value = 10, Unit = sourceUnit };
         var plan = new TestPlan();
         var suite = new TestGroupStep { Name = "Spectrum suite" };
         var captureStep = new InstrumentEvidenceStep { Name = "Acquire spectrum" };
         suite.ChildTestSteps.Add(producer);
         suite.ChildTestSteps.Add(captureStep);
+        // A skipped check beside the spectrum must neither hide its result nor stand in for it.
+        if (proportional) suite.ChildTestSteps.Add(new DeclinedCheckStep { Name = "Optional check" });
         plan.ChildTestSteps.Add(suite);
         plan.ChildTestSteps.Add(new TimeCaptureWithSpectrumMetricStep { Name = "Unrelated suite" });
         var path = Path.Combine(root.Path, "dynamic-spectrum.TapPlan");
@@ -102,22 +217,39 @@ public sealed class SpectrumFrequencySessionTests
         {
             CaptureProducerStepId = captureStep.Id,
             ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
-            FrequencyBinding = new("carrier", "kHz", 9, 10, 8000, ProducerStepId: relative ? producer.Id : null)
-            {
-                ReferenceMultiplier = 0.95,
-            },
+            FrequencyBinding = integer
+                ? new("f_ref", "Hz", 50, 500, 8000) { ReferenceMultiplier = 38 }
+                : new("carrier", "kHz", 9, 10, 8000, ProducerStepId: relative ? producer.Id : null)
+                {
+                    ReferenceMultiplier = 0.95,
+                },
         };
-        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"), JsonSerializer.Serialize(new ProgramSidecar
+        if (proportional)
         {
-            SessionFields = [new ProgramSessionField("carrier", "Carrier (kHz)", ProgramSessionField.Number)],
-            SpectrumEnvelopes = [profile],
-        }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+            profile = profile with
+            {
+                Knots = [new(4750, -30, -100, 100), new(5250, -30, -100, 100)],
+                Bands = [new("Sweep", 4750, 5250, 100, 5)],
+                FrequencyBinding = profile.FrequencyBinding! with
+                {
+                    Mode = "proportional",
+                    AnchorHz = integer ? 125 : 5000,
+                    ReferenceMultiplier = null,
+                },
+            };
+        }
+        ProgramSessionField field = integer
+            ? new("f_ref", "Reference frequency", ProgramSessionField.Integer, true) { Minimum = 50, Maximum = 500, Unit = "Hz" }
+            : new("carrier", "Carrier (kHz)", ProgramSessionField.Number);
+        var sidecar = new ProgramSidecar { SessionFields = [field], SpectrumEnvelopes = [profile] };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(sidecar, ProgramCatalogJsonContext.Default.ProgramSidecar));
         await session.LoadPlanAsync(path);
-        using var value = JsonDocument.Parse("10");
-        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), new DutIdentity("fixture")
-        {
-            SessionFields = new Dictionary<string, JsonElement> { ["carrier"] = value.RootElement },
-        });
+        var confirmed = new OperatorSession();
+        Assert.True(confirmed.TryConfirm(ProgramRequirements.FromSidecar(sidecar, "board"), "DUT-42", null, null, "Kim", "board",
+            new Dictionary<string, string> { [field.Id] = integer ? "250" : "10" }, out var error, out _), error);
+        Assert.Equal(JsonValueKind.Number, confirmed.SessionFields[field.Id].ValueKind);
+        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), confirmed.ToDutIdentity());
 
         var result = await session.RunAsync();
         if (!acceptedInput)
@@ -133,7 +265,10 @@ public sealed class SpectrumFrequencySessionTests
         var accepted = Assert.Single(result.SpectrumEnvelopeResults);
         Assert.Equal("Pass", accepted.Verdict);
         var geometry = Assert.IsType<SpectrumResolvedFrequency>(accepted.ResolvedFrequency);
-        Assert.Equal(10_000, geometry.ReferenceHz);
+        Assert.Equal(integer ? 250 : 10_000, geometry.ReferenceHz);
+        Assert.Equal(proportional ? "proportional" : null, geometry.Mode);
+        Assert.Equal(proportional ? 1 : 0, result.Samples.Count(row => row.SkipReason == "Not fitted"));
+        Assert.Equal(10, geometry.Bands[0].MaximumGapHz);
         Assert.Equal(9500, geometry.Knots[0].Hz);
         Assert.Equal(10_500, geometry.Knots[^1].Hz);
         Assert.Equal(relative ? Assert.Single(result.Samples, row => row.EffectiveMetricKey == "carrier").StepRunId : null,
@@ -329,6 +464,9 @@ public sealed class SpectrumFrequencySessionTests
 
     [Theory]
     [InlineData("\"spectrumenvelopes\": []", "spectrumEnvelopes")]
+    [InlineData("\"spectrumEnvelopes\":[{\"frequencyBinding\":{\"mode\":null}}]", "mode")]
+    [InlineData("\"spectrumEnvelopes\":[{\"frequencyBinding\":{\"mode\":\"invalid\"}}]", "mode")]
+    [InlineData("\"spectrumEnvelopes\":[{\"frequencyBinding\":{\"mode\":\"offset\",\"mode\":\"proportional\"}}]", "mode")]
     [InlineData("\"nativeGpibSimulationscenario\": \"training\"", "nativeGpibSimulationScenario")]
     [InlineData("\"spectrumEnvelopes\": [{\"bands\":[{\"maximumPeakExcursionDB\":1}]}]", "maximumPeakExcursionDB")]
     [InlineData("\"spectrumEnvelopes\": [{\"bands\":[{\"maximumPeakExcursionDb\":1,\"maximumPeakExcursionDb\":2}]}]", "maximumPeakExcursionDb")]

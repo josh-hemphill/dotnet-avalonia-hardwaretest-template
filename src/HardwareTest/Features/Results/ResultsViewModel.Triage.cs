@@ -49,7 +49,7 @@ public partial class ResultsViewModel
             .Select(row => (Latest: row.Latest!, row.Ledger));
         if (ShowFailedStepsOnly)
         {
-            rows = rows.Where(row => !row.Latest.Passed);
+            rows = rows.Where(row => !row.Latest.Passed && row.Latest.OutcomeLabel != ObservationVerdict.Skipped);
         }
 
         var materialized = rows.ToList();
@@ -71,12 +71,13 @@ public partial class ResultsViewModel
             remaining--;
             pathsShown++;
 
-            if (firstNonpassingPath && ledger.Attempts.Count > 1)
+            if (ledger.Attempts.Count > 1 && (firstNonpassingPath || (!ShowFailedStepsOnly && (ledger.SkippedCount > 0 || latest.TimedWait is not null))))
             {
                 foreach (var attempt in ledger.Attempts)
                 {
                     if (remaining <= 0)
                     {
+                        StepDetails.Add($"…and {ledger.Attempts.Count - ledger.Attempts.IndexOf(attempt)} more attempts (see run.json / report).");
                         break;
                     }
 

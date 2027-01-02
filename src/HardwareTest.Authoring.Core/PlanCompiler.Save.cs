@@ -11,6 +11,8 @@ public sealed partial class PlanCompiler
     private TestPlan BuildPlan(ProgramDraft draft, OpenTapHome? libraryHome)
     {
         var instruments = CreateInstruments(draft.Instruments, libraryHome);
+        if (AuthoringWaits.TotalIssue(draft) is { } waits)
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.WaitTotal}: {waits.Message}");
         if (AuthoringLibraryLifecycle.OpaqueLifecycleNodes(draft.Measure).Any())
             throw new AuthoringWorkspaceException(AuthoringLibraryLifecycle.ReimportMessage);
         var dut = new HardwareDut
@@ -40,6 +42,7 @@ public sealed partial class PlanCompiler
             ? draft.PlanId
             : draft.Sidecar.DisplayName!;
         var measureGroup = new TestGroupStep { Name = suiteName };
+        if (suiteName == SetupGroupName) measureGroup.Id = MeasureGroupNamedSetup;
         foreach (var node in draft.Measure)
         {
             measureGroup.ChildTestSteps.Add(CreateMeasureStep(node, instruments));
@@ -139,9 +142,26 @@ public sealed partial class PlanCompiler
                     StringFieldId = input.StringFieldId ?? string.Empty,
                     NumberFieldId = input.NumberFieldId ?? string.Empty,
                 };
+            case TimedWaitSetup wait:
+                return CreateWaitStep(wait.Wait, action.NodeId);
             default:
                 throw new AuthoringWorkspaceException($"Unsupported setup action '{action.GetType().Name}'.");
         }
+    }
+
+    private static TimedWaitStep CreateWaitStep(TimedWaitDraft wait, Guid id)
+    {
+        if (!BasicExecutionLimits.IsValidWait(wait.DurationSeconds))
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.WaitDuration}: '{wait.Name}': {AuthoringWaits.DurationRequirement}");
+        return new()
+        {
+            Id = id,
+            Name = wait.Name,
+            Message = wait.Message,
+            DurationSeconds = wait.DurationSeconds,
+            Skip = wait.Skip,
+            Pause = wait.Pause,
+        };
     }
 
     private ITestStep CreateMeasureStep(
@@ -168,6 +188,8 @@ public sealed partial class PlanCompiler
 
                     return loop;
                 }
+            case WaitNode wait:
+                return CreateWaitStep(wait.Wait, node.NodeId);
             case RawStepNode raw:
                 return LoadRawStep(raw);
             default:

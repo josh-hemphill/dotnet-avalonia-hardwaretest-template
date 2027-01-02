@@ -337,6 +337,45 @@ public sealed class BoardPreviewTests : IDisposable
     }
 
     [Fact]
+    public void Recording_import_allows_a_named_NaN_only_for_an_explicit_skip_and_keeps_the_original_bytes()
+    {
+        var root = Temp();
+        File.WriteAllText(Path.Combine(root, "authoring.json"), """{"schemaVersion":2,"plansDirectory":"."}""");
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var source = Path.Combine(Temp(), "run.json");
+        var skip = new StoredSample { MetricKey = "12.4", RowVerdict = "Skipped", SkipReason = "No adapter", Value = double.NaN };
+        var run = new TestRunRecord
+        {
+            PlanId = "board",
+            Samples = [new() { MetricKey = "VDC", Value = 2, RowVerdict = "Pass" }, skip],
+        };
+        void Write()
+        {
+            File.WriteAllText(source, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+        }
+
+        Write();
+        var imported = RunDatasetCatalog.Import(workspace, source, "mixed", "board");
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(imported.Path));
+        Assert.Equal("No adapter", imported.Run.Samples[1].SkipReason);
+        Assert.Equal("VDC", Assert.Single(RunDatasetBinder.SeriesByMetric(imported.Run)).Key);
+        skip.Value = double.PositiveInfinity;
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "infinite", "board"));
+        skip.Value = double.NaN;
+        skip.SkipReason = null;
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "no-reason", "board"));
+        skip.RowVerdict = "Pass";
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "absent", "board"));
+        skip.RowVerdict = "NA";
+        run.SchemaVersion = 8;
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "older", "board"));
+    }
+
+    [Fact]
     public void Import_is_atomic_contained_and_failure_preserves_selected_dataset()
     {
         var root = Temp();
@@ -505,6 +544,47 @@ public sealed class BoardPreviewTests : IDisposable
         public void Report(OpenTapProgress value) => Frames.Add(OpenTapProgressFrameDto.From(value));
     }
 
+    [Fact]
+    public void Recorded_samples_are_not_judged_by_a_limit_that_is_still_being_typed()
+    {
+        var acquire = Judged(AuthoringFunctionIds.BasicAcquireVoltage, "SampleCount", "3");
+        var draft = Draft([acquire]);
+        var recording = new TestRunRecord { PlanId = "board", Samples = [new StoredSample { MetricKey = "VDC", ProducerStepId = acquire.NodeId, Value = 3 }] };
+        Assert.True(Assert.Single(BoardPreviewBuilder.Build(draft, recording)).Preview.Passed);
+
+        draft.AuthoringState.IncompleteNumericText[AuthoringDocumentState.FieldKey(acquire.NodeId, "LimitHigh")] = "2.";
+        var preview = Assert.Single(BoardPreviewBuilder.Build(draft, recording)).Preview;
+        Assert.Equal([3], preview.CannedSamples);
+        Assert.Null(preview.Passed);
+        Assert.Contains("LimitHigh", preview.Note);
+    }
+
+    [Theory]
+    [InlineData("3,3", true)]
+    [InlineData("3,x", false)]
+    [InlineData("3,3,x", false)] // the sweep reads two entries, so every recorded sample is good
+    public async Task Bit_sweep_script_gives_the_same_verdict_in_the_preview_and_on_the_bench(string script, bool passes)
+    {
+        var sweep = Judged(AuthoringFunctionIds.BasicBitSweepAcquire, "BitCount", "2", ("ScriptedValues", script), ("LimitLow", "-100"), ("LimitHigh", "100"));
+        var draft = Draft([sweep]);
+        var path = Path.Combine(Temp(), "board.TapPlan");
+        new PlanCompiler().Save(draft, path);
+        var session = new OpenTapSession();
+        await session.LoadPlanAsync(path);
+        var actual = await session.RunAsync();
+        Assert.Equal(passes ? RunResult.Passed : RunResult.Failed, actual.Result);
+        var recording = new TestRunRecord { PlanId = "board", RunId = actual.RunId, Result = actual.Result, Samples = actual.Samples };
+        Assert.Equal(passes, Assert.Single(BoardPreviewBuilder.Build(draft, recording)).Preview.Passed);
+    }
+
+    private static MetricNode Judged(string function, string countSetting, string count, params (string Name, string Value)[] settings)
+        => new(new MetricDraft("Judged", "VDC", PresentationRoles.Timeseries, "V", new LimitSpec(-100, 100, null), null,
+            new MeasureSource("DMM", function, new Dictionary<string, string>(settings.Select(setting => KeyValuePair.Create(setting.Name, setting.Value)))
+            {
+                [countSetting] = count,
+                ["IntervalMs"] = "1",
+                ["SeriesCompliance"] = SeriesComplianceModes.AllSamples,
+            })));
     private static MetricNode Acquisition() => new(new MetricDraft("Acquire", "VDC", PresentationRoles.Timeseries, "V", null, null,
         new MeasureSource("DMM", AuthoringFunctionIds.BasicAcquireVoltage, new Dictionary<string, string> { ["SampleCount"] = "3", ["intervalms"] = "5" })));
     private static MetricNode Filter(string output, string input) => new(new MetricDraft(output, output, PresentationRoles.Timeseries, "V", null, null,

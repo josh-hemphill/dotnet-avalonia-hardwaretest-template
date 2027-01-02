@@ -4,9 +4,34 @@
 
 In Authoring, open the program's **Spectrum acceptance envelopes** editor. Define the capture metric and amplitude unit, then enter knots and scoring bands. Set **Capture producer step ID** to require that capture when running its step or suite as a selection. Older envelopes without a producer are applied to matching captures published during a selected attempt. A full run requires every declared envelope. A selected capture using a measured frequency input needs its earlier scalar producer in the same selection. Each envelope has its own ID and revision. Advance the revision when changing a definition already used at the station.
 
-To move the envelope, open **Frequency input** and enter a numeric program session field ID. To use a measurement, enter the scalar metric key and its producer step ID. Publish one qualifying scalar in the same execution attempt before the spectrum capture. A producer inside a loop must publish in the same loop iteration as the capture. If the producer repeats or publishes several values under the same metric, publish the chosen value once under a unique key. Mark cached, fallback or unverified measurements accordingly. Registered scalar publishers that omit a source column are treated as direct publications from the declared producer. Supply matching units and a permitted input range.
+To move the envelope, open **Frequency input** and enter a [numeric program session field ID](session-fields-and-reports.md#keep-the-station-fixture-and-dut-separate). For example, set `f_ref` to an integer from 50 to 500 Hz and choose Hz in the binding. Preview checks both the field and the binding. Existing number fields continue to work. To use a measurement, enter the scalar metric key and its producer step ID. Publish one qualifying scalar in the same execution attempt before the spectrum capture. A producer inside a loop must publish in the same loop iteration as the capture. If the producer repeats or publishes several values under the same metric, publish the chosen value once under a unique key. Mark cached, fallback or unverified measurements accordingly. Registered scalar publishers that omit a source column are treated as direct publications from the declared producer. Supply matching units and a permitted input range.
 
-The resolved frequency is `input in Hz × reference multiplier + (authored frequency - anchor Hz) × scale`. The reference multiplier must be finite and positive and defaults to `1`. Set it to `0.8` to place the authored anchor at 80% of the input frequency and shift all knots and band edges with it. Maximum sample gap stays in physical Hz. Use **Preview resolved bands** with a representative input before applying the revision. If the value controls the instrument sweep, the procedure must use it to configure acquisition before sending the instrument command. Envelope resolution applies to acceptance after capture.
+Choose **Frequency mode** to match how the instrument sweep changes. Use **Preview resolved bands** at the extremes of the DUT range before applying the revision. The procedure still configures acquisition. Envelope resolution changes how the captured trace is scored.
+
+- **offset** is the default when `mode` is absent. Each resolved frequency equals `input in Hz × reference multiplier + (authored frequency - anchor Hz) × scale`. The multiplier must be finite and positive and defaults to `1`. Set it to `0.8` to place the anchor at 80% of the input frequency. Maximum sample gap stays fixed in Hz.
+- **proportional** follows harmonics. Author knots, band edges and maximum gaps at a positive `anchorHz`. Leave scale at 1 and the reference multiplier blank or 1. Each frequency and gap is multiplied by `input in Hz / anchorHz`. Amplitudes, limits and minimum point counts stay fixed. Invalid units, nonpositive inputs, overflow, underflow or collapsed frequency positions prevent scoring.
+
+For example, add this `frequencyBinding` to an envelope that uses a required integer session field `f_ref` in Hz.
+
+```json
+{
+  "key": "f_ref",
+  "mode": "proportional",
+  "unit": "Hz",
+  "minimum": 50,
+  "maximum": 500,
+  "anchorHz": 100
+}
+```
+
+| Confirmed input | Authored band 196–200 Hz | Authored maximum gap 2 Hz |
+| --- | --- | --- |
+| 50 Hz | 98–100 Hz | 1 Hz |
+| 300 Hz | 588–600 Hz | 6 Hz |
+
+A gap exactly at the resolved maximum is allowed, compared by the decimal numbers as published. A larger gap gives a coverage error. A coordinate calculated as start + index × step can be off in its last digit (3 × 0.1 gives 0.30000000000000004), so round calculated coordinates before publishing them, or leave a small margin in the maximum gap. Publish the original physical coordinates in Hz, including on log-frequency plots. The resolved band and maximum gap appear in the report. The run stores the authored revision and the resolved physical geometry. For a measured input, add `producerStepId` and set `key` to the scalar metric. Its value is converted from the declared Hz, kHz, MHz or GHz before scaling.
+
+**Upgrade and rollback.** Keep existing offsets unchanged by omitting `mode`. Publish a new envelope revision when changing mode. Explicit modes require a matched Authoring, Deployment, Operator and Worker release with `spectrum-frequency-v2` support, Worker protocol 15 and run schema 10 or later. Prepare and replace the entire program folder, including its receipt. Older readers reject the new sidecar member. Preserve the upgraded station data separately when rolling back to a prior matched installation and its programs. Use a compatible reader for the new evidence.
 
 For a qualified point-sample trace, set a maximum mean excursion in dB to integrate the distance outside the limits in physical Hz and divide it by the full band width. Leave the maximum deviation blank to score by mean excursion alone. Set a peak limit or maximum deviation to apply either as an additional gate. Maximum deviation measures distance from the golden curve. With no mean threshold, a maximum deviation is required and every evaluated point must be within the envelope. Publish custom point traces with the `PointSamples` coordinate basis and a frequency coordinate in Hz for acceptance.
 
@@ -18,7 +43,7 @@ Publish scored captures in increasing frequency order. Set a gap limit that acco
 
 Use **Report plot settings** in Operator Settings to configure the built-in reports. Set a shared plot limit from 0 to 64 across all capture sources. The default is four. Optionally prioritize spectrum acceptance captures and choose log frequency where supported. Each report lists eligible plots and identifies captures omitted by the cap. The golden nominal overlays the exact scored capture when its acceptance evidence identifies the envelope revision. Nominal peaks appear as individual marks at the published frequencies. DC and nonpositive frequencies use a linear axis with an explanation.
 
-A newly generated working draft captures the current station plot policy. Preview and signing of that draft use its captured policy. Issued PDFs remain fixed. Regenerate a working draft to use a changed station policy. Station custom templates can keep using the existing Typst helpers.
+An explicit station setting overrides the corresponding [program plot default](session-fields-and-reports.md#set-plot-defaults-for-one-program). Operator saves the resolved policy at run start. Preview, regeneration and signing keep the working revision's plot choices. Changed settings apply to new runs. Issued PDFs remain fixed. For optional axis labels and verdicts see [stored plots](typst-report-chart-generation.md#plot-stored-run-data).
 
 ## Script a native GPIB training scenario
 
@@ -47,6 +72,20 @@ A version 1 transcript has one script per configured address. The operations inc
 
 Run the procedure through the normal Worker. The transcript starts over for each attempt and checks the exact bytes and operation order. A missing script, mismatched command or unconsumed operation stops acceptance. A scripted query can set `waitForSafetyStop` to exercise a blocked simulated transfer. Scripted runs carry the scenario and digest and produce a labeled diagnostic Status report. Operator stores this evidence under `training-runs` so production Operators and older releases continue to read `runs`. Scripted results cannot populate production station health, DUT history, or bench references. An approved simulation profile locks mock VISA and its native routes in Operator Settings. Update the profile and routes together in the station deployment. Custom hardware plugins still require their own simulation and station isolation.
 
+### Use a different script for each program
+
+The [scripted station](../starters/test-set/native-scenarios/station.json) runs a meter identity check and a voltage acceptance test on one inventory of eight GPIB addresses. Each program has its own file, scenario and SHA-256. The [identity script](../starters/test-set/native-scenarios/meter-id.json) uses one meter. The [voltage script](../starters/test-set/native-scenarios/measure-voltage.json) uses two.
+
+For an existing single script, keep `nativeGpibSimulation` and transcript version 1. The limit remains 2,000,000 bytes with 1–10,000 operations on **each** of up to 256 routes. There is no overall operation count limit for v1.
+
+To migrate, use recipe schema 2 and remove `nativeGpibSimulation`. Add a `nativeGpibSimulations` entry for every program. Set `programId` to the exact program ID and `scenario` to the exact `nativeGpibSimulationScenario` in its sidecar. Set `source` to a regular file under the recipe directory and `sha256` to its independently approved SHA-256. Each ID and scenario must be unique even when compared without regard to case. Set `smoke.useApprovedNativeGpibSimulation` to true in each program. Use mock VISA, only mock serial mappings and no physical interface clear. Keep the data directory local to this installation.
+
+Set each transcript's `version` to 2. Its `scenario` must match the approval. List each commissioned address exactly once. Mark idle routes explicitly, for example `{"address":"GPIB247::1::INSTR","unused":true,"operations":[]}`. Any access to that address fails the run. An active route needs a nonempty sequence with all replies consumed and sessions closed. V2 allows 32 MiB (33,554,432 bytes) and 100,000 operations **per file** across up to 256 routes. One route may consume the entire operation budget.
+
+Operator selects the program before starting its Worker. Changing the program or approved script starts a new Worker. A repeated run of the same program restarts its cursors. For a diagnostic such as `Native GPIB 'GPIB247::6::INSTR', operation 2: request byte mismatch.`, compare the second operation on that address against the driver's exact command including line termination. Review and approve any replacement bytes before rebuilding the station.
+
+Use the matching deployment tool, Operator and Worker (protocol 15). Older deployment tools reject the plural recipe or its receipt. A release must confirm each approved digest during validation. Roll back by stopping the Worker and restoring the matching earlier release, recipe, settings and scripts together in a separate installation. Retain training evidence separately.
+
 ## Qualify native GPIB safety stop on a bench
 
 Use a dedicated, station-controlled GPIB board for this qualification. Interface clear affects the whole board. In the station recipe or station settings seed, set `enableInterfaceClearOnSafetyStop: true` for every route on that board and `useMockVisa: false` in the seed. Deploy the matching Operator and Worker and restart Operator. The Worker acknowledges the enabled feature at startup.
@@ -67,7 +106,7 @@ Provision Operator with the approved supervisor certificate fingerprints as comm
 
 ## Diagnose an unresponsive Worker after a stop
 
-Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 7 of the private Worker protocol (verified execution scope and station I/O timeouts) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together.
+Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 15 of the private Worker protocol (verified execution scope, station I/O timeouts, explicit skips, saved slot assignments on each plan load, native GPIB scenario acknowledgement, a dedicated commissioning request, explicit spectrum frequency modes, guarded readouts, timed waits and the instrument command record) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together. Slot assignments use the existing plan and station file formats.
 
 See [electrical shutdown recovery](electrical-shutdown-recovery.md) for the inspection checklist and the limits of the worker shutdown simulation.
 

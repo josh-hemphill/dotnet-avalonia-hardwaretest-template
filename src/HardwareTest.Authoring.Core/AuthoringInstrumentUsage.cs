@@ -19,6 +19,7 @@ public static class AuthoringInstrumentUsage
                 case IdentitySetup:
                 case OperatorPromptSetup:
                 case OperatorInputSetup:
+                case TimedWaitSetup:
                     break;
                 default:
                     return true;
@@ -108,6 +109,7 @@ public static class AuthoringInstrumentUsage
                     break;
                 case MetricNode { Metric.Source: ExpressionAlgorithm }:
                 case MetricNode { Metric.Source: TransferFunctionAlgorithm }:
+                case WaitNode:
                     break;
                 case SectionNode section:
                     if (WalkOpaque(section.Children)) return true;

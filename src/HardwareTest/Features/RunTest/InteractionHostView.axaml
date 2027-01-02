@@ -1,22 +1,25 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:HardwareTest.Features.RunTest"
+             xmlns:widgets="using:HardwareTest.Widgets.Presentation"
              xmlns:shell="using:HardwareTest.Features.Shell"
              x:Class="HardwareTest.Features.RunTest.InteractionHostView"
              x:Name="Root"
              x:DataType="vm:RunTestViewModel">
   <!-- Continue and Show this step stay docked outside the body scroller so required actions stay visible at 900×600. -->
-  <Border BorderBrush="{Binding Interaction.PromptBorder}"
+  <Border x:Name="PromptCard" BorderBrush="{Binding Interaction.PromptBorder}"
           BorderThickness="2"
           CornerRadius="4"
           Padding="8"
           HorizontalAlignment="Stretch"
           VerticalAlignment="Top"
           MaxHeight="{x:Static shell:OperatorTouchDensity.InteractionHostMaxHeight}"
-          AutomationProperties.LiveSetting="Assertive"
           AutomationProperties.Name="{Binding Interaction.InteractionTitle}">
-    <DockPanel LastChildFill="True">
-      <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+    <!-- Only the title, message and state are live. A live card would announce every countdown second. -->
+    <!-- The actions come first so they always get their height. Tab still goes from top to bottom. -->
+    <DockPanel LastChildFill="True" KeyboardNavigation.TabNavigation="Local">
+      <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0"
+                  KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="2">
         <TextBlock Text="{Binding Interaction.InteractionValidationError}"
                    Foreground="{DynamicResource OperatorErrorText}"
                    TextWrapping="Wrap"
@@ -29,19 +32,68 @@
                   Content="{Binding Interaction.ContinueLabel}"
                   Command="{Binding ContinueOperatorCommand}"
                   Classes="success"
+                  IsVisible="{Binding !Interaction.IsWaitRunning}"
                   IsDefault="{Binding !Interaction.RequiresDeliberateConfirmation}"
+                  IsEnabled="{Binding Interaction.ActionsReady}"
                   HorizontalAlignment="Left"
+                  Margin="0,0,8,0"
                   MinWidth="120"
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                   ToolTip.Tip="{Binding Interaction.ContinueLabel}"
-                  AutomationProperties.Name="Continue operator prompt" />
-          <Button Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
-                  Margin="8,0,0,0" MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"/>
+                  AutomationProperties.Name="{Binding Interaction.ContinueAutomationName}" />
+          <Button x:Name="PauseWaitButton"
+                  Content="{Binding Interaction.PauseWaitLabel}"
+                  Click="OnPauseWait"
+                  IsVisible="{Binding Interaction.CanPauseWait}"
+                  IsEnabled="{Binding Interaction.ActionsReady}"
+                  Margin="0,0,8,0"
+                  MinWidth="120"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  ToolTip.Tip="{Binding Interaction.PauseWaitLabel}"
+                  AutomationProperties.Name="{Binding Interaction.PauseWaitLabel}" />
+          <Button x:Name="SkipWaitButton"
+                  Content="Skip wait"
+                  Command="{Binding SkipWaitCommand}"
+                  IsVisible="{Binding Interaction.CanSkipWait}"
+                  IsEnabled="{Binding Interaction.ActionsReady}"
+                  Margin="0,0,8,0"
+                  MinWidth="120"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  ToolTip.Tip="Skip this wait and record it as skipped. A pause you asked for still applies."
+                  AutomationProperties.Name="Skip wait" />
+          <Button x:Name="CancelPromptButton" Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
+                  IsEnabled="{Binding Interaction.ActionsReady}"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  AutomationProperties.Name="Cancel prompt" />
         </WrapPanel>
       </StackPanel>
 
-      <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="0,0,0,6">
+      <!-- Docked, so a long message scrolls instead of pushing the countdown out of view. -->
+      <StackPanel x:Name="WaitPanel" DockPanel.Dock="Bottom" Spacing="4" Margin="0,6,0,0" IsVisible="{Binding Interaction.IsWait}">
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+          <TextBlock x:Name="WaitRemaining" Text="{Binding Interaction.WaitRemainingText}" FontSize="22" FontWeight="Bold"/>
+          <!-- The text beside it says the same. A screen reader would announce the bar every second. -->
+          <ProgressBar Grid.Column="1" Value="{Binding Interaction.WaitPercent}" Maximum="100" Height="8"
+                       MinWidth="0" VerticalAlignment="Center"
+                       IsVisible="{Binding Interaction.IsWaitRunning}"
+                       AutomationProperties.AccessibilityView="Raw"/>
+        </Grid>
+        <TextBlock x:Name="WaitNote" Text="{Binding Interaction.WaitNote}" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite"
+                   IsVisible="{Binding Interaction.WaitNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+      </StackPanel>
+
+      <TextBlock x:Name="ReadoutNote" DockPanel.Dock="Bottom" Margin="0,6,0,0" Text="{Binding Interaction.ReadoutNote}" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite"
+                 IsVisible="{Binding Interaction.ReadoutNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+      <TextBlock x:Name="PauseNote" DockPanel.Dock="Bottom" Margin="0,6,0,0" Text="{Binding Interaction.PauseNote}" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite"
+                 IsVisible="{Binding Interaction.PauseNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+
+      <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="0,0,0,6"
+                 KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
         <Button x:Name="ShowThisStepButton"
+                TabIndex="2"
                 DockPanel.Dock="Right"
                 Content="Show this step"
                 Command="{Binding ShowCurrentStepCommand}"
@@ -50,15 +102,50 @@
                 Margin="8,0,0,0"
                 MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                 VerticalAlignment="Top"
-                ToolTip.Tip="Jump to the stage and step waiting for input"
+                ToolTip.Tip="Jump to the stage and step that is waiting"
                 AutomationProperties.Name="Show this step" />
+        <ToggleButton x:Name="ReadMessageButton"
+                      TabIndex="1"
+                      DockPanel.Dock="Right"
+                      IsChecked="{Binding Interaction.IsMessageExpanded}"
+                      Content="Read all"
+                      FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
+                      Padding="8,2"
+                      Margin="8,0,0,0"
+                      MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                      VerticalAlignment="Top"
+                      ToolTip.Tip="Show the whole message"
+                      AutomationProperties.Name="Read all">
+          <ToggleButton.IsVisible>
+            <MultiBinding Converter="{x:Static BoolConverters.And}">
+              <Binding Path="Interaction.IsWait"/>
+              <Binding Path="IsCompactHeight"/>
+              <Binding Path="Interaction.IsMessageCut"/>
+            </MultiBinding>
+          </ToggleButton.IsVisible>
+        </ToggleButton>
+        <!-- The padding keeps the focus ring off the text. The margin keeps the text aligned. -->
         <TextBlock x:Name="PromptTitle"
-                   Focusable="{Binding Interaction.RequiresDeliberateConfirmation}"
+                   TabIndex="0"
+                   Focusable="True"
+                   Padding="6,3"
+                   Margin="-6,0,8,0"
                    Text="{Binding Interaction.InteractionTitle}"
                    FontWeight="Bold"
                    FontSize="13"
+                   AutomationProperties.LiveSetting="Assertive"
                    TextWrapping="Wrap"
-                   VerticalAlignment="Center" />
+                   VerticalAlignment="Center"
+                   Classes.wait="{Binding Interaction.IsWait}">
+          <!-- A wait is titled with its step name, which has no length limit. -->
+          <TextBlock.Styles>
+            <Style Selector="TextBlock.wait">
+              <Setter Property="MaxLines" Value="2"/>
+              <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+              <Setter Property="ToolTip.Tip" Value="{Binding Interaction.InteractionTitle}"/>
+            </Style>
+          </TextBlock.Styles>
+        </TextBlock>
       </DockPanel>
 
       <TextBlock DockPanel.Dock="Top"
@@ -66,26 +153,62 @@
                  FontSize="12"
                  Opacity="0.85"
                  Margin="0,0,0,6"
-                 TextTrimming="CharacterEllipsis"
-                 IsVisible="{Binding CurrentStepName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                 TextTrimming="CharacterEllipsis">
+        <TextBlock.IsVisible>
+          <!-- A wait card is already titled with its step. -->
+          <MultiBinding Converter="{x:Static BoolConverters.And}">
+            <Binding Path="CurrentStepName" Converter="{x:Static StringConverters.IsNotNullOrEmpty}"/>
+            <Binding Path="!Interaction.IsWait"/>
+          </MultiBinding>
+        </TextBlock.IsVisible>
+      </TextBlock>
 
       <ScrollViewer x:Name="PromptBodyScroller"
                     VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Disabled"
-                    MaxHeight="{x:Static shell:OperatorTouchDensity.InteractionHostBodyMaxHeight}">
+                    KeyboardNavigation.TabNavigation="Local"
+                    KeyboardNavigation.TabIndex="1"
+                    Classes.wait="{Binding Interaction.IsWait}"
+                    Classes.compact="{Binding IsCompactHeight}"
+                    Classes.expanded="{Binding Interaction.IsMessageExpanded}">
+        <ScrollViewer.Styles>
+          <Style Selector="ScrollViewer#PromptBodyScroller">
+            <Setter Property="MaxHeight" Value="{x:Static shell:OperatorTouchDensity.InteractionHostBodyMaxHeight}"/>
+          </Style>
+          <!-- A small window keeps the waiting step visible below the card. -->
+          <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact:not(.expanded)">
+            <Setter Property="MaxHeight" Value="{Binding $self.FontSize, Converter={x:Static vm:InteractionHostView.CompactHeightFor}}"/>
+          </Style>
+          <Style Selector="TextBlock#PromptMessage">
+            <Setter Property="Text" Value="{Binding Interaction.OperatorPromptMessage}"/>
+          </Style>
+          <Style Selector="ScrollViewer#PromptBodyScroller.wait.compact:not(.expanded) TextBlock#PromptMessage">
+            <Setter Property="Text" Value="{Binding Interaction.OperatorPromptMessage, Converter={x:Static vm:InteractionHostView.WithoutEmptyLines}}"/>
+            <Setter Property="LineHeight" Value="{Binding $self.FontSize, Converter={x:Static vm:InteractionHostView.LineHeightFor}}"/>
+          </Style>
+        </ScrollViewer.Styles>
         <StackPanel Spacing="6">
-          <TextBlock Text="{Binding Interaction.OperatorPromptMessage}"
+          <TextBlock x:Name="PromptMessage" AutomationProperties.Name="{Binding Interaction.OperatorPromptMessage}"
                      FontWeight="SemiBold"
+                     AutomationProperties.LiveSetting="Assertive"
                      TextWrapping="Wrap" />
           <TextBlock Text="{Binding Interaction.SeverityLabel}" FontWeight="Bold" Foreground="{Binding Interaction.PromptBorder}"
+                     AutomationProperties.LiveSetting="Assertive"
                      IsVisible="{Binding Interaction.SeverityLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-          <Image Source="{Binding Interaction.Diagram}" MaxHeight="140" Stretch="Uniform" HorizontalAlignment="Left"
-                 AutomationProperties.Name="{Binding Interaction.DiagramDescription}"
-                 IsVisible="{Binding Interaction.Diagram, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+          <Button x:Name="DiagramButton" Click="OpenDiagram" HorizontalAlignment="Left"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  AutomationProperties.Name="Enlarge diagram" AutomationProperties.HelpText="{Binding Interaction.DiagramDescription}"
+                  IsVisible="{Binding Interaction.Diagram, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <StackPanel Spacing="2">
+              <Image Source="{Binding Interaction.Diagram}" MaxHeight="110" Stretch="Uniform" HorizontalAlignment="Left"/>
+              <TextBlock Text="Enlarge diagram" />
+            </StackPanel>
+          </Button>
           <TextBlock Text="{Binding Interaction.DiagramDescription}" TextWrapping="Wrap"
                      IsVisible="{Binding Interaction.DiagramDescription, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
           <TextBlock Text="{Binding Interaction.ReadoutText}" FontWeight="SemiBold" TextWrapping="Wrap"
                      IsVisible="{Binding Interaction.ReadoutText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+          <widgets:LimitReadoutView Reading="{Binding Interaction.ReadoutGauge}" />
           <ItemsControl x:Name="InteractionFieldsHost"
                         ItemsSource="{Binding Interaction.InteractionFields}"
                         IsVisible="{Binding Interaction.HasInteractionFields}">
@@ -104,10 +227,23 @@
                            AutomationProperties.HelpText="{Binding ValidationError}"
                            AutomationProperties.IsRequiredForForm="{Binding Required}"
                            KeyDown="OnInteractionFieldKeyDown" />
+                  <ItemsControl ItemsSource="{Binding RadioChoices}" IsVisible="{Binding ShowRadioChoices}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:InteractionChoiceViewModel">
+                        <RadioButton GroupName="{Binding Group}" IsChecked="{Binding Selected, Mode=TwoWay}"
+                                     MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                                     AutomationProperties.Name="{Binding AutomationName}"
+                                     AutomationProperties.HelpText="{Binding Field.ValidationError}"
+                                     AutomationProperties.IsRequiredForForm="{Binding Field.Required}">
+                          <TextBlock Text="{Binding Choice}" TextWrapping="Wrap" />
+                        </RadioButton>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
                   <ComboBox ItemsSource="{Binding Choices}"
                             SelectedItem="{Binding SelectedChoice, Mode=TwoWay}"
                             PlaceholderText="Select an option"
-                            IsVisible="{Binding IsChoice}"
+                            IsVisible="{Binding ShowChoiceSelector}"
                             HorizontalAlignment="Stretch"
                             MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                             AutomationProperties.Name="{Binding AutomationName}" />

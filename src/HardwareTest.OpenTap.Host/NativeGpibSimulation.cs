@@ -25,22 +25,29 @@ internal sealed class NativeGpibSimulation
     internal string Scenario { get; }
     internal string Digest { get; }
 
-    internal NativeGpibSimulation(NativeGpibSimulationProfile profile, IReadOnlyList<NativeGpibEndpoint> routes, ILogger? logger = null)
+    internal NativeGpibSimulation(NativeGpibSimulationProfile profile, IReadOnlyList<NativeGpibEndpoint> routes, ILogger? logger = null,
+        NativeGpibScenario? selection = null)
     {
         _logger = logger;
+        var mapped = selection is not null;
+        var maximum = mapped ? NativeGpibSimulationContract.MaximumScenarioBytes : NativeGpibSimulationProfile.MaximumTranscriptBytes;
         if (File.GetAttributes(profile.Path).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("Use a regular native GPIB simulation transcript.");
         using var stream = File.OpenRead(profile.Path);
-        if (stream.Length is <= 0 or > NativeGpibSimulationProfile.MaximumTranscriptBytes) throw new InvalidDataException("Invalid native GPIB simulation transcript size.");
+        if (stream.Length <= 0 || stream.Length > maximum) throw new InvalidDataException("Invalid native GPIB simulation transcript size.");
         var bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1) throw new InvalidDataException("The native GPIB transcript changed while being read.");
         Digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
         if (!string.Equals(Digest, profile.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The native GPIB transcript digest does not match the approved digest.");
-        var document = JsonSerializer.Deserialize(bytes, NativeGpibSimulationJson.Default.SimulationDocument);
-        if (document is not { Version: 1, Scenario.Length: > 0 and <= 100, Routes.Length: > 0 and <= 256 }
-            || document.Scenario.Any(char.IsControl))
+        if (mapped) CheckScenarioBounds(bytes);
+        var document = JsonSerializer.Deserialize(bytes, mapped
+            ? NativeGpibScenarioJson.Default.SimulationDocument : NativeGpibSimulationJson.Default.SimulationDocument);
+        if (document is not { Scenario.Length: > 0 and <= 100, Routes.Length: > 0 and <= 256 }
+            || document.Version != (mapped ? 2 : 1) || document.Scenario.Any(char.IsControl)
+            || (mapped && (document.Scenario != selection!.Scenario
+                || !string.Equals(selection.Sha256, Digest, StringComparison.OrdinalIgnoreCase))))
         {
             throw new InvalidDataException("Invalid native GPIB simulation transcript version, scenario or routes.");
         }
@@ -50,19 +57,43 @@ internal sealed class NativeGpibSimulation
         var addresses = routes.Select(route => route.Address).ToHashSet(StringComparer.Ordinal);
         foreach (var route in document.Routes)
         {
-            if (route is not { Address.Length: > 0, Operations.Length: > 0 and <= 10000 } || !addresses.Contains(route.Address)
+            if (route is not { Address.Length: > 0, Operations: not null } || !addresses.Contains(route.Address)
+                || !route.HasValidLength(mapped)
                 || !_scripts.TryAdd(route.Address, new Script(route.Address, route.Operations)))
             {
                 throw new InvalidDataException("Native GPIB simulation needs one valid transcript per commissioned route.");
             }
-            foreach (var operation in route.Operations) ValidateOperation(operation);
+            for (var i = 0; i < route.Operations.Length; i++)
+                ValidateOperation(route.Operations[i], route.Address, i + 1);
         }
 
-        if (_scripts.Count != addresses.Count)
+        if (_scripts.Count != addresses.Count || addresses.Count != routes.Count)
             throw new InvalidDataException("Every commissioned native GPIB route needs a simulation transcript.");
     }
 
-    private static void ValidateOperation(SimulationOperation? operation)
+    // Count before source-generated deserialization allocates any route,
+    // operation or base64 array. Only routes and operations can be arrays.
+    private static void CheckScenarioBounds(ReadOnlySpan<byte> bytes)
+    {
+        var reader = new Utf8JsonReader(bytes);
+        var routes = 0;
+        var operations = 0;
+        while (reader.Read())
+        {
+            var token = reader.TokenType;
+            var depth = reader.CurrentDepth;
+            if (token == JsonTokenType.StartArray && depth is not (1 or 3))
+                throw new InvalidDataException("Unexpected nested native GPIB simulation array.");
+            if (depth is not (2 or 4) || token is JsonTokenType.EndArray or JsonTokenType.EndObject) continue;
+            if (token != JsonTokenType.StartObject || (depth == 2 ? ++routes > 256
+                    : ++operations > NativeGpibSimulationContract.MaximumScenarioOperations))
+            {
+                throw new InvalidDataException("Native GPIB v2 requires up to 256 routes and 100000 operations total.");
+            }
+        }
+    }
+
+    private static void ValidateOperation(SimulationOperation? operation, string address, int index)
     {
         if (operation is not null && (!operation.WaitForSafetyStop || operation.Kind == "query") && operation.Kind switch
         {
@@ -76,7 +107,7 @@ internal sealed class NativeGpibSimulation
             return;
         }
 
-        throw new InvalidDataException("Invalid operation in native GPIB simulation transcript.");
+        throw new InvalidDataException($"Native GPIB '{address}', operation {index}: invalid operation.");
     }
 
     internal IDisposable BeginAttempt()
@@ -164,7 +195,7 @@ internal sealed class NativeGpibSimulation
             lock (_gate)
             {
                 return _failure ?? (_index != script.Operations.Length || _open || _reply is not null
-                    ? $"Native GPIB transcript for '{script.Address}' did not complete." : null);
+                    ? $"Native GPIB '{script.Address}', operation {_index + 1}: transcript did not complete." : null);
             }
         }
 
@@ -214,7 +245,7 @@ internal sealed class NativeGpibSimulation
                 if (method.Name == "Write" && args is [byte[] bytes] && _reply is null)
                 {
                     var operation = Next("write", "query");
-                    if (!bytes.AsSpan().SequenceEqual(operation.Request)) throw Fail("request byte mismatch");
+                    if (!bytes.AsSpan().SequenceEqual(operation.Request)) throw Fail("request byte mismatch", _index);
                     _reply = operation.Reply;
                     _waitForStop = operation.WaitForSafetyStop;
                     _offset = 0;
@@ -262,7 +293,7 @@ internal sealed class NativeGpibSimulation
         private object? Close()
         {
             _open = false;
-            if (_reply is not null) _ = Fail("close with unread response");
+            if (_reply is not null) _ = Fail("close with unread response", _index);
             _reply = null;
             if (_index < script.Operations.Length && script.Operations[_index].Kind == "close") _index++;
             else _ = Fail("unexpected close");
@@ -278,9 +309,9 @@ internal sealed class NativeGpibSimulation
             return operation;
         }
 
-        private InvalidDataException Fail(string reason)
+        private InvalidDataException Fail(string reason, int? operation = null)
         {
-            _failure ??= $"Native GPIB '{script.Address}', operation {_index + 1}: {reason}.";
+            _failure ??= $"Native GPIB '{script.Address}', operation {operation ?? (_index + 1)}: {reason}.";
             return new InvalidDataException(_failure);
         }
     }
@@ -303,9 +334,27 @@ public class NativeGpibSimulationProxy : DispatchProxy
 }
 
 internal sealed record SimulationDocument(int Version, string Scenario, SimulationRoute[] Routes);
-internal sealed record SimulationRoute(string Address, SimulationOperation[] Operations);
+internal sealed record SimulationRoute(string Address, SimulationOperation[] Operations, JsonElement Unused = default)
+{
+    // Distinguish an absent v1 field from an explicit null or false.
+    internal bool HasValidLength(bool mapped)
+        => mapped
+            ? Unused.ValueKind switch
+            {
+                JsonValueKind.True => Operations.Length == 0,
+                JsonValueKind.False or JsonValueKind.Undefined => Operations.Length > 0,
+                _ => false
+            }
+            : Unused.ValueKind == JsonValueKind.Undefined && Operations.Length is > 0 and <= 10000;
+}
+
 internal sealed record SimulationOperation(string Kind, byte[]? Request = null, byte[]? Reply = null, int? Value = null, bool WaitForSafetyStop = false);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(SimulationDocument))]
 internal sealed partial class NativeGpibSimulationJson : JsonSerializerContext;
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, AllowDuplicateProperties = false,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+[JsonSerializable(typeof(SimulationDocument))]
+internal sealed partial class NativeGpibScenarioJson : JsonSerializerContext;

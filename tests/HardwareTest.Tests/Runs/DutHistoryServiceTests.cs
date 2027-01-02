@@ -8,6 +8,53 @@ namespace HardwareTest.Tests.Runs;
 
 public sealed class DutHistoryServiceTests
 {
+    [Fact]
+    public async Task Optional_station_fixture_and_lot_fields_neither_join_different_duts_nor_split_one_dut()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var requirements = ProgramRequirements.FromSidecar(new ProgramSidecar
+        {
+            SessionFields =
+            [
+                new("stationId", "Station", "string"),
+                new("fixtureId", "Fixture", "string") { Pattern = "FX-[0-9]+" },
+                new("dutLot", "DUT lot", "string"),
+            ],
+        }, "board");
+        var start = DateTimeOffset.UtcNow.AddMinutes(-10);
+        async Task<TestRunRecord> Save(int index, string serial, string station, string fixture, string lot, double reading)
+        {
+            var session = new OperatorSession();
+            var input = new Dictionary<string, string> { ["stationId"] = station, ["fixtureId"] = fixture, ["dutLot"] = lot };
+            Assert.True(session.TryConfirm(requirements, serial, null, null, "Kim", "board", input, out var error, out _), error);
+            var dut = session.ToDutIdentity();
+            var run = new TestRunRecord
+            {
+                RunId = $"history-{index}",
+                PlanId = "board",
+                PlanName = "Board test",
+                DutSerial = dut.Serial,
+                SessionFields = new(dut.SessionFields),
+                StartedAt = start.AddMinutes(index),
+                CompletedAt = start.AddMinutes(index + 1),
+                Result = RunResult.Passed,
+                Samples = [new StoredSample { Channel = "VDC", MetricKey = "VDC", HistoryEnabled = true, Value = reading, Timestamp = start.AddMinutes(index) }],
+            };
+            await store.SaveAsync(run);
+            return Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        }
+
+        var previous = await Save(1, "DUT-1", "", "", "", 10);
+        Assert.Empty(previous.SessionFields);
+        _ = await Save(2, "DUT-2", "A", "FX-7", "001", 99);
+        var current = await Save(3, "DUT-1", "A", "FX-7", "001", 10);
+        var history = await new DutHistoryService(store).AnalyzeAsync(current);
+        Assert.Equal(1, history.PriorRunCount);
+        Assert.Equal(10, Assert.Single(history.Metrics).PriorMean);
+        Assert.Equal(previous.RunId, (await new RunComparisonService(store).CompareToPreviousAsync(current)).PreviousRunId);
+    }
+
     [Theory]
     [InlineData(RunExecutionScopes.FullSuite, RunExecutionScopes.DiagnosticSelection)]
     [InlineData(RunExecutionScopes.DiagnosticSelection, RunExecutionScopes.FullSuite)]
@@ -129,6 +176,38 @@ public sealed class DutHistoryServiceTests
         Assert.Equal(1, report.PriorRunCount);
         Assert.Equal(10, Assert.Single(report.Metrics).PriorMean);
         Assert.Equal(DutHistorySeverity.Normal, report.OverallSeverity);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Previous_and_trend_baselines_ignore_an_attempt_that_finishes_skipped(bool listedBeforeCompletion)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(HistoryRun("prior", 0));
+        var attempt = HistoryRun("attempt", 1);
+        attempt.Result = RunResult.Unknown;
+        attempt.IsInProgress = true;
+        attempt.CompletedAt = null;
+        attempt.Samples.Clear();
+        await store.SaveAsync(attempt);
+        var current = HistoryRun("current", 2);
+        await store.SaveAsync(current);
+        var listed = await store.ListAsync();
+        Assert.Equal(RunResult.Unknown, Assert.Single(listed, row => row.RunId == attempt.RunId).Result);
+
+        attempt.Result = RunResult.Skipped;
+        attempt.IsInProgress = false;
+        attempt.CompletedAt = attempt.StartedAt.AddSeconds(30);
+        attempt.Samples.Add(new() { Channel = "VDC", Value = double.NaN, RowVerdict = "Skipped", SkipReason = "No adapter" });
+        await store.SaveAsync(attempt);
+        var reader = new StaleRunList(store, listedBeforeCompletion ? listed : await store.ListAsync());
+        var trend = await new DutHistoryService(reader, priorLimit: 1).AnalyzeAsync(current);
+        Assert.Equal(10, Assert.Single(trend.Metrics).PriorMean);
+        var comparison = await new RunComparisonService(reader).CompareToPreviousAsync(current);
+        Assert.Equal("prior", comparison.PreviousRunId);
+        Assert.Equal(10, Assert.Single(comparison.Metrics).PreviousMean);
     }
 
     private sealed class StaleRunList(IRunStore store, IReadOnlyList<TestRunSummary> summaries) : IRunStore

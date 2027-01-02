@@ -45,12 +45,15 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private readonly object _interactionSync = new();
     private int _interactionVersion;
     private OperatorInteractionRequest? _pendingInteraction;
+    // An older control reply can still describe a wait that has ended, on screen or behind another prompt.
+    private readonly HashSet<string> _closedInteractions = new(StringComparer.Ordinal);
     private CancellationTokenSource? _killCts;
     private Task _killTask = Task.CompletedTask;
     private bool _killEligible;
     [ThreadStatic] private static OpenTapWorkerClient? _retirementCallbackOwner;
-    private string? _workerConfigurationIdentity;
     private long _currentGeneration;
+    private WorkerStartupConfiguration? _generationStartup;
+    private RunSimulationEvidence? _generationSimulation;
     private long _runGeneration;
     private bool _startupStopRequested;
     private string? _runAttempt;
@@ -89,7 +92,22 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private readonly CancellationTokenSource _shutdown = new();
     private readonly CancellationToken _shutdownToken;
     private CancellationTokenSource? _runStartup;
-    private int _physicalUnavailable;
+    // The application client and its isolated commissioning Worker share the same station.
+    private sealed class PhysicalAvailability
+    {
+        internal int Unavailable;
+        // How often it became unavailable. The station can recover before anybody asks it here,
+        // so the state alone does not tell which operation was the cause.
+        internal int Failures;
+
+        internal void Fail()
+        {
+            _ = Interlocked.Increment(ref Failures);
+            _ = Interlocked.CompareExchange(ref Unavailable, 1, 0);
+        }
+    }
+
+    private PhysicalAvailability PhysicalState { get; init; } = new();
     internal TimeSpan ReadinessTimeout { get; init; } = TimeSpan.FromSeconds(15);
     /// Test-only policy injection used by the separately built Worker fixture. Production
     /// composition has no setter and always resolves the platform machine location.
@@ -160,37 +178,29 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         => _process.SetExecutableArguments(arguments);
 
     public Task LoadPlanAsync(string tapPlanPath, CancellationToken cancellationToken = default)
-        => MutateAsync(
-            WorkerProtocol.LoadPlan,
-            new WorkerPathRequest { Path = tapPlanPath },
-            WorkerJsonContext.Default.WorkerPathRequest,
-            cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadPlan, cancellationToken, path: tapPlanPath);
 
     public Task LoadSampleProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadSample, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadSample, cancellationToken);
 
     public Task LoadBoardDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadBoardDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadBoardDemo, cancellationToken);
 
     public Task LoadSweepDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadSweepDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadSweepDemo, cancellationToken);
 
     public Task LoadTimingDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadTimingDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadTimingDemo, cancellationToken);
 
     public Task LoadEnvelopeSweepDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadEnvelopeSweepDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadEnvelopeSweepDemo, cancellationToken);
 
     public Task LoadStationHealthDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadStationHealthDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadStationHealthDemo, cancellationToken);
 
     /// Test-only fixture load (not on <see cref="IOpenTapSession"/>).
     public Task LoadPlanShapeAsync(string fixtureFileName, CancellationToken cancellationToken = default)
-        => MutateAsync(
-            WorkerProtocol.LoadPlanShape,
-            new WorkerFixtureRequest { FixtureFileName = fixtureFileName },
-            WorkerJsonContext.Default.WorkerFixtureRequest,
-            cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadPlanShape, cancellationToken, fixture: fixtureFileName);
 
     public Task ApplyStationAndDutAsync(StationProfile station, DutIdentity dut, CancellationToken cancellationToken = default)
         => MutateAsync(
@@ -251,8 +261,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         {
             _ = _pausedBeforeRun?.TrySetResult(); _pausedBeforeRun = null;
             version = _runVersion;
-            if (implicitContinue && response is null && PendingInteraction is { RequiresDeliberateConfirmation: false } current)
+            if (implicitContinue && response is null && PendingInteraction is { RequiresDeliberateConfirmation: false } current
+                && current.Readout is not { RequireInRange: true })
+            {
                 response = OperatorInteractionResponse.Continue(current.Id);
+            }
         }
         return SendRunControlAsync(WorkerProtocol.Resume, version, new WorkerResumeRequest { Response = response, TransportOnly = transportOnly || response is null });
     }
@@ -283,13 +296,16 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                     ? _process.RequestGeneration(generation, method, new WorkerResumeRequest(), WorkerJsonContext.Default.WorkerResumeRequest, timeout.Token, runAttempt: attempt)
                     : _process.RequestGeneration(generation, method, resume, WorkerJsonContext.Default.WorkerResumeRequest, timeout.Token, runAttempt: attempt);
                 var envelope = await request.WaitAsync(timeout.Token).ConfigureAwait(false);
+                ThrowIfFailed(envelope);
+                var snapshot = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSnapshot);
+                if (snapshot is null) return false;
                 if (IsExecuting && Volatile.Read(ref _runVersion) == version)
                 {
-                    ThrowIfFailed(envelope);
-                    ApplySnapshotEnvelope(envelope, interactionVersion, generation);
-                    return resume?.Response is not { } response || PendingInteraction?.Id != response.RequestId;
+                    ApplySnapshot(snapshot, interactionVersion, generation);
                 }
-                return false;
+                // A different prompt (or a terminal run) is not proof that this
+                // particular response was accepted by the Worker.
+                return resume?.Response is null || snapshot.OperatorResponseAccepted == true;
             }
             finally { _ = _runControlGate.Release(); }
         }
@@ -309,6 +325,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
 
     private void Abort(bool safetyStop, Action? cancelPreparation)
     {
+        StopStationIdentity();
         CancellationTokenSource? startup; long generation; long version; string? attempt;
         long? armedAt = null;
         TaskCompletionSource? permit = null;
@@ -515,18 +532,24 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         DisposeProcessAfterKillAsync(killCompletion, retirementCompletion).GetAwaiter().GetResult();
     }
 
-    private async Task MutateAsync(string method, CancellationToken cancellationToken)
-    {
-        var envelope = await RequestIdleAsync((generation, stop) => _process.RequestGeneration(generation, method, stop),
-            ReadSnapshot, cancellationToken).ConfigureAwait(false);
-        ThrowIfFailed(envelope);
-    }
+    private Task LoadAsync(string method, CancellationToken cancellationToken, string? path = null, string? fixture = null)
+        => MutateAsync(method, new WorkerPlanLoadRequest
+        {
+            Path = path,
+            FixtureFileName = fixture,
+            PlanSlotOverrides = [.. _settings.PlanSlotOverrides.Select(item => new PlanSlotOverride
+            {
+                PlanId = item.PlanId,
+                SlotName = item.SlotName,
+                Resource = item.Resource,
+            })],
+        }, WorkerJsonContext.Default.WorkerPlanLoadRequest, cancellationToken);
 
     private async Task MutateAsync<T>(string method, T payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken)
     {
         var envelope = await RequestIdleAsync((generation, stop) => _process.RequestGeneration(generation, method, payload, typeInfo, stop),
-            ReadSnapshot, cancellationToken).ConfigureAwait(false);
+            ReadSnapshot, cancellationToken, payload is WorkerPlanLoadRequest load ? load.Path : null).ConfigureAwait(false);
         ThrowIfFailed(envelope);
     }
 
@@ -534,9 +557,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         => WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSnapshot);
 
     private async Task<WorkerEnvelope> RequestIdleAsync(Func<long, CancellationToken, Task<WorkerEnvelope>> request,
-        Func<WorkerEnvelope, WorkerSnapshot?>? readSnapshot, CancellationToken cancellationToken)
+        Func<WorkerEnvelope, WorkerSnapshot?>? readSnapshot, CancellationToken cancellationToken, string? loadPath = null)
     {
-        var generation = await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
+        var generation = await EnsureStartedAsync(cancellationToken, loadPath).ConfigureAwait(false);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownToken);
         await _idleRequestGate.WaitAsync(stop.Token).ConfigureAwait(false);
         Task<WorkerEnvelope>? pending = null;
@@ -725,8 +748,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             WorkerRunSelectionRequest selected => selected.Admission?.Evidence,
             _ => null,
         };
-        var profile = _settings.NativeGpibSimulation;
-        using var recovery = new WorkerProgressRecovery(runId, _runGeneration, _runVersion, () => OpenRecoverySpool(runId, profile is not null));
+        // The admitted generation owns the simulation. The editable settings can name
+        // several scripts or change after dispatch, including while retiring a lost Worker.
+        var generationStartup = _generationStartup ?? throw new InvalidOperationException("Missing Worker startup configuration.");
+        var simulation = _generationSimulation;
+        using var recovery = new WorkerProgressRecovery(runId, _runGeneration, _runVersion, () => OpenRecoverySpool(runId, simulation is not null));
         OpenTapRunSummary? outcome = null;
         var dispatched = false;
         var receivedEnvelope = false;
@@ -861,12 +887,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                     ApplySnapshot(result.Snapshot, expectedGeneration: _runGeneration);
                 }
 
-                if (profile is not null && (result.Summary.Simulation is not
-                    { Mode: "native-gpib", Scenario.Length: > 0 } simulation
-                    || !string.Equals(simulation.Digest, profile.Sha256, StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new InvalidOperationException("The Worker did not return verified native GPIB simulation evidence.");
-                }
+                generationStartup.RequireSimulationEvidence(result.Summary.Simulation, simulation?.Scenario);
 
                 var summary = result.Summary;
                 if (!envelope.Ok && physicalLease is not null)
@@ -899,12 +920,16 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                         terminalSafetyConfirmed = false;
                     if (!terminalSafetyConfirmed)
                     {
-                        _ = Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+                        PhysicalState.Fail();
                         summary = summary with
                         {
                             Result = RunResult.Error,
                             Verdict = "Error",
-                            ErrorMessage = "Independent station safety did not confirm terminal shutdown; physical reuse is latched unavailable.",
+                            // The identity caller adds recovery guidance after its private
+                            // Worker retires. Keep the query failure it needs to report.
+                            ErrorMessage = method == WorkerProtocol.QueryStationIdentity
+                                ? summary.ErrorMessage ?? "The instrument identity could not be accepted."
+                                : "Independent station safety did not confirm terminal shutdown; physical reuse is latched unavailable.",
                         };
                     }
                 }
@@ -933,7 +958,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 outcome = CancelledSummary(runId, planName, startedAt, reason + " " + ex.Message) with
                 {
                     Selection = evidence,
-                    Simulation = profile is null ? null : new RunSimulationEvidence("native-gpib", profile.Sha256),
+                    Simulation = simulation,
                     WorkerLoss = recovery.Recover(),
                     Result = physicalLease is null ? RunResult.Cancelled : RunResult.Error,
                     Verdict = physicalLease is null ? "Aborted" : "Error",
@@ -953,7 +978,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 {
                     if (!terminalSafetyConfirmed)
                     {
-                        _ = Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+                        PhysicalState.Fail();
                         TryInvalidatePhysicalRecovery("Physical execution ended without matched terminal station safety feedback.");
                     }
                     if (!await DisablePhysicalEnableOnceAsync("Physical enable retirement failed.").ConfigureAwait(false))
@@ -1050,7 +1075,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 .WaitAsync(token).ConfigureAwait(false);
             if (!interlock.IsArmed || !feedback.Safe || feedback.Challenge != recovery || expiry <= _clock.UtcNow)
                 throw new InvalidOperationException("Physical execution remains unavailable until fresh independent recovery feedback matches this station.");
-            if (Volatile.Read(ref _physicalUnavailable) == 2)
+            if (Volatile.Read(ref PhysicalState.Unavailable) == 2)
                 throw new InvalidOperationException("Interlock failed to persist recovery invalidation. Service is required.");
             acquisition = Task.Run(() => interlock.AcquireAsync(new PhysicalRunChallenge(challenge.StationId,
                 challenge.Nonce, expiry, challenge.CanonicalBytes()), token), token);
@@ -1076,7 +1101,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 .ConfigureAwait(false);
             if (!receipt.Accepted || expiry <= _clock.UtcNow || _process.Generation != generation)
                 throw new InvalidOperationException(receipt.Error ?? "Worker did not accept the current permit.");
-            if (Interlocked.CompareExchange(ref _physicalUnavailable, 0, 1) == 2)
+            if (Interlocked.CompareExchange(ref PhysicalState.Unavailable, 0, 1) == 2)
                 throw new InvalidOperationException("Interlock recovery invalidation remains unresolved.");
             return lease;
         }
@@ -1136,8 +1161,15 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     {
         lock (_interactionSync)
         {
-            // Listener telemetry cannot acknowledge a pending prompt. Resume and terminal
-            // progress own that transition.
+            if (progress.ClosedInteractionId is { } closed)
+            {
+                _ = _closedInteractions.Add(closed);
+                if (_pendingInteraction?.Id != closed) return;
+                _pendingInteraction = null;
+            }
+
+            // Listener telemetry cannot acknowledge a pending prompt. Resume, an elapsed
+            // wait and terminal progress own that transition.
             if (!progress.AwaitingOperator && !progress.IsCompleted && _pendingInteraction is not null)
                 return;
 
@@ -1151,12 +1183,26 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 return;
             }
 
+            // A control snapshot may already carry a newer reading by the time
+            // the original guarded prompt reaches the progress callback.
+            if (!progress.IsCompleted && progress.AwaitingOperator && progress.InteractionRequest is { } opened
+                && _pendingInteraction is { Readout.RequireInRange: true } current
+                && current.Id == opened.Id && current.ReadoutSequence > opened.ReadoutSequence)
+            {
+                return;
+            }
+
             IsAwaitingOperator = progress.AwaitingOperator;
             OperatorPromptMessage = progress.OperatorPromptMessage;
-            if (progress.InteractionRequest is not null)
-                _pendingInteraction = progress.InteractionRequest;
+            if (progress.InteractionRequest is { } shown)
+            {
+                _pendingInteraction = shown;
+                _ = _closedInteractions.Remove(shown.Id);
+            }
             else if (!progress.AwaitingOperator)
+            {
                 _pendingInteraction = null;
+            }
 
             if (progress.InteractionRequest is not null || progress.IsCompleted)
                 _interactionVersion++;
@@ -1235,18 +1281,19 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         }
         catch (Exception ex)
         {
+            // An empty list means that nothing is installed or connected. Callers show this instead.
             _logger.Warning(ex, "OpenTAP worker {Method} failed.", method);
-            return [];
+            throw;
         }
     }
 
-    private async Task<long> EnsureStartedAsync(CancellationToken cancellationToken)
+    private async Task<long> EnsureStartedAsync(CancellationToken cancellationToken, string? loadPath)
     {
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownToken);
         await _startupGate.WaitAsync(startup.Token).ConfigureAwait(false);
         long generation;
         var previousGeneration = Interlocked.Read(ref _currentGeneration);
-        try { generation = await EnsureStartedUnderGateAsync(startup.Token, forRun: false).ConfigureAwait(false); }
+        try { generation = await EnsureStartedUnderGateAsync(startup.Token, forRun: false, loadPath).ConfigureAwait(false); }
         finally
         {
             _ = _startupGate.Release();
@@ -1257,7 +1304,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
 
     // The gate reserves startup before run admission. Once admitted, even a dead
     // generation stays pinned until that run has consumed terminal cleanup.
-    private async Task<long> EnsureStartedUnderGateAsync(CancellationToken stop, bool forRun)
+    private async Task<long> EnsureStartedUnderGateAsync(CancellationToken stop, bool forRun, string? loadPath = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         _process.RequireRetirementComplete();
@@ -1267,12 +1314,13 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 throw new OpenTapWorkerProcessException("The admitted Worker generation is unavailable; wait for run cleanup.");
             return _currentGeneration;
         }
-        var prepared = WorkerStartupConfiguration.Prepare(_settings, TestMachinePolicy);
-        if (_process.IsAlive && _workerConfigurationIdentity == prepared.Identity && _currentGeneration == _process.Generation)
+        var prepared = WorkerStartupConfiguration.PrepareForPlan(_settings, TestMachinePolicy,
+            loadPath ?? LoadedPlanPath, verifyFile: forRun || loadPath is not null);
+        if (_process.IsAlive && _generationStartup?.Identity == prepared.Identity && _currentGeneration == _process.Generation)
             return _currentGeneration;
         stop.ThrowIfCancellationRequested();
         _ = OpenTapWorkerProcess.ResolveExecutablePath(_process.ExecutablePath);
-        await _process.StartPreparedAsync(prepared, stop, () =>
+        var confirmed = await _process.StartPreparedAsync(prepared, stop, () =>
         {
             lock (_interactionSync)
             {
@@ -1286,7 +1334,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         }).ConfigureAwait(false);
         lock (_interactionSync)
         {
-            _workerConfigurationIdentity = prepared.Identity;
+            _generationStartup = prepared;
+            _generationSimulation = prepared.SimulationDigest is { } digest
+                ? new RunSimulationEvidence("native-gpib", digest, confirmed.EffectiveNativeGpibSimulationScenario) : null;
             _currentGeneration = _process.Generation;
             return _currentGeneration;
         }
@@ -1298,15 +1348,6 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         Raise(nameof(LoadedProgramArtifactIdentity));
         Raise(nameof(LoadedPlanSha256)); Raise(nameof(LoadedProgramSidecarSha256));
         Raise(nameof(StepTree)); Raise(nameof(InstrumentSlots)); RaiseInteractionState();
-    }
-
-    private void ApplySnapshotEnvelope(WorkerEnvelope envelope, int interactionVersion, long? expectedGeneration = null)
-    {
-        var snapshot = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSnapshot);
-        if (snapshot is not null)
-        {
-            ApplySnapshot(snapshot, interactionVersion, expectedGeneration);
-        }
     }
 
     internal void ApplySnapshot(WorkerSnapshot snapshot, int? interactionVersion = null, long? expectedGeneration = null)
@@ -1334,11 +1375,18 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             _slots = snapshot.InstrumentSlots;
             // Execution belongs to the admitted request. A control reply can describe
             // the Worker immediately before it begins that request.
-            IsAwaitingOperator = snapshot.IsAwaitingOperator;
-            OperatorPromptMessage = snapshot.OperatorPromptMessage;
-            if (_pendingInteraction?.Id != snapshot.PendingInteraction?.Id)
+            var next = snapshot.PendingInteraction is { } described && _closedInteractions.Contains(described.Id) ? null : snapshot.PendingInteraction;
+            var ended = next is null && snapshot.PendingInteraction is not null;
+            IsAwaitingOperator = snapshot.IsAwaitingOperator && !ended;
+            OperatorPromptMessage = ended ? null : snapshot.OperatorPromptMessage;
+            if (_pendingInteraction?.Id != next?.Id)
                 _interactionVersion++;
-            _pendingInteraction = snapshot.PendingInteraction;
+            // Live updates do not advance the prompt version and can overtake a control reply.
+            if (_pendingInteraction is not { } current || next is not { } incoming
+                || incoming.Id != current.Id || incoming.ReadoutSequence >= current.ReadoutSequence)
+            {
+                _pendingInteraction = next;
+            }
         }
 
         return true;
@@ -1739,11 +1787,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private void TryInvalidatePhysicalRecovery(string reason)
     {
         if (_safety is not IPhysicalRunInterlock interlock) return;
-        _ = Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+        PhysicalState.Fail();
         try { interlock.InvalidateRecovery(reason); }
         catch (Exception error)
         {
-            Volatile.Write(ref _physicalUnavailable, 2);
+            Volatile.Write(ref PhysicalState.Unavailable, 2);
             try { _logger.Warning(error, "Station interlock recovery invalidation failed; physical reuse remains locally latched."); }
             catch { /* Diagnostics cannot clear the local physical-unavailable latch. */ }
         }
@@ -1774,6 +1822,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             _pendingInteraction = null;
+            _closedInteractions.Clear();
             _interactionVersion++;
         }
 
@@ -1835,14 +1884,15 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             Verdict = "Aborted",
         };
 
-    internal static void ThrowIfFailed(WorkerEnvelope envelope)
+    internal static void ThrowIfFailed(WorkerEnvelope envelope, WorkerStartupConfiguration? startup = null)
     {
         if (!envelope.Ok)
         {
             var failure = new InvalidOperationException(envelope.Error ?? "OpenTAP worker request failed.");
-            if (envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection && envelope.Payload is not null
+            if (envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection or WorkerProtocol.QueryStationIdentity && envelope.Payload is not null
                 && WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult) is { } result)
             {
+                startup?.RequireSimulationEvidence(result.Summary.Simulation);
                 throw new OpenTapWorkerRunException(result.Summary, failure);
             }
 

@@ -109,6 +109,12 @@ public partial class RunPreparationView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
+    private void OnClearSessionChoice(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: InteractionFieldViewModel { Required: false } field })
+            field.SelectedChoice = null;
+    }
+
     private void OnSessionFieldKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None || _subscribed is null)

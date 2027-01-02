@@ -100,12 +100,74 @@ public sealed class ProgramHandoffTests
         _ = Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(path));
     }
 
-    [Fact]
-    public async Task References_require_both_the_declared_capability_and_the_runtime_guard()
+    [Theory]
+    [InlineData(false, false, "session-fields-v2")]
+    [InlineData(true, false, "bench-references-v1+session-fields-v2")]
+    [InlineData(false, true, "report-plots-v1+session-fields-v2")]
+    [InlineData(true, true, "bench-references-v1+report-plots-v1+session-fields-v2")]
+    [InlineData(false, false, "session-fields-v2+spectrum-frequency-v2", true)]
+    [InlineData(true, false, "bench-references-v1+session-fields-v2+spectrum-frequency-v2", true)]
+    [InlineData(false, true, "report-plots-v1+session-fields-v2+spectrum-frequency-v2", true)]
+    [InlineData(true, true, "bench-references-v1+report-plots-v1+session-fields-v2+spectrum-frequency-v2", true)]
+    public async Task Extended_session_declarations_require_matching_receipts_and_retain_reference_checks(bool references, bool plots, string expected,
+        bool proportional = false)
     {
         using var temp = new TempDataDirectory();
         var source = WriteProgram(temp.Path);
-        File.WriteAllText(Path.Combine(source, Settings), """{"referenceRules":[{}]}""");
+        var fields = """
+            "sessionFields":{"version":2,"fields":[{"id":"variant","label":"Variant","kind":"string","choices":["A","B"]}]}
+            """;
+        if (proportional)
+            fields += ""","spectrumEnvelopes":[{"frequencyBinding":{"mode":"proportional"}}]""";
+        File.WriteAllText(Path.Combine(source, Settings), "{" + (references ? "\"referenceRules\":[{}]," : "") + (plots ? "\"reportPlotPolicy\":{\"typedCap\":8}," : "") + fields + "}");
+        var app = Path.Combine(temp.Path, "app");
+        StationDeployment.StageProgram(Recipe, temp.Path, app);
+        var plan = await StationDeployment.PrepareProgramAsync(app, Id, default);
+        var path = Path.Combine(Path.GetDirectoryName(plan)!, Receipt);
+        var receipt = JsonSerializer.Deserialize(File.ReadAllText(path), BenchHandoffJsonContext.Default.BenchProgramReceipt)!;
+        Assert.Equal(expected, receipt.RequiredOperatorCapability);
+        if (references)
+            Assert.Contains("guard", Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(plan)).Message);
+        else
+            Assert.Equal(receipt, BenchProgramHandoff.ValidateProgram(plan));
+
+        File.WriteAllText(path, JsonSerializer.Serialize(receipt with { RequiredOperatorCapability = "" },
+            BenchHandoffJsonContext.Default.BenchProgramReceipt));
+        _ = Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(plan));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.PrepareProgramAsync(app, Id, default));
+    }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("offset", "spectrum-frequency-v2")]
+    [InlineData("proportional", "spectrum-frequency-v2")]
+    public async Task Measured_references_only_need_the_new_capability_for_explicit_modes(string? mode, string expected)
+    {
+        using var temp = new TempDataDirectory();
+        var source = WriteProgram(temp.Path);
+        var settings = new ProgramSidecar
+        {
+            SpectrumEnvelopes = [new("harmonic", 1, "trace", "dBV", "Test", DateTimeOffset.UnixEpoch, "Track a measured reference",
+                [new(100, 0, -1, 1), new(200, 0, -1, 1)], [new("Band", 100, 200, 1, 2)])
+            {
+                FrequencyBinding = new("ref", "Hz", 1, 500, 100, ProducerStepId: Guid.NewGuid()) { Mode = mode },
+            }],
+        };
+        File.WriteAllText(Path.Combine(source, Settings), JsonSerializer.Serialize(settings, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        var app = Path.Combine(temp.Path, "app");
+        StationDeployment.StageProgram(Recipe, temp.Path, app);
+        var plan = await StationDeployment.PrepareProgramAsync(app, Id, default);
+        Assert.Equal(expected, BenchProgramHandoff.ValidateProgram(plan)!.RequiredOperatorCapability);
+    }
+
+    [Theory]
+    [InlineData("""{"referenceRules":[{}]}""", "bench-references-v1")]
+    [InlineData("""{"referenceRules":[{}],"reportPlotPolicy":{"typedCap":8}}""", "bench-references-v1+report-plots-v1")]
+    public async Task References_require_both_the_declared_capability_and_the_runtime_guard(string json, string capability)
+    {
+        using var temp = new TempDataDirectory();
+        var source = WriteProgram(temp.Path);
+        File.WriteAllText(Path.Combine(source, Settings), json);
         _ = WriteReceipt(source);
         var app = Path.Combine(temp.Path, "app");
         StationDeployment.StageProgram(Recipe, temp.Path, app);
@@ -114,7 +176,9 @@ public sealed class ProgramHandoffTests
         var clean = Path.Combine(temp.Path, "clean");
         StationDeployment.StageProgram(Recipe, temp.Path, clean);
         var plan = await StationDeployment.PrepareProgramAsync(clean, Id, default);
-        Assert.Contains("bench-references-v1", File.ReadAllText(Path.Combine(Path.GetDirectoryName(plan)!, Receipt)));
+        var receipt = JsonSerializer.Deserialize(File.ReadAllText(Path.Combine(Path.GetDirectoryName(plan)!, Receipt)),
+            BenchHandoffJsonContext.Default.BenchProgramReceipt);
+        Assert.Equal(capability, receipt!.RequiredOperatorCapability);
         Assert.Contains("guard", Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(plan)).Message);
     }
 
@@ -176,6 +240,34 @@ public sealed class ProgramHandoffTests
         _ = WriteProgram(temp.Path);
         StationDeployment.StageProgram(Recipe, temp.Path, temp.Path);
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.PrepareProgramAsync(temp.Path, Id, default));
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(65)]
+    public async Task Deployment_validates_plot_defaults_before_writing_a_receipt(int cap)
+    {
+        using var temp = new TempDataDirectory();
+        var source = WriteProgram(temp.Path);
+        File.WriteAllText(Path.Combine(source, Settings), "{\"reportPlotPolicy\":{\"typedCap\":" + cap + "}}");
+        var app = Path.Combine(temp.Path, "app");
+        StationDeployment.StageProgram(Recipe, temp.Path, app);
+        if (cap == 65)
+        {
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.PrepareProgramAsync(app, Id, default));
+            Assert.Empty(Directory.GetFiles(app, Receipt, SearchOption.AllDirectories));
+            return;
+        }
+        var path = await StationDeployment.PrepareProgramAsync(app, Id, default);
+        var receipt = BenchProgramHandoff.ValidateProgram(path)!;
+        Assert.Equal("report-plots-v1", receipt.RequiredOperatorCapability);
+        Assert.Equal(8, ProgramCatalog.FromFile(path).ReportPlotPolicy?.TypedCap);
+        var legacy = receipt with { RequiredOperatorCapability = "" };
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(path)!, Receipt),
+            JsonSerializer.Serialize(legacy, BenchHandoffJsonContext.Default.BenchProgramReceipt));
+        _ = Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(path));
+        Assert.NotNull(ProgramCatalog.FromFile(path).ReferenceDeclarationError);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.PrepareProgramAsync(app, Id, default));
     }
 
     private static string WriteProgram(string root)

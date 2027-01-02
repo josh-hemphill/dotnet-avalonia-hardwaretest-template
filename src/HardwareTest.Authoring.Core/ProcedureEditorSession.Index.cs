@@ -17,6 +17,23 @@ public sealed partial class ProcedureEditorSession
     // Empty tables may acquire rows later, so check their children too.
     private static void ValidateTableKeys(ProcedureDataEditor file)
     {
+        var headers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var header in file.HeaderFields)
+        {
+            if (!headers.Add(header.Key))
+            {
+                throw new AuthoringWorkspaceException(
+                    $"Duplicate header field key '{header.Key}' in the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+            }
+        }
+        foreach (var table in file.Tables)
+        {
+            if (headers.Contains(table.Key))
+            {
+                throw new AuthoringWorkspaceException(
+                    $"Root table key '{table.Key}' conflicts with a header field key in the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+            }
+        }
         var pending = new Stack<IReadOnlyList<ProcedureTableEditor>>();
         var visited = new HashSet<IReadOnlyList<ProcedureTableEditor>>(ReferenceEqualityComparer.Instance);
         pending.Push(file.Tables);
@@ -31,7 +48,36 @@ public sealed partial class ProcedureEditorSession
                     throw new AuthoringWorkspaceException(
                         $"Duplicate table key '{table.Key}' in the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
                 }
-                if (table.Children is { Count: > 0 } children) pending.Push(children);
+                var identities = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var identity in table.IdentityFields)
+                {
+                    if (!identities.Add(identity))
+                    {
+                        throw new AuthoringWorkspaceException(
+                            $"Duplicate identity key '{identity}' in table '{table.Key}' of the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+                    }
+                }
+                var fields = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var field in table.Fields)
+                {
+                    if (!fields.Add(field.Key))
+                    {
+                        throw new AuthoringWorkspaceException(
+                            $"Duplicate field key '{field.Key}' in table '{table.Key}' of the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+                    }
+                }
+                if (table.Children is { Count: > 0 } children)
+                {
+                    foreach (var child in children)
+                    {
+                        if (fields.Contains(child.Key) || identities.Contains(child.Key))
+                        {
+                            throw new AuthoringWorkspaceException(
+                                $"Child table key '{child.Key}' conflicts with a field or identity key in table '{table.Key}' of the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+                        }
+                    }
+                    pending.Push(children);
+                }
             }
         }
     }

@@ -9,6 +9,23 @@ public static class BasicExecutionLimits
     public const int MaximumRepeatCount = 1_000;
     public const long MaximumAcquisitionDwellMilliseconds = 10 * 60 * 1_000;
 
+    /// Waits are counted and recorded in milliseconds.
+    public const double MinimumWaitSeconds = 0.001;
+    public const double MaximumWaitSeconds = 30 * 60;
+
+    /// All waits and timed acquisitions of one run together, repeats included.
+    public const long MaximumPlannedDwellMilliseconds = 30L * 60 * 1_000;
+
+    public static bool IsValidWait(double seconds)
+        => seconds is >= MinimumWaitSeconds and <= MaximumWaitSeconds;
+
+    /// What a wait counts toward <see cref="MaximumPlannedDwellMilliseconds"/>. Decimal, because 16.1 * 1000 is above 16100 in binary.
+    public static long WaitMilliseconds(double seconds)
+    {
+        ValidateWait(seconds, nameof(seconds));
+        return (long)decimal.Ceiling((decimal)seconds * 1_000);
+    }
+
     public static bool IsValidSampleCount(int value)
         => value is >= 1 and <= MaximumSampleCount;
 
@@ -49,6 +66,17 @@ public static class BasicExecutionLimits
                 parameterName,
                 value,
                 $"The value must be between 1 and {MaximumSampleCount}.");
+        }
+    }
+
+    public static void ValidateWait(double seconds, string parameterName)
+    {
+        if (!IsValidWait(seconds))
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                seconds,
+                FormattableString.Invariant($"The wait must take {MinimumWaitSeconds} to {MaximumWaitSeconds} seconds."));
         }
     }
 

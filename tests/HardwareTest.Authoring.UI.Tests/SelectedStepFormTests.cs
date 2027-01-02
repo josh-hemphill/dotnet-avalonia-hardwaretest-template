@@ -1,7 +1,9 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 using Xunit;
 
 namespace HardwareTest.Authoring.UI.Tests;
@@ -98,6 +100,56 @@ public sealed class SelectedStepFormTests
         vm.RepeatCount = "3";
         Assert.Equal(3, vm.SelectedRepeat!.Count);
 
+    }
+
+    [AvaloniaFact]
+    public async Task Timed_wait_form_edits_a_wait_between_test_steps()
+    {
+        using var fixture = Open();
+        var vm = fixture.ViewModel;
+        vm.CreateDemoProgram("wait-form");
+        vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Acquire);
+        vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Wait);
+        vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.BandScalar);
+        vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => row.Kind == SequenceRowKind.Wait));
+        AuthoringUiFixture.Drain();
+        Assert.False(fixture.Control<Expander>("Operator display selected step").IsEffectivelyVisible);
+        fixture.Type(fixture.Control<TextBox>("Message to the operator"), "The chamber is settling.");
+        fixture.Type(fixture.Control<TextBox>("Wait time (seconds)"), "0");
+        Assert.Contains("from 0.001 to 1800", vm.WaitDurationError);
+        // The finding names the field in plain words and opens it.
+        await fixture.WaitForReadinessAsync();
+        Assert.StartsWith("Wait time: ", vm.SelectedStepErrors, StringComparison.Ordinal);
+        var finding = Assert.Single(vm.EditingIssues, issue => issue.Code == AuthoringCompileCodes.WaitDuration);
+        Assert.True(fixture.Window!.GetVisualDescendants().OfType<SelectedStepInspectorView>().Single().FocusFinding(vm.NavigateEditingIssue(finding)!));
+        Assert.True(fixture.Control<TextBox>("Wait time (seconds)").IsFocused);
+        fixture.Type(fixture.Control<TextBox>("Wait time (seconds)"), "90");
+        Assert.Empty(vm.SelectedStepErrors);
+        fixture.Control<ComboBox>("Operator can skip").SelectedItem = "While waiting";
+        fixture.Control<ComboBox>("Operator can pause").SelectedItem = "Finish the wait, then pause";
+        AuthoringUiFixture.Drain();
+        Assert.Equal(new TimedWaitDraft("Timed Wait", "The chamber is settling.", 90, WaitSkipPolicy.WhileWaiting, WaitPausePolicy.AfterWait),
+            Assert.IsType<WaitNode>(vm.SelectedMeasure).Wait);
+        Capture(fixture.Window!, "authoring-timed-wait");
+
+        vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => row.Kind == SequenceRowKind.Metric));
+        AuthoringUiFixture.Drain();
+        Assert.False(fixture.Control<TextBox>("Message to the operator").IsEffectivelyVisible);
+        vm.SelectSequence(vm.SequenceItems.ToList().FindIndex(row => row.Kind == SequenceRowKind.Wait));
+        AuthoringUiFixture.Drain();
+        Assert.Equal("Finish the wait, then pause", fixture.Control<ComboBox>("Operator can pause").SelectedItem);
+    }
+
+    private static void Capture(Window window, string name)
+    {
+        var directory = Environment.GetEnvironmentVariable("HARDWARETEST_UI_EVIDENCE_DIRECTORY");
+        if (string.IsNullOrWhiteSpace(directory)) return;
+        _ = Directory.CreateDirectory(directory);
+        Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick(3);
+        AuthoringUiFixture.Drain();
+        using var frame = Avalonia.Headless.HeadlessWindowExtensions.CaptureRenderedFrame(window);
+        Assert.NotNull(frame);
+        frame.Save(Path.Combine(directory, name + ".png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
     }
 
     [AvaloniaFact]

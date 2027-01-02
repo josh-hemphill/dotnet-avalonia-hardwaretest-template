@@ -11,20 +11,23 @@ public partial class OperatorSessionPanelViewModel
 {
     internal const string CustomFieldPrefix = "custom:";
     private string? _fieldProgram;
+    private string? _fieldProgramPath;
     private IReadOnlyList<ProgramSessionField> _fieldDefinitions = [];
 
     public ObservableCollection<InteractionFieldViewModel> CustomSessionFields { get; } = [];
 
     private void RefreshCustomSessionFields(ProgramRequirements requirements)
     {
-        var programId = _getSelectedProgram()?.Id;
-        if (string.Equals(_fieldProgram, programId, StringComparison.OrdinalIgnoreCase)
+        var program = _getSelectedProgram();
+        if (string.Equals(_fieldProgram, program?.Id, StringComparison.OrdinalIgnoreCase)
+            && _fieldProgramPath == program?.Path
             && _fieldDefinitions.SequenceEqual(requirements.SessionFields))
         {
             return;
         }
 
-        _fieldProgram = programId;
+        _fieldProgram = program?.Id;
+        _fieldProgramPath = program?.Path;
         _fieldDefinitions = [.. requirements.SessionFields];
         CustomSessionFields.Clear();
         if (ProgramSessionField.DeclarationError(_fieldDefinitions) is not null) return;
@@ -35,9 +38,9 @@ public partial class OperatorSessionPanelViewModel
                 Id = field.Id,
                 Label = field.Label,
                 Required = field.Required,
-                Kind = field.Kind == ProgramSessionField.Number ? OperatorInteractionFieldKind.Number : OperatorInteractionFieldKind.String,
-                Choices = field.Kind == ProgramSessionField.Boolean ? ["true", "false"] : [],
-                ValidationHint = field.Kind == ProgramSessionField.Number ? "Use a decimal point." : null,
+                Kind = field.IsNumeric() ? OperatorInteractionFieldKind.Number : OperatorInteractionFieldKind.String,
+                Choices = field.Kind == ProgramSessionField.Boolean ? ["true", "false"] : field.Choices ?? [],
+                ValidationHint = field.InputHint(),
             }));
         }
     }

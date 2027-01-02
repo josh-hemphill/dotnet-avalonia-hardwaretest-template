@@ -41,6 +41,8 @@ public partial class SettingsViewModel : ReactiveObject
     /// Test seam: routes debounce UI work synchronously instead of through the Avalonia dispatcher.
     public Action<Action>? UiScheduler { get; set; }
 
+    private readonly IStationIdnStore? _identities;
+
     public SettingsViewModel(
         ISettingsStore settingsStore,
         IOpenTapHostCatalog hostCatalog,
@@ -53,9 +55,11 @@ public partial class SettingsViewModel : ReactiveObject
         IEnumerable<IShellApplication>? shellApplications = null,
         SerialFenceRecovery? serialRecovery = null,
         RestorationRecovery? restorationRecovery = null,
-        ElectricalRecovery? electricalRecovery = null)
+        ElectricalRecovery? electricalRecovery = null,
+        IStationIdnStore? identities = null)
     {
         _settingsStore = settingsStore;
+        _identities = identities;
         _hostCatalog = hostCatalog;
         _operatorSession = operatorSession;
         _visaModeController = visaModeController;
@@ -78,6 +82,7 @@ public partial class SettingsViewModel : ReactiveObject
         EmbedPlotsInReport = s.EmbedPlotsInReport;
         LoadReportPlotSettings(s);
         ExportOpenTapResults = s.ExportOpenTapResults;
+        TraceInstrumentIo = s.TraceInstrumentIo;
         ShowDutHistoryOnRun = s.ShowDutHistoryOnRun;
         IsEngineerDebugMode = s.IsEngineerDebugMode;
         OperatorSessionIdleMinutes = OperatorSessionIdle.ClampMinutes(s.OperatorSessionIdleMinutes);
@@ -125,6 +130,7 @@ public partial class SettingsViewModel : ReactiveObject
         ThemePreferenceReadOnly = settingsStore.IsOverridden(nameof(AppSettings.ThemePreference));
         EmbedPlotsInReportReadOnly = settingsStore.IsOverridden(nameof(AppSettings.EmbedPlotsInReport));
         ExportOpenTapResultsReadOnly = settingsStore.IsOverridden(nameof(AppSettings.ExportOpenTapResults));
+        TraceInstrumentIoReadOnly = settingsStore.IsOverridden(nameof(AppSettings.TraceInstrumentIo));
         ShowDutHistoryOnRunReadOnly = settingsStore.IsOverridden(nameof(AppSettings.ShowDutHistoryOnRun));
         IsEngineerDebugModeReadOnly = settingsStore.IsOverridden(nameof(AppSettings.IsEngineerDebugMode));
         OperatorSessionIdleMinutesReadOnly =
@@ -177,6 +183,18 @@ public partial class SettingsViewModel : ReactiveObject
 
         PropertyChanged += (_, args) =>
         {
+            // Inheritance choices are drafts until Save all settings, like the numeric limit.
+            if (args.PropertyName is nameof(UseProgramEmbedding) or nameof(UseProgramPlotCap)
+                or nameof(UseProgramLogFrequency) or nameof(UseProgramAcceptancePriority))
+            {
+                return;
+            }
+
+            if (args.PropertyName == nameof(EmbedPlotsInReport) && !EmbedPlotsInReportReadOnly)
+            {
+                UseProgramEmbedding = false;
+            }
+
             // Checklist selection, approval and PIN entry are transient, never station edits.
             if (args.PropertyName is nameof(ShowRestoration) or nameof(PhysicallyRestored) or nameof(RestorationBusy)
                 or nameof(RestorationStatus) or nameof(RestorationPin) or nameof(RestorationReason)
@@ -217,6 +235,7 @@ public partial class SettingsViewModel : ReactiveObject
                 or nameof(SyslogHostReadOnly) or nameof(SyslogPortReadOnly)
                 or nameof(PlotRefreshHzReadOnly) or nameof(ThemePreferenceReadOnly)
                 or nameof(EmbedPlotsInReportReadOnly) or nameof(ExportOpenTapResultsReadOnly)
+                or nameof(TraceInstrumentIoReadOnly)
                 or nameof(ShowDutHistoryOnRunReadOnly) or nameof(IsEngineerDebugModeReadOnly)
                 or nameof(OperatorSessionIdleMinutesReadOnly)
                 or nameof(OperatorSessionIdleWarnPercentReadOnly)
@@ -317,6 +336,7 @@ public partial class SettingsViewModel : ReactiveObject
     [Reactive] private string _themePreference = "System";
     [Reactive] private bool _embedPlotsInReport = true;
     [Reactive] private bool _exportOpenTapResults;
+    [Reactive] private bool _traceInstrumentIo;
     [Reactive] private bool _showDutHistoryOnRun;
     [Reactive] private bool _isEngineerDebugMode;
     [Reactive] private bool _allowOsFolderBrowse;
@@ -346,6 +366,7 @@ public partial class SettingsViewModel : ReactiveObject
     [Reactive] private bool _themePreferenceReadOnly;
     [Reactive] private bool _embedPlotsInReportReadOnly;
     [Reactive] private bool _exportOpenTapResultsReadOnly;
+    [Reactive] private bool _traceInstrumentIoReadOnly;
     [Reactive] private bool _showDutHistoryOnRunReadOnly;
     [Reactive] private bool _isEngineerDebugModeReadOnly;
     [Reactive] private bool _operatorSessionIdleMinutesReadOnly;
@@ -378,15 +399,19 @@ public partial class SettingsViewModel : ReactiveObject
     private void RefreshPackages()
     {
         Packages.Clear();
-        foreach (var pkg in _hostCatalog.ListInstalledPackages())
-        {
-            Packages.Add(pkg);
-        }
-
         PluginDirectories.Clear();
-        foreach (var dir in _hostCatalog.ListPluginDirectories())
+        try
         {
-            PluginDirectories.Add(dir);
+            foreach (var pkg in _hostCatalog.ListInstalledPackages()) Packages.Add(pkg);
+            foreach (var dir in _hostCatalog.ListPluginDirectories()) PluginDirectories.Add(dir);
+        }
+        catch (Exception error)
+        {
+            // Not loaded: opening Settings again retries.
+            _packagesLoaded = false;
+            Packages.Clear();
+            Status = "Instrument package list unavailable. " + error.Message;
+            return;
         }
 
         _packagesLoaded = true;

@@ -277,28 +277,10 @@ public partial class StationOverridesViewModel : ReactiveObject
     /// Resolves explicit per-plan slot resources for this station.
     public StationProfile BuildStationProfile()
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var planId = _getSelectedProgram()?.Id ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(planId))
-        {
-            return new StationProfile(map);
-        }
-
-        foreach (var ov in _settings.PlanSlotOverrides.Where(o =>
-                     string.Equals(o.PlanId, planId, StringComparison.OrdinalIgnoreCase)))
-        {
-            if (string.IsNullOrWhiteSpace(ov.Resource))
-            {
-                continue;
-            }
-
-            if (!string.IsNullOrWhiteSpace(ov.SlotName))
-            {
-                map[ov.SlotName] = ov.Resource;
-            }
-        }
-
-        return new StationProfile(map);
+        var planId = _getSelectedProgram()?.Id;
+        return string.IsNullOrWhiteSpace(planId)
+            ? new StationProfile(new Dictionary<string, string>())
+            : new StationProfile(StationDeviceContext.SavedSlotAddresses(planId, _settings.PlanSlotOverrides));
     }
 
     public void ApplyDebugPatch() => ApplyDebugPatchCore(preparingRun: false);

@@ -5,8 +5,8 @@ using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Logging;
 using HardwareTest.Core.Settings;
 using HardwareTest.Crash;
-using HardwareTest.OpenTap.Host;
 using HardwareTest.MachinePolicy;
+using HardwareTest.OpenTap.Host;
 using ReactiveUI.Avalonia;
 using Serilog;
 
@@ -36,6 +36,11 @@ internal static class Program
                 if (inspection is ["--deployment-validate" or "--deployment-validate-native", _, ..]
                     && Path.GetFileName(image) == ".validator")
                 {
+                    if (inspection.Contains(VisaPreflightCommand.Option, StringComparer.Ordinal))
+                    {
+                        Console.Error.WriteLine("VISA verification unavailable during build inspection. Check the installed station.");
+                        return 2;
+                    }
                     var staged = Path.Combine(Path.GetDirectoryName(image)!, "app");
                     if (DeploymentSmokeCommand.TryRun(inspection, staged, out var validation)) return validation;
                 }
@@ -53,6 +58,8 @@ internal static class Program
             Console.Error.WriteLine("Protected station policy rejected this Operator: " + error.Message);
             return 1;
         }
+        if (args is [VisaPreflightCommand.Worker, var controllers])
+            return VisaPreflightCommand.RunWorker(AppContext.BaseDirectory, controllers, Console.Out);
         if (DeploymentSmokeCommand.TryRun(args, AppContext.BaseDirectory, out var smokeExitCode)) return smokeExitCode;
         try { args = OfflineBenchStartup.PrepareArguments(args, AppContext.BaseDirectory); }
         catch (Exception error)
@@ -97,10 +104,21 @@ internal static class Program
             buildInfo.RuntimeIdentifier,
             buildInfo.OpenTapEngineVersion ?? "n/a");
 
-        store.LoadAsync(
-            AppSettingsEnvironmentBinder.ReadEnvironment(),
-            parsed.Overlays,
-            warn: message => Log.Warning("{ConfigWarning}", message)).GetAwaiter().GetResult();
+        try
+        {
+            store.LoadAsync(
+                AppSettingsEnvironmentBinder.ReadEnvironment(),
+                parsed.Overlays,
+                warn: message => Log.Warning("{ConfigWarning}", message)).GetAwaiter().GetResult();
+        }
+        catch (InvalidDataException error)
+        {
+            // Never fall back to other instruments when a scripted station's settings conflict.
+            Log.Error(error, "The station settings conflict.");
+            Console.Error.WriteLine("Operator did not start. " + error.Message
+                + " Check settings.json, HARDWARETEST_ environment variables and command-line options.");
+            return 1;
+        }
 
         try
         {
@@ -132,6 +150,9 @@ internal static class Program
 
             return PlanContractCli.Run([parsed.ValidatePlanPath], store.AppSettings, Console.Out);
         }
+
+        // The commands above print to the console, so only the app itself uses the saved log settings.
+        _ = logging.ApplySettings(store.AppSettings);
 
 #if DEBUG
         if (!string.IsNullOrWhiteSpace(parsed.SimulateCrash))
@@ -170,7 +191,7 @@ internal static class Program
         catch (Exception ex)
         {
             CrashHandler.Capture(ex, isFatal: true, source: "Program.Main");
-            Log.Fatal(ex, "Application terminated unexpectedly");
+            // The process hook logs the fatal entry, as for a crash on any other thread.
             throw;
         }
     }

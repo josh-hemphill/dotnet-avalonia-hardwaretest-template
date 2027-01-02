@@ -10,7 +10,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     private Guid? _destinationSelectedNode;
 
     public string NewSectionName { get; set => SetField(ref field, value); } = string.Empty;
-    public bool HasSectionEditor => SelectedMeasure is SectionNode;
+    public bool HasSectionEditor => SelectedSequence?.IsSection == true && SelectedMeasure is SectionNode;
     public bool CanToggleSelectedSection => SelectedSequence?.IsSection == true;
     public string SelectedSectionToggleLabel => SelectedSequence?.SectionToggleLabel ?? "Collapse section";
     public IReadOnlyList<AuthoringSectionDestination> SectionDestinations
@@ -58,12 +58,6 @@ public sealed partial class AuthoringWorkspaceViewModel
         foreach (var row in rows) row.IsExpanded = row.NodeId is not { } id || !_collapsedSectionIds.Contains(id);
         return rows.Where(row => row.Section != SequenceSection.Measure || !hiddenParents.Any(parent =>
             row.IndexPath.Count > parent.IndexPath.Count && row.IndexPath.Take(parent.IndexPath.Count).SequenceEqual(parent.IndexPath))).ToArray();
-    }
-    private SequenceRow? EndOfSelectedSection()
-    {
-        if (SelectedSequence is not { Section: SequenceSection.Measure } selected) return null;
-        return AuthoringSequence.Flatten(SelectedProgram).LastOrDefault(row => row.IsSection &&
-            row.IndexPath.Count <= selected.IndexPath.Count && selected.IndexPath.Take(row.IndexPath.Count).SequenceEqual(row.IndexPath));
     }
     private void RaiseSectionProperties()
     {

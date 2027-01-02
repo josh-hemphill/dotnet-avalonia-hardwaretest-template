@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>HardwareTest.FormulaEngine</RootNamespace>
+    <Description>Shared series statistics and formula engine for bench steps, previews and run history. No OpenTAP, Avalonia or station dependencies.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Parlot" />
+  </ItemGroup>
+</Project>

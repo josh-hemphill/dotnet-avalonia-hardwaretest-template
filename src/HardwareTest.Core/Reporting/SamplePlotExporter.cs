@@ -12,7 +12,7 @@ public static class SamplePlotExporter
     /// Writes a channel line chart under the run plots folder. Returns path or null.
     public static string? ExportChannelPng(TestRunRecord run, string channel, string outputDirectory)
     {
-        var samples = run.Samples
+        var samples = run.Samples.Where(sample => !sample.IsSkipped)
             .Where(s => string.Equals(s.EffectiveMetricKey, channel, StringComparison.OrdinalIgnoreCase)
                         || string.Equals(s.Channel, channel, StringComparison.OrdinalIgnoreCase))
             .OrderBy(s => s.Timestamp)
@@ -32,7 +32,7 @@ public static class SamplePlotExporter
 
     public static IReadOnlyList<string> ExportAllChannels(TestRunRecord run, string outputDirectory)
     {
-        var channels = run.Samples
+        var channels = run.Samples.Where(sample => !sample.IsSkipped)
             .Select(s => s.EffectiveMetricKey)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();

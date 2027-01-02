@@ -9,6 +9,7 @@ using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Core.Storage;
 using HardwareTest.Core.Text;
@@ -53,26 +54,44 @@ public sealed partial class RunExecutionViewModel
         var station = PrepareStation(target, overlay);
         if (station is null) return;
 
+        var dut = _session.ToDutIdentity();
+        var sessionId = _session.SessionId;
+        var operatorName = _session.OperatorName;
+
+        // A previous debug selection can leave a temporary binding on a reused
+        // plan. Restore the requested addresses and their diagnostics together
+        // before evaluating readiness, without reloading other live step edits.
+        bool HasStaleBinding()
+        {
+            return _station.InstrumentSlots.Any(slot => slot.ProjectedOverride is { } previous
+                && previous != station.SlotToResource.GetValueOrDefault(slot.Name));
+        }
+        var resetBindings = HasStaleBinding();
+        if (resetBindings)
+        {
+            await _station.ApplyStationAndDutAsync(station, dut, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (HasStaleBinding())
+            {
+                throw new InvalidOperationException("A temporary station binding is still active. Reload the program before running.");
+            }
+        }
+
+        var participants = StationParticipants(target, program.SelectionIncludesCleanup, listRequest);
         var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
         {
-            var resource = s.ResourceName?.Trim() ?? string.Empty;
-            if (station.SlotToResource.TryGetValue(s.Name, out var byName)
-                && !string.IsNullOrWhiteSpace(byName))
-            {
-                resource = byName.Trim();
-            }
-
             return new StationSlotSnapshot
             {
                 SlotName = s.Name,
                 PlanId = program.Id,
                 RoleHint = s.RoleHint,
                 TypeName = s.TypeName,
-                ConfigurationIssue = s.ConfigurationIssue,
+                ConfigurationIssue = s.StationIssueStepIds is { Length: > 0 } ids && !ids.Any(participants.Contains)
+                    ? string.Empty : s.ConfigurationIssue,
                 // A raw plan may defer commissioning to station inventory. Do not
                 // promote its advisory warning into a pre-composition Run blocker.
                 // The Worker validates effective bindings for actual participants.
-                EffectiveResource = resource,
+                EffectiveResource = station.EffectiveResource(s),
             };
         }).ToList();
         var readiness = StationReadinessEvaluator.Evaluate(
@@ -91,10 +110,10 @@ public sealed partial class RunExecutionViewModel
             ? await referenceBoard.FreezeBenchReferencesAsync(program, selectionOnly, listRequest?.Roots).ConfigureAwait(false) : null;
         if (references is not null)
             station = station with { ReferenceAcceptancePrepared = true, ReferenceAcquisition = references.IsAcquisition };
-        var dut = _session.ToDutIdentity();
-        var sessionId = _session.SessionId;
-        var operatorName = _session.OperatorName;
-        await _station.ApplyStationAndDutAsync(station, dut, cancellationToken).ConfigureAwait(false);
+        if (!resetBindings || references is not null)
+        {
+            await _station.ApplyStationAndDutAsync(station, dut, cancellationToken).ConfigureAwait(false);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         _session.TouchActivity();
 
@@ -107,9 +126,12 @@ public sealed partial class RunExecutionViewModel
             ?? throw new IOException("Could not reserve this run's evidence directory.");
         var training = Training;
         var scripted = training && _settings.NativeGpibSimulation is { };
-        var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
+        var selected = scripted && _settings.NativeGpibSimulation is { IsMapped: true } map ? map.Select(program.Id) : null;
+        var simulation = scripted ? new RunSimulationEvidence("native-gpib",
+            selected?.Sha256 ?? _settings.NativeGpibSimulation!.Sha256, selected?.Scenario) : null;
         List<string> reportKinds = scripted || diagnostic ? [ReportKinds.Status] : [.. program.ReportKinds];
         var defaultReportKind = scripted || diagnostic ? ReportKinds.Status : program.DefaultReportKind;
+        var plotPolicy = ReportPlotPolicy.FromSettings(_settings, program.ReportPlotPolicy);
         var reportTemplates = scripted || diagnostic ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         VerifyAdmission(program, gate);
@@ -141,6 +163,7 @@ public sealed partial class RunExecutionViewModel
             DefaultReportKind = defaultReportKind,
             Simulation = simulation,
             ReportTemplates = reportTemplates,
+            InitialPlotPolicy = plotPolicy,
             OperatorName = operatorName,
             StartedAt = startedAt,
             Result = RunResult.Unknown,
@@ -153,12 +176,15 @@ public sealed partial class RunExecutionViewModel
         await _host.RunOnUiAsync(() =>
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
+            if (selectionOnly || diagnostic) return;
+            _stepTree.StartFullRun();
+            _host.SyncHierarchyLive();
         }).ConfigureAwait(false);
         OpenTapRunSummary summary;
         try
         {
             VerifyAdmission(program, gate);
-            summary = await ExecuteVerifiedAsync(admission, runId, cancellationToken).ConfigureAwait(false);
+            summary = await ExecuteVerifiedAsync(admission, runId, simulation, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception error)
         {
@@ -211,15 +237,16 @@ public sealed partial class RunExecutionViewModel
 
         // A completed worker reply consumes the confirmed DUT even when its verdict was inconclusive.
         var terminal = summary.CompletedAt != default || summary.Result is RunResult.Passed or RunResult.Failed
-            or RunResult.Error or RunResult.Cancelled;
+            or RunResult.Error or RunResult.Cancelled or RunResult.Skipped;
         var interrupted = summary.DeliveryFailed || summary.WorkerLoss is not null || !terminal
+            || SkippedWithoutSteps(summary)
             || (summary.Steps.Count == 0 && summary.Result is RunResult.Unknown or RunResult.Cancelled or RunResult.Error);
         UpdateAttempts(admission.Evidence, interrupted ? [] : summary.Steps);
 
         var unknownOrInterrupted = summary.Result == RunResult.Unknown || interrupted;
         await _host.RunOnUiAsync(() =>
         {
-            PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
+            PublishRunOutcome(selectionOnly, diagnostic, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
             if (references?.IsAcquisition == true && !unknownOrInterrupted)
@@ -286,6 +313,7 @@ public sealed partial class RunExecutionViewModel
             DefaultReportKind = defaultReportKind,
             Simulation = summary.Simulation ?? simulation,
             ReportTemplates = reportTemplates,
+            InitialPlotPolicy = plotPolicy,
             OperatorName = operatorName,
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,

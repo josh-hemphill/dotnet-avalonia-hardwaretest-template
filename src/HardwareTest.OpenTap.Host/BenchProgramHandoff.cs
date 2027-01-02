@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Xml.Linq;
+using HardwareTest.Core.Settings;
 
 namespace HardwareTest.OpenTap.Host;
 
@@ -23,6 +24,13 @@ public static class BenchProgramHandoff
     public const string ReceiptFileName = "bench-program.json";
 
     public static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    internal static string RequiredCapability(byte[] settings)
+    {
+        using var reader = new StreamReader(new MemoryStream(settings), new System.Text.UTF8Encoding(false, true));
+        using var document = JsonDocument.Parse(reader.ReadToEnd());
+        return ProgramReportContract.RequiredCapability(document.RootElement);
+    }
 
     public static void RequireCustomPlanId(string id)
     {
@@ -76,8 +84,7 @@ public static class BenchProgramHandoff
         }
     }
 
-    /// Legacy loose plans remain supported; a present receipt must match both files.
-    public static BenchProgramReceipt? ValidateProgram(string planPath)
+    internal static BenchProgramReceipt? ReadReceipt(string planPath)
     {
         var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(planPath))!, ReceiptFileName);
         if (!File.Exists(path)) return null;
@@ -85,7 +92,7 @@ public static class BenchProgramHandoff
             ?? throw new InvalidOperationException("The bench handoff receipt is empty. Prepare and copy the complete program again.");
         if (receipt.SchemaVersion != 1)
             throw new InvalidOperationException("This bench handoff receipt uses an unsupported version. Prepare the program with a supported authoring app.");
-        if (receipt.RequiredOperatorCapability is not ("" or "bench-references-v1"))
+        if (!ProgramReportContract.IsSupported(receipt.RequiredOperatorCapability))
             throw new InvalidOperationException("This program requires operator features that this app does not support. Use the matching operator app and authoring build.");
         RequireCustomPlanId(receipt.PlanId);
         if (receipt.PlanId != Path.GetFileNameWithoutExtension(planPath)
@@ -94,14 +101,26 @@ public static class BenchProgramHandoff
             throw new InvalidOperationException("The bench handoff receipt belongs to another program. Copy the complete prepared program folder again.");
         }
 
+        return receipt;
+    }
+
+    /// Legacy loose plans remain supported. A present receipt must match both files.
+    public static BenchProgramReceipt? ValidateProgram(string planPath)
+    {
+        var receipt = ReadReceipt(planPath);
+        if (receipt is null) return null;
         var sidecar = Path.ChangeExtension(planPath, ".program.json");
-        if (!File.Exists(sidecar) || Hash(File.ReadAllBytes(planPath)) != receipt.PlanSha256
-            || Hash(File.ReadAllBytes(sidecar)) != receipt.SidecarSha256)
+        var sidecarBytes = File.Exists(sidecar) ? File.ReadAllBytes(sidecar) : null;
+        if (sidecarBytes is null || Hash(File.ReadAllBytes(planPath)) != receipt.PlanSha256
+            || Hash(sidecarBytes) != receipt.SidecarSha256)
         {
             throw new InvalidOperationException("The compiled plan and operator settings do not match their bench receipt. Prepare and copy the complete program folder again.");
         }
 
-        if (receipt.RequiredOperatorCapability == "bench-references-v1")
+        if (RequiredCapability(sidecarBytes) != receipt.RequiredOperatorCapability)
+            throw new InvalidOperationException("The bench receipt does not declare the required Operator features. Prepare the complete program again.");
+
+        if (receipt.RequiredOperatorCapability.Split('+').Contains(ProgramReportContract.References))
         {
             var guard = typeof(Plugins.Basic.RequireOperatorReferenceAcceptanceStep).FullName;
             var hasGuard = XDocument.Load(planPath).Descendants().Attributes()
@@ -113,10 +132,21 @@ public static class BenchProgramHandoff
         return receipt;
     }
 
+    private static string DescribeCapability(string capability)
+        => string.Join(" and ", capability.Split('+').Select(feature => feature switch
+        {
+            ProgramReportContract.References => "Golden-reference acceptance",
+            ProgramReportContract.Plots => "Program report plot defaults",
+            ProgramSessionFormat.Extended => "Constrained session fields (v2)",
+            ProgramSessionFormat.Frequency => "Spectrum frequency modes (v2)",
+            "" => "Standard program execution",
+            _ => "Unsupported",
+        }));
+
     public static string Describe(BenchProgramReceipt receipt)
         => $"Program: {receipt.PlanId}\nExport: {receipt.ExportId}\nPrepared: {receipt.ExportedAt:O}\n"
             + $"Source revision: {receipt.SourceRevision?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "Imported compiled files"}\n"
-            + $"Required operator features: {(receipt.RequiredOperatorCapability == "bench-references-v1" ? "Golden-reference acceptance" : "Standard program execution")}\n"
+            + $"Required operator features: {DescribeCapability(receipt.RequiredOperatorCapability)}\n"
             + $"Plan SHA-256: {receipt.PlanSha256}\nSettings SHA-256: {receipt.SidecarSha256}";
 }
 

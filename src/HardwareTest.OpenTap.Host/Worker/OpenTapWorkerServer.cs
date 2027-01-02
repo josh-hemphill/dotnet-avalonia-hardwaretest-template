@@ -19,8 +19,8 @@ public static class OpenTapWorkerServer
         => RunCoreAsync(input, output, cancellationToken, null, null);
     internal static Task RunIsolatedAsync(Stream input, Stream output, Action expire,
         Func<AppSettings, WorkerTransportComposition>? fixtureComposition = null,
-        Action<string?>? machineScopeValidator = null)
-        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire,
+        Action<string?>? machineScopeValidator = null, Action<OpenTapRunControlState>? beforeRunDispatch = null)
+        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, beforeRunDispatch, expire,
             machineScopeValidator: machineScopeValidator);
 
     internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
@@ -152,6 +152,7 @@ public static class OpenTapWorkerServer
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);
                         var snapshot = requireSnapshot();
+                        snapshot.EffectiveNativeGpibSimulationScenario = session.NativeGpibSimulationScenario;
                         snapshot.EffectiveNativeGpibSimulationDigest = session.NativeGpibSimulationDigest;
                         snapshot.EffectiveNativeGpibInterfaceClear = session.NativeGpibInterfaceClearEnabled;
                         snapshot.MachinePolicyDigest = policy?.Digest;
@@ -223,74 +224,38 @@ public static class OpenTapWorkerServer
                     }
 
                 case WorkerProtocol.LoadPlan:
-                    {
-                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPathRequest)
-                                  ?? throw new InvalidOperationException("loadPlan requires a path.");
-                        await requireSession().LoadPlanAsync(req.Path).ConfigureAwait(false);
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                        return;
-                    }
-
                 case WorkerProtocol.LoadSample:
-                    await requireSession().LoadSampleProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadBoardDemo:
-                    await requireSession().LoadBoardDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadSweepDemo:
-                    await requireSession().LoadSweepDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadTimingDemo:
-                    await requireSession().LoadTimingDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadEnvelopeSweepDemo:
-                    await requireSession().LoadEnvelopeSweepDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadStationHealthDemo:
-                    await requireSession().LoadStationHealthDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadPlanShape:
                     {
-                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerFixtureRequest)
-                                  ?? throw new InvalidOperationException("loadPlanShape requires a fixture name.");
-                        await requireSession().LoadPlanShapeAsync(req.FixtureFileName).ConfigureAwait(false);
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPlanLoadRequest);
+                        var session = requireSession();
+                        // The mutation gate excludes settings changes, edits and runs. Scope
+                        // incoming declarations to this load, including when the load fails.
+                        var settings = getSettings();
+                        var previous = settings.PlanSlotOverrides;
+                        try
+                        {
+                            settings.PlanSlotOverrides = request?.PlanSlotOverrides ?? previous;
+                            await (method switch
+                            {
+                                WorkerProtocol.LoadPlan => session.LoadPlanAsync(request?.Path ?? throw new InvalidOperationException("loadPlan requires a path.")),
+                                WorkerProtocol.LoadSample => session.LoadSampleProgramAsync(),
+                                WorkerProtocol.LoadBoardDemo => session.LoadBoardDemoProgramAsync(),
+                                WorkerProtocol.LoadSweepDemo => session.LoadSweepDemoProgramAsync(),
+                                WorkerProtocol.LoadTimingDemo => session.LoadTimingDemoProgramAsync(),
+                                WorkerProtocol.LoadEnvelopeSweepDemo => session.LoadEnvelopeSweepDemoProgramAsync(),
+                                WorkerProtocol.LoadStationHealthDemo => session.LoadStationHealthDemoProgramAsync(),
+                                WorkerProtocol.LoadPlanShape => session.LoadPlanShapeAsync(request?.FixtureFileName ?? throw new InvalidOperationException("loadPlanShape requires a fixture name.")),
+                                _ => throw new InvalidOperationException("Unknown plan load method."),
+                            }).ConfigureAwait(false);
+                        }
+                        finally { settings.PlanSlotOverrides = previous; }
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
                         return;
                     }
 
@@ -337,15 +302,21 @@ public static class OpenTapWorkerServer
                     }
 
                 case WorkerProtocol.Run:
+                case WorkerProtocol.QueryStationIdentity:
                     {
                         var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunRequest)
                                   ?? new WorkerRunRequest();
+                        var identityRequest = method == WorkerProtocol.QueryStationIdentity;
+                        if (identityRequest != (req.IdentityTarget is not null))
+                            throw new InvalidOperationException("Identity requests require an explicit program slot and separate method.");
+                        if (req.TraceInstrumentIo is { } traceRun) getSettings().TraceInstrumentIo = traceRun;
                         var progress = new SynchronousProgress<OpenTapProgress>(
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                         // The Worker owns this token before dispatch. Abort can cancel the attempt
                         // even if the OpenTAP execution context has yet to be created.
                         var summary = await requireSession()
                             .RunWorkerAsync(progress, admittedRunControl!, req.RunId,
+                                identity: req.IdentityTarget,
                                 expected: req.Admission ?? throw new InvalidOperationException("Missing execution scope. Load a plan and verify the current selection before running."))
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
@@ -360,6 +331,7 @@ public static class OpenTapWorkerServer
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                         if ((req.StepPath is null) == (req.StepPaths is null))
                             throw new InvalidOperationException("Supply exactly one selected step or a diagnostic list.");
+                        if (req.TraceInstrumentIo is { } traceSelection) getSettings().TraceInstrumentIo = traceSelection;
                         // Cooperative cancel is Abort; see Run above.
                         var summary = await requireSession()
                             .RunWorkerAsync(progress, admittedRunControl!, req.RunId,
@@ -654,7 +626,7 @@ public static class OpenTapWorkerServer
         public async Task<WorkerEnvelope> InvokeAsync(WorkerEnvelope envelope)
         {
             WorkerEnvelope? response = null;
-            using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection ? new ProgressPump(rpc) : null;
+            using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection or WorkerProtocol.QueryStationIdentity ? new ProgressPump(rpc) : null;
             using var runCancellation = progressPump is null ? null : new CancellationTokenSource();
             using var admittedControl = progressPump is null ? null : new OpenTapRunControlState();
             AcceptedRun? ownedRun = null;
@@ -778,6 +750,7 @@ public static class OpenTapWorkerServer
                         }
                         return await Task.Run(() =>
                         {
+                            bool? accepted = null;
                             if (idleAbort)
                             {
                                 RequireSession().Abort();
@@ -796,14 +769,16 @@ public static class OpenTapWorkerServer
                             else
                             {
                                 var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
-                                controlTarget!.Control.Resume(request?.Response, request?.TransportOnly == true);
+                                accepted = controlTarget!.Control.TryResume(request?.Response, request?.TransportOnly == true);
                             }
+                            var snapshot = RequireSnapshot();
+                            snapshot.OperatorResponseAccepted = accepted;
                             return new WorkerEnvelope
                             {
                                 Id = envelope.Id,
                                 Method = envelope.Method,
                                 Ok = true,
-                                Payload = WorkerProtocol.SerializePayload(RequireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot)
+                                Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot)
                             };
                         }).ConfigureAwait(false);
                     }
@@ -1105,6 +1080,7 @@ public static class OpenTapWorkerServer
         dest.DataDirectory = src.DataDirectory;
         dest.OpenTapPluginDirectories = src.OpenTapPluginDirectories;
         dest.ExportOpenTapResults = src.ExportOpenTapResults;
+        dest.TraceInstrumentIo = src.TraceInstrumentIo;
         dest.IsEngineerDebugMode = src.IsEngineerDebugMode;
         dest.LogMinimumLevel = src.LogMinimumLevel;
         dest.OpenTapWorkerKillTimeoutMilliseconds = src.OpenTapWorkerKillTimeoutMilliseconds;

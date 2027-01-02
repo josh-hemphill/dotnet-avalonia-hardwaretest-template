@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
 using HardwareTest.Core.StationHealth;
 
@@ -34,6 +35,7 @@ public sealed class ProgramCatalogEntry
     /// Kind opened by Results double-click / primary open (default status).
     public string DefaultReportKind { get; init; } = HardwareTest.Core.Runs.ReportKinds.Status;
     public IReadOnlyDictionary<string, string> ReportTemplates { get; init; } = new Dictionary<string, string>();
+    public ReportPlotDefaults? ReportPlotPolicy { get; init; }
     public string? ReportDeclarationError { get; init; }
     /// When true (default), Run Selected keeps SafeShutdown enabled. Set false only for software-only selection scopes.
     public bool SelectionIncludesCleanup { get; init; } = true;
@@ -47,6 +49,7 @@ public sealed class ProgramCatalogEntry
     public string? SessionFieldDeclarationError { get; init; }
     public string? PlanSha256 { get; init; }
     public string? SidecarSha256 { get; init; }
+    public string? NativeGpibSimulationScenario { get; init; }
 }
 
 /// Optional sidecar beside a .TapPlan: `{planId}.program.json`.
@@ -62,9 +65,21 @@ public sealed class ProgramSidecar
     public bool? RequireRevision { get; set; }
     public bool? RequireOperator { get; set; }
     public string[]? RequiredFields { get; set; }
+    [JsonConverter(typeof(ProgramSessionFieldsConverter))]
     public ProgramSessionField[]? SessionFields { get; set; }
     public string[]? ReportKinds { get; set; }
     public string? DefaultReportKind { get; set; }
+    public ReportPlotDefaults? ReportPlotPolicy
+    {
+        get;
+        set
+        {
+            if (value is not null && (value == new ReportPlotDefaults() || value.TypedCap is < 0 or > ProgramReportContract.MaximumTypedCap))
+                throw new InvalidDataException("Supply reportPlotPolicy settings with an optional typedCap from 0 to 64.");
+            field = value;
+        }
+    }
+
     public Dictionary<string, string>? ReportTemplates { get; set; }
     /// When false, Run Selected excludes SafeShutdownStep (suite-scoped cleanup only). Default true.
     public bool? SelectionIncludesCleanup { get; set; }
@@ -79,17 +94,29 @@ public sealed class ProgramSidecar
     public double? StationHealthMaxAgeHours { get; set; }
     public string? StationHealthGate { get; set; }
     public string? StationHealthProfileId { get; set; }
+    /// Whether an OpenTAP expression may set `Enabled`, which can skip a check: "warn" (default) or "block".
+    public string? ExpressionOnEnabled { get; set; }
     /// Additional operator acceptance criteria evaluated against explicitly selected bench references.
     public List<BenchReferenceRule>? ReferenceRules { get; set; }
     public string? NativeGpibSimulationScenario { get; set; }
     public SpectrumEnvelope[]? SpectrumEnvelopes { get; set; }
 
-    public static void RequireSupportedJson(string json)
+    /// Returns the Operator capability that the settings need.
+    public static string RequireSupportedJson(string json)
     {
         using var document = JsonDocument.Parse(json);
-        ProgramReferenceDeclarations.RequireSupportedJson(document.RootElement);
-        ProgramSpectrumDeclarations.RequireSupportedJson(document.RootElement);
+        return RequireSupportedJson(document.RootElement);
     }
+
+    internal static string RequireSupportedJson(JsonElement root)
+    {
+        ProgramReferenceDeclarations.RequireSupportedJson(root);
+        ProgramSpectrumDeclarations.RequireSupportedJson(root);
+        return ProgramReportContract.RequiredCapability(root);
+    }
+
+    public string? SessionDeclarationError()
+        => ProgramSessionField.DeclarationError(SessionFields) ?? SpectrumDeclarationError(SpectrumEnvelopes, SessionFields);
 
     public static string? SpectrumDeclarationError(IReadOnlyList<SpectrumEnvelope>? envelopes, IReadOnlyList<ProgramSessionField>? fields)
     {
@@ -97,12 +124,13 @@ public sealed class ProgramSidecar
 
         foreach (var envelope in envelopes ?? [])
         {
-            if (envelope.FrequencyBinding is { ProducerStepId: null } input
-                && !(fields ?? []).Any(field => field is { Kind: ProgramSessionField.Number }
-                    && string.Equals(field.Id, input.Key, StringComparison.OrdinalIgnoreCase)))
-            {
+            if (envelope.FrequencyBinding is not { ProducerStepId: null } input) continue;
+            var field = fields?.FirstOrDefault(item => item is not null
+                && string.Equals(item.Id, input.Key, StringComparison.OrdinalIgnoreCase));
+            if (field is null || !field.IsNumeric())
                 return $"Envelope '{envelope.Id}' needs a numeric session field named '{input.Key}'.";
-            }
+            if (field.Unit is not null && field.Unit != input.Unit)
+                return $"Envelope '{envelope.Id}' and session field '{input.Key}' must use the same frequency unit.";
         }
         return null;
     }
@@ -125,6 +153,7 @@ public sealed class ProgramSidecar
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ProgramSidecar))]
+[JsonSerializable(typeof(ProgramSessionField[]))]
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(decimal))]
 [JsonSerializable(typeof(bool))]
@@ -202,9 +231,12 @@ public static class ProgramCatalog
 
                 try
                 {
-                    var parsed = JsonSerializer.Deserialize(
-                        File.ReadAllText(sidecarPath),
-                        ProgramCatalogJsonContext.Default.ProgramSidecar);
+                    _ = BenchProgramHandoff.ValidateProgram(file);
+                    var raw = File.ReadAllText(sidecarPath);
+                    _ = ProgramSidecar.RequireSupportedJson(raw);
+                    var parsed = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
+                    if (parsed?.SessionDeclarationError() is { } error)
+                        warnings.Add($"Invalid sidecar {id}.program.json: {error}");
                     if (parsed is null)
                     {
                         warnings.Add($"Empty sidecar {id}.program.json");
@@ -397,6 +429,7 @@ public static class ProgramCatalog
             ReportKinds = kinds,
             DefaultReportKind = defaultKind,
             ReportTemplates = sidecar?.ReportTemplates ?? [],
+            ReportPlotPolicy = sidecar?.ReportPlotPolicy,
             ReportDeclarationError = sidecar is null ? null : PlanContractSidecar.ReportDeclarationError(sidecar),
             SelectionIncludesCleanup = sidecar?.SelectionIncludesCleanup ?? true,
             ProgramKind = ResolveProgramKind(sidecar),
@@ -408,9 +441,10 @@ public static class ProgramCatalog
             StationHealthGate = sidecar?.StationHealthGate,
             ReferenceRules = sidecar?.ReferenceRules?.ToArray() ?? [],
             ReferenceDeclarationError = declarationError,
-            SessionFieldDeclarationError = ProgramSessionField.DeclarationError(sidecar?.SessionFields),
+            SessionFieldDeclarationError = sidecar?.SessionDeclarationError(),
             PlanSha256 = planHash,
             SidecarSha256 = sidecarHash,
+            NativeGpibSimulationScenario = sidecar?.NativeGpibSimulationScenario,
         };
     }
 
@@ -436,15 +470,21 @@ public static class ProgramCatalog
             using var stream = new MemoryStream(bytes, writable: false);
             using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
             var raw = reader.ReadToEnd();
-            ProgramSidecar.RequireSupportedJson(raw);
+            var capability = ProgramSidecar.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidDataException("The program sidecar is empty.");
+            if (BenchProgramHandoff.ReadReceipt(tapPlanPath) is { } receipt
+                && receipt.RequiredOperatorCapability != capability)
+            {
+                throw new InvalidDataException("The bench receipt does not declare the required Operator features.");
+            }
+
             var errors = BenchReferenceEvaluator.ValidateRules(sidecar.ReferenceRules ?? []);
             if (errors.Count > 0)
                 declarationError = "This program has invalid reference requirements: " + string.Join(" ", errors);
             return sidecar;
         }
-        catch (Exception error) when (error is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
             declarationError = $"Cannot read this program's sidecar: {error.Message} Restore its supported compiled sidecar and reload programs.";
             return null;

@@ -1,0 +1,18 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:HardwareTest.Features.RunTest"
+             xmlns:shell="using:HardwareTest.Features.Shell"
+             x:Class="HardwareTest.Features.RunTest.DiagramZoomView"
+             x:DataType="vm:InteractionHostViewModel"
+             KeyboardNavigation.TabNavigation="Cycle">
+  <Border Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" Padding="12">
+    <Grid RowDefinitions="Auto,*" RowSpacing="8">
+      <Button x:Name="CloseButton" Content="Close diagram (Esc)" Click="Close"
+              MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}" />
+      <ScrollViewer x:Name="DiagramScroller" Grid.Row="1"
+                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+        <Image x:Name="FullDiagram" Stretch="Fill" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+      </ScrollViewer>
+    </Grid>
+  </Border>
+</UserControl>

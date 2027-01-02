@@ -51,7 +51,25 @@ The main template can import `lib/bench/figures.typ`. That module can read `cali
 
 `lib/sample-chart.typ` exports `plotted-series(run, max-count: ...)`. Its results include `points`, `lower`, `upper`, `metric`, `step`, `unit`, `attempt`, `capture-id`, `basis`, `coordinate-unit`, and `mode`. Pass `max-count: auto` to select specific captures from the entire run by step, metric, execution ID, and acquisition ID. A `numeric` series uses the published physical X coordinates and unit. An `elapsed` series uses elapsed seconds, an `index` series uses the original sample indices, and an `order` series uses the recorded row order. Overlay captures with matching units and coordinate bases. [Run sample contract](../src/HardwareTest.Core/Runs/TestRunModels.cs) · [Capture projection](../templates/reports/lib/sample-chart.typ)
 
-The built-in reports show up to four eligible captures. For a capture without physical X coordinates, they use elapsed seconds when all rows have timing, then original sample indices, then labeled row order. They separate recorded acquisition IDs and split unidentified acquisitions when elapsed time or sample indices reset. The footer identifies the source run, execution, acquisition, sample count, coordinate basis, and recorded timestamps when available. Evaluated result rows retain their original verdicts and limits. [Status report](../templates/reports/test-report.typ) · [Certification report](../templates/reports/certification-report.typ)
+The built-in reports default to four eligible captures. [Station and program settings](session-fields-and-reports.md#set-plot-defaults-for-one-program) control the cap, ordering and frequency scale. For a capture without physical X coordinates, they use elapsed seconds when all rows have timing, then original sample indices, then labeled row order. They separate recorded acquisition IDs and split unidentified acquisitions when elapsed time or sample indices reset. The footer identifies the source run, execution, acquisition, sample count, coordinate basis, and recorded timestamps when available. Evaluated result rows retain their original verdicts and limits. [Status report](../templates/reports/test-report.typ) · [Certification report](../templates/reports/certification-report.typ)
+
+A custom template can set the Y-axis title and request an envelope verdict. The following example displays one selected capture. Use `report-plots(run)` for the full section with station and program limits.
+
+```typst
+#import "lib/sample-chart.typ": plotted-series
+#import "lib/plot/stored-capture.typ": stored-plot
+#let run = json("run.json")
+#let plots = plotted-series(run, max-count: auto)
+#if plots.len() > 0 {
+  stored-plot(run, plots.first(), log-frequency: true, y-label: "Amplitude", show-verdict: true)
+}
+```
+
+Both `stored-capture.typ` and `spectrum-capture.typ` default to `y-label: "Value"`, `show-verdict: false` and `log-frequency: false`. The unit stays on the axis. A badge requires one saved Pass or Fail for the same Hz capture, execution, metric and unit and one matching envelope ID and revision with usable knots. The badge describes that envelope alone. Missing, ambiguous, errored or unresolved evidence gets no badge.
+
+Log-frequency PointSamples show individual sites with no connecting segments. Above 200 points the sites use small filled monochrome dots. Inspect dense captures at the intended print size.
+
+On a logarithmic frequency axis, a matched envelope supplies the golden and limit curves. The plot interpolates them in physical Hz before projection. Without a match, triangle tips mark the recorded lower and upper limits at each measured frequency. Missing limits leave gaps. The plot draws no lines or shading between row limits. Keep any station overrides of these modules and `scientific-plot.typ` on matching versions.
 
 In Operator, open **Results → Waveforms → Plot options** to shade outside the primary point limits, use a logarithmic X axis on a numeric sweep, or save the selected waveform comparison as a vector PDF. A log X axis leaves gaps at nonpositive coordinates. The figure includes the selected overlays and primary limits, identifies the source runs and executions, and is saved as a separate inspection document. [Waveform figure template](../templates/reports/waveform-figure.typ)
 

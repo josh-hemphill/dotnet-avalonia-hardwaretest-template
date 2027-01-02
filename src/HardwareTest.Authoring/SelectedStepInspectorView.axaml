@@ -76,6 +76,22 @@
               <ComboBox ItemsSource="{Binding InstrumentSlots}" SelectedItem="{Binding SetupInstrumentSlot}" AutomationProperties.Name="Setup instrument slot" AutomationProperties.LabeledBy="{Binding #SetupSlotLabel}" ToolTip.Tip="Identity Check uses this slot."/>
             </StackPanel>
           </StackPanel>
+          <StackPanel Spacing="6" IsVisible="{Binding HasWaitEditor}">
+            <TextBlock Text="Timed wait" Classes="sectionTitle" TextWrapping="Wrap" AutomationProperties.HeadingLevel="3"/>
+            <TextBlock Text="Shows a countdown, then continues by itself. The run records the planned and waited time, not a measurement." Classes="purpose" TextWrapping="Wrap"/>
+            <TextBlock x:Name="WaitMessageLabel" Text="Message to the operator" TextWrapping="Wrap"/>
+            <TextBox Text="{Binding WaitMessage}" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Message to the operator" AutomationProperties.LabeledBy="{Binding #WaitMessageLabel}"/>
+            <TextBlock x:Name="WaitDurationLabel" Text="Wait time (seconds)" TextWrapping="Wrap"/>
+            <TextBox x:Name="WaitDurationBox" Text="{Binding WaitDurationSeconds}" AutomationProperties.Name="Wait time (seconds)" AutomationProperties.LabeledBy="{Binding #WaitDurationLabel}" AutomationProperties.HelpText="{Binding WaitDurationError}"/>
+            <TextBlock Text="{Binding WaitDurationError}" IsVisible="{Binding WaitDurationError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" Foreground="{DynamicResource AuthoringError}" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock Text="{Binding WaitDurationHelp}" Classes="purpose" TextWrapping="Wrap"/>
+            <TextBlock x:Name="WaitSkipLabel" Text="Operator can skip" TextWrapping="Wrap"/>
+            <ComboBox ItemsSource="{Binding WaitSkipOptions}" SelectedItem="{Binding WaitSkip}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can skip" AutomationProperties.LabeledBy="{Binding #WaitSkipLabel}" AutomationProperties.HelpText="{Binding WaitSkipHelp}"/>
+            <TextBlock Text="{Binding WaitSkipHelp}" Classes="purpose" TextWrapping="Wrap"/>
+            <TextBlock x:Name="WaitPauseLabel" Text="Operator can pause" TextWrapping="Wrap"/>
+            <ComboBox ItemsSource="{Binding WaitPauseOptions}" SelectedItem="{Binding WaitPause}" HorizontalAlignment="Stretch" AutomationProperties.Name="Operator can pause" AutomationProperties.LabeledBy="{Binding #WaitPauseLabel}" AutomationProperties.HelpText="{Binding WaitPauseHelp}"/>
+            <TextBlock Text="{Binding WaitPauseHelp}" Classes="purpose" TextWrapping="Wrap"/>
+          </StackPanel>
           <StackPanel Spacing="10" IsVisible="{Binding HasCleanupEditor}" IsEnabled="{Binding CanEditProgramSettings}">
             <TextBlock Text="After measurements" Classes="sectionTitle" TextWrapping="Wrap" AutomationProperties.HeadingLevel="3"/>
             <CheckBox Content="Include Safe Shutdown" AutomationProperties.Name="Include Safe Shutdown" IsChecked="{Binding IncludeSafeShutdown}" ToolTip.Tip="When off, Run Selected skips Safe Shutdown (suite-scoped cleanup)"/>
@@ -103,7 +119,7 @@
                   <TextBlock Grid.Row="1" x:Name="LimitHighLabel" Text="Limit high" MaxWidth="110" VerticalAlignment="Center" IsVisible="{Binding ShowBandLimits}" TextWrapping="Wrap"/>
                   <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding LimitHigh}" IsVisible="{Binding ShowBandLimits}" AutomationProperties.Name="Limit high" AutomationProperties.LabeledBy="{Binding #LimitHighLabel}"/>
                   <TextBlock Grid.Row="2" x:Name="ThresholdLabel" Text="Threshold" MaxWidth="110" VerticalAlignment="Center" IsVisible="{Binding ShowThreshold}" TextWrapping="Wrap"/>
-                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="ThresholdBox" Text="{Binding Threshold}" IsVisible="{Binding ShowThreshold}" AutomationProperties.Name="Threshold" AutomationProperties.LabeledBy="{Binding #ThresholdLabel}"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="ThresholdBox" Text="{Binding Threshold}" ToolTip.Tip="Lower limit. The value must be at or above it. When Limit low or Limit high is also set, the value must meet those too." IsVisible="{Binding ShowThreshold}" AutomationProperties.Name="Threshold" AutomationProperties.LabeledBy="{Binding #ThresholdLabel}"/>
                 </Grid>
               </StackPanel>
             </Border>
@@ -219,7 +235,7 @@
             <TextBlock FontWeight="SemiBold" Text="Formula" TextWrapping="Wrap"/>
             <TextBlock Opacity="0.8" TextWrapping="Wrap" Text="{Binding FormulaHelp}"/>
             <TextBlock x:Name="FormulaLabel" Text="Expression" TextWrapping="Wrap"/>
-            <TextBox x:Name="FormulaBox" PlaceholderText="mean(VDC)" Text="{Binding FormulaSource}" TextChanged="OnFormulaCaretChanged" KeyUp="OnFormulaCaretChanged" PointerReleased="OnFormulaCaretChanged" GotFocus="OnFormulaCaretChanged" AutomationProperties.Name="Formula expression" AutomationProperties.LabeledBy="{Binding #FormulaLabel}" ToolTip.Tip="MATLAB-flavored subset. Unknown names fail closed. fft/plot/eval are never offered."/>
+            <TextBox x:Name="FormulaBox" AcceptsReturn="True" TextWrapping="Wrap" PlaceholderText="max(VDC) - min(VDC)" Text="{Binding FormulaSource}" TextChanged="OnFormulaCaretChanged" KeyUp="OnFormulaCaretChanged" PointerReleased="OnFormulaCaretChanged" GotFocus="OnFormulaCaretChanged" AutomationProperties.Name="Formula expression" AutomationProperties.LabeledBy="{Binding #FormulaLabel}" ToolTip.Tip="MATLAB-flavored subset. Unknown names are refused. One line per named value; the last line is the result."/>
             <ItemsControl ItemsSource="{Binding FormulaPrefixCompletions}" IsVisible="{Binding HasFormulaPrefixCompletions}" AutomationProperties.Name="Formula completions">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -232,21 +248,8 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <TextBlock Text="Deployable checks" FontWeight="SemiBold" IsVisible="{Binding ShowCatalogFormulaCompletions}"/>
-            <ItemsControl ItemsSource="{Binding DeployableFormulaCompletions}" IsVisible="{Binding ShowCatalogFormulaCompletions}" AutomationProperties.Name="Deployable checks">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                  <WrapPanel/>
-                </ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <Button Margin="0,0,6,6" Content="{Binding Name}" Tag="{Binding InsertText}" ToolTip.Tip="{Binding Description}" Click="OnFormulaChip" AutomationProperties.Name="{Binding Name}" Classes="authoringAction"/>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <TextBlock Text="Exploration functions" FontWeight="SemiBold" IsVisible="{Binding ShowCatalogFormulaCompletions}"/>
-            <ItemsControl ItemsSource="{Binding ExplorationFormulaCompletions}" IsVisible="{Binding ShowCatalogFormulaCompletions}" AutomationProperties.Name="Exploration functions">
+            <TextBlock Text="Functions" FontWeight="SemiBold" IsVisible="{Binding ShowCatalogFormulaCompletions}"/>
+            <ItemsControl ItemsSource="{Binding FormulaFunctionCompletions}" IsVisible="{Binding ShowCatalogFormulaCompletions}" AutomationProperties.Name="Functions">
               <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                   <WrapPanel/>

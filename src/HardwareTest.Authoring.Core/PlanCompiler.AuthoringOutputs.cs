@@ -49,6 +49,7 @@ public sealed partial class PlanCompiler
             switch (step)
             {
                 case ChannelAverageStep average: Add(step.Id, RuntimeChannel(OpenTapPresentation.TryReadMixin(step)?.ChannelKey ?? average.Channel, step.Name)); break;
+                case FormulaCheckStep check: Add(step.Id, RuntimeChannel(OpenTapPresentation.TryReadMixin(step)?.ChannelKey ?? check.Channel, step.Name)); break;
                 case ApplyTransferFunctionStep filter: Add(step.Id, RuntimeChannel(filter.Channel, step.Name)); break;
                 case PublishBandScalarStep scalar: Add(step.Id, scalar.MetricName); break;
                 case MeanGteStep: Add(step.Id, "Mean"); break;
@@ -60,9 +61,7 @@ public sealed partial class PlanCompiler
             }
             if (step is PublishSeriesComplianceStep or BitSweepAcquireStep { PublishSummaries: true })
             {
-                Add(step.Id, "series.inband.pct");
-                Add(step.Id, "series.excursion.max");
-                Add(step.Id, "series.outband.ms");
+                foreach (var summary in SeriesComplianceModes.SummaryMetrics) Add(step.Id, summary);
             }
         }
         void RawOutputs(ITestStep step)
@@ -81,6 +80,7 @@ public sealed partial class PlanCompiler
                 {
                     case SectionNode section: Visit(section.Children); break;
                     case RepeatNode repeat: Visit(repeat.Children); break;
+                    case WaitNode: break;
                     case RawStepNode raw: RawOutputs(LoadRawStep(raw)); break;
                     case MetricNode metric:
                         if (includePresentation) Add(node.NodeId, metric.Metric.ChannelKey);
@@ -138,7 +138,7 @@ public sealed partial class PlanCompiler
         if (source is ExpressionAlgorithm expression)
         {
             return FormulaParser.TryParse(expression.Source, out var ast, out _)
-                ? FormulaExprWalk.Identifiers(ast!.Root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : expression.InputChannelKeys;
+                ? ast!.Channels : expression.InputChannelKeys;
         }
 
         var (function, settings) = source switch
@@ -149,13 +149,14 @@ public sealed partial class PlanCompiler
         };
         if (source is AlgorithmSource { AlgorithmId: AuthoringFunctionIds.BasicChannelAverage } average)
             return average.InputChannelKeys;
-        if (function is not (AuthoringFunctionIds.BasicChannelAverage or AuthoringFunctionIds.BasicApplyTransferFunction)) return [];
+        if (function is not (AuthoringFunctionIds.BasicChannelAverage or AuthoringFunctionIds.BasicApplyTransferFunction or AuthoringFunctionIds.BasicFormulaCheck)) return [];
         var step = AuthoringFunctionCatalog.CreateStep(function);
         ApplyAuthoringStringSettings(step, settings);
         return step switch
         {
             ChannelAverageStep channelAverage => [channelAverage.InputChannel],
             ApplyTransferFunctionStep filter => [filter.InputChannel],
+            FormulaCheckStep check => FormulaChannels(check.Formula),
             _ => []
         };
     }

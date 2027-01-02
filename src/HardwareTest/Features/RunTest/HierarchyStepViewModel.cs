@@ -24,6 +24,20 @@ public partial class HierarchyStepViewModel : ReactiveObject
     }
 
     public OpenTapStepNode Node { get; }
+    /// What the engine decided for a finished group, when its steps alone could suggest otherwise.
+    internal string? CompletedGroupOutcome { get; set; }
+
+    /// The step took a reading and passed the last time it ran, by the engine's rule for a step
+    /// beside a skip. For a group, the engine found one in it that no step below shows, such as
+    /// an analysis of readings from elsewhere.
+    internal bool Measured { get; set; }
+
+    /// Skipped without a missing reading of its own: a wait, or a group. The steps in a group say
+    /// for themselves whether one is missing.
+    internal bool SkippedWait { get; set; }
+
+    internal bool LacksReading => ChipText == "Skipped" && !SkippedWait;
+
     public string Id { get; }
     public string Name { get; }
     public string Path { get; }
@@ -111,8 +125,15 @@ public static class StepHierarchy
     {
         if (!string.IsNullOrWhiteSpace(stepPath))
         {
-            var byPath = flat.FirstOrDefault(s =>
-                string.Equals(s.Path, stepPath, StringComparison.OrdinalIgnoreCase));
+            // Steps that share a name share a path. The ID tells them apart.
+            HierarchyStepViewModel? byPath = null;
+            foreach (var step in flat)
+            {
+                if (!string.Equals(step.Path, stepPath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(step.Id, stepId, StringComparison.OrdinalIgnoreCase)) return step;
+                byPath ??= step;
+            }
+
             if (byPath is not null)
             {
                 return byPath;

@@ -8,8 +8,8 @@ Build the Operator, Authoring, OpenTAP Worker, and deployment CLI from a reviewe
 | --- | --- |
 | HardwareTest source | An approved Git checkout or mirror containing the full commit you plan to build. Use a commit that includes the source deployment tooling. |
 | Tools | Git, Node.js 26, `tar` (Windows includes `tar.exe`), and the .NET SDK listed in the pinned commit's `global.json`. Install them through your approved workstation or CI setup. The commands below run on Linux or Windows x64. |
-| NuGet packages | An approved internal mirror or a local NuGet feed containing the committed dependency graph and the SDK runtime/app-host packs for your target. Use the original package bytes for the committed locks. Rebuilding a NuGet dependency that changes its content hash requires reviewing and committing the updated locks in your source fork. |
-| Instrument Components | The approved `InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage` and corresponding NuGet packages from the same qualified cohort. [Instrument workflows](instrument-alpha-workflows.md) |
+| NuGet packages | An approved internal mirror or a local NuGet feed containing the committed dependency graph and the SDK runtime/app-host packs for `linux-x64`, `win-x64` and `osx-arm64`. All three are needed whatever your target is. Every project is restored for each of them, and the PDF package carries a report worker for each. Use the original package bytes for the committed locks. Rebuilding a NuGet dependency that changes its content hash requires reviewing and committing the updated locks in your source fork. |
+| Instrument Components | The approved `InstrumentComponents.OpenTap.0.4.0-alpha.5.TapPackage` and corresponding NuGet packages from the same qualified cohort. [Instrument workflows](instrument-alpha-workflows.md) |
 | Station prerequisites | Your approved OS libraries, vendor VISA middleware for physical runs, and, if applicable, an installer toolchain or approved OS image. [Platform prerequisites](releases.md) · [Installer and image adapters](../starters/test-set/README.md#package-delivery-artifacts) |
 
 A local-only `NuGet.Config` can use a folder of `.nupkg` files. Use an absolute path if the same configuration will be used by several checkouts. Replace `/approved/nuget` with the folder on your build host.
@@ -34,7 +34,7 @@ The retained alpha.3 candidate evidence belongs to its original dependency graph
 
 ```sh
 export RestoreConfigFile=/approved/NuGet.Config
-export InstrumentComponentsReleaseArchive=/approved/InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage
+export InstrumentComponentsReleaseArchive=/approved/InstrumentComponents.OpenTap.0.4.0-alpha.5.TapPackage
 dotnet build
 ```
 
@@ -45,7 +45,7 @@ In PowerShell, set each variable with `$env:Name = 'value'` and use absolute pat
 From the HardwareTest checkout, replace `<commit>` with the full reviewed Git SHA. These commands are shown on single lines so they work in both Bash and PowerShell. Change paths to suit the host.
 
 ```text
-node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage --instrument-version 0.4.0-alpha.4 --instrument-sha256 <approved-sha256> --instrument-source <reviewed-cohort-reference>
+node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.5.TapPackage --instrument-version 0.4.0-alpha.5 --instrument-sha256 <approved-sha256> --instrument-source <reviewed-cohort-reference>
 ```
 
 For the published cohort, use the archive, version and SHA-256 from the public cohort receipt. Use the release URL for `--instrument-source`. For an approved rebuild, supply its reviewed source reference, digest and matching locked NuGet packages.
@@ -80,6 +80,16 @@ The generated starter includes [station-pair.json](../starters/test-set/station-
 ```
 
 The approved build host must cover the release, Authoring inputs and package pins. Provision the matching [machine policy](machine-policy-v1.md) on the installed station before smoke or launch. The combined `station` command reads the verified installation receipt and requests all v2 smoke tests automatically. Later edits to the source recipe apply only to the next assembly. For an external product retain its source pin, build receipt and `productPlugin` identity at station scope. Each program can have a different ID and input fields. [Run the paired example and qualify a profile](../starters/test-set/README.md#install-the-two-program-simulation)
+
+### Replay two scripted native GPIB scenarios
+
+Use the generated starter's [native-scenarios/station.json](../starters/test-set/native-scenarios/station.json) with the same kit and provisioning steps as the paired example. On a provisioned build and smoke host use the combined command.
+
+```text
+node tools/ci/source-deployment.ts station ../hardwaretest-kit ../my-test-set/native-scenarios/station.json ../simulation-output
+```
+
+The source tool checks each scenario and digest in the batch receipt against the verified installation receipt and the matching `evidence/<program>/training-runs/<run-id>/run.json`. Both scripts must pass. Only diagnostic status reports are allowed. See [script limits and migration](advanced-instrument-workflows.md#use-a-different-script-for-each-program).
 
 ### Start an advanced product test set
 

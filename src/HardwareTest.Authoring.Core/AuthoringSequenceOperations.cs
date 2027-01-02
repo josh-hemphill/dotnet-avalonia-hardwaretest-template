@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using HardwareTest.FormulaEngine;
 
 namespace HardwareTest.Authoring;
 
@@ -43,14 +44,17 @@ public static partial class AuthoringSequenceOperations
     public static ProgramDraft Insert(ProgramDraft draft, string recipeId, SequenceRow? target,
         bool before, string? instrumentSlot = null)
     {
-        if (target is not null) target = CurrentTarget(draft, target);
+        if (target is { Kind: not SequenceRowKind.Header }) target = CurrentTarget(draft, target);
         if (recipeId == AuthoringRecipeIds.TestGroup) return AddSection(draft, "New section");
         if (recipeId == AuthoringRecipeIds.Repeat) return Repeat(draft, target);
         if (recipeId == AuthoringRecipeIds.Shutdown) return AuthoringRecipeCatalog.Apply(draft, recipeId, instrumentSlot);
         var context = recipeId is AuthoringRecipeIds.Formula or AuthoringRecipeIds.TransferFunction
             ? draft with { Measure = PrecedingMeasure(draft, target, before) }
             : draft;
-        var appended = AuthoringRecipeCatalog.Apply(context, recipeId, instrumentSlot);
+        // A wait belongs wherever the author selected; other recipes have one fixed phase.
+        var appended = recipeId == AuthoringRecipeIds.Wait && target?.Section == SequenceSection.Setup
+            ? draft with { Setup = [.. draft.Setup, new TimedWaitSetup(AuthoringWaits.WithUniqueName(AuthoringWaits.NewWait, AuthoringWaits.StepNames(draft)))] }
+            : AuthoringRecipeCatalog.Apply(context, recipeId, instrumentSlot);
         if (ReferenceEquals(appended, context)) return draft;
         if (appended.Setup.Count > draft.Setup.Count)
         {
@@ -61,7 +65,7 @@ public static partial class AuthoringSequenceOperations
                     ?? throw Fail("Select a configured instrument slot for Identity Check.");
                 AuthoringInstrumentCatalog.EnsureCompatible(instrument, AuthoringFunctionIds.BasicIdentityCheck);
             }
-            var at = target is null ? draft.Setup.Count : target.IndexPath[0] + (before ? 0 : 1);
+            var at = target is null or { Kind: SequenceRowKind.Header } ? draft.Setup.Count : target.IndexPath[0] + (before ? 0 : 1);
             return draft with { Setup = [.. draft.Setup.Take(at), appended.Setup[^1], .. draft.Setup.Skip(at)] };
         }
         RequireSection(target, SequenceSection.Measure);
@@ -101,7 +105,7 @@ public static partial class AuthoringSequenceOperations
     {
         if (target is not null) target = CurrentTarget(draft, target);
         if (target is not { Section: SequenceSection.Measure, Kind: SequenceRowKind.Metric or SequenceRowKind.Repeat })
-            throw Fail("Select a supported measurement or loop to repeat.");
+            throw Fail("Select a supported measurement or loop to repeat. To repeat a wait with it, add the wait inside the loop.");
         var node = AuthoringSequence.ResolveMeasure(draft, target.IndexPath)!;
         RequireTransparent(draft, node);
         if (AuthoringDependencyIndex.Build(draft).HasOpaqueReferences)
@@ -145,6 +149,14 @@ public static partial class AuthoringSequenceOperations
 
             return updated;
         }
+        if (target.Kind == SequenceRowKind.Wait)
+        {
+            return draft with
+            {
+                Measure = AuthoringSequence.MutateMeasure(draft.Measure, target.IndexPath,
+                node => node is WaitNode wait ? wait with { Wait = wait.Wait with { Name = name } } : node)
+            };
+        }
         if (target.Kind == SequenceRowKind.Setup)
         {
             var action = AuthoringSequence.ResolveSetup(draft, target.IndexPath);
@@ -152,11 +164,12 @@ public static partial class AuthoringSequenceOperations
             {
                 OperatorPromptSetup prompt => prompt with { Name = name },
                 OperatorInputSetup input => input with { Name = name },
+                TimedWaitSetup wait => wait with { Wait = wait.Wait with { Name = name } },
                 _ => throw Fail("This generated step name cannot be changed.")
             };
             return draft with { Setup = draft.Setup.Select(a => a.NodeId == renamed.NodeId ? renamed : a).ToArray() };
         }
-        throw Fail("Select a measurement, operator prompt or input to rename.");
+        throw Fail("Select a measurement, wait, operator prompt or input to rename.");
     }
 
     public static ProgramDraft Move(ProgramDraft draft, SequenceRow target, int direction)
@@ -222,6 +235,7 @@ public static partial class AuthoringSequenceOperations
             var action = AuthoringSequence.ResolveSetup(draft, target.IndexPath)!;
             if (action is IdentitySetup) throw Fail("Identity checks already exist for this instrument.");
             var clone = action with { NodeId = Guid.NewGuid() };
+            if (clone is TimedWaitSetup copied) clone = copied with { Wait = AuthoringWaits.WithUniqueName(copied.Wait, AuthoringWaits.StepNames(draft)) };
             var state = draft.AuthoringState.Clone();
             CopyState(draft, state, action.NodeId, clone.NodeId);
             var at = target.IndexPath[0] + 1;
@@ -241,6 +255,7 @@ public static partial class AuthoringSequenceOperations
         }
         var authoring = draft.AuthoringState.Clone();
         var originals = new Dictionary<Guid, Guid>();
+        var names = AuthoringWaits.StepNames(draft);
         MeasureNode Clone(MeasureNode node)
         {
             var id = Guid.NewGuid();
@@ -256,6 +271,7 @@ public static partial class AuthoringSequenceOperations
                     Metric = WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]) with
                     { Source = RemapSource(WithOutputChannel(metric.Metric, channels[metric.Metric.ChannelKey]).Source, channels) }
                 },
+                WaitNode wait => wait with { NodeId = id, Wait = AuthoringWaits.WithUniqueName(wait.Wait, names) },
                 _ => throw Fail("Opaque steps cannot be duplicated.")
             };
         }
@@ -301,6 +317,16 @@ public static partial class AuthoringSequenceOperations
             state.IncompleteNumericText[$"{newId:D}/{pair.Key[prefix.Length..]}"] = pair.Value;
     }
 
+    private static string RemapFormula(string source, FormulaAst ast, Func<string, string> map)
+    {
+        // Names defined inside the formula are not channels and keep their meaning.
+        var remapped = Regex.Replace(source, @"(?<![\p{L}\p{N}_.])[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*",
+            match => ast.Defines(match.Value) || Regex.IsMatch(source[(match.Index + match.Length)..], @"^\s*\(") ? match.Value : map(match.Value));
+        return FormulaParser.TryParse(remapped, out var result, out _)
+            && result!.Channels.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ast.Channels.Select(map))
+            ? remapped : throw Fail("The formula's channels cannot be renamed without changing its meaning. Rename the values defined inside the formula first.");
+    }
+
     private static MetricSource RemapSource(MetricSource source, IReadOnlyDictionary<string, string> channels)
     {
         string Map(string key)
@@ -310,6 +336,8 @@ public static partial class AuthoringSequenceOperations
 
         IReadOnlyDictionary<string, string> Settings(string function, IReadOnlyDictionary<string, string> settings)
         {
+            if (function == AuthoringFunctionIds.BasicFormulaCheck)
+                throw Fail("A compiled Formula Check cannot be duplicated here; edit it as a formula.");
             return function is AuthoringFunctionIds.BasicChannelAverage or AuthoringFunctionIds.BasicApplyTransferFunction
                         ? settings.ToDictionary(pair => pair.Key, pair => pair.Key.Equals("InputChannel", StringComparison.OrdinalIgnoreCase)
                             ? Map(pair.Value) : pair.Value, settings is Dictionary<string, string> dictionary ? dictionary.Comparer : StringComparer.Ordinal)
@@ -321,11 +349,10 @@ public static partial class AuthoringSequenceOperations
             AlgorithmSource algorithm => algorithm with
             { InputChannelKeys = algorithm.InputChannelKeys.Select(Map).ToArray(), Settings = Settings(algorithm.AlgorithmId, algorithm.Settings) },
             TransferFunctionAlgorithm transfer => transfer with { InputChannelKey = Map(transfer.InputChannelKey) },
-            ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out _, out _) => expression with
+            ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out var ast, out _) => expression with
             {
                 InputChannelKeys = expression.InputChannelKeys.Select(Map).ToArray(),
-                Source = Regex.Replace(expression.Source, @"(?<![\p{L}\p{N}_.])[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)*",
-                    match => Regex.IsMatch(expression.Source[(match.Index + match.Length)..], @"^\s*\(") ? match.Value : Map(match.Value))
+                Source = RemapFormula(expression.Source, ast!, Map)
             },
             ExpressionAlgorithm => throw Fail("The formula cannot be parsed; its references cannot be duplicated safely."),
             MeasureSource measure => measure with { Settings = Settings(measure.FunctionId, measure.Settings) },
@@ -428,7 +455,7 @@ public static partial class AuthoringSequenceOperations
                 var dependency = AuthoringDependencyIndex.Build(draft with { Setup = [], Measure = [node] }).Nodes[0];
                 var inputs = dependency.InputChannels;
                 if (metric.Metric.Source is ExpressionAlgorithm expression && FormulaParser.TryParse(expression.Source, out var ast, out _))
-                    inputs = inputs.Concat(FormulaExprWalk.Identifiers(ast!.Root)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    inputs = inputs.Concat(ast!.Channels).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 foreach (var input in inputs)
                     if (!preceding.Contains(input) && !rawPreceding) issues.Add($"{node.NodeId:D}|'{metric.Metric.Name}' requires preceding channel '{input}' in the same loop scope.");
                 _ = preceding.Add(metric.Metric.ChannelKey);

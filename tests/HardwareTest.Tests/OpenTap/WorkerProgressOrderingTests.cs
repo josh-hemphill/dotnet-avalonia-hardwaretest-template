@@ -56,6 +56,30 @@ public sealed class WorkerProgressOrderingTests
     }
 
     [Fact]
+    public void Delayed_prompt_and_refresh_cannot_replace_a_newer_guarded_control_snapshot()
+    {
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false });
+        var prompt = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { LimitLow = 1, RequireInRange = true },
+        };
+        var latest = prompt with { Readout = prompt.Readout! with { Value = 0 }, ReadoutSequence = 2 };
+        client.ApplySnapshot(new WorkerSnapshot { IsExecuting = true, IsAwaitingOperator = true, PendingInteraction = latest });
+        var version = client.InteractionVersion;
+        client.ApplyFromProgress(new() { Message = prompt.Message, AwaitingOperator = true, InteractionRequest = prompt });
+        client.ApplyFromProgress(new()
+        {
+            Message = "",
+            IsInteractionUpdate = true,
+            AwaitingOperator = true,
+            InteractionRequest = prompt with { Readout = prompt.Readout! with { Value = 1 }, ReadoutSequence = 1 },
+        });
+        Assert.Equal(version, client.InteractionVersion);
+        Assert.Same(latest, client.PendingInteraction);
+        Assert.False(client.PendingInteraction!.CanContinueWithReadout());
+    }
+
+    [Fact]
     public void Live_readouts_do_not_invalidate_resume_or_reopen_a_completed_prompt()
     {
         using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false });
@@ -72,6 +96,9 @@ public sealed class WorkerProgressOrderingTests
         client.ApplyFromProgress(readout);
         Assert.Equal(2.0, client.PendingInteraction?.Readout?.Value);
         Assert.Equal(resumeVersion, client.InteractionVersion);
+        client.ApplySnapshot(new WorkerSnapshot { IsExecuting = true, IsAwaitingOperator = true, PendingInteraction = prompt }, resumeVersion);
+        Assert.Equal(1, client.PendingInteraction?.ReadoutSequence);
+        Assert.Equal(2.0, client.PendingInteraction?.Readout?.Value);
 
         client.ApplySnapshot(new WorkerSnapshot { IsExecuting = true }, resumeVersion);
         client.ApplyFromProgress(readout);

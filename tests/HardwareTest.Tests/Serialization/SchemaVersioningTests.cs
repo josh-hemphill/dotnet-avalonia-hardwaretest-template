@@ -197,18 +197,23 @@ public sealed class SchemaVersioningTests
         Assert.Equal(data, await File.ReadAllBytesAsync(path));
     }
 
-    [Fact]
-    public async Task V5_run_round_trip_keeps_its_schema_and_scope()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    public async Task Legacy_run_round_trip_keeps_its_schema_and_scope(int version)
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
-        var run = new TestRunRecord { RunId = "v5", ExecutionScope = RunExecutionScopes.SelectedStep, SchemaVersion = 5 };
+        var run = new TestRunRecord { RunId = "legacy", ExecutionScope = RunExecutionScopes.SelectedStep, SchemaVersion = version };
         await store.SaveAsync(run);
         var loaded = (await store.LoadAsync(run.RunId))!;
         Assert.False(loaded.IsSchemaReadOnly);
         await store.SaveAsync(loaded);
         var saved = (await store.LoadAsync(run.RunId))!;
-        Assert.Equal(5, saved.StoredSchemaVersion);
+        Assert.Equal(version, saved.StoredSchemaVersion);
         Assert.Equal(RunExecutionScopes.SelectedStep, saved.ExecutionScope);
     }
 
@@ -273,8 +278,12 @@ public sealed class SchemaVersioningTests
 
     [Theory]
     [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
     [InlineData(SchemaVersions.TestRunRecord)]
-    public void Run_v4_remains_read_only_for_both_readers(int current)
+    public void Run_v4_remains_read_only_for_supported_readers(int current)
     {
         var previous = DocumentSchemaGate.ReadHeader("{\"schemaVersion\":4}"u8.ToArray(), SchemaDocumentTypes.TestRunRecord, current);
         Assert.Equal(DocumentSchemaKind.PreviousReadOnly, previous.Kind);
@@ -295,7 +304,7 @@ public sealed class SchemaVersioningTests
         Assert.Equal(DocumentSchemaKind.Current, status.Kind);
         foreach (var json in new[] { "{}", "{\"schemaVersion\":0}", "{\"schemaVersion\":-1}", $"{{\"schemaVersion\":{current - 1}}}", $"{{\"SchemaVersion\":{current}}}" })
         {
-            if (kind == SchemaDocumentTypes.TestRunRecord && current == 7 && json == "{\"schemaVersion\":6}")
+            if (kind == SchemaDocumentTypes.TestRunRecord && json == $"{{\"schemaVersion\":{current - 1}}}")
             {
                 var existing = DocumentSchemaGate.ReadHeader(Encoding.UTF8.GetBytes(json), kind, current);
                 Assert.Equal(DocumentSchemaKind.Current, existing.Kind);

@@ -19,6 +19,7 @@ public enum RunResult
     Failed = 2,
     Cancelled = 3,
     Error = 4,
+    Skipped = 5,
 }
 
 /// The selected root, effective mask and explicit changes from the authored plan.
@@ -45,6 +46,13 @@ public static class RunExecutionScopes
             return value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
         }
 
+        if (run.InitialPlotPolicy is { } policy && (run.SchemaVersion < SchemaVersions.PlotDefaultsTestRunRecord
+            || policy.TypedCap is < 0 or > ReportPlotPolicy.MaximumTypedCap))
+        {
+            throw new InvalidDataException("An initial plot policy requires run schema 8 or later and a plot limit from 0 to 64.");
+        }
+
+        SpectrumEnvelopeEvaluator.RequireConsistentFrequencyEvidence(run);
         if (run.Selection is { } mask && (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord
             || mask.ExecutionScope is not (FullSuite or SelectedStep or DiagnosticSelection or ReferenceAcquisition)
             || mask.ExecutionScope != run.ExecutionScope || mask.StepPath != run.SelectedStepPath
@@ -63,6 +71,7 @@ public static class RunExecutionScopes
             throw new InvalidDataException("The run selection evidence does not match the execution scope.");
         }
 
+        ObservationVerdict.RequireConsistentEvidence(run);
         run.WorkerLoss?.Validate(run);
         // Validate the reference entries before deriving a failed-delivery verdict.
         // The store can then isolate an unreadable record from its healthy siblings.
@@ -155,6 +164,9 @@ public sealed class TestRunRecord
     public string? StationHealthSha256 { get; set; }
     public StationHealthUse? StationHealth { get; set; }
     public Dictionary<string, StationHealthUse>? SuiteHealthVariances { get; set; }
+    /// Every wait of every program in a suite. Null in the record of a single run.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<SuiteTimedWait>? SuiteTimedWaits { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
@@ -176,6 +188,8 @@ public sealed class TestRunRecord
     public List<string> RequestedReportKinds { get; set; } = [];
     public string? DefaultReportKind { get; set; }
     public Dictionary<string, ReportTemplateIdentity> ReportTemplates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// Effective station and program settings captured before the first working report.
+    public ReportPlotPolicy? InitialPlotPolicy { get; set; }
     public List<RunReportArtifact> Reports { get; set; } = [];
     public List<string> PlotImagePaths { get; set; } = [];
 
@@ -296,16 +310,58 @@ public sealed class SuiteRunRecord
     public int StoredSchemaVersion { get; set; }
 }
 
+/// How long a timed wait was meant to hold the program and how long it did. Waited seconds
+/// exclude a frozen countdown. A pause kept after the wait is visible in the step's own times.
+public sealed record TimedWaitResult(double PlannedSeconds, double WaitedSeconds, string Outcome)
+{
+    public const string Completed = "Completed";
+    public const string Skipped = "Skipped";
+    public const string Stopped = "Stopped";
+
+    public string Describe()
+    {
+        // Tenths for a usual wait. More digits where fewer would read as no wait at all, or as a full one.
+        var digits = Math.Clamp(3 - (int)Math.Ceiling(Math.Log10(PlannedSeconds)), 1, 9);
+        while (digits < 9 && Misleads()) digits++;
+        string Seconds(double value)
+        {
+            return value.ToString("0." + new string('#', digits), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        bool Misleads()
+        {
+            return (WaitedSeconds > 0 && Seconds(WaitedSeconds) == "0")
+                || (WaitedSeconds < PlannedSeconds && Seconds(WaitedSeconds) == Seconds(PlannedSeconds));
+        }
+
+        var counted = $"{Seconds(WaitedSeconds)} of {Seconds(PlannedSeconds)} s";
+        return Outcome == Completed ? "Waited " + counted : $"{Outcome} after {counted}";
+    }
+
+    internal bool IsValid() => double.IsFinite(PlannedSeconds) && PlannedSeconds > 0
+        && double.IsFinite(WaitedSeconds) && WaitedSeconds >= 0 && Outcome is Completed or Skipped or Stopped;
+}
+
+/// One wait of a suite. Attempt is null when the step waited only once.
+public sealed record SuiteTimedWait(string RunId, string Program, string StepPath, int? Attempt, TimedWaitResult Wait)
+{
+    internal bool IsValid() => !string.IsNullOrWhiteSpace(RunId) && Attempt is null or > 0 && Wait?.IsValid() == true;
+}
+
 public sealed class StepResultRecord
 {
     public CommissioningUse? Commissioning { get; set; }
-    public string StepId { get; set; } = string.Empty;
-    public string StepType { get; set; } = string.Empty;
-    public string StepPath { get; set; } = string.Empty;
+    /// A file can leave these names empty with null.
+    public string StepId { get; set => field = value ?? string.Empty; } = string.Empty;
+    public string StepType { get; set => field = value ?? string.Empty; } = string.Empty;
+    public string StepPath { get; set => field = value ?? string.Empty; } = string.Empty;
     public int AttemptNumber { get; set; } = 1;
     public bool Passed { get; set; }
     public string? Message { get; set; }
     public string? OutcomeDetail { get; set; }
+    /// Planned and counted seconds. Present only for a timed wait.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TimedWaitResult? TimedWait { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset CompletedAt { get; set; }
     [JsonIgnore]
@@ -320,6 +376,7 @@ public static class StepOutcome
     {
         "Cancelled" or "Canceled" or "Aborted" => "Cancelled",
         "Error" => "Error",
+        ObservationVerdict.Skipped => ObservationVerdict.Skipped,
         _ => passed ? "Pass" : "Fail"
     };
 }
@@ -336,13 +393,15 @@ public sealed class StepAttemptSummary
     public string? LatestMessage { get; set; }
     public List<StepResultRecord> Attempts { get; set; } = [];
     [JsonIgnore] public int MeasurementFailureCount => Attempts.Count > 0 ? Attempts.Count(attempt => attempt.OutcomeLabel == "Fail") : FailedCount;
+    [JsonIgnore] public int SkippedCount => Attempts.Count(attempt => attempt.OutcomeLabel == ObservationVerdict.Skipped);
     [JsonIgnore] public int ErrorCount => Attempts.Count(attempt => attempt.OutcomeLabel == "Error");
     [JsonIgnore] public int CancelledCount => Attempts.Count(attempt => attempt.OutcomeLabel == "Cancelled");
     [JsonIgnore] public string LatestOutcome => StepOutcome.Label(LatestPassed == true, LatestMessage);
 
     public string Display => AttemptCount == 0
         ? string.Empty
-        : $"{AttemptCount} ({MeasurementFailureCount}F/{PassedCount}P" + (ErrorCount > 0 ? $"/{ErrorCount}E" : "") + (CancelledCount > 0 ? $"/{CancelledCount}C" : "") + ")";
+        : $"{AttemptCount} ({MeasurementFailureCount}F/{PassedCount}P" + (ErrorCount > 0 ? $"/{ErrorCount}E" : "") + (CancelledCount > 0 ? $"/{CancelledCount}C" : "")
+            + (SkippedCount > 0 ? $"/{SkippedCount}S" : "") + ")";
 }
 
 public sealed class StoredSample
@@ -355,8 +414,9 @@ public sealed class StoredSample
     public Guid? StepRunId { get; set; }
     /// Actual innermost loop invocation, unique across enclosing repeat executions; optional when execution identity was not supplied.
     public Guid? LoopRunId { get; set; }
-    public string Channel { get; set; } = string.Empty;
-    public string StepPath { get; set; } = string.Empty;
+    /// A file can leave these names empty with null.
+    public string Channel { get; set => field = value ?? string.Empty; } = string.Empty;
+    public string StepPath { get; set => field = value ?? string.Empty; } = string.Empty;
     public DateTimeOffset Timestamp { get; set; }
     [JsonNumberHandling(JsonNumberHandling.AllowNamedFloatingPointLiterals)]
     public double Value { get; set; }
@@ -377,6 +437,12 @@ public sealed class StoredSample
     public double? CaptureMaximum { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TimestampIsHostReceipt { get; set; }
+    /// The step published this sample without a channel name. `Channel` then only says how the results show it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsUnnamed { get; set; }
+    /// The step published this as a separate result, not in a Sample table. A check on the bench does not read it.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsScalar { get; set; }
     public string? InstrumentStatus { get; set; }
     public string? InstrumentUnit { get; set; }
     public double? InstrumentReportedValue { get; set; }
@@ -388,6 +454,9 @@ public sealed class StoredSample
     public WorkflowObservationProvenance? WorkflowObservation { get; set; }
     /// Producer verdict for an Evaluated row. Null for raw capture or legacy measurements.
     public string? RowVerdict { get; set; }
+    public string? SkipReason { get; set; }
+    [JsonIgnore] public bool IsSkipped => ObservationVerdict.IsSkipped(RowVerdict);
+    [JsonIgnore] public string SkipDescription => $"{EffectiveMetricKey} — Skipped ({(string.IsNullOrWhiteSpace(SkipReason) ? "reason not supplied" : SkipReason)})";
     public string? MetricDisplayName { get; set; }
     /// Innermost loop iteration when the sample was published (1-based); null if outside a loop.
     public int? IterationIndex { get; set; }
@@ -426,12 +495,13 @@ public sealed class StoredSample
         => string.IsNullOrWhiteSpace(MetricKey) ? Channel : MetricKey;
 
     public string? FormatInstrumentValue()
-        => InstrumentStatus == "Overload" ? "—"
+        => IsSkipped || InstrumentStatus == "Overload" ? "—"
             : InstrumentCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? InstrumentBoolean?.ToString();
 
     /// Operator-facing line for Results / detail (MetricKey, role, value, unit).
     public string ToDisplayLine()
     {
+        if (IsSkipped) return $"{SkipDescription} @ {Timestamp:O}";
         var key = EffectiveMetricKey;
         var role = string.IsNullOrWhiteSpace(DisplayRole) ? null : DisplayRole;
         var unit = string.IsNullOrWhiteSpace(Unit) ? null : Unit;
@@ -476,11 +546,12 @@ public sealed class StoredEvent
     public Guid? LoopRunId { get; set; }
     public string? LoopPath { get; set; }
     public int? IterationIndex { get; set; }
-    public string Name { get; set; } = string.Empty;
+    /// A file can leave these names empty with null.
+    public string Name { get; set => field = value ?? string.Empty; } = string.Empty;
     public double ElapsedMs { get; set; }
     public string? Label { get; set; }
     public double? Value { get; set; }
-    public string StepPath { get; set; } = string.Empty;
+    public string StepPath { get; set => field = value ?? string.Empty; } = string.Empty;
     public DateTimeOffset Timestamp { get; set; }
 }
 

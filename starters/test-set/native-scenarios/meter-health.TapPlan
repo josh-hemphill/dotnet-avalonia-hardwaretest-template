@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestPlan type="OpenTap.TestPlan">
+  <Steps>
+    <TestStep type="HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationStep" Id="37442417-9cc5-45a3-9a52-1e826ee76afb">
+      <Instrument type="HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument">
+        <DriverId>keysight.34461a</DriverId>
+        <VisaAddress>GPIB247::6::INSTR</VisaAddress>
+        <Name>Scripted meter</Name>
+      </Instrument>
+      <Operation>QueryIdentity</Operation>
+      <Name Metadata="Step Name">Check meter identity</Name>
+      <ChildTestSteps />
+    </TestStep>
+  </Steps>
+</TestPlan>

@@ -21,18 +21,45 @@ internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.Ho
     internal static IMessageIo Open(string address, Func<IMessageIo> open, Func<string, Action?>? trackStop = null)
     {
         var claim = HostBusOwnership.BeginNativeOpen(address);
-        try { var message = open(); claim.MarkLive(); return new ClaimedNativeMessage(message, claim, trackStop?.Invoke(address)); }
-        catch { claim.MarkUnresolved(); throw; }
+        var trace = InstrumentIoTrace.Begin(claim.OpenAddress, "open");
+        try
+        {
+            var message = open(); claim.MarkLive();
+            var claimed = new ClaimedNativeMessage(message, claim, trackStop?.Invoke(address));
+            trace.Complete();
+            return claimed;
+        }
+        catch (Exception error) { claim.MarkUnresolved(); trace.Fail(error); throw; }
     }
     public MessageCapabilities Capabilities => inner.Capabilities;
     public ITransactionLease? BeginTransaction(bool recovery = false) => inner.BeginTransaction(recovery);
-    public void Write(string message) => inner.Write(message);
-    public string Query(string message) => inner.Query(message);
-    public string QueryBounded(string message, int maxBytes) => inner.QueryBounded(message, maxBytes);
-    public byte[] QueryBytes(string message, int maxBytes) => inner.QueryBytes(message, maxBytes);
+    public void Write(string message) => Traced("write", message, () => inner.Write(message));
+    public string Query(string message) => TracedQuery(message, () => inner.Query(message));
+    public string QueryBounded(string message, int maxBytes) => TracedQuery(message, () => inner.QueryBounded(message, maxBytes));
+    public byte[] QueryBytes(string message, int maxBytes)
+    {
+        var trace = InstrumentIoTrace.Begin(claim.OpenAddress, "query", message);
+        try { var response = inner.QueryBytes(message, maxBytes); trace.Complete(response); return response; }
+        catch (Exception error) { trace.Fail(error); throw; }
+    }
+    // Status polls are not traced: a wait can issue thousands and push the useful messages out of the file.
     public byte ReadStatusByte(TimeSpan remaining) => inner.ReadStatusByte(remaining);
-    public void DeviceClear() => inner.DeviceClear();
-    public void Recover() => inner.Recover();
+    public void DeviceClear() => Traced("device clear", null, inner.DeviceClear);
+    public void Recover() => Traced("recover", null, inner.Recover);
+
+    private void Traced(string operation, string? message, Action exchange)
+    {
+        var trace = InstrumentIoTrace.Begin(claim.OpenAddress, operation, message);
+        try { exchange(); trace.Complete(); }
+        catch (Exception error) { trace.Fail(error); throw; }
+    }
+
+    private string TracedQuery(string message, Func<string> exchange)
+    {
+        var trace = InstrumentIoTrace.Begin(claim.OpenAddress, "query", message);
+        try { var response = exchange(); trace.Complete(response); return response; }
+        catch (Exception error) { trace.Fail(error); throw; }
+    }
     public void Release(bool closeResource)
     { if (closeResource) { Dispose(); } else { inner.Release(false); claim.MarkUnresolved(); } }
     public void Dispose()
@@ -50,8 +77,9 @@ internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.Ho
         }
         if (start is not null)
         {
-            try { releaseStop?.Invoke(); inner.Dispose(); claim.ReleaseAfterSuccessfulClose(); _ = start.TrySetResult(); }
-            catch (Exception error) { claim.MarkUnresolved(); _ = start.TrySetException(error); }
+            var trace = InstrumentIoTrace.Begin(claim.OpenAddress, "close");
+            try { releaseStop?.Invoke(); inner.Dispose(); claim.ReleaseAfterSuccessfulClose(); trace.Complete(); _ = start.TrySetResult(); }
+            catch (Exception error) { claim.MarkUnresolved(); trace.Fail(error); _ = start.TrySetException(error); }
         }
         terminal.GetAwaiter().GetResult();
     }

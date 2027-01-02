@@ -2,6 +2,7 @@ using System.Text;
 using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using StreamJsonRpc;
 
 // Test-only peer. Exercise real callback admission, framing, watchdog, EOF and
@@ -14,7 +15,9 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
         PlanLoadId = Guid.NewGuid(),
         LoadedPlanName = "Worker loss fixture",
         LoadedPlanPath = SampleProgramFactory.EmbeddedName,
-        StepTree = [new() { Id = "scope", Name = "Scope", Path = "Scope" }],
+        StepTree = scenario is "skipped" or "skipped-crash" or "guarded-crash"
+            ? [new() { Id = "scope", Name = "Scope", Path = "Scope" }, new() { Id = "extra", Name = "Extra", Path = "Extra" }]
+            : [new() { Id = "scope", Name = "Scope", Path = "Scope" }],
     };
     private long _previousId;
 
@@ -36,6 +39,18 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
         switch (request.Method)
         {
             case WorkerProtocol.Init:
+                var settings = WorkerProtocol.ReadPayload(request, WorkerJsonContext.Default.WorkerInitRequest)!.Settings;
+                if (settings.NativeGpibSimulation?.Scenarios is [{ } selected])
+                {
+                    _snapshot.EffectiveUseMockVisa = true;
+                    _snapshot.EffectiveNativeGpibInterfaceClear = false;
+                    _snapshot.EffectiveNativeGpibSimulationScenario = selected.Scenario;
+                    _snapshot.EffectiveNativeGpibSimulationDigest = selected.Sha256;
+                }
+                goto case WorkerProtocol.LoadSample;
+            case WorkerProtocol.LoadPlan:
+                _snapshot.LoadedPlanPath = WorkerProtocol.ReadPayload(request, WorkerJsonContext.Default.WorkerPlanLoadRequest)!.Path;
+                goto case WorkerProtocol.LoadSample;
             case WorkerProtocol.LoadSample:
             case WorkerProtocol.LoadBoardDemo:
             case WorkerProtocol.ApplyStationAndDut:
@@ -49,12 +64,25 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
                 response.Payload = WorkerProtocol.SerializePayload(new WorkerBoolResult(), WorkerJsonContext.Default.WorkerBoolResult);
                 return response;
             case WorkerProtocol.Run:
+            case WorkerProtocol.RunSelection:
                 break;
             default:
                 throw new InvalidOperationException(request.Method);
         }
 
-        var run = WorkerProtocol.ReadPayload(request, WorkerJsonContext.Default.WorkerRunRequest)!;
+        WorkerRunRequest run;
+        if (request.Method == WorkerProtocol.RunSelection)
+        {
+            var list = WorkerProtocol.ReadPayload(request, WorkerJsonContext.Default.WorkerRunSelectionRequest)!;
+            if (list.StepPath is not null || list.StepPaths is not ["Scope", "Extra"] || !list.IncludeCleanup)
+                throw new InvalidOperationException("Unexpected diagnostic roots.");
+            run = new() { Admission = list.Admission, RunId = list.RunId };
+        }
+        else
+        {
+            run = WorkerProtocol.ReadPayload(request, WorkerJsonContext.Default.WorkerRunRequest)!;
+        }
+
         var serial = request.RunAttempt;
         async Task Send(OpenTapProgress progress, long? oldId = null, bool staleAttempt = false)
         {
@@ -80,6 +108,66 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
         }
         _previousId = request.Id;
         await Send(new() { Message = "starting", StepId = "scope", StepPath = "Scope", StatusText = "Running" });
+        if (scenario == "guarded-crash")
+        {
+            var prompt = OperatorInteractionRequest.ConfirmOnly("Check simulated alignment") with
+            {
+                Readout = new("Meter", "V") { Target = 1, LimitLow = 0.95, LimitHigh = 1.05, RequireInRange = true },
+            };
+            await Send(new()
+            {
+                Message = prompt.Message,
+                AwaitingOperator = true,
+                InteractionRequest = prompt,
+                OperatorPromptMessage = prompt.Message,
+                StatusText = "Awaiting operator",
+            });
+            await Send(new()
+            {
+                Message = "",
+                AwaitingOperator = true,
+                IsInteractionUpdate = true,
+                OperatorPromptMessage = prompt.Message,
+                KeyValue = "live voltage",
+                InteractionRequest = prompt with { Readout = prompt.Readout! with { Value = 1 }, ReadoutSequence = 1 },
+            });
+            Environment.Exit(42);
+        }
+        if (scenario is "skipped" or "skipped-crash")
+        {
+            var skipped = new StoredSample
+            {
+                StepRunId = Guid.NewGuid(),
+                StepPath = "Scope",
+                Timestamp = instant,
+                MetricKey = "12.4",
+                MetricDisplayName = "Memory",
+                Channel = "Erase",
+                Value = double.NaN,
+                RowVerdict = "Skipped",
+                SkipReason = "Refurbished unit",
+            };
+            await Send(new() { Message = "Observation", Sample = MeasurementSampleEvent.FromStored(skipped) });
+            if (scenario == "skipped-crash") Environment.Exit(42);
+            await Send(new() { Message = "Completed", IsCompleted = true, Result = RunResult.Skipped });
+            response.Payload = WorkerProtocol.SerializePayload(new WorkerRunResult
+            {
+                Summary = new()
+                {
+                    RunId = run.RunId!,
+                    PlanName = "Skipped",
+                    Result = RunResult.Skipped,
+                    Verdict = "Skipped",
+                    Selection = run.Admission!.Evidence,
+                    StartedAt = instant,
+                    CompletedAt = instant.AddMinutes(1),
+                    Samples = [skipped],
+                    Simulation = _snapshot.EffectiveNativeGpibSimulationDigest is { } digest
+                        ? new("native-gpib", digest, _snapshot.EffectiveNativeGpibSimulationScenario) : null,
+                },
+            }, WorkerJsonContext.Default.WorkerRunResult);
+            return response;
+        }
         for (var i = 0; i < 600; i++)
         {
             await Send(new()

@@ -18,6 +18,7 @@ public partial class ProgramSelectionViewModel : ReactiveObject
     private readonly Action _onCatalogRefreshed;
     private readonly Func<bool> _isSelectedProgramReady;
     private readonly Func<bool> _isRunning;
+    private readonly Func<string, bool> _isApprovedForStation;
 
     public ProgramSelectionViewModel(
         Action<string> setStatus,
@@ -25,7 +26,8 @@ public partial class ProgramSelectionViewModel : ReactiveObject
         Func<CancellationToken, Task>? loadSelectedProgramAsync = null,
         Action? onCatalogRefreshed = null,
         Func<bool>? isSelectedProgramReady = null,
-        Func<bool>? isRunning = null)
+        Func<bool>? isRunning = null,
+        Func<string, bool>? isApprovedForStation = null)
     {
         _setStatus = setStatus;
         _isEngineerDebugMode = isEngineerDebugMode ?? (() => false);
@@ -33,6 +35,7 @@ public partial class ProgramSelectionViewModel : ReactiveObject
         _onCatalogRefreshed = onCatalogRefreshed ?? (() => { });
         _isSelectedProgramReady = isSelectedProgramReady ?? (() => true);
         _isRunning = isRunning ?? (() => false);
+        _isApprovedForStation = isApprovedForStation ?? (_ => true);
 
         RefreshProgramsCommand = ReactiveCommand.CreateFromTask(() => RefreshProgramsAsync());
         OpenPlanFileCommand = ReactiveCommand.CreateFromTask(OpenPlanFileAsync);
@@ -72,6 +75,8 @@ public partial class ProgramSelectionViewModel : ReactiveObject
             SelectedProgram = Programs.FirstOrDefault(p =>
                                   previousId is not null
                                   && string.Equals(p.Id, previousId, StringComparison.OrdinalIgnoreCase))
+                              // A scripted station runs only its mapped programs. Start with one of them.
+                              ?? Programs.FirstOrDefault(p => _isApprovedForStation(p.Id))
                               ?? Programs.FirstOrDefault();
             cancellationToken.ThrowIfCancellationRequested();
             if (SelectedProgram is not null)
@@ -151,6 +156,7 @@ public partial class ProgramSelectionViewModel : ReactiveObject
         ReportKinds = entry.ReportKinds,
         DefaultReportKind = entry.DefaultReportKind,
         ReportTemplates = entry.ReportTemplates,
+        ReportPlotPolicy = entry.ReportPlotPolicy,
         ReportDeclarationError = entry.ReportDeclarationError,
         SelectionIncludesCleanup = entry.SelectionIncludesCleanup,
         ProgramKind = entry.ProgramKind,

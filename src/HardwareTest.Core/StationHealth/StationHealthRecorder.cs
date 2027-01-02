@@ -48,7 +48,8 @@ public static class StationHealthRecorder
         DateTimeOffset? expires = null;
         var verdict = result switch
         {
-            RunResult.Passed when HasHealthMetrics(rows) => StationHealthVerdicts.Pass,
+            // A station check cannot silently omit an explicitly skipped qualification input.
+            RunResult.Passed when HasHealthMetrics(rows) && !samples.Any(sample => sample.IsSkipped) => StationHealthVerdicts.Pass,
             RunResult.Failed => StationHealthVerdicts.Fail,
             _ => StationHealthVerdicts.Error,
         };

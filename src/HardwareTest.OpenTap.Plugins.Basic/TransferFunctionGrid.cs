@@ -1,3 +1,6 @@
+using System.Globalization;
+using HardwareTest.FormulaEngine;
+
 namespace HardwareTest.OpenTap.Plugins.Basic;
 
 /// Uniform elapsed-ms grid checks shared by preview and ApplyTransferFunctionStep.
@@ -22,8 +25,8 @@ public static class TransferFunctionGrid
         var medianSeconds = medianDt / 1000.0;
         if (Math.Abs(medianSeconds - tsSeconds) > tsAbs)
         {
-            throw new InvalidOperationException(
-                $"TF_GRID: median dt {medianSeconds} s does not match TsSeconds {tsSeconds}.");
+            throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                $"TF_GRID: median dt {medianSeconds} s does not match TsSeconds {tsSeconds}."));
         }
     }
 
@@ -56,12 +59,8 @@ public static class TransferFunctionGrid
             }
         }
 
-        var ordered = dt.ToArray();
-        Array.Sort(ordered);
-        var medianDt = ordered.Length % 2 == 0
-            ? (ordered[(ordered.Length / 2) - 1] + ordered[ordered.Length / 2]) / 2
-            : ordered[ordered.Length / 2];
-        if (medianDt <= 0)
+        var medianDt = SeriesStatistics.Median(dt);
+        if (!(medianDt > 0)) // Also refuses a median that is not a number.
         {
             throw new InvalidOperationException("TF_GRID: median dt is not positive.");
         }

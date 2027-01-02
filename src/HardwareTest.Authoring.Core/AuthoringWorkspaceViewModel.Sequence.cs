@@ -145,7 +145,7 @@ public sealed partial class AuthoringWorkspaceViewModel
                 Setup = [.. SelectedProgram.Setup.Where((_, i) => i != index)],
             }));
         }
-        else if (row.Kind is SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section or SequenceRowKind.Raw)
+        else if (row.Kind is SequenceRowKind.Metric or SequenceRowKind.Repeat or SequenceRowKind.Section or SequenceRowKind.Raw or SequenceRowKind.Wait)
         {
             ReplaceSelected(PruneRemovedNodeState(SelectedProgram with
             {

@@ -1,13 +1,14 @@
 using System.Text.Json;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Logging;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
-using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest;
@@ -15,6 +16,10 @@ namespace HardwareTest;
 internal static class DeploymentSmokeCommand
 {
     public static bool TryRun(string[] args, string app, out int exitCode)
+        => TryRun(args, app, out exitCode, Console.Out, VisaPreflightCommand.RunIsolated);
+
+    internal static bool TryRun(string[] args, string app, out int exitCode, TextWriter output,
+        Func<string[], VisaRuntimeResult> preflight)
     {
         exitCode = 0;
         if (args.Length == 0 || args[0] is not ("--deployment-smoke" or "--deployment-validate" or "--deployment-validate-native")) return false;
@@ -28,8 +33,11 @@ internal static class DeploymentSmokeCommand
                 var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
                 var staged = ReadSettings(Path.Combine(seed, "settings.json"));
                 var native = mode == "--deployment-validate-native";
+                var verify = native && plugins is [.., VisaPreflightCommand.Option];
+                if (verify) plugins = plugins[..^1];
                 var settings = new AppSettings
                 {
+                    DataDirectory = seed,
                     UseMockVisa = true,
                     OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(Path.Combine(seed, "plugins"), path))],
                     SerialEndpoints = staged.SerialEndpoints,
@@ -37,7 +45,8 @@ internal static class DeploymentSmokeCommand
                     PlanSlotOverrides = native ? staged.PlanSlotOverrides : [],
                     NativeGpibSimulation = staged.UseMockVisa ? staged.NativeGpibSimulation : null,
                 };
-                exitCode = PlanContractCli.Run([ResolveInstalledProgram(app, plan).Path], Console.Out,
+                var program = ResolveInstalledProgram(app, plan);
+                exitCode = PlanContractCli.Run([program.Path], output,
                     new PlanContractOptions
                     {
                         Settings = settings,
@@ -48,6 +57,19 @@ internal static class DeploymentSmokeCommand
                         ValidateNativeInventory = native,
                         ValidateStationSerialBindings = true,
                     });
+                if (verify && exitCode == 0)
+                {
+                    // Inspection above always runs with mock factories. Check only installed station settings.
+                    var result = VisaRuntimeInventory.CheckMode(staged, staged.UseMockVisa)
+                        ?? VisaPreflightCommand.FromInstalledSettings(app, preflight);
+                    output.WriteLine($"VISA preflight [{result.Status}] {result.Message}");
+                    exitCode = VisaPreflightCommand.ExitCode(result);
+                }
+                if (exitCode == 0 && native && settings.NativeGpibSimulation is { IsMapped: true } profile)
+                {
+                    var selection = profile.Select(program.Id);
+                    output.WriteLine($"native-gpib-v2 {selection.ProgramId} {selection.Sha256}");
+                }
                 return true;
             }
             if (args is not [_, var requestPath]) throw new ArgumentException("Expected a deployment smoke request path.");
@@ -79,13 +101,13 @@ internal static class DeploymentSmokeCommand
         var entry = ProgramCatalog.EnumerateMockSmoke([root]).SingleOrDefault(item => item.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
         if (matches != 1 || entry is null || entry.IsBuiltIn || !Path.GetFullPath(entry.Path).Equals(plan, comparison))
             throw new InvalidDataException($"Operator cannot uniquely select '{id}' at the installed path.");
+        if ((entry.ReferenceDeclarationError ?? entry.SessionFieldDeclarationError ?? entry.ReportDeclarationError) is { } error)
+            throw new InvalidDataException(error);
         var receipt = BenchProgramHandoff.ValidateProgram(plan);
         if (receipt is null && !Path.GetDirectoryName(plan)!.Equals(root, comparison))
             throw new InvalidDataException($"Installed program '{id}' has no bench receipt.");
-        if (receipt is not null && receipt.RequiredOperatorCapability != (entry.ReferenceRules.Count > 0 ? "bench-references-v1" : string.Empty))
-            throw new InvalidDataException($"The bench receipt does not declare the required Operator features for '{id}'.");
-        if ((entry.ReferenceDeclarationError ?? entry.SessionFieldDeclarationError ?? entry.ReportDeclarationError) is { } error)
-            throw new InvalidDataException(error);
+        if (receipt is not null && (receipt.SidecarSha256 != entry.SidecarSha256 || receipt.PlanSha256 != entry.PlanSha256))
+            throw new InvalidDataException($"The installed program '{id}' changed during discovery.");
         return entry;
     }
 
@@ -131,9 +153,28 @@ internal static class DeploymentSmokeCommand
         // Validate the same installed mapping contract as Worker startup before executing a mock-only smoke run.
         var serial = StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints,
             allowMock: reportSettings.UseMockVisa && reportSettings.NativeGpibSimulation is not null);
+        if (reportSettings.NativeGpibSimulation is { IsMapped: true } map)
+        {
+            var selected = map.Select(program.Id);
+            if (!request.Smoke.UseApprovedNativeGpibSimulation || !reportSettings.UseMockVisa
+                || serial.Any(item => !StationSerialEndpoint.IsMockAddress(item.Address))
+                || program.NativeGpibSimulationScenario != selected.Scenario
+                || request.Simulation != new StationScenario(program.Id, selected.Scenario, selected.Sha256))
+            {
+                throw new InvalidDataException("The installed native GPIB scenario differs from the approved smoke request.");
+            }
+            // The smoke Worker owns only the isolated evidence root and its selected script.
+            var source = selected.TranscriptPath(installedData);
+            File.Copy(source, Path.Combine(evidence, Path.GetFileName(source)));
+            settings.NativeGpibSimulation = map with { Scenarios = [selected] };
+        }
+        else if (request.Simulation is not null)
+        {
+            throw new InvalidDataException("The station has no approved native GPIB scenario map.");
+        }
         if (request.Smoke.UseApprovedNativeGpibSimulation)
         {
-            settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)
+            settings.NativeGpibSimulation ??= reportSettings.NativeGpibSimulation?.Resolve(installedData)
                 ?? throw new InvalidDataException("The station has no approved native GPIB simulation profile.");
             settings.NativeGpibEndpoints = [.. reportSettings.NativeGpibEndpoints];
             settings.SerialEndpoints = [.. serial.Where(endpoint => StationSerialEndpoint.IsMockAddress(endpoint.Address))];
@@ -151,7 +192,10 @@ internal static class DeploymentSmokeCommand
         if (admittedArtifacts is null
             || !string.Equals(admittedArtifacts.PlanSha256, program.PlanSha256, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(admittedArtifacts.ProgramSidecarSha256, program.SidecarSha256, StringComparison.OrdinalIgnoreCase))
+        {
             throw new InvalidDataException("The Worker loaded different plan or sidecar bytes than the installed program catalog.");
+        }
+
         await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), dut, token).ConfigureAwait(false);
         var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
         var receipt = await SaveAsync(program, admittedArtifacts, dut, run, settings, reportSettings, request.Smoke, token).ConfigureAwait(false);
@@ -159,10 +203,15 @@ internal static class DeploymentSmokeCommand
         return run.Result == RunResult.Passed ? 0 : 1;
     }
 
-    private static AppSettings ReadSettings(string path) => File.Exists(path)
-        ? JsonSerializer.Deserialize(File.ReadAllText(path), AppJsonContext.Default.AppSettings)
-            ?? throw new InvalidDataException("The station settings document is empty.")
-        : new AppSettings();
+    private static AppSettings ReadSettings(string path)
+    {
+        if (!File.Exists(path)) return new AppSettings();
+        var bytes = File.ReadAllBytes(path);
+        var settings = JsonSerializer.Deserialize(bytes, AppJsonContext.Default.AppSettings)
+            ?? throw new InvalidDataException("The station settings document is empty.");
+        NativeGpibSimulationProfile.RequireScript(bytes, settings);
+        return settings;
+    }
 
     private static List<string> CopySmokePlugins(string[] directories, string installed, string evidence)
     {
@@ -200,30 +249,27 @@ internal static class DeploymentSmokeCommand
         return full;
     }
 
-    private static async Task<OpenTapRunSummary> RespondAsync(OpenTapWorkerClient worker, StationSmoke smoke, CancellationToken token)
+    internal static async Task<OpenTapRunSummary> RespondAsync(IOpenTapRunSession worker, StationSmoke smoke, CancellationToken token)
     {
         var run = worker.RunAsync(cancellationToken: token);
         var answered = new HashSet<string>(StringComparer.Ordinal);
         var next = 0;
         while (!run.IsCompleted)
         {
-            if (worker.PendingInteraction is { } request && answered.Add(request.Id))
+            // A running wait ends on the host clock and needs no scripted response.
+            if (worker.PendingInteraction is { Wait: not { Running: true } } request && !answered.Contains(request.Id))
             {
-                if (CanAutoConfirm(request, smoke))
+                var auto = CanAutoConfirm(request, smoke);
+                if (!auto && (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next])))
+                    await RejectAsync($"Unexpected operator prompt from {request.ProducerStepName}: {request.Message}").ConfigureAwait(false);
+                if (request.CanContinueWithReadout())
                 {
-                    worker.Resume(OperatorInteractionResponse.Continue(request.Id));
-                }
-                else
-                {
-                    if (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next]))
-                    {
-                        // Continue-only prompts ignore Cancel. Abort the isolated run instead.
-                        worker.Abort();
-                        try { _ = await run.ConfigureAwait(false); }
-                        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                        throw new InvalidDataException($"Unexpected operator prompt from {request.ProducerStepName}: {request.Message}");
-                    }
-                    worker.Resume(OperatorInteractionResponse.Continue(request.Id, smoke.Responses[next++].Values));
+                    var response = OperatorInteractionResponse.Continue(request.Id, auto ? null : smoke.Responses[next].Values,
+                        request.Readout is { RequireInRange: true } ? request.ReadoutSequence : null);
+                    if (!await worker.SubmitOperatorResponseAsync(response).ConfigureAwait(false))
+                        await RejectAsync($"Worker rejected the operator response for {request.ProducerStepName}.").ConfigureAwait(false);
+                    _ = answered.Add(request.Id);
+                    if (!auto) next++;
                 }
             }
             _ = await Task.WhenAny(run, Task.Delay(15, token)).ConfigureAwait(false);
@@ -233,28 +279,60 @@ internal static class DeploymentSmokeCommand
         if (result.Result == RunResult.Passed && next != smoke.Responses.Length)
             throw new InvalidDataException("The run passed before all configured prompt responses were used.");
         return result;
+
+        async Task RejectAsync(string message)
+        {
+            // Continue-only prompts ignore Cancel. Never retry an acknowledgement on a newer reading.
+            worker.Abort();
+            try { _ = await run.ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            throw new InvalidDataException(message);
+        }
     }
 
     internal static bool CanAutoConfirm(OperatorInteractionRequest request, StationSmoke smoke)
-        => smoke.ConfirmPrompts && request.Fields.Count == 0 && !request.RequiresDeliberateConfirmation;
+        => smoke.ConfirmPrompts && request.Fields.Count == 0
+            && (!request.RequiresDeliberateConfirmation || request.Wait is { Running: false })
+            && request.Readout is not { RequireInRange: true };
 
     internal static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
-        => request.Restoration is null && (request.RequiresDeliberateConfirmation
+        => request.Restoration is null && (request.RequiresDeliberateConfirmation && request.Wait is null
                 ? request.Severity == OperatorPromptSeverity.Safety
                     && response.StepId is { } id && id != Guid.Empty && id == request.ProducerStepId
                     && response.AcknowledgeSeverity == request.Severity.ToString()
                 : response.AcknowledgeSeverity is null && (response.StepId is null || response.StepId == request.ProducerStepId))
+            && (request.Readout is not { RequireInRange: true } || (response.StepId is { } producer && producer != Guid.Empty && producer == request.ProducerStepId))
             && response.Values is not null
             && response.Values.Keys.All(key => request.Fields.Any(field => field.Id == key))
             && request.Fields.All(field => !field.Required || response.Values.ContainsKey(field.Id) || field.DefaultValue is not null);
 
-    private static async Task<StationSmokeReceipt> SaveAsync(ProgramCatalogEntry program, OpenTapProgramArtifactIdentity admittedArtifacts,
+    internal static async Task<StationSmokeReceipt> SaveAsync(ProgramCatalogEntry program, OpenTapProgramArtifactIdentity admittedArtifacts,
         DutIdentity dut, OpenTapRunSummary run,
         AppSettings settings, AppSettings reportSettings, StationSmoke smoke, CancellationToken token)
     {
         var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(settings.DataDirectory, smoke.UseApprovedNativeGpibSimulation),
             smoke.UseApprovedNativeGpibSimulation);
-        var kinds = run.Simulation is not null && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
+        var statusOnly = run.Simulation is not null || run.ExecutionScope == RunExecutionScopes.DiagnosticSelection
+            || run.Result == RunResult.Skipped;
+        var kinds = statusOnly && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
+        StationScenario? mappedEvidence = null;
+        if (settings.NativeGpibSimulation is { IsMapped: true } map)
+        {
+            var selected = map.Select(program.Id);
+            if (run.Selection is not { ExecutionScope: RunExecutionScopes.FullSuite })
+                throw new InvalidDataException("Mapped station smoke requires the complete authored plan.");
+            if (!smoke.UseApprovedNativeGpibSimulation || run.Simulation is not { Mode: "native-gpib" } simulation
+                || simulation.Scenario != selected.Scenario
+                || !string.Equals(simulation.Digest, selected.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Mapped station smoke requires the selected native GPIB scenario and digest.");
+            }
+
+            mappedEvidence = new StationScenario(program.Id, selected.Scenario, selected.Sha256);
+        }
+        var buildInfo = smoke.UseApprovedNativeGpibSimulation
+            ? Core.Diagnostics.BuildInfo.FromAssembly(typeof(DeploymentSmokeCommand).Assembly)
+            : null;
         var record = new TestRunRecord
         {
             RunId = run.RunId,
@@ -262,16 +340,23 @@ internal static class DeploymentSmokeCommand
             PlanName = run.PlanName,
             PlanSha256 = admittedArtifacts.PlanSha256,
             ProgramSidecarSha256 = admittedArtifacts.ProgramSidecarSha256,
+            ExecutionScope = run.ExecutionScope,
+            Selection = run.Selection,
+            SelectedStepPath = run.Selection?.StepPath,
+            WorkerLoss = run.WorkerLoss,
             DutSerial = run.DutSerial,
             DutPartNumber = dut.PartNumber,
             DutRevision = dut.Revision,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = [.. kinds],
-            DefaultReportKind = run.Simulation is null ? program.DefaultReportKind : ReportKinds.Status,
+            InitialPlotPolicy = ReportPlotPolicy.FromSettings(reportSettings, program.ReportPlotPolicy),
+            DefaultReportKind = statusOnly ? ReportKinds.Status : program.DefaultReportKind,
             Simulation = run.Simulation,
-            ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), kinds,
+            ReportTemplates = run.WorkerLoss is not null ? [] : ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), kinds,
                 program.ReportTemplates, program.Path, reportSettings, token),
             OperatorName = "Deployment smoke test",
+            AppVersion = buildInfo?.InformationalVersion,
+            AppCommitSha = buildInfo?.CommitSha,
             StartedAt = run.StartedAt,
             CompletedAt = run.CompletedAt,
             Result = run.Result,
@@ -297,9 +382,14 @@ internal static class DeploymentSmokeCommand
             }
         }
         using var reports = new TypstReportService(store, reportSettings);
-        var artifacts = kinds.Length == 0 ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
+        var artifacts = record.HasWorkerLoss || kinds.Length == 0
+            ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
         var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
-            record.Samples.Count(sample => sample.RowVerdict is not null), [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);
+            record.Samples.Count(sample => !string.IsNullOrWhiteSpace(sample.RowVerdict) && !sample.IsSkipped),
+            [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))])
+        {
+            Simulation = mappedEvidence,
+        };
         using var output = File.Open(Path.Combine(settings.DataDirectory, "smoke-receipt.json"), FileMode.CreateNew, FileAccess.Write);
         await JsonSerializer.SerializeAsync(output, receipt, StationDeploymentJson.Default.StationSmokeReceipt, token).ConfigureAwait(false);
         return receipt;

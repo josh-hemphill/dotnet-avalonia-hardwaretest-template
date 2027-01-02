@@ -83,6 +83,29 @@ public sealed class ResultsViewModelTests
     }
 
     [Theory]
+    [InlineData("cleared", "second")]
+    [InlineData("chosen", "first")]
+    [InlineData("closed", null)]
+    public async Task A_requested_result_opens_unless_another_choice_replaces_it(string change, string? expected)
+    {
+        using var fixture = new DeferredResultsStore();
+        fixture.FirstLoad.SetResult(fixture.First);
+        var vm = new ResultsViewModel(fixture, new FakeReportService()) { UiScheduler = action => action() };
+        await vm.OpenRunByIdAsync("first");
+        fixture.Listing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var opening = vm.OpenRunByIdAsync("second");
+
+        // The bound list writes null while its rows reload; that is not an operator choice.
+        vm.SelectedRun = null;
+        if (change == "chosen") vm.SelectedRun = vm.Runs.First(r => r.RunId == "first");
+        if (change == "closed") await vm.CloseDetailCommand.ExecuteAsync();
+        fixture.Listing.SetResult();
+        await opening;
+
+        Assert.Equal(expected, vm.ShowDetail ? vm.OpenedRun?.RunId : null);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Leaving_detail_during_export_snapshot_load_does_not_request_certification_for_the_old_run(bool close)
@@ -172,7 +195,15 @@ public sealed class ResultsViewModelTests
             => runId == First.RunId ? FirstLoad.Task : _inner.LoadAsync(runId, cancellationToken);
 
         public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default)
-            => _inner.ListAsync(cancellationToken);
+            => Listing is { } gate ? ListAfterAsync(gate, cancellationToken) : _inner.ListAsync(cancellationToken);
+
+        public TaskCompletionSource? Listing { get; set; }
+
+        private async Task<IReadOnlyList<TestRunSummary>> ListAfterAsync(TaskCompletionSource gate, CancellationToken cancellationToken)
+        {
+            await gate.Task;
+            return await _inner.ListAsync(cancellationToken);
+        }
 
         public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
             => _inner.SaveAsync(run, cancellationToken);
@@ -1741,6 +1772,57 @@ public sealed class ResultsViewModelTests
 
         vm.ShowFailedStepsOnly = false;
         Assert.Contains(vm.StepDetails, line => line.Contains("[Id]", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Every_repeat_of_a_wait_shows_its_own_times()
+    {
+        var store = new FakeRunStore();
+        var start = new DateTimeOffset(2026, 4, 2, 0, 0, 0, TimeSpan.Zero);
+        StepResultRecord Attempt(string path, int number, TimedWaitResult? wait)
+        {
+            return new() { StepId = path, StepPath = path, StepType = "Step", Passed = true, AttemptNumber = number, OutcomeDetail = wait?.Describe(), TimedWait = wait, Message = "Pass", CompletedAt = start.AddSeconds(number) };
+        }
+
+        StepAttemptSummary Ledger(string path, params StepResultRecord[] attempts)
+        {
+            return new() { StepPath = path, StepName = path, AttemptCount = attempts.Length, PassedCount = attempts.Length, LatestPassed = true, Attempts = [.. attempts] };
+        }
+
+        store.Seed(new TestRunRecord
+        {
+            SchemaVersion = SchemaVersions.TestRunRecord,
+            RunId = "waits",
+            PlanName = "Sample",
+            StartedAt = start,
+            Result = RunResult.Passed,
+            StepAttempts =
+            [
+                Ledger("Soak", Attempt("Soak", 1, new(5, 5.2, TimedWaitResult.Completed)), Attempt("Soak", 2, new(5, 5.7, TimedWaitResult.Completed))),
+                Ledger("Measure", Attempt("Measure", 1, null), Attempt("Measure", 2, null)),
+            ],
+        });
+
+        var vm = new ResultsViewModel(store, new FakeReportService());
+        await vm.OpenRunByIdAsync("waits");
+        vm.ShowFailedStepsOnly = false;
+        Assert.Contains(vm.StepDetails, line => line.StartsWith("  #1", StringComparison.Ordinal) && line.EndsWith("Waited 5.2 of 5 s", StringComparison.Ordinal));
+        Assert.Contains(vm.StepDetails, line => line.StartsWith("  #2", StringComparison.Ordinal) && line.EndsWith("Waited 5.7 of 5 s", StringComparison.Ordinal));
+        // Passing repeats of any other step stay one line.
+        Assert.Equal(4, vm.StepDetails.Count);
+
+        // A list that is cut says so.
+        store.Seed(new TestRunRecord
+        {
+            SchemaVersion = SchemaVersions.TestRunRecord,
+            RunId = "many",
+            PlanName = "Sample",
+            StartedAt = start,
+            Result = RunResult.Passed,
+            StepAttempts = [Ledger("Soak", [.. Enumerable.Range(1, 250).Select(number => Attempt("Soak", number, new(5, 5, TimedWaitResult.Completed)))])],
+        });
+        await vm.OpenRunByIdAsync("many");
+        Assert.Equal("…and 51 more attempts (see run.json / report).", vm.StepDetails[^1]);
     }
 
     [Fact]

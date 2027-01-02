@@ -9,8 +9,9 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker method names and source-generated payload serialization.
 public static class WorkerProtocol
 {
-    // Both ends must preserve the optional station I/O timeout through Init and ApplySettings.
-    public const int SchemaVersion = 7;
+    // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
+    // and carry fresh saved slot overrides on explicit plan loads and the trace setting on each run.
+    public const int SchemaVersion = 15;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -30,6 +31,7 @@ public static class WorkerProtocol
     public const string TryGetStepConditionSummary = "tryGetStepConditionSummary";
     public const string VerifyRunSelection = "verifyRunSelection";
     public const string Run = "run";
+    public const string QueryStationIdentity = "queryStationIdentity";
     public const string RunSelection = "runSelection";
     public const string PrepareRun = "prepareRun";
     public const string Pause = "pause";
@@ -96,6 +98,7 @@ public sealed class WorkerSnapshot
     public bool ReferenceAcquisition { get; set; }
     public int? IsolatedWatchdogVersion { get; set; }
     public bool? EffectiveUseMockVisa { get; set; }
+    public string? EffectiveNativeGpibSimulationScenario { get; set; }
     public string? EffectiveNativeGpibSimulationDigest { get; set; }
     public bool? EffectiveNativeGpibInterfaceClear { get; set; }
     public string? MachinePolicyDigest { get; set; }
@@ -110,6 +113,8 @@ public sealed class WorkerSnapshot
     public bool IsAwaitingOperator { get; set; }
     public string? OperatorPromptMessage { get; set; }
     public OperatorInteractionRequest? PendingInteraction { get; set; }
+    /// Set only on a Resume response. Captured under the control lock before this snapshot.
+    public bool? OperatorResponseAccepted { get; set; }
 
     public static WorkerSnapshot Capture(OpenTapSession session)
         => new()
@@ -139,6 +144,7 @@ public sealed class WorkerSnapshot
             Enabled = node.Enabled,
             AuthoredEnabled = node.AuthoredEnabled,
             Guard = node.Guard,
+            IsSafeShutdown = node.IsSafeShutdown,
             Verdict = node.Verdict,
             StatusText = node.StatusText,
             KeyValue = node.KeyValue,
@@ -155,7 +161,9 @@ public sealed class WorkerSnapshot
             TypeName = slot.TypeName,
             RoleHint = slot.RoleHint,
             ResourceName = slot.ResourceName,
+            ProjectedOverride = slot.ProjectedOverride,
             ConfigurationIssue = slot.ConfigurationIssue,
+            StationIssueStepIds = slot.StationIssueStepIds?.ToArray(),
             ConfigurationWarning = slot.ConfigurationWarning,
             SupportsIdentityQuery = slot.SupportsIdentityQuery,
             StationSerialSlot = slot.StationSerialSlot,
@@ -173,6 +181,15 @@ public sealed class WorkerInitRequest
     public string? MachineStationId { get; set; }
 }
 
+// Existing path, fixture and empty built-in load requests remain valid. Only
+// explicit loads carry fresh saved overrides, never idle reads or run controls.
+public sealed class WorkerPlanLoadRequest
+{
+    public string? Path { get; init; }
+    public string? FixtureFileName { get; init; }
+    public List<PlanSlotOverride>? PlanSlotOverrides { get; init; }
+}
+
 public sealed class WorkerPathRequest
 {
     public string Path { get; set; } = string.Empty;
@@ -185,8 +202,11 @@ public sealed class WorkerFixtureRequest
 
 public sealed class WorkerRunRequest
 {
+    public StationIdentityTarget? IdentityTarget { get; set; }
     public OpenTapRunAdmission? Admission { get; set; }
     public string? RunId { get; set; }
+    /// The saved setting when this run starts. Init keeps its value for as long as the Worker lives.
+    public bool? TraceInstrumentIo { get; set; }
     public WorkerRunPermit? Permit { get; set; }
 }
 
@@ -197,6 +217,7 @@ public sealed class WorkerRunSelectionRequest
     public string[]? StepPaths { get; set; }
     public bool IncludeCleanup { get; set; } = true;
     public string? RunId { get; set; }
+    public bool? TraceInstrumentIo { get; set; }
     public WorkerRunPermit? Permit { get; set; }
 }
 

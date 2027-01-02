@@ -15,6 +15,10 @@
           #linebreak() Input #binding.key · #report-number(resolved.inputValue) #binding.unit
         ]
         #linebreak() Resolved reference #report-number(resolved.referenceHz) Hz
+        #let proportional = resolved.at("mode", default: "offset") == "proportional"
+        #if proportional and binding != none [
+          #linebreak() Proportional scaling · authored anchor #report-number(binding.anchorHz) Hz
+        ]
         #let multiplier = if binding == none { 1 } else { binding.at("referenceMultiplier", default: 1) }
         #if multiplier != 1 [
           #linebreak() Applied reference multiplier #report-number(multiplier) · anchor #report-number(resolved.referenceHz * multiplier) Hz
@@ -26,7 +30,7 @@
           #if iteration != none [ · iteration #iteration ]
         ]
         #for band in resolved.bands [
-          #linebreak() #band.name · #report-number(band.startHz)–#report-number(band.endHz) Hz
+          #linebreak() #band.name · #report-number(band.startHz)–#report-number(band.endHz) Hz#if proportional [ · maximum gap #report-number(band.maximumGapHz) Hz ]
         ]
         #linebreak()
       ]

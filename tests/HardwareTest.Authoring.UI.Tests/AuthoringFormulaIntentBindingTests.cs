@@ -49,10 +49,10 @@ public sealed class AuthoringFormulaIntentBindingTests
         var vm = fixture.ViewModel;
         vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Formula);
         vm.SelectMeasure(vm.SelectedProgram!.Measure.Count - 1);
-        vm.FormulaSource = "std(VDC)";
+        vm.FormulaSource = "abs(VDC)";
         await fixture.WaitForPreviewAsync();
         AuthoringUiFixture.Drain();
-        Assert.Equal("Preview only", fixture.Control<TextBlock>("Formula deployment status").Text);
+        Assert.Equal("Cannot be calculated", fixture.Control<TextBlock>("Formula deployment status").Text);
         vm.FormulaSource = "mean(VDC)";
         vm.Threshold = "";
         await fixture.WaitForPreviewAsync();
@@ -67,7 +67,7 @@ public sealed class AuthoringFormulaIntentBindingTests
         await fixture.WaitForPreviewAsync();
         AuthoringUiFixture.Drain();
         Assert.Equal("Deployable recipe", fixture.Control<TextBlock>("Formula deployment status").Text);
-        vm.FormulaSource = "std(VDC)";
+        vm.FormulaSource = "abs(VDC)";
         vm.Undo();
         await fixture.WaitForPreviewAsync();
         AuthoringUiFixture.Drain();
@@ -82,7 +82,7 @@ public sealed class AuthoringFormulaIntentBindingTests
         var vm = fixture.ViewModel;
         vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Formula);
         vm.SelectMeasure(vm.SelectedProgram!.Measure.Count - 1);
-        vm.FormulaSource = "std(VDC)";
+        vm.FormulaSource = "abs(VDC)";
         vm.FormulaExplorationOnly = true;
         vm.Threshold = "abc";
         var nodeId = vm.SelectedSequence!.NodeId!.Value;
@@ -92,7 +92,7 @@ public sealed class AuthoringFormulaIntentBindingTests
         await vm.WaitForBuildInspectionAsync();
         Assert.False(vm.HasUncompiledSources, vm.Error ?? vm.SavePreviewWarning ?? vm.Status);
         Assert.True(vm.CanPack);
-        Assert.Equal("Preview only", fixture.Control<TextBlock>("Formula deployment status").Text);
+        Assert.Equal("Cannot be calculated", fixture.Control<TextBlock>("Formula deployment status").Text);
         var reopened = new AuthoringDocumentStore(fixture.WorkspaceRoot).Load(planId).Document!.ToDraft();
         Assert.Equal("abc", reopened.AuthoringState.IncompleteNumericText[AuthoringDocumentState.FieldKey(nodeId, "Threshold")]);
         Assert.Equal(FormulaDeploymentIntent.Explore, reopened.AuthoringState.FormulaIntent[nodeId]);

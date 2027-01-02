@@ -14,6 +14,7 @@ public static class ChipPalette
     public const string Running = "#1565C0";
     public const string Awaiting = "#BF360C";
     public const string Error = "#6A1B9A";
+    public const string Skipped = "#546E7A";
     public const string Pending = "#37474F";
 }
 
@@ -33,8 +34,9 @@ public static class ChipBrushConverter
             "Pass" or "Passed" => ChipPalette.Pass,
             "Fail" or "Failed" => ChipPalette.Fail,
             "Running" => ChipPalette.Running,
-            "Awaiting" => ChipPalette.Awaiting,
+            "Awaiting" or "Paused" => ChipPalette.Awaiting,
             "Error" or "Cancelled" => ChipPalette.Error,
+            "Skipped" or "NA" or "N/A" => ChipPalette.Skipped,
             _ => ChipPalette.Pending,
         };
         return new SolidColorBrush(Color.Parse(hex));

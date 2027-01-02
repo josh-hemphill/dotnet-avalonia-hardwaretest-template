@@ -28,6 +28,7 @@ internal static class PlanContractSidecar
         "sessionFields",
         "reportKinds",
         "reportTemplates",
+        "reportPlotPolicy",
         "defaultReportKind",
         "selectionIncludesCleanup",
         "includeSafeShutdown",
@@ -38,6 +39,7 @@ internal static class PlanContractSidecar
         "stationHealthMaxAgeHours",
         "stationHealthGate",
         "stationHealthProfileId",
+        "expressionOnEnabled",
         "referenceRules",
         "spectrumEnvelopes",
         "nativeGpibSimulationScenario",
@@ -82,31 +84,29 @@ internal static class PlanContractSidecar
             return null;
         }
 
-        using (document)
+        using var opened = document;
+        if (document.RootElement.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
         {
-            if (document.RootElement.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            {
-                findings.Add(Error(
-                    PlanContractValidator.Codes.SidecarEmpty,
-                    $"Empty sidecar {planId}.program.json"));
-                return null;
-            }
-
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                findings.Add(Error(
-                    PlanContractValidator.Codes.SidecarInvalid,
-                    $"Sidecar {planId}.program.json must be a JSON object."));
-                return null;
-            }
-
-            AnalyzeMembers(document.RootElement, planId, findings);
+            findings.Add(Error(
+                PlanContractValidator.Codes.SidecarEmpty,
+                $"Empty sidecar {planId}.program.json"));
+            return null;
         }
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            findings.Add(Error(
+                PlanContractValidator.Codes.SidecarInvalid,
+                $"Sidecar {planId}.program.json must be a JSON object."));
+            return null;
+        }
+
+        AnalyzeMembers(document.RootElement, planId, findings);
 
         ProgramSidecar? parsed;
         try
         {
-            ProgramSidecar.RequireSupportedJson(raw);
+            _ = ProgramSidecar.RequireSupportedJson(document.RootElement);
             parsed = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
         }
         catch (Exception ex)
@@ -134,6 +134,11 @@ internal static class PlanContractSidecar
             findings.Add(Error(PlanContractValidator.Codes.SidecarInvalid, $"Sidecar {planId}.program.json: {spectrumError}"));
         }
         AnalyzeStationHealth(parsed, planId, findings);
+        if (!PlanExpressionChecks.IsKnownRule(parsed.ExpressionOnEnabled))
+        {
+            findings.Add(Error(PlanContractValidator.Codes.SidecarExpressionOnEnabled,
+                $"Sidecar {planId}.program.json expressionOnEnabled '{parsed.ExpressionOnEnabled}' is unknown. Use warn or block."));
+        }
         foreach (var error in BenchReferenceEvaluator.ValidateRules(parsed.ReferenceRules ?? []))
         {
             findings.Add(Error(PlanContractValidator.Codes.ReferenceRules,

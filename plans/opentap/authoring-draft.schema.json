@@ -2,9 +2,34 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Authoring source document",
   "type": "object",
+  "$defs": {
+    "wait": {
+      "type": "object",
+      "description": "Settings of a node whose kind is wait. The step name is the node name.",
+      "required": ["message", "durationSeconds"],
+      "properties": {
+        "message": { "type": "string" },
+        "durationSeconds": { "type": "number", "minimum": 0.001, "maximum": 1800 },
+        "skip": { "enum": ["Never", "BeforeStart", "WhileWaiting", "BeforeStartOrWhileWaiting"] },
+        "pause": { "enum": ["Never", "AfterWait", "FreezeCountdown"] }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["kind", "nodeId"],
+      "properties": {
+        "children": { "type": ["array", "null"], "items": { "$ref": "#/$defs/node" } }
+      },
+      "if": { "properties": { "kind": { "const": "wait" } } },
+      "then": {
+        "required": ["name", "wait"],
+        "properties": { "name": { "type": "string" }, "wait": { "$ref": "#/$defs/wait" } }
+      }
+    }
+  },
   "required": ["schemaVersion", "planId", "revision", "sidecar", "instruments", "setup", "measure", "cleanup"],
   "properties": {
-    "schemaVersion": { "enum": [1, 2, 3, 4] },
+    "schemaVersion": { "enum": [1, 2, 3, 4, 5] },
     "planId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
     "revision": { "type": "integer", "minimum": 0 },
     "hasConfigurableMeasureSections": { "type": "boolean", "description": "True after explicit section layout initialization. Missing or false legacy layouts are migrated once on editor open; true preserves intentionally empty or ungrouped test steps." },
@@ -33,8 +58,8 @@
         }
       }
     },
-    "setup": { "type": "array", "items": { "type": "object", "required": ["kind", "nodeId"] } },
-    "measure": { "type": "array", "items": { "type": "object", "required": ["kind", "nodeId"] } },
+    "setup": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+    "measure": { "type": "array", "items": { "$ref": "#/$defs/node" } },
     "state": {
       "type": "object",
       "properties": {

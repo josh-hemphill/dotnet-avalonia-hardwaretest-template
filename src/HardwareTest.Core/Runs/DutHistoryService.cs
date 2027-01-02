@@ -1,4 +1,5 @@
 using System.Globalization;
+using HardwareTest.FormulaEngine;
 
 namespace HardwareTest.Core.Runs;
 
@@ -82,7 +83,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
                 break;
             }
 
-            if (string.Equals(summary.RunId, current.RunId, StringComparison.OrdinalIgnoreCase))
+            if (summary.Result == RunResult.Skipped || string.Equals(summary.RunId, current.RunId, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -101,9 +102,9 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
 
             cancellationToken.ThrowIfCancellationRequested();
             var prior = await _runStore.LoadAsync(summary.RunId, cancellationToken).ConfigureAwait(false);
-            // A listed attempt can finish with worker loss before loading. It must
+            // An attempt can finish after listing. A skip or worker failure must
             // neither contribute measurements nor displace an older eligible run.
-            if (prior is { HasWorkerLoss: true })
+            if (prior is { HasWorkerLoss: true } or { Result: RunResult.Skipped })
             {
                 continue;
             }
@@ -191,7 +192,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
             var severity = DutHistorySeverity.Normal;
             if (priorMeans.TryGetValue(channel, out var priors) && priors.Count > 0)
             {
-                priorMean = priors.Average();
+                priorMean = SeriesStatistics.Mean(priors);
                 if (Math.Abs(priorMean.Value) > 1e-12)
                 {
                     percentDelta = (mean - priorMean.Value) / Math.Abs(priorMean.Value) * 100.0;
@@ -247,9 +248,9 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
 
     private static Dictionary<string, double> ChannelMeans(IEnumerable<StoredSample> samples)
         => samples
-            .Where(s => double.IsFinite(s.Value) && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
+            .Where(s => !s.IsSkipped && double.IsFinite(s.Value) && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
             .GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Average(s => s.Value), StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(g => g.Key, g => SeriesStatistics.Mean([.. g.Select(s => s.Value)]), StringComparer.OrdinalIgnoreCase);
 
     private readonly record struct HistoryPolicy(bool? Enabled, double? WatchPercent, double? AlertPercent);
 
@@ -258,7 +259,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
     {
         var map = new Dictionary<string, HistoryPolicy>(StringComparer.OrdinalIgnoreCase);
         foreach (var sample in samples
-                     .Where(s => !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
+                     .Where(s => !s.IsSkipped && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
                      .OrderBy(s => s.Timestamp)
                      .ThenBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase))
         {

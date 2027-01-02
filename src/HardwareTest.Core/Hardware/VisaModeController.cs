@@ -177,6 +177,7 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
             // Include pending and unresolved opens in the mode-swap gate.
             _ = Interlocked.Increment(ref _openSessions);
         }
+        var trace = InstrumentIoTrace.Begin(claim.OpenAddress, "open");
         try
         {
             var inner = await factory.OpenAsync(claim.OpenAddress, cancellationToken).ConfigureAwait(false);
@@ -188,9 +189,10 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
                 claim.ReleaseAfterSuccessfulClose(); ReleaseSession();
                 cancellationToken.ThrowIfCancellationRequested();
             }
+            trace.Complete();
             return TrackSession(inner, ReleaseSession, claim);
         }
-        catch { claim.MarkUnresolved(); throw; }
+        catch (Exception error) { claim.MarkUnresolved(); trace.Fail(error); throw; }
     }
 
     private void ReleaseSession() => Interlocked.Decrement(ref _openSessions);
@@ -273,12 +275,14 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
         }
         private async Task CloseInto(TaskCompletionSource terminal)
         {
+            var trace = InstrumentIoTrace.Begin(claim.OpenAddress, "close");
             try
             {
                 await Inner.DisposeAsync().ConfigureAwait(false);
+                trace.Complete();
                 claim.ReleaseAfterSuccessfulClose(); released(); _ = terminal.TrySetResult();
             }
-            catch (Exception error) { claim.MarkUnresolved(); _ = terminal.TrySetException(error); }
+            catch (Exception error) { claim.MarkUnresolved(); trace.Fail(error); _ = terminal.TrySetException(error); }
         }
     }
     private sealed class TrackedScopedSession(IVisaSession inner, Action released, HostBusOwnership.HostSessionClaim claim)

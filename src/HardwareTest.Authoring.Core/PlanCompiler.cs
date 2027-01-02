@@ -17,6 +17,8 @@ public sealed partial class PlanCompiler : IPlanCompiler
 {
     public const string SetupGroupName = "Setup";
     public const string CleanupGroupName = "Cleanup";
+    /// A program can itself be called "Setup". This id then tells its measurements from the Setup phase.
+    private static readonly Guid MeasureGroupNamedSetup = new("5e7a9b1c-0d42-4f6e-8a35-c1d2e3f40516");
 
     private readonly string[] _extraPluginDirectories;
     private readonly OpenTapHome? _selectedHome;
@@ -58,11 +60,15 @@ public sealed partial class PlanCompiler : IPlanCompiler
 
         if (_stationContext is not null && !StringComparer.Ordinal.Equals(_stationContext.PlanId, draft.PlanId))
             throw new AuthoringWorkspaceException("Selected station context belongs to another plan.");
+        if (draft.Sidecar.SessionDeclarationError() is { } sessionError) throw new AuthoringWorkspaceException(sessionError);
         if (draft.ImportedPlanXml is { } imported)
         {
             SaveImported(draft, imported, tapPlanPath, preparePeers);
             return;
         }
+
+        if (File.Exists(tapPlanPath) && PlanExpressionChecks.UsesExpressions(tapPlanPath))
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.ExpressionsNotKept}: '{Path.GetFileName(tapPlanPath)}' uses OpenTAP expressions, which this editor cannot save. The file was not changed. Edit it in an OpenTAP editor, or remove the expressions there (use a Formula Check step for limits) and reopen it here.");
 
         draft = AuthoringFormulaDeployment.Project(draft);
         if (draft.AuthoringState.IncompleteNumericText.Count != 0)
@@ -126,6 +132,7 @@ public sealed partial class PlanCompiler : IPlanCompiler
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tapPlanPath);
         ArgumentNullException.ThrowIfNull(sidecar);
+        if (sidecar.SessionDeclarationError() is { } sessionError) throw new AuthoringWorkspaceException(sessionError);
         if (HasCompiledReferenceGuard(tapPlanPath) != (sidecar.ReferenceRules is { Count: > 0 }))
             throw new AuthoringWorkspaceException("REFERENCE_GUARD: Save draft / compile the whole plan when adding or removing golden-reference requirements. The previous compiled files were preserved.");
         if (sidecar.ReferenceRules is { Count: > 0 })
@@ -165,23 +172,25 @@ public sealed partial class PlanCompiler : IPlanCompiler
             return new ProgramSidecar();
         }
 
-        ProgramSidecar.RequireSupportedJson(raw);
-        return JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
+        _ = ProgramSidecar.RequireSupportedJson(raw);
+        var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                ?? new ProgramSidecar();
+        if (sidecar.SessionDeclarationError() is { } error) throw new AuthoringWorkspaceException(error);
+        return sidecar;
     }
 
     private static void EnsureUniqueChannelKeys(IReadOnlyList<MeasureNode> nodes)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var key in EnumerateChannelKeys(nodes))
-        {
-            if (!seen.Add(key))
-            {
-                throw new AuthoringWorkspaceException(
-                    $"{AuthoringCompileCodes.DuplicateChannelKey}: ChannelKey '{key}' is used more than once.");
-            }
-        }
+        if (RepeatedChannelKeys(nodes).FirstOrDefault() is { } key) throw new AuthoringWorkspaceException(DuplicateChannelKey(key));
     }
+
+    /// Channels that more than one step publishes. A plan with such a channel is not saved.
+    internal static IReadOnlySet<string> RepeatedChannelKeys(IReadOnlyList<MeasureNode> nodes)
+        => EnumerateChannelKeys(nodes).GroupBy(key => key, StringComparer.OrdinalIgnoreCase).Where(group => group.Skip(1).Any())
+            .Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static string DuplicateChannelKey(string key)
+        => $"{AuthoringCompileCodes.DuplicateChannelKey}: ChannelKey '{key}' is used more than once. Give each step its own.";
 
     private static IEnumerable<string> EnumerateChannelKeys(IReadOnlyList<MeasureNode> nodes)
     {

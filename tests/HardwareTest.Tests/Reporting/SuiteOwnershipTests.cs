@@ -38,6 +38,8 @@ public sealed class SuiteOwnershipTests
     [Theory]
     [InlineData(6, false)]
     [InlineData(6, true)]
+    [InlineData(7, false)]
+    [InlineData(7, true)]
     [InlineData(SchemaVersions.TestRunRecord, false)]
     [InlineData(SchemaVersions.TestRunRecord, true)]
     public async Task Retained_suite_members_keep_the_exact_verified_mask(int version, bool backup)

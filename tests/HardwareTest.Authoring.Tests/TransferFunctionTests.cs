@@ -95,6 +95,23 @@ public sealed class TransferFunctionTests
         Assert.Contains("TF_GRID", ex.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("filter")]
+    [InlineData("filtfilt")]
+    public void ApplyToSeries_refuses_a_filter_that_grows_without_end(string method)
+    {
+        var step = new ApplyTransferFunctionStep { Numerator = [1], Denominator = [1, -10], TsSeconds = 0.005, Method = method };
+        double[] values = [.. Enumerable.Repeat(1.0, 400)], elapsed = [.. Enumerable.Range(0, 400).Select(index => index * 5.0)];
+        var ex = Assert.Throws<InvalidOperationException>(() => step.ApplyToSeries(values, elapsed));
+        Assert.Contains("TF_OUTPUT", ex.Message, StringComparison.Ordinal);
+        // Preview and --eval-formulas refuse it before it reaches a station.
+        var preview = Assert.Throws<AuthoringWorkspaceException>(() => TransferFunctionEval.ApplyWithSynthesizedClock(
+            new("VDC", [1], [1, -10], 0.005, method), values, "VDC.filt"));
+        Assert.Equal(ex.Message, preview.Message);
+        string[] titles = [.. new[] { "TF_INPUT", "TF_OUTPUT", "TF_ELSE" }.Select(AuthoringIssuePresentation.Headline)];
+        Assert.Equal(3, titles.Distinct().Count());
+    }
+
     [Fact]
     public void ApplyToSeries_mixed_null_elapsed_fails_uniform()
     {
@@ -309,6 +326,9 @@ public sealed class TransferFunctionTests
 
         var draft = TfDraft(new ExpressionAlgorithm(["VDC"], "filter([1],[1],VDC)"));
         var run = new TestRunRecord { PlanId = "tf", Samples = [.. series["VDC"]] };
+        // The saved filter would run at 5 ms, so only exploration may use this recording.
+        Assert.Contains(AuthoringCompileCodes.TfGrid, Assert.Throws<AuthoringWorkspaceException>(() => FormulaDatasetEval.EvaluateProgram(draft, run)).Message, StringComparison.Ordinal);
+        draft.AuthoringState.FormulaIntent[draft.Measure.OfType<MetricNode>().Last().NodeId] = FormulaDeploymentIntent.Explore;
         var results = FormulaDatasetEval.EvaluateProgram(draft, run);
         Assert.Equal(3, results.Count);
         Assert.Equal(0, results[0].ElapsedMs);
@@ -605,6 +625,8 @@ public sealed class TransferFunctionTests
             [],
             [],
             [
+                new MetricNode(new MetricDraft("Acquire", "VDC", PresentationRoles.Timeseries, "V", null, null,
+                    new MeasureSource("DMM", AuthoringFunctionIds.BasicAcquireVoltage, new Dictionary<string, string> { ["SampleCount"] = "8", ["IntervalMs"] = "5" }))),
                 new MetricNode(new MetricDraft(
                     "Filter",
                     "VDC.filt",

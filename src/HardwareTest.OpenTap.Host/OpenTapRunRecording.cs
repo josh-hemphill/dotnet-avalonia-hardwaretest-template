@@ -21,6 +21,8 @@ public sealed class OpenTapProgressFrameDto
     public double OverallPercent { get; set; }
     public bool IsCompleted { get; set; }
     public bool AwaitingOperator { get; set; }
+    // Keep ordering for offline review. A replay has no live reading to acknowledge.
+    public long? GuardedReadoutSequence { get; set; }
     public string? OperatorPromptMessage { get; set; }
     public RunResult? Result { get; set; }
     public StoredSample? Sample { get; set; }
@@ -30,7 +32,21 @@ public sealed class OpenTapProgressFrameDto
     public int? IterationTotal { get; set; }
     public string? IterationText { get; set; }
 
-    public static OpenTapProgressFrameDto From(OpenTapProgress p) => new()
+    public static OpenTapProgressFrameDto From(OpenTapProgress p)
+    {
+        if (p.InteractionRequest is not { Readout.RequireInRange: true } guarded)
+            return Capture(p);
+        var frame = Capture(p);
+        frame.GuardedReadoutSequence = guarded.ReadoutSequence;
+        frame.AwaitingOperator = false;
+        frame.OperatorPromptMessage = null;
+        frame.KeyValue = null;
+        frame.StatusText = null;
+        frame.Message = "Operator interaction";
+        return frame;
+    }
+
+    private static OpenTapProgressFrameDto Capture(OpenTapProgress p) => new()
     {
         Message = p.Message,
         StepName = p.StepName,
@@ -57,6 +73,9 @@ public sealed class OpenTapProgressFrameDto
                 Channel = p.Sample.Channel,
                 Timestamp = p.Sample.Timestamp,
                 Value = p.Sample.Value,
+                RowVerdict = p.Sample.RowVerdict,
+                SkipReason = p.Sample.SkipReason,
+                MetricDisplayName = p.Sample.MetricDisplayName,
                 IsCapture = p.Sample.IsCapture,
                 SampleIndex = p.Sample.SampleIndex,
                 CaptureId = p.Sample.CaptureId,
@@ -88,8 +107,8 @@ public sealed class OpenTapProgressFrameDto
         KeyValue = KeyValue,
         OverallPercent = OverallPercent,
         IsCompleted = IsCompleted,
-        AwaitingOperator = AwaitingOperator,
-        OperatorPromptMessage = OperatorPromptMessage,
+        AwaitingOperator = GuardedReadoutSequence is null && AwaitingOperator,
+        OperatorPromptMessage = GuardedReadoutSequence is null ? OperatorPromptMessage : null,
         Result = Result,
         Sample = Sample is null
             ? null
@@ -105,6 +124,8 @@ public sealed class OpenTapProgressFrameDto
 public sealed class OpenTapRunSummaryDto
 {
     public RunSelectionEvidence? Selection { get; set; }
+    public RunSimulationEvidence? Simulation { get; set; }
+    public WorkerLossDiagnostics? WorkerLoss { get; set; }
     public string RunId { get; set; } = string.Empty;
     public string PlanName { get; set; } = string.Empty;
     public RunResult Result { get; set; }
@@ -126,6 +147,8 @@ public sealed class OpenTapRunSummaryDto
     public static OpenTapRunSummaryDto From(OpenTapRunSummary s) => new()
     {
         Selection = s.Selection,
+        Simulation = s.Simulation,
+        WorkerLoss = s.WorkerLoss,
         RunId = s.RunId,
         PlanName = s.PlanName,
         Result = s.Result,
@@ -148,6 +171,8 @@ public sealed class OpenTapRunSummaryDto
     public OpenTapRunSummary ToSummary() => new()
     {
         Selection = Selection,
+        Simulation = Simulation,
+        WorkerLoss = WorkerLoss,
         RunId = RunId,
         PlanName = PlanName,
         Result = Result,

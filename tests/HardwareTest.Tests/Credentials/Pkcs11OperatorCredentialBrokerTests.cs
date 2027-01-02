@@ -5,6 +5,7 @@ using HardwareTest.MachinePolicy;
 using HardwareTest.Reporting.Pdf;
 using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Reporting;
+using Microsoft.Win32.SafeHandles;
 using Net.Pkcs11Interop.Common;
 using Xunit;
 
@@ -124,20 +125,21 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
             moduleSha256: Convert.ToHexString(SHA256.HashData(approved)));
         var trust = new FixtureFileTrust();
         var loads = 0;
-        var sealedPath = Pkcs11ModuleResolver.OpenApproved(policy, trust, image =>
+        var loaded = Pkcs11ModuleResolver.OpenApproved(policy, trust, image =>
         {
             var replacement = path + ".replacement";
             File.WriteAllText(replacement, "unapproved");
             File.Move(replacement, path, overwrite: true);
             Assert.Equal("unapproved", File.ReadAllText(path));
-            Assert.StartsWith("/proc/self/fd/", image, StringComparison.Ordinal);
+            Assert.Equal($"/proc/self/fd/{trust.SealedImage!.DangerousGetHandle()}", image);
+            Assert.False(trust.SealedImage.IsClosed);
             Assert.True(approved.AsSpan().SequenceEqual(File.ReadAllBytes(image)));
-            loads++;
-            return image;
+            return ++loads;
         });
 
-        Assert.Equal(1, loads);
-        Assert.False(File.Exists(sealedPath));
+        Assert.Equal(1, loaded);
+        // Not the path: another test may already have opened a file under the same descriptor number.
+        Assert.True(trust.SealedImage!.IsClosed);
         _ = Assert.Throws<Pkcs11ModuleApprovalException>(() =>
             Pkcs11ModuleResolver.OpenApproved(policy, trust, _ => ++loads));
         Assert.Equal(1, loads);
@@ -192,6 +194,7 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
     // Real retained descriptor and sealing. The media fixtures substitute the mount metadata and sysfs.
     private sealed class FixtureFileTrust(string? sys = null) : IMachineTrustProvider
     {
+        public SafeFileHandle? SealedImage { get; private set; }
         public ITrustedFileLease OpenRead(string path) => new FileLease(path);
         public ITrustedNativeModuleLease OpenNativeModule(string root, string path, string expectedSha256)
         {
@@ -203,7 +206,9 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
                         ((FileStream)lease.Content).SafeFileHandle), 0xEF53, sys);
             }
             catch { lease.Dispose(); throw; }
-            return PlatformMachineTrustProvider.LinuxTrust.SealValidatedSource(lease, expectedSha256);
+            var image = PlatformMachineTrustProvider.LinuxTrust.SealValidatedSource(lease, expectedSha256);
+            SealedImage = ((FileStream)image.Content).SafeFileHandle;
+            return image;
         }
 
         private sealed class FileLease(string path) : ITrustedFileLease

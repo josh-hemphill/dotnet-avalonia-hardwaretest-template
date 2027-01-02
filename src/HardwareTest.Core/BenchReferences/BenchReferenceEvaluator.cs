@@ -49,8 +49,12 @@ public static class BenchReferenceEvaluator
         var selected = rules.Select(CloneRule).ToArray();
         RequireValidRules(selected);
         if (selected.Length == 0) throw new InvalidOperationException("Select at least one declared reference metric to capture.");
-        if (source.IsSchemaReadOnly || source.SchemaVersion is not (SchemaVersions.PreDiagnosticTestRunRecord or 6 or SchemaVersions.TestRunRecord))
+        if (source.IsSchemaReadOnly || DocumentSchemaGate.Evaluate(SchemaDocumentTypes.TestRunRecord,
+            source.SchemaVersion, SchemaVersions.TestRunRecord).Kind != DocumentSchemaKind.Current)
+        {
             throw new InvalidOperationException("Unsupported or legacy source cannot qualify a bench reference.");
+        }
+
         if (source.Result != RunResult.Passed || source.CompletedAt is null || source.CompletedAt.Value < source.StartedAt)
             throw new InvalidOperationException("Only a successfully completed acquisition or full run can qualify a bench reference.");
         if (source.ExecutionScope is not (RunExecutionScopes.ReferenceAcquisition or RunExecutionScopes.FullSuite))
@@ -431,10 +435,13 @@ public static class BenchReferenceEvaluator
         var matching = candidates.Where(sample => sample.ProducerStepId == rule.ProducerStepId).ToArray();
         if (matching.Length == 0)
             throw new InvalidOperationException("This acquisition has no samples for the declared metric and producer.");
+        if (matching.Any(sample => sample.IsSkipped))
+            throw new InvalidOperationException("A required reference observation was skipped.");
         if (matching.Any(sample => !double.IsFinite(sample.Value)))
             throw new InvalidOperationException("Measurement contains a nonfinite sample.");
         if (matching.Any(sample => sample.Unit is null || !string.Equals(sample.Unit, rule.Unit, StringComparison.Ordinal)))
             throw new InvalidOperationException("Measurement units are missing, mixed or incompatible with the reference rule.");
+        // Not SeriesStatistics.Mean, which can differ in the last digit: a saved comparison is calculated again when its run is opened, and must be equal.
         var scale = matching.Max(sample => Math.Abs(sample.Value));
         var mean = scale == 0 ? 0 : matching.Sum(sample => sample.Value / scale) / matching.Length * scale;
         if (!double.IsFinite(mean)) throw new InvalidOperationException("Measurement mean overflowed.");

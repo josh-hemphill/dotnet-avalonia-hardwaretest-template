@@ -39,6 +39,8 @@
   else { none }
 }
 
+#let skipped(row) = lower(str(row.at("rowVerdict", default: row.at("RowVerdict", default: ""))).trim()) in ("na", "n/a", "skipped")
+
 #let sample-rows(run) = {
   let rows = run.at("samples", default: none)
   if rows == none {
@@ -47,7 +49,7 @@
   if type(rows) != array {
     return ()
   }
-  rows
+  rows.filter(row => not skipped(row))
 }
 
 #let sample-field(s, camel, pascal) = {

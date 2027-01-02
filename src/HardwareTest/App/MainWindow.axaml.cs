@@ -6,6 +6,7 @@ using Avalonia.Platform;
 using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Settings;
 using HardwareTest.Features;
+using HardwareTest.Features.Shell;
 
 namespace HardwareTest;
 
@@ -23,6 +24,7 @@ public partial class MainWindow : Window
         ApplyTitle(buildInfo);
         RestoreWindowState();
 
+        RepeatedClicks.Ignore(CompactPauseButton, PauseButton);
         NavView?.SelectionChanged += OnNavigationSelectionChanged;
 
         ActualThemeVariantChanged += (_, _) => _viewModel.ShellNotification.RefreshTheme();

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using HardwareTest.Core.Settings;
 using Serilog;
+using Serilog.Core;
 using Serilog.Events;
 using SerilogTracing;
 using SerilogTracing.Configuration;
@@ -15,19 +16,45 @@ public interface ILoggingBootstrap : IDisposable
 /// Configures Serilog sinks in code (AoT-safe) and bridges Activities.
 public sealed class LoggingBootstrap : ILoggingBootstrap
 {
-    private LoggingBootstrap(IDisposable activityListener) => ActivityListener = activityListener;
+    private readonly LoggingLevelSwitch _level;
+    private readonly SystemLogSink _systemLog;
+
+    private LoggingBootstrap(IDisposable activityListener, LoggingLevelSwitch level, SystemLogSink systemLog)
+    {
+        ActivityListener = activityListener;
+        _level = level;
+        _systemLog = systemLog;
+    }
 
     public IDisposable ActivityListener { get; }
+
+    /// Logging starts before settings.json is read. Applies the level and the system log from the loaded settings.
+    /// The returned task ends when the system log is connected or has failed. It never fails itself.
+    public Task ApplySettings(AppSettings settings)
+    {
+        SetMinimumLevel(settings.LogMinimumLevel);
+        return _systemLog.Connect(settings);
+    }
+
+    private void SetMinimumLevel(string? level)
+    {
+        var next = ParseLevel(level);
+        if (next == _level.MinimumLevel) return;
+        // Written first: after a change to Error, nothing else would explain the short log.
+        Log.Information("Log level changes from {Previous} to {Level}, as set for this station.", _level.MinimumLevel, next);
+        _level.MinimumLevel = next;
+    }
 
     public static LoggingBootstrap Initialize(AppSettings settings, string logDirectory)
     {
         _ = Directory.CreateDirectory(logDirectory);
-        var level = ParseLevel(settings.LogMinimumLevel);
+        var level = new LoggingLevelSwitch(ParseLevel(settings.LogMinimumLevel));
         var ring = new RingBufferSink();
+        var systemLog = new SystemLogSink();
         RingBufferSink.Shared = ring;
 
         var config = new LoggerConfiguration()
-            .MinimumLevel.Is(level)
+            .MinimumLevel.ControlledBy(level)
             .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
             .MinimumLevel.Override("Avalonia", LogEventLevel.Warning)
             .Filter.ByExcluding(IsNoisyAvaloniaLog)
@@ -37,6 +64,7 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
             .Enrich.WithThreadId()
             .Enrich.WithProperty("Application", "HardwareTest")
             .WriteTo.Sink(ring)
+            .WriteTo.Sink(systemLog)
             .WriteTo.Console(
                 outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] ({TestRunId}) {Message:lj}{NewLine}{Exception}")
             .WriteTo.File(
@@ -45,32 +73,13 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
                 retainedFileCountLimit: 14,
                 shared: true);
 
-        if (settings.EnableOsEventSink && OperatingSystem.IsWindows())
-        {
-            _ = config.WriteTo.EventLog(
-                source: "HardwareTest",
-                logName: "Application",
-                manageEventSource: false);
-        }
-
-        if (settings.EnableSyslogOnUnix
-            && !OperatingSystem.IsWindows()
-            && !string.IsNullOrWhiteSpace(settings.SyslogHost))
-        {
-            _ = config.WriteTo.UdpSyslog(
-                settings.SyslogHost,
-                port: settings.SyslogPort,
-                appName: "HardwareTest",
-                format: Serilog.Sinks.Syslog.SyslogFormat.RFC5424);
-        }
-
         Log.Logger = config.CreateLogger();
 
         IDisposable listener = new ActivityListenerConfiguration()
             .TraceToSharedLogger();
 
-        Log.Information("Logging initialized at {Level}; directory {LogDirectory}", level, logDirectory);
-        return new LoggingBootstrap(listener);
+        Log.Information("Logging initialized at {Level}; directory {LogDirectory}", level.MinimumLevel, logDirectory);
+        return new LoggingBootstrap(listener, level, systemLog);
     }
 
     public void Dispose()
@@ -81,7 +90,7 @@ public sealed class LoggingBootstrap : ILoggingBootstrap
 
     private static LogEventLevel ParseLevel(string? level)
     {
-        return Enum.TryParse(level, ignoreCase: true, out LogEventLevel parsed)
+        return Enum.TryParse(level, ignoreCase: true, out LogEventLevel parsed) && Enum.IsDefined(parsed)
             ? parsed
             : LogEventLevel.Information;
     }

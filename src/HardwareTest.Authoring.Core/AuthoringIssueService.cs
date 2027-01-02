@@ -1,4 +1,6 @@
+using HardwareTest.FormulaEngine;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
@@ -65,6 +67,26 @@ public static class AuthoringIssueService
             }
         }
 
+        // Text that is not a usable time yet has its own issue below, which also shows the text.
+        foreach (var (nodeId, wait) in AuthoringWaits.In(draft).Where(item => !BasicExecutionLimits.IsValidWait(item.Wait.DurationSeconds)
+            && !AuthoringWaits.HasUnfinishedTime(draft, item.NodeId)))
+        {
+            issues.Add(WaitDurationIssue(nodeId, wait, string.Empty));
+        }
+
+        if (AuthoringWaits.TotalIssue(draft) is { } total)
+        {
+            // An imported step has no field to open, so its finding opens the step itself.
+            var issue = new AuthoringEditingIssue(AuthoringCompileCodes.WaitTotal, total.Message, draft.PlanId, total.NodeId);
+            issues.Add(total.Editable ? issue with { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) } : issue);
+        }
+
+        AuthoringEditingIssue WaitDurationIssue(Guid nodeId, TimedWaitDraft wait, string suffix)
+        {
+            return new(AuthoringCompileCodes.WaitDuration, $"'{wait.Name}': {AuthoringWaits.DurationRequirement}{suffix}", draft.PlanId, nodeId)
+            { Section = "Configure", Field = nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds) };
+        }
+
         foreach (var incomplete in draft.AuthoringState.IncompleteNumericText)
         {
             var parts = incomplete.Key.Split('/', 2);
@@ -75,6 +97,13 @@ public static class AuthoringIssueService
                 && node.Metric.Source is ExpressionAlgorithm or TransferFunctionAlgorithm
                     or AlgorithmSource { AlgorithmId: AuthoringFunctionIds.BasicChannelAverage }))
             {
+                continue;
+            }
+
+            if (parts[1] == nameof(AuthoringWorkspaceViewModel.WaitDurationSeconds)
+                && AuthoringWaits.In(draft).FirstOrDefault(item => item.NodeId == nodeId).Wait is { } edited)
+            {
+                issues.Add(WaitDurationIssue(nodeId, edited, $" Saved input: '{incomplete.Value}'."));
                 continue;
             }
 
@@ -195,12 +224,14 @@ public static class AuthoringIssueService
                 issues.Add(new("INSTRUMENT_INCOMPATIBLE", $"Instrument '{instrument.SlotName}' lacks capabilities required by its bindings. Choose a compatible instrument or function.", draft.PlanId, Guid.Empty) { RecoveryArea = AuthoringRecoveryArea.Instruments });
         }
 
+        var formulaChecks = EnumerateMetricNodes(draft.Measure).Where(node => AuthoringCriteria.FormulaCheckKind(node.Metric) is not null)
+            .Select(node => node.NodeId).ToHashSet();
         return issues.Select(issue =>
         {
             if (issue.Code == AuthoringCompileCodes.MissingLimits)
             {
                 var destination = AuthoringFindingNavigation.Resolve(draft, issue.NodeId,
-                    new(ProgramId: draft.PlanId, NodeId: issue.NodeId, Section: "Configure", Field: "Threshold"));
+                    new(ProgramId: draft.PlanId, NodeId: issue.NodeId, Section: "Configure", Field: formulaChecks.Contains(issue.NodeId) ? "LimitLow" : "Threshold"));
                 return issue with { Section = destination.Target.Section, Field = destination.Target.Field };
             }
             return issue.Code is "OPAQUE_REFERENCES" or "FORMULA_EXCLUDED"
@@ -215,10 +246,15 @@ public static class AuthoringIssueService
     private static bool UsesCompilerInputValidation(MetricSource source) => source switch
     {
         TransferFunctionAlgorithm or AlgorithmSource { AlgorithmId: AuthoringFunctionIds.BasicChannelAverage } => true,
-        ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out var ast, out _)
-            => ast!.Root is FilterCallExpr or CallExpr { Name: "mean", Args: [IdentExpr] },
+        ExpressionAlgorithm expression when FormulaParser.TryParse(expression.Source, out var ast, out _) => HasBenchShape(ast!),
         _ => false,
     };
+
+    private static bool HasBenchShape(FormulaAst ast)
+    {
+        try { return FormulaLowerer.ShapeIssue(ast) is null; }
+        catch (AuthoringWorkspaceException) { return false; }
+    }
 
     private static string RequirementCode(string message)
     {

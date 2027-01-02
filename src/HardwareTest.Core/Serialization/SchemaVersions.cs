@@ -5,7 +5,11 @@ public static class SchemaVersions
 {
     public const int AppSettings = 1;
     public const int UiState = 1;
-    public const int TestRunRecord = 7;
+    public const int TestRunRecord = 11;
+    public const int TimedWaits = 11;
+    public const int PreFrequencyModeTestRunRecord = 9;
+    public const int SkippedObservations = 9;
+    public const int PlotDefaultsTestRunRecord = 8;
     public const int WorkerLossTestRunRecord = 7;
     public const int PreDiagnosticTestRunRecord = 5;
     public const int SuiteRunRecord = 1;

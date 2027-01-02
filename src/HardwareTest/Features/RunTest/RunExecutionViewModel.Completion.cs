@@ -47,14 +47,21 @@ public sealed partial class RunExecutionViewModel
         };
     }
 
+    private static bool SkippedWithoutSteps(OpenTapRunSummary summary)
+        => summary.Result == RunResult.Skipped && summary.Steps.Count == 0;
+
+    // A diagnostic run can also cover the whole plan with some of its steps switched off.
     private void PublishRunOutcome(
         bool selectionOnly,
+        bool diagnostic,
         string? selectionPath,
         string? selectionName,
         OpenTapRunSummary summary)
     {
-        _host.SyncHierarchyLive();
-        _stepTree.ApplyStepResults(summary.Steps);
+        var part = selectionOnly || diagnostic;
+        if (SkippedWithoutSteps(summary)) _stepTree.ClearRunState(keepProgramOutcome: part);
+        else _host.SyncHierarchyLive();
+        _stepTree.ApplyStepResults(summary.Steps, summary.Result, selectionOnly: part, samples: summary.Samples);
         _stepTree.ApplyAttemptTexts();
         if (summary.Result == RunResult.Passed && !_stepTree.HasFailedLeaves && _stepTree.IsFilteredToFail)
             _stepTree.StepStatusFilter = StepFilter.All;
@@ -81,7 +88,7 @@ public sealed partial class RunExecutionViewModel
         if (_host is RunTestViewModel completedBoard) completedBoard.SetRunCompletionBanner(completionSeverity, _host.Status);
         else _host.SetBanner(completionSeverity, _host.Status);
         _stepDetail.AttemptSummaryChip = string.Empty;
-        if (!summary.DeliveryFailed && summary.WorkerLoss is null && selectionOnly
+        if (!summary.DeliveryFailed && summary.WorkerLoss is null && selectionOnly && !SkippedWithoutSteps(summary)
             && !string.IsNullOrWhiteSpace(selectionPath)
             && _attemptLedger.TryGetValue(selectionPath, out var ledger))
         {
@@ -163,7 +170,11 @@ public sealed partial class RunExecutionViewModel
         if (summary.DeliveryFailed)
             return WithDeliveryWarning((summary.Simulation is null ? "" : "Simulation · ") + $"Attempt ended with {summary.Result}.", summary);
         string status;
-        if (selectionOnly && !string.IsNullOrWhiteSpace(selectionPath))
+        if (SkippedWithoutSteps(summary))
+        {
+            status = $"Skipped. No step attempts recorded. Results entry {ShortId.Display(summary.RunId)}.";
+        }
+        else if (selectionOnly && !string.IsNullOrWhiteSpace(selectionPath))
         {
             _ = _attemptLedger.TryGetValue(selectionPath, out var ledger);
             var attemptNo = ledger?.AttemptCount ?? 1;
@@ -204,6 +215,9 @@ public sealed partial class RunExecutionViewModel
         _diagnosticMask = null;
     }
 
+    private static string AttemptPath(StepResultRecord step)
+        => string.IsNullOrWhiteSpace(step.StepPath) ? step.StepType : step.StepPath;
+
     private void UpdateAttempts(RunSelectionEvidence evidence, IReadOnlyList<StepResultRecord> steps)
     {
         // An earlier diagnostic measurement cannot supply a missing step in a
@@ -213,7 +227,7 @@ public sealed partial class RunExecutionViewModel
         _diagnosticMask = mask;
         foreach (var step in steps)
         {
-            var path = string.IsNullOrWhiteSpace(step.StepPath) ? step.StepType : step.StepPath;
+            var path = AttemptPath(step);
             if (string.IsNullOrWhiteSpace(path))
             {
                 continue;
@@ -239,6 +253,7 @@ public sealed partial class RunExecutionViewModel
                 Passed = step.Passed,
                 Message = step.Message,
                 OutcomeDetail = step.OutcomeDetail,
+                TimedWait = step.TimedWait,
                 StartedAt = step.StartedAt,
                 CompletedAt = step.CompletedAt,
             });
@@ -252,7 +267,7 @@ public sealed partial class RunExecutionViewModel
                 ledger.FailedCount++;
             }
 
-            ledger.LatestPassed = step.Passed;
+            ledger.LatestPassed = step.OutcomeLabel == ObservationVerdict.Skipped ? null : step.Passed;
             ledger.LatestMessage = step.Message;
             ledger.StepName = step.StepType;
         }
@@ -263,9 +278,12 @@ public sealed partial class RunExecutionViewModel
         // Earlier commissioned attempts remain in the session history. Their
         // declarations belong to the original run and cannot qualify this attempt.
         var uses = run.CommissioningUses.ToHashSet();
+        // Steps that share a name share a path, so each step of this run keeps its own last
+        // result. A path that this run did not reach keeps its last earlier one.
+        var reached = run.Steps.ToLookup(AttemptPath, StringComparer.OrdinalIgnoreCase);
         return [.. _attemptLedger.Values
-            .Select(l => l.Attempts.LastOrDefault())
-            .OfType<StepResultRecord>()
+            .SelectMany(l => l.Attempts.TakeLast(Math.Max(1, reached[l.StepPath].Count()))
+                .GroupBy(step => step.StepId, StringComparer.OrdinalIgnoreCase).Select(same => same.Last()))
             .Where(step => step.Commissioning is null || uses.Contains(step.Commissioning))
             .OrderBy(step => step.StepPath)];
     }

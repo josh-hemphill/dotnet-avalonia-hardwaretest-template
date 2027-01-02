@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using HardwareTest.Core.Settings;
 using HardwareTest.MachinePolicy;
 using OpenTap;
@@ -11,12 +10,14 @@ namespace HardwareTest.OpenTap.Host;
 internal sealed class PlanExecutionAdmission
 {
     private readonly TestPlan? _loadedPlan;
+    private readonly IReadOnlyList<PlanContractFinding> _expressionErrors;
     private long _loadedGeneration = -1;
 
     private PlanExecutionAdmission(string programId, string? planPath, string? planSha256,
         string? sidecarSha256, ProgramSidecar? sidecar, ProgramRequirements requirements,
-        bool trustedBuiltIn, TestPlan? loadedPlan)
+        bool trustedBuiltIn, TestPlan? loadedPlan, IReadOnlyList<PlanContractFinding>? expressionErrors = null)
     {
+        _expressionErrors = expressionErrors ?? [];
         ProgramId = programId;
         PlanPath = planPath;
         PlanSha256 = planSha256;
@@ -49,9 +50,13 @@ internal sealed class PlanExecutionAdmission
         ArgumentNullException.ThrowIfNull(loadedPlan);
         var programId = Path.GetFileNameWithoutExtension(planPath);
         var family = string.IsNullOrWhiteSpace(sidecar?.DutFamily) ? "generic" : sidecar.DutFamily.Trim();
+        var expressions = new List<PlanContractFinding>();
+        using (var planFile = new MemoryStream(planBytes.ToArray(), writable: false))
+            PlanExpressionChecks.Analyze(planFile, loadedPlan, sidecar, executing: true, expressions);
         return new(programId, Path.GetFullPath(planPath), BenchProgramHandoff.Hash(planBytes),
             sidecarBytes is null ? null : BenchProgramHandoff.Hash(sidecarBytes), sidecar,
-            ProgramRequirements.FromSidecar(sidecar, family), trustedBuiltIn: false, loadedPlan);
+            ProgramRequirements.FromSidecar(sidecar, family), trustedBuiltIn: false, loadedPlan,
+            expressions.Where(finding => finding.Severity == PlanContractSeverity.Error).ToArray());
     }
 
     internal static (byte[] Plan, byte[]? Sidecar) ReadArtifactPair(string planPath)
@@ -70,6 +75,15 @@ internal sealed class PlanExecutionAdmission
         return (plan, sidecar);
     }
 
+    internal static string ReadSidecar(string planPath)
+    {
+        var path = Path.ChangeExtension(Path.GetFullPath(planPath), ".program.json");
+        RejectLinks(path);
+        using var stream = new MemoryStream(ReadStable(path), writable: false);
+        using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
     private static byte[] ReadStable(string path)
     {
         var before = new FileInfo(path);
@@ -83,7 +97,10 @@ internal sealed class PlanExecutionAdmission
         var after = new FileInfo(path);
         if (!after.Exists || before.Length != after.Length || before.LastWriteTimeUtc != after.LastWriteTimeUtc
             || after.Length != bytes.LongLength)
+        {
             throw new InvalidDataException("Plan artifact changed while it was being loaded.");
+        }
+
         RejectLinks(path);
         return bytes;
     }
@@ -103,7 +120,7 @@ internal sealed class PlanExecutionAdmission
 
     internal void BindGeneration(TestPlan plan, long generation)
     {
-        if (_loadedGeneration >= 0 || _loadedPlan is not null && !ReferenceEquals(_loadedPlan, plan))
+        if (_loadedGeneration >= 0 || (_loadedPlan is not null && !ReferenceEquals(_loadedPlan, plan)))
             throw new InvalidOperationException("Plan admission can bind only its exact loaded plan instance once.");
         _loadedGeneration = generation;
     }
@@ -126,18 +143,28 @@ internal sealed class PlanExecutionAdmission
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(settings);
+        if (ProgramSessionField.DeclarationError(Requirements.SessionFields) is { } declarationError)
+            throw new InvalidOperationException("Invalid typed session-field requirements: " + declarationError);
         if (!RequiresPhysicalAdmission(settings))
+        {
+            var errors = new List<string>();
+            CheckSessionFields(identity, errors);
+            if (errors.Count > 0)
+                throw new InvalidOperationException("Execution requires confirmed " + string.Join(", ", errors) + ".");
             return new FinalPlanAdmission(ProgramId, "mock", planGeneration, stationGeneration, selectionDigest,
                 PlanSha256, SidecarSha256, TrustedBuiltIn);
+        }
 
         if (_loadedPlan is not null && (!ReferenceEquals(_loadedPlan, plan) || _loadedGeneration != planGeneration))
             throw new InvalidOperationException("The loaded plan was edited or replaced after artifact approval; reload its exact approved bytes.");
 
         RequireIdentity(identity);
-        var findings = PlanContractValidator.ValidateExecution(plan, Sidecar);
-        if (findings.Count > 0)
+        var findings = PlanContractValidator.ValidateExecution(plan, Sidecar).Concat(_expressionErrors).ToArray();
+        if (findings.Length > 0)
+        {
             throw new InvalidOperationException("Physical plan admission failed: "
                 + string.Join("; ", findings.Select(finding => $"{finding.Code}: {finding.Message}")));
+        }
 
         string policyDigest;
         if (TrustedBuiltIn)
@@ -163,12 +190,10 @@ internal sealed class PlanExecutionAdmission
 
     private void RequireIdentity(DutIdentity? identity)
     {
-        if (ProgramSessionField.DeclarationError(Requirements.SessionFields) is { } declarationError)
-            throw new InvalidOperationException("Physical execution has invalid typed session-field requirements: " + declarationError);
         if (Sidecar?.RequiredFields is { } requiredFields && requiredFields.Any(raw =>
-                string.IsNullOrWhiteSpace(raw) || !RequiredFieldIds.IsKnown(raw)
+                string.IsNullOrWhiteSpace(raw) || (!RequiredFieldIds.IsKnown(raw)
                 && !Requirements.SessionFields.Any(field => field.Required
-                    && string.Equals(field.Id, raw.Trim(), StringComparison.OrdinalIgnoreCase))))
+                    && string.Equals(field.Id, raw.Trim(), StringComparison.OrdinalIgnoreCase)))))
         {
             throw new InvalidOperationException("Physical execution has an unsupported requiredFields declaration; define custom required evidence as typed sessionFields.");
         }
@@ -179,28 +204,22 @@ internal sealed class PlanExecutionAdmission
         if (Requirements.RequirePartNumber && string.IsNullOrWhiteSpace(identity.PartNumber)) missing.Add("DUT part number");
         if (Requirements.RequireRevision && string.IsNullOrWhiteSpace(identity.Revision)) missing.Add("DUT revision");
         if ((!TrustedBuiltIn || Requirements.RequireOperator) && string.IsNullOrWhiteSpace(identity.OperatorName)) missing.Add("operator name");
+        CheckSessionFields(identity, missing);
+        if (missing.Count > 0)
+            throw new InvalidOperationException("Physical execution requires confirmed " + string.Join(", ", missing) + ".");
+    }
+
+    private void CheckSessionFields(DutIdentity? identity, List<string> missing)
+    {
         foreach (var field in Requirements.SessionFields)
         {
-            if (!identity.SessionFields.TryGetValue(field.Id, out var value))
+            if (identity is null || !identity.SessionFields.TryGetValue(field.Id, out var value))
             {
                 if (field.Required) missing.Add($"session field '{field.Id}'");
                 continue;
             }
-            var expected = field.Kind switch
-            {
-                ProgramSessionField.Text => JsonValueKind.String,
-                ProgramSessionField.Number => JsonValueKind.Number,
-                ProgramSessionField.Boolean => JsonValueKind.True,
-                _ => JsonValueKind.Undefined,
-            };
-            var valid = field.Kind == ProgramSessionField.Boolean
-                ? value.ValueKind is JsonValueKind.True or JsonValueKind.False
-                : value.ValueKind == expected;
-            if (!valid || field.Kind == ProgramSessionField.Text && string.IsNullOrWhiteSpace(value.GetString()))
-                missing.Add($"typed session field '{field.Id}'");
+            if (!field.Accepts(value)) missing.Add($"typed session field '{field.Id}'");
         }
-        if (missing.Count > 0)
-            throw new InvalidOperationException("Physical execution requires confirmed " + string.Join(", ", missing) + ".");
     }
 
     internal static string SelectionDigest(TestPlan plan, Func<ITestStep, bool>? enabled = null)

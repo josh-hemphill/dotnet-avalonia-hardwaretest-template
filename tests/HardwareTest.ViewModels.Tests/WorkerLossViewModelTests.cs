@@ -55,6 +55,8 @@ public sealed class WorkerLossViewModelTests
 
     [Theory]
     [InlineData("partial")]
+    [InlineData("mapped")]
+    [InlineData("mapped-wrong")]
     [InlineData("diagnostic")]
     [InlineData("delivery")]
     [InlineData("failed-delivery")]
@@ -83,12 +85,15 @@ public sealed class WorkerLossViewModelTests
         settings.RequireDutConfirmEveryRun = mode is "delivery" or "failed-delivery" or "inconclusive";
         var backendResult = mode switch
         {
-            "partial" or "diagnostic" or "startup" => RunResult.Cancelled,
+            "partial" or "mapped" or "mapped-wrong" or "diagnostic" or "startup" => RunResult.Cancelled,
             "inconclusive" => RunResult.Unknown,
             "failed-delivery" => RunResult.Failed,
             _ => RunResult.Passed,
         };
-        var partial = mode is "partial" or "diagnostic";
+        var mapped = mode is "mapped" or "mapped-wrong";
+        if (mapped)
+            settings.NativeGpibSimulation = new() { Version = 2, Scenarios = [new(first.PlanId!, "scripted", digest)] };
+        var partial = mapped || mode is "partial" or "diagnostic";
         if (mode == "diagnostic")
         {
             vm.IsEngineerDebugMode = true;
@@ -103,7 +108,7 @@ public sealed class WorkerLossViewModelTests
                 RunId = mode == "foreign" ? first.RunId : id,
                 PlanName = "Loss",
                 Selection = provisional.Selection,
-                Simulation = new RunSimulationEvidence("native-gpib", digest, partial ? null : "scripted"),
+                Simulation = new RunSimulationEvidence("native-gpib", digest, mode == "mapped-wrong" ? "wrong" : partial && !mapped ? null : "scripted"),
                 StartedAt = provisional.StartedAt,
                 CompletedAt = mode == "unfinished" ? default : provisional.StartedAt.AddSeconds(1),
                 Result = backendResult,
@@ -118,18 +123,27 @@ public sealed class WorkerLossViewModelTests
                     Attempt = 2,
                     MissingTerminalSummary = true,
                     SawTerminalProgress = false,
-                    ReceivedFrames = 2,
-                    ReceivedSamples = 1,
+                    ReceivedFrames = 3,
+                    ReceivedSamples = 2,
                     LimitReached = false,
                     SpoolFailed = true,
                     Truncated = true,
                     ProjectionFailed = false,
-                    Frames = [new(1, "last observed", "step", "path", "id", null, "Running", null, 50,
-                        false, null, null, null, null, null,
-                        [new RecoveredSample("CH1", 0, 0.1, DateTimeOffset.UnixEpoch, null, null, "V",
-                            null, null, null, null, null, "path", null, null, null, true, 0, "trace",
-                            "time", 0.3, "ms", null, null, null, true, null, null, null, null)],
-                        new RecoveredEvent("edge", 10.25, "CH1", 1.5, "path", null, null, null, null, null))],
+                    Frames =
+                    [
+                        new(1, "last observed", "step", "path", "id", null, "Running", null, 50,
+                            false, null, null, null, null, null,
+                            [new RecoveredSample("CH1", 0, 0.1, DateTimeOffset.UnixEpoch, null, null, "V",
+                                null, null, null, null, null, "path", null, null, null, true, 0, "trace",
+                                "time", 0.3, "ms", null, null, null, true, null, null, null, null)],
+                            new RecoveredEvent("edge", 10.25, "CH1", 1.5, "path", null, null, null, null, null)),
+                        new(2, "Observation", "step", "path", "id", null, "passband", null, 60,
+                            false, null, null, null, null,
+                            new("Erase", 0, 123456, provisional.StartedAt, "12.4", "passband", "V", 0, 5, null,
+                                null, null, "path", null, null, null, false, null, null, null, null, null, null,
+                                null, null, false, "123456", null, null, null)
+                            { Skipped = true, SkipReason = "No connector", MetricDisplayName = "Memory" }, null, null),
+                    ],
                 },
             };
             if (mode == "startup") return summary;
@@ -149,6 +163,13 @@ public sealed class WorkerLossViewModelTests
             Assert.Equal(first.Selection, saved.Selection);
         }
 
+        if (mapped) Assert.Equal("scripted", saved.Simulation?.Scenario);
+        if (mode == "mapped-wrong")
+        {
+            Assert.Equal(RunResult.Error, saved.Result);
+            Assert.Null(saved.WorkerLoss);
+            return;
+        }
         if (mode is "delivery" or "failed-delivery" or "inconclusive")
         {
             Assert.Equal(backendResult == RunResult.Passed ? RunResult.Error : backendResult, saved.Result);
@@ -197,6 +218,11 @@ public sealed class WorkerLossViewModelTests
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
             await results.OpenRunByIdAsync(saved.RunId);
             Assert.Contains("last observed", results.RecoveryText);
+            Assert.Contains("12.4 · Memory — Skipped (No connector)", results.RecoveryText);
+            Assert.DoesNotContain("123456", results.RecoveryText);
+            Assert.Empty(results.EvaluatedRows);
+            Assert.Empty(results.MeasurementTiles);
+            Assert.Empty(results.StepDetails);
             Assert.Contains("Event edge CH1 1.5 @ 10.25 ms", results.RecoveryText);
             Assert.Contains("CH1 trace[0] @ 0.3 ms = 0.1 V", results.RecoveryText);
         }

@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using HardwareTest.Core.Spectra;
 using HardwareTest.Core.Time;
 
 namespace HardwareTest.OpenTap.Host;
@@ -201,6 +202,20 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
             if (value.ValueKind != JsonValueKind.Undefined) values.Add(field.Id, value);
         }
 
+        foreach (var envelope in requirements.ProportionalSessionEnvelopes)
+        {
+            var key = envelope.FrequencyBinding!.Key;
+            // Optional blanks remain available for selections that do not score this capture.
+            // The executing host independently checks every required envelope before the run.
+            if (!values.ContainsKey(key)) continue;
+            if (SpectrumEnvelopeEvaluator.SessionFrequencyError(envelope, values) is { } frequencyError)
+            {
+                error = frequencyError;
+                invalidFieldId = key;
+                return false;
+            }
+        }
+
         ApplyProgramRequirements(requirements);
         SessionFields = values.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
         ConfirmedFieldDefinitions = [.. requirements.SessionFields];
@@ -282,7 +297,8 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
             Raise(nameof(CanRun));
         }
 
-        if (!string.Equals(ProgramId, id, StringComparison.OrdinalIgnoreCase))
+        // Open file can select plans from different directories with the same catalog ID.
+        if (!string.Equals(ProgramId, id, StringComparison.OrdinalIgnoreCase) || ProgramPath != path)
         {
             ClearSessionFields();
             Raise(nameof(CanRun));

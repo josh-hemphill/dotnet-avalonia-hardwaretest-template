@@ -9,6 +9,10 @@ public sealed class BenchLifetimeTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// A body that reports after an await needs this first. It can resume before the coordinator holds its task,
+    /// and the coordinator refuses reports until then.
+    private static async Task RequireRegistration(BenchLifetimeContext context)
+        => Assert.True((await context.InvocationReady.ConfigureAwait(false)).Registered);
     private static BenchSafetyCoordinator.Lease Admit(BenchSafetyCoordinator owner)
     {
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
@@ -84,7 +88,8 @@ public sealed class BenchLifetimeTests
         var target = new Target(async context =>
         {
             captured = context; context.ReportInitialized(); ready.SetResult();
-            await retire.Task.ConfigureAwait(false); context.ReportResourcesRetired(); reported.SetResult();
+            await retire.Task.ConfigureAwait(false); await RequireRegistration(context).ConfigureAwait(false);
+            context.ReportResourcesRetired(); reported.SetResult();
             await finish.Task.ConfigureAwait(false);
         });
         var lifetime = owner.RegisterLifetime(admission, target, TimeSpan.FromSeconds(1));
@@ -120,6 +125,7 @@ public sealed class BenchLifetimeTests
         var target = new Target(async context =>
         {
             captured = context; entered.SetResult(); await proceed.Task.ConfigureAwait(false);
+            await RequireRegistration(context).ConfigureAwait(false);
             _ = Assert.Throws<InvalidOperationException>(context.ReportInitialized);
             context.ReportInitializationFailure(failure); context.ReportResourcesRetired();
         });
@@ -222,6 +228,7 @@ public sealed class BenchLifetimeTests
                 done.SetResult();
             });
             context.ReportInitialized(); await done.Task.ConfigureAwait(false);
+            await RequireRegistration(context).ConfigureAwait(false);
             _ = await join.ConfigureAwait(false); context.ReportResourcesRetired();
         });
         lifetime = owner.RegisterLifetime(admission, target, TimeSpan.FromSeconds(1)); assigned.SetResult();
@@ -256,6 +263,7 @@ public sealed class BenchLifetimeTests
         var target = new Target(async context =>
         {
             entered.SetResult(); await proceed.Task.ConfigureAwait(false);
+            await RequireRegistration(context).ConfigureAwait(false);
             try { context.ReportInitialized(); }
             catch (InvalidOperationException) { context.ReportInitializationFailure(cancelled); }
             context.ReportResourcesRetired();
@@ -392,7 +400,8 @@ public sealed class BenchLifetimeTests
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher: launcher); using var admission = Admit(owner);
         var target = new Target(async context =>
         {
-            context.ReportInitialized(); if (!completeFirst) await finish.Task.ConfigureAwait(false);
+            context.ReportInitialized();
+            if (!completeFirst) { await finish.Task.ConfigureAwait(false); await RequireRegistration(context).ConfigureAwait(false); }
             context.ReportResourcesRetired();
         });
         lifetime = owner.RegisterLifetime(admission, target, TimeSpan.FromSeconds(1));

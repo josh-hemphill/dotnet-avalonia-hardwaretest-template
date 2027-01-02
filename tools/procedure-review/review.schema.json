@@ -42,6 +42,11 @@
             "maxLength": 160,
             "pattern": "\\S"
           },
+          "kind": {
+            "type": "string",
+            "enum": ["procedure"],
+            "description": "For written procedures only. Use legacy for a review source or context for a supporting document. Use each excerpt's symbol for its section or step."
+          },
           "role": {
             "type": "string",
             "enum": [
@@ -58,7 +63,7 @@
           "role"
         ]
       },
-      "description": "List legacy sources in descending rewrite order. First represented legacy source per test is the default primary. Supply at most one target source."
+      "description": "List legacy sources in descending rewrite order. First represented legacy source per test is the default primary, the version that opens for comparison. List an unfinished rewrite after a finished older version. Supply at most one target source."
     },
     "tests": {
       "type": "array",
@@ -137,6 +142,12 @@
                 "sha256": {
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$"
+                },
+                "shared": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 49999,
+                  "description": "Position in texts, in place of text."
                 }
               },
               "required": [
@@ -146,8 +157,19 @@
                 "symbol",
                 "from",
                 "to",
-                "text",
                 "sha256"
+              ],
+              "oneOf": [
+                {
+                  "required": [
+                    "text"
+                  ]
+                },
+                {
+                  "required": [
+                    "shared"
+                  ]
+                }
               ]
             },
             "description": "Inclusive one-based line ranges. First excerpt for each version is its entry point. Source revisions must identify snapshots."
@@ -167,7 +189,8 @@
                     "inference",
                     "question",
                     "conflict"
-                  ]
+                  ],
+                  "description": "observation: a fact visible in the cited code. inference: an interpretation the code does not prove. question: something missing or unclear that a person must decide. conflict: two cited sources that contradict each other. Questions and conflicts block sign-off. No kind is required."
                 },
                 "title": {
                   "type": "string",
@@ -180,6 +203,13 @@
                   "minLength": 1,
                   "maxLength": 2000,
                   "pattern": "\\S"
+                },
+                "ask": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "pattern": "\\S",
+                  "description": "Optional, for an observation or inference. What you would like a person to clarify. It does not block sign-off."
                 },
                 "impact": {
                   "type": "string",
@@ -214,6 +244,26 @@
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 10000000
+                      },
+                      "match": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "Citations in one note with the same number cover the same behavior. Use each number at least twice."
+                      },
+                      "comment": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500,
+                        "pattern": "\\S",
+                        "description": "Shown under the cited lines."
+                      },
+                      "quote": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 200,
+                        "pattern": "\\S",
+                        "description": "A short piece of code copied from the cited lines. Extraction fails when it is not there. Spacing is ignored."
                       }
                     },
                     "required": [
@@ -232,7 +282,8 @@
                 "next",
                 "citations"
               ]
-            }
+            },
+            "description": "One note per finding. Leave empty when there is nothing to report."
           }
         },
         "required": [
@@ -244,6 +295,18 @@
           "notes"
         ]
       }
+    },
+    "texts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50000,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 30000,
+        "pattern": "\\S"
+      },
+      "description": "Code that more than one excerpt holds, written once by the extractor. Each excerpt has either text or shared."
     }
   },
   "required": [

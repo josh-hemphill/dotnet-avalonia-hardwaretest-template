@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -37,7 +38,21 @@ public partial class ProcedureEditorView : UserControl
         _discard = discard;
         InitializeComponent();
         ProcedureEntries.AddHandler(KeyDownEvent, OnTreeKeyDown, RoutingStrategies.Tunnel);
+        ProcedureEntries.SizeChanged += OnEntriesResized;
         DetachedFromVisualTree += (_, _) => CancelSearch();
+    }
+
+    private void OnEntriesResized(object? sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Height >= e.PreviousSize.Height || !IsKeyboardFocusWithin || !ProcedureEntries.IsEffectivelyVisible) return;
+        var index = ProcedureEntries.SelectedIndex;
+        if (index < 0 || ProcedureEntries.ContainerFromIndex(index) is not { } row) return;
+        if (row.TranslatePoint(default, ProcedureEntries) is not { } position) return;
+
+        // Keep a previously visible selection in view without undoing a deliberate scroll elsewhere.
+        var bottom = position.Y + row.Bounds.Height;
+        if (position.Y >= 0 && bottom <= e.PreviousSize.Height && bottom > e.NewSize.Height)
+            ProcedureEntries.ScrollIntoView(index);
     }
 
     internal void LoadSession(ProcedureEditorSession session, RunDataset? recording, bool writable)
@@ -90,6 +105,7 @@ public partial class ProcedureEditorView : UserControl
 
     private void CommitFields()
     {
+        CommitTable();
         if (_editable && _item is not null && _fields.Count > 0)
             _session.SetFields(_item, ReadFields(_fields));
     }
@@ -168,7 +184,11 @@ public partial class ProcedureEditorView : UserControl
         var selectionChanged = _item?.Id != item?.Id;
         _item = item;
         if (selectionChanged) DetailsScroll.Offset = default;
+        PresentTable(item);
         RestoreStructureForm(item);
+        // Start a newly selected table at the keyboard entry row. Otherwise the list
+        // realizes the previous viewport, then replaces it as focus enters the grid.
+        if (selectionChanged && TablePanel.IsVisible && TableRows.ItemCount > 0) TableRows.ScrollIntoView(0);
         if (item is not null) _selections[_mode] = item.Id;
         _fields.Clear();
         _completedChoices.Clear();
@@ -245,7 +265,7 @@ public partial class ProcedureEditorView : UserControl
         _apply(_session.Complete());
     });
 
-    internal bool HasLocalEdits => _editable && (HasRowFormEdits || _session.HasChanges || (_item is { } item
+    internal bool HasLocalEdits => _editable && (_tableEdits.Count > 0 || HasRowFormEdits || _session.HasChanges || (_item is { } item
         && _session.Fields(item).Any(input => _fields.TryGetValue(input.Definition.Key, out var read) && read() != input.Value)));
 
     private void OnDiscard(object? sender, RoutedEventArgs e) => Attempt(() =>
@@ -279,6 +299,11 @@ public partial class ProcedureEditorView : UserControl
         if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is Control focused &&
             (ReferenceEquals(focused, ProcedureEntries) || focused.GetVisualAncestors().Contains(ProcedureEntries)))
         {
+            if (TablePanel.IsVisible && TableRows.ItemCount > 0)
+            {
+                FocusCell(Math.Max(0, TableRows.SelectedIndex), _firstColumn);
+                return;
+            }
             var field = ItemFields.GetVisualDescendants().OfType<Control>()
                 .FirstOrDefault(control => control is TextBox or ComboBox or CheckBox && control.IsEffectivelyVisible && control.IsEffectivelyEnabled);
             if (field is not null)

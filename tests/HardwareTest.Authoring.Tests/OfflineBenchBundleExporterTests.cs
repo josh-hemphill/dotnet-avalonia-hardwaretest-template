@@ -114,13 +114,23 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var sentinel = Path.Combine(home, "prior.txt");
         File.WriteAllText(sentinel, "retained");
         var parses = 0;
-        OpenTapHome Bootstrap(AuthoringArchiveLimits limits) => new OpenTapHomeBootstrapper
+        OpenTapHome Bootstrap(AuthoringArchiveLimits limits)
         {
-            ArchiveLimits = limits, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
-        }.Bootstrap(workspace, new BootstrapOptions { Offline = true, HomeDirectory = home, LocalPackages = [device] });
+            return new OpenTapHomeBootstrapper
+            {
+                ArchiveLimits = limits,
+                ApprovalPolicy = policy,
+                BeforeParseImportedPackage = _ => parses++,
+            }.Bootstrap(workspace, new BootstrapOptions { Offline = true, HomeDirectory = home, LocalPackages = [device] });
+        }
+
         var destination = Path.Combine(_output, "locked");
-        string CreateLock(AuthoringArchiveLimits limits) => AuthoringPackageLock.Create(
+        string CreateLock(AuthoringArchiveLimits limits)
+        {
+            return AuthoringPackageLock.Create(
             root, destination, _archives, null, null, policy, limits, _ => parses++);
+        }
+
         _ = Assert.Throws<AuthoringWorkspaceException>(() => Bootstrap(over));
         _ = Assert.Throws<AuthoringWorkspaceException>(() => CreateLock(over));
         Assert.Equal(0, parses);
@@ -141,18 +151,23 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var lockedHome = Path.Combine(_output, "from-lock");
         var staging = Path.Combine(_output, "copies");
         var unapproved = AuthoringMachinePolicyFixture.ApprovePackages(root);
-        await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
             locked, staging, StationDeployment.CurrentRid, default, unapproved));
         Assert.False(Directory.Exists(staging));
         var staged = await StationWorkspacePackages.StageLockedAsync(locked, staging, StationDeployment.CurrentRid, default, policy);
         parses = 0;
         var bootstrapper = new OpenTapHomeBootstrapper
         {
-            ArchiveLimits = over, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
+            ArchiveLimits = over,
+            ApprovalPolicy = policy,
+            BeforeParseImportedPackage = _ => parses++,
         };
-        Assert.Throws<AuthoringWorkspaceException>(() => bootstrapper.Bootstrap(workspace, new BootstrapOptions
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrapper.Bootstrap(workspace, new BootstrapOptions
         {
-            Offline = true, HomeDirectory = lockedHome, LocalPackages = staged, RequireFreshHome = true,
+            Offline = true,
+            HomeDirectory = lockedHome,
+            LocalPackages = staged,
+            RequireFreshHome = true,
         }));
         Assert.Equal(0, parses);
         Assert.False(Directory.Exists(lockedHome));
@@ -385,10 +400,12 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.Contains("size limit", Assert.Throws<AuthoringWorkspaceException>(() => inventory.Capture(path)).Message);
     }
 
-    [Fact]
-    public void Successful_bundle_has_checked_program_exact_archives_and_independent_host_validation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Successful_bundle_has_checked_program_exact_archives_and_independent_host_validation(bool proportional)
     {
-        var workspace = SavedProgram();
+        var workspace = SavedProgram(constrained: true, proportional: proportional);
         var archive = Archive("Device", "1.0.0", dependencies: [("Support", "^1.0.0")]);
         _ = Archive("Support", "1.0.0"); _ = Archive("Unrelated", "1.0.0");
         var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
@@ -401,7 +418,9 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.DoesNotContain(verified.Packages, package => package.Name == "Unrelated");
         Assert.Equal(File.ReadAllBytes(archive), File.ReadAllBytes(Path.Combine(result.Directory, verified.Packages.Single(package => package.Name == "Device").Path)));
         var plan = Path.Combine(result.Directory, OfflineBenchBundle.ProgramDirectory("offline-device"), "offline-device.TapPlan");
-        Assert.Equal("offline-device", BenchProgramHandoff.ValidateProgram(plan)!.PlanId);
+        var receipt = BenchProgramHandoff.ValidateProgram(plan)!;
+        Assert.Equal("offline-device", receipt.PlanId);
+        Assert.Equal(proportional ? "session-fields-v2+spectrum-frequency-v2" : "session-fields-v2", receipt.RequiredOperatorCapability);
         Assert.Contains("fresh", File.ReadAllText(Path.Combine(result.Directory, "README.txt")), StringComparison.OrdinalIgnoreCase);
         Assert.False(Directory.Exists(Path.Combine(workspace.Root, ".authoring", "opentap")));
     }
@@ -646,11 +665,36 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     private static AuthoringManifest Manifest(params (string Name, string Range)[] requirements)
         => new() { Dependencies = [.. requirements.Select(requirement => new AuthoringPackageDependency { Package = requirement.Name, Version = requirement.Range })] };
 
-    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true)
+    [Theory]
+    [InlineData(false, "report-plots-v1")]
+    [InlineData(true, "report-plots-v1+session-fields-v2")]
+    public void Offline_export_preserves_the_plot_policy_requirement(bool constrained, string required)
+    {
+        var workspace = SavedProgram(plots: true, constrained: constrained);
+        _ = Archive("Device", "1.0.0");
+        var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
+        var manifest = OfflineBenchBundle.ValidateForExport(result.Directory, "Linux", "x64");
+        var path = Path.Combine(result.Directory, OfflineBenchBundle.ProgramDirectory(manifest.PlanId), manifest.PlanId + ".TapPlan");
+        Assert.Equal(required, BenchProgramHandoff.ValidateProgram(path)!.RequiredOperatorCapability);
+        Assert.Equal(8, ProgramCatalog.FromFile(path).ReportPlotPolicy?.TypedCap);
+    }
+
+    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true, bool plots = false, bool constrained = false, bool proportional = false)
     {
         var root = AuthoringBuildSnapshotTests.Workspace();
         var path = Path.Combine(root, "offline-device.TapPlan");
         var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("offline-device"), AuthoringRecipeIds.Acquire);
+        if (plots) draft.Sidecar.ReportPlotPolicy = new(TypedCap: 8);
+        if (constrained) draft.Sidecar.SessionFields = [new("fixtureId", "Fixture", "string") { Pattern = "F-[0-9]+" }];
+        if (proportional)
+        {
+            draft.Sidecar.SessionFields = [new("f_ref", "Reference", "integer", true) { Unit = "Hz" }];
+            draft.Sidecar.SpectrumEnvelopes = [new("harmonic", 1, "trace", "dBV", "Test", DateTimeOffset.UnixEpoch,
+                "Track reference", [new(100, 0, -1, 1), new(200, 0, -1, 1)], [new("Band", 100, 200, 1, 2)])
+            {
+                FrequencyBinding = new("f_ref", "Hz", 50, 500, 100) { Mode = "proportional" },
+            }];
+        }
         new PlanCompiler().Save(draft, path);
         // This fixture tests closure from a compiled requirement absent from the
         // workspace manifest. OpenTAP's ambient plugin search depends on test order.
@@ -691,8 +735,5 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         return AuthoringWorkspaceLoader.Load(root);
     }
 
-    public void Dispose()
-    {
-        AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
-    }
+    public void Dispose() => AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
 }

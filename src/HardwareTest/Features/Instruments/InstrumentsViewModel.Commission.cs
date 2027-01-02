@@ -18,6 +18,7 @@ public partial class InstrumentsViewModel
     /// Applies a Run-board deep link (plan + first blocking slot).
     public void FocusProgram(string planId, string? slotName = null)
     {
+        _programFocusVersion++;
         var programSlots = SlotOverrides.Where(slot =>
             string.Equals(slot.PlanId, planId, StringComparison.OrdinalIgnoreCase)).ToList();
         PlanFilter = programSlots.Count == 0 ? AllPlanFilter : PlanFilterLabel(programSlots[0]);
@@ -104,13 +105,13 @@ public partial class InstrumentsViewModel
         RefreshCommission();
     }
 
-    private bool PersistIdn(SlotOverrideItemViewModel? slot, string resource, string raw, string summary)
+    private bool PersistIdn(SlotOverrideItemViewModel? slot, string resource, string raw, string summary, StationIdentityTarget? target = null)
     {
         // A shared address is not a plan/slot identity. Only stamp the target captured
         // when the query started, and only while that exact binding still exists.
         if (_idnStore is null || slot is null || string.IsNullOrWhiteSpace(summary)
             || !SlotOverrides.Contains(slot)
-            || !string.Equals(slot.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(slot.EffectiveResource, resource, StringComparison.Ordinal))
         {
             return false;
         }
@@ -120,6 +121,11 @@ public partial class InstrumentsViewModel
             PlanId = slot.PlanId,
             SlotName = slot.SlotName,
             Resource = resource,
+            UseMockVisa = slot.UseMockVisa,
+            NativeRoute = target?.Route,
+            NativePlanSha256 = target?.Artifacts.PlanSha256,
+            NativeSidecarSha256 = target?.Artifacts.ProgramSidecarSha256,
+            SimulationDigest = target?.SimulationDigest,
             IdnRaw = raw,
             IdnSummary = summary,
             QueriedAt = DateTimeOffset.UtcNow,
@@ -128,10 +134,71 @@ public partial class InstrumentsViewModel
         return true;
     }
 
-    private IReadOnlyList<SlotOverrideItemViewModel> SlotsForIdentityQuery(string resource)
-        => SelectedSlot is { } selected && string.Equals(selected.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase)
-            ? [selected]
-            : VisibleSlots.Where(slot => string.Equals(slot.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase)).ToArray();
+    /// Tells which identities belong to another address than their slot has now. Such a slot must
+    /// be queried again, even when a later change restores the first address: the instrument there
+    /// may differ. Call this on the window thread, after a save or a refresh.
+    private Func<StationIdnRecord, bool> FindRebound()
+    {
+        var bindings = SlotOverrides.ToLookup(slot => (slot.PlanId.ToUpperInvariant(), slot.SlotName.ToUpperInvariant()), slot => slot.EffectiveResource);
+        return record =>
+        {
+            var bound = bindings[(record.PlanId.ToUpperInvariant(), record.SlotName.ToUpperInvariant())];
+            // A program that failed to load says nothing about its bindings. The time of the record
+            // does not count, because the station clock may have been set back since.
+            return bound.Any() && !bound.Contains(record.Resource, StringComparer.Ordinal);
+        };
+    }
+
+    private Task _forgetting = Task.CompletedTask;
+
+    // The store waits when another program holds its file, so this must not run on the window
+    // thread. A later refresh or save also waits for what an earlier one still has to forget.
+    private Task<bool> ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated)
+    {
+        var forgotten = ForgetIdentitiesAsync(outdated, _forgetting);
+        _forgetting = forgotten;
+        return forgotten;
+    }
+
+    /// Tells whether the file could be updated.
+    private async Task<bool> ForgetIdentitiesAsync(Func<StationIdnRecord, bool> outdated, Task earlier)
+    {
+        await earlier.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (_idnStore is null) return true;
+        var failure = await Task.Run(() =>
+        {
+            try { _idnStore.Forget(outdated); return null; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
+        }).ConfigureAwait(false);
+        if (failure is null) return true;
+        await RunOnUiAsync(() => Status += $" Recorded instrument identities could not be updated ({failure}). Query the instruments again.")
+            .ConfigureAwait(false);
+        return false;
+    }
+
+    private SlotOverrideItemViewModel[] SlotsSharing(SlotOverrideItemViewModel slot, string address)
+    {
+        var matches = SlotOverrides.Where(item => string.Equals(item.PlanId, slot.PlanId, StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(item.SlotName, slot.SlotName, StringComparison.OrdinalIgnoreCase)
+                || item.EffectiveResource == address)).ToList();
+        _ = matches.Remove(slot);
+        return [.. matches];
+    }
+
+    private IReadOnlyList<SlotOverrideItemViewModel> SlotsForIdentityQuery(
+        string address, string? target, out SlotOverrideItemViewModel? queriedSlot)
+    {
+        queriedSlot = SelectedSlot is { } selected && selected.EffectiveResource == target ? selected : null;
+        if (queriedSlot is not null) return [queriedSlot];
+
+        // Binding validation may fail before the saved alias or GPIB spelling
+        // is resolved. Match that address separately without opening it.
+        // The program filter changes the display, not the discovered resource.
+        return SlotOverrides.Where(slot => string.Equals(slot.EffectiveResource, address, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(slot.EffectiveResource, target, StringComparison.OrdinalIgnoreCase)
+            || (target is not null && slot.ConfigurationIssue.Length > 0
+                && _inventory?.ResolveManagedQueryAddress(slot.EffectiveResource) == target)).ToArray();
+    }
 
     private void RefreshCommission()
     {
@@ -171,12 +238,27 @@ public partial class InstrumentsViewModel
             ShowCommissionStrip = true;
             return;
         }
+        bool AllowsQuery(SlotOverrideItemViewModel slot)
+        {
+            return slot.SupportsIdentityQuery != false
+                && (_inventory?.AllowsManagedQuery(slot.EffectiveResource) == true
+                    || (_hostCatalog is IOpenTapStationIdentity && slot.SupportsIdentityQuery == true
+                        && _inventory?.NativeRoute(slot.EffectiveResource) is { } route && SlotsSharing(slot, route.Address).Length == 0));
+        }
+        // A script answers only the exchanges it contains, so its identity is optional.
+        bool NeedsQuery(SlotOverrideItemViewModel slot)
+        {
+            return !slot.HasLastIdn && AllowsQuery(slot)
+                && (!slot.UseMockVisa || _inventory?.NativeRoute(slot.EffectiveResource) is null);
+        }
+        const string manual = "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure.";
         if (BindingsReadOnly)
         {
             CommissionStepIndex = report.CanRun ? 3 : 1;
             CommissionTitle = report.CanRun ? "Deployment bindings" : "Deployment bindings need attention";
             CommissionHint = report.CanRun
-                ? "Inspect the configured slots or query their identities. Go to Run when ready."
+                ? VisibleSlots.Any(slot => !AllowsQuery(slot)) ? manual
+                    : "Inspect the configured slots or query their identities. Go to Run when ready."
                 : report.OperatorSummary + " " + BindingOwnershipHint;
             ShowCommissionStrip = true;
             return;
@@ -202,10 +284,17 @@ public partial class InstrumentsViewModel
             return;
         }
 
-        var needsIdn = VisibleSlots.FirstOrDefault(s => s.SupportsIdentityQuery != false && !s.HasLastIdn);
+        var needsIdn = VisibleSlots.FirstOrDefault(NeedsQuery);
         if (needsIdn is not null)
         {
             CommissionStepIndex = 2;
+            if (_inventory?.NativeRoute(needsIdn.EffectiveResource) is not null)
+            {
+                CommissionTitle = "3 · Query identity";
+                CommissionHint = $"Select {needsIdn.SlotName} and query identity through its registered driver. Rebinding requires a new query.";
+                ShowCommissionStrip = true;
+                return;
+            }
             CommissionTitle = "3 · Query *IDN?";
             CommissionHint = $"{needsIdn.SlotName} is bound — Query *IDN? to record identity for this address. Rebinding requires a new query.";
             ShowCommissionStrip = true;
@@ -215,8 +304,8 @@ public partial class InstrumentsViewModel
         CommissionStepIndex = 3;
         CommissionTitle = report.CanRun ? "4 · Save & ready" : "4 · Save overrides";
         CommissionHint = report.CanRun
-            ? VisibleSlots.Any(slot => slot.SupportsIdentityQuery == false)
-                ? "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure, then save overrides."
+            ? VisibleSlots.Any(slot => !AllowsQuery(slot))
+                ? manual + " Then save overrides."
                 : "Slots are ready. Save overrides if you changed any, then Go to Run."
             : report.OperatorSummary;
         ShowCommissionStrip = true;

@@ -138,14 +138,14 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     public Task StartAsync(AppSettings settings, CancellationToken cancellationToken)
         => StartPreparedAsync(WorkerStartupConfiguration.Prepare(settings), cancellationToken);
 
-    internal async Task StartPreparedAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement = null)
+    internal async Task<WorkerSnapshot> StartPreparedAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement = null)
     {
         await _startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try { await StartPreparedCoreAsync(startup, cancellationToken, committingReplacement).ConfigureAwait(false); }
+        try { return await StartPreparedCoreAsync(startup, cancellationToken, committingReplacement).ConfigureAwait(false); }
         finally { _ = _startGate.Release(); }
     }
 
-    private async Task StartPreparedCoreAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement)
+    private async Task<WorkerSnapshot> StartPreparedCoreAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
@@ -192,12 +192,13 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
         psi.Environment["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "false";
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        var relay = new WorkerLogRelay();
         process.ErrorDataReceived += (_, eventArgs) =>
         {
             if (string.IsNullOrEmpty(eventArgs.Data)) return;
             if (!ReferenceEquals(Volatile.Read(ref _process), process)) return;
             AppendStderr(eventArgs.Data);
-            _logger.Debug("OpenTAP worker stderr: {Line}", eventArgs.Data);
+            _logger.Write(relay.LevelOf(eventArgs.Data), "OpenTAP worker stderr: {Line}", eventArgs.Data);
         };
         long? generation = null;
         try
@@ -243,7 +244,8 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
                 if (startup.SimulationDigest is { } digest)
                 {
-                    if (snapshot.EffectiveUseMockVisa != true
+                    if (snapshot.EffectiveUseMockVisa != true || snapshot.EffectiveNativeGpibInterfaceClear != false
+                        || (startup.Selection is { } selected && snapshot.EffectiveNativeGpibSimulationScenario != selected.Scenario)
                         || !string.Equals(snapshot.EffectiveNativeGpibSimulationDigest, digest, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException("The installed Worker did not confirm the approved native GPIB simulation transcript.");
@@ -258,6 +260,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                     if (Generation != generation.Value || !ReferenceEquals(_process, process) || _rpc is null || !IsAlive)
                         throw new OpenTapWorkerProcessException("Worker initialization completed for a retired generation.");
                 }
+                return snapshot;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             { throw new TimeoutException($"OpenTAP worker did not finish initialization: '{exe}'."); }

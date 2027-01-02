@@ -10,10 +10,8 @@ public sealed class AuthoringEditorCatalogTests
     public void Formula_completions_offer_allowlist_and_channels_but_never_fft()
     {
         var items = FormulaCatalog.Completions(["VDC", "VDC.mean"]);
-        Assert.Contains(items, item => item.Name == "mean" && item.Packs);
-        Assert.Contains(items, item => item.Name == "filter" && item.Packs);
-        Assert.Contains(items, item => item.Name == "filtfilt" && item.Packs);
-        Assert.Contains(items, item => item.Name == "std" && !item.Packs);
+        foreach (var name in new[] { "mean", "std", "if", "filter", "filtfilt" })
+            Assert.Contains(items, item => item.Name == name && item.Kind == "function");
         Assert.Contains(items, item => item.Kind == "channel" && item.Name == "VDC");
         Assert.DoesNotContain(items, item => FormulaCatalog.ReservedUnknown.Contains(item.Name));
         _ = FormulaParser.Parse("mean(VDC)");
@@ -35,11 +33,13 @@ public sealed class AuthoringEditorCatalogTests
         var filtfilt = FormulaLowerer.DescribeSaveOutcome("filtfilt([0.5 0.5],[1],VDC)", null);
         Assert.Equal(FormulaSaveOutcomeKind.PacksTransferFunction, filtfilt.Kind);
 
-        var preview = FormulaLowerer.DescribeSaveOutcome("std(VDC)", null);
-        Assert.Equal(FormulaSaveOutcomeKind.PreviewOnly, preview.Kind);
-        Assert.Equal(
-            "Preview only — at save, only mean(channel) with a threshold (Channel Average) or a top-level filter/filtfilt packs into the plan.",
-            preview.Message);
+        var check = FormulaLowerer.DescribeSaveOutcome("std(VDC)", new LimitSpec(null, 0.1, null));
+        Assert.Equal(FormulaSaveOutcomeKind.PacksFormulaCheck, check.Kind);
+        Assert.Equal("Will save as Formula Check.", check.Message);
+
+        var preview = FormulaLowerer.DescribeSaveOutcome("abs(VDC)", null);
+        Assert.Equal(FormulaSaveOutcomeKind.CannotCalculate, preview.Kind);
+        Assert.StartsWith("Cannot be calculated — the result must be one value, not a whole series", preview.Message);
 
         var parse = FormulaLowerer.DescribeSaveOutcome("fft(VDC)", null);
         Assert.Equal(FormulaSaveOutcomeKind.None, parse.Kind);
@@ -48,7 +48,7 @@ public sealed class AuthoringEditorCatalogTests
         var blocked = FormulaLowerer.DescribeSaveOutcome("mean(VDC)", null);
         Assert.Equal(FormulaSaveOutcomeKind.SaveBlocked, blocked.Kind);
         Assert.Equal(
-            $"{AuthoringCompileCodes.MissingLimits}: mean() requires a scalar LimitSpec threshold.",
+            $"{AuthoringCompileCodes.MissingLimits}: mean(VDC) on its own checks an average, so it needs a threshold or a limit.",
             blocked.Message);
     }
 
@@ -201,15 +201,13 @@ public sealed class AuthoringProgramSettingsViewModelTests
         Assert.Contains(AuthoringCompileCodes.FormulaParse, vm.FormulaError, StringComparison.Ordinal);
         Assert.True(string.IsNullOrEmpty(vm.FormulaSaveNote), vm.FormulaSaveNote);
         Assert.Equal(FormulaSaveOutcomeKind.None, vm.FormulaSaveOutcomeKind);
-        vm.FormulaSource = "std(VDC)";
+        vm.FormulaSource = "abs(VDC)";
         Assert.True(string.IsNullOrEmpty(vm.FormulaError), vm.FormulaError);
-        Assert.Equal(
-            "Preview only — at save, only mean(channel) with a threshold (Channel Average) or a top-level filter/filtfilt packs into the plan.",
-            vm.FormulaSaveNote);
+        Assert.StartsWith("Cannot be calculated — the result must be one value, not a whole series", vm.FormulaSaveNote);
         Assert.DoesNotContain(AuthoringCompileCodes.FormulaNoLower, vm.FormulaSaveNote, StringComparison.Ordinal);
-        Assert.Equal(FormulaSaveOutcomeKind.PreviewOnly, vm.FormulaSaveOutcomeKind);
+        Assert.Equal(FormulaSaveOutcomeKind.CannotCalculate, vm.FormulaSaveOutcomeKind);
         Assert.Contains("VDC", vm.ChannelKeys);
-        Assert.Contains(vm.FormulaCompletions, item => item.Name == "mean" && item.Packs);
+        Assert.Contains(vm.FormulaFunctionCompletions, item => item.Name == "mean");
         SelectMeasureLoop(vm);
         Assert.True(vm.HasRepeatEditor);
         Assert.False(vm.HasFormula);

@@ -6,6 +6,7 @@ using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
+using HardwareTest.Tests.Hardware;
 using OpenTap;
 using Xunit;
 using static HardwareTest.Tests.OpenTap.AlphaDevicePlanFixture;
@@ -74,6 +75,74 @@ public sealed class AlphaDeviceExecutionTests
     }
 
     [Fact]
+    public async Task Saved_trace_setting_applies_to_the_next_run_of_a_running_Worker()
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "traced.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Name = "Identify source",
+            Operation = "QueryIdentity",
+            Instrument = new RegisteredInstrument { Name = "Source", DriverId = "keysight.33220a", VisaAddress = "MOCK::33220" },
+        });
+        plan.Save(path);
+        var settings = new AppSettings { UseMockVisa = true, DataDirectory = root.Path };
+        using var worker = new OpenTapWorkerClient(settings);
+        await worker.LoadPlanAsync(path);
+
+        async Task<string> RunAsync(bool trace, bool selection = false)
+        {
+            settings.TraceInstrumentIo = trace;
+            var run = await (selection ? worker.RunSelectionAsync("Identify source") : worker.RunAsync()).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+            return Path.Combine(root.Path, "runs", run.RunId, InstrumentIoTrace.FileName);
+        }
+
+        Assert.False(File.Exists(await RunAsync(trace: false)));
+        foreach (var selection in new[] { false, true })
+        {
+            var text = InstrumentIoTraceTests.ReadFinished(Path.GetDirectoryName(await RunAsync(trace: true, selection))!);
+            Assert.Contains("-- step: Identify source", text);
+            Assert.Contains("MOCK::33220 > query \"*IDN?\"", text);
+        }
+        Assert.False(File.Exists(await RunAsync(trace: false)));
+    }
+
+    [Fact]
+    public async Task Trace_file_error_leaves_the_run_alone_and_reaches_the_operator_log_as_a_warning()
+    {
+        using var root = new TempDataDirectory();
+        // A folder in the place of the file makes the Worker's open fail on every platform.
+        _ = Directory.CreateDirectory(Path.Combine(root.Path, "runs", "blocked", InstrumentIoTrace.FileName));
+        var entries = new System.Collections.Concurrent.ConcurrentQueue<Serilog.Events.LogEvent>();
+        using var logger = new Serilog.LoggerConfiguration().MinimumLevel.Information().WriteTo.Sink(new QueueSink(entries)).CreateLogger();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = root.Path, TraceInstrumentIo = true }, logger);
+        var path = Path.Combine(root.Path, "blocked.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Name = "Identify source",
+            Operation = "QueryIdentity",
+            Instrument = new RegisteredInstrument { Name = "Source", DriverId = "keysight.33220a", VisaAddress = "MOCK::33220" },
+        });
+        plan.Save(path);
+        await worker.LoadPlanAsync(path);
+
+        var run = await worker.RunAsync(runId: "blocked").WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+        Assert.True(SpinWait.SpinUntil(() => entries.Any(entry => entry.Level == Serilog.Events.LogEventLevel.Warning
+            && entry.RenderMessage().Contains("Instrument I/O trace stopped", StringComparison.Ordinal)), TimeSpan.FromSeconds(10)));
+        Assert.DoesNotContain(entries, entry => entry.RenderMessage().Contains("[INF]", StringComparison.Ordinal));
+    }
+
+    private sealed class QueueSink(System.Collections.Concurrent.ConcurrentQueue<Serilog.Events.LogEvent> entries) : Serilog.Core.ILogEventSink
+    {
+        public void Emit(Serilog.Events.LogEvent logEvent) => entries.Enqueue(logEvent);
+    }
+
+    [Fact]
     public async Task Uncommissioned_33220_saved_identity_and_frequency_use_legacy_read_only_profile()
     {
         using var root = new TempDataDirectory();
@@ -126,6 +195,20 @@ public sealed class AlphaDeviceExecutionTests
         Assert.Equal(RunResult.Error, run.Result);
         Assert.Contains("commissioned station connector", run.ErrorMessage);
         Assert.Equal(0, broker.Opens);
+    }
+
+    [Theory]
+    [InlineData("NAN")]
+    [InlineData("+9.91000000E+37")]
+    public async Task A_reply_that_is_not_a_number_never_passes_an_upper_limit(string reply)
+    {
+        using var root = new TempDataDirectory();
+        var broker = new QualifiedDmmBroker(reply);
+        var host = new OpenTapSession(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = root.Path }, visaBroker: broker);
+        await host.LoadPlanAsync(SaveOverloadPlan(root.Path, overload: false));
+        var result = await host.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(1, broker.Queries);
+        Assert.Contains(result.Result, new[] { RunResult.Failed, RunResult.Error });
     }
 
     [Theory]
@@ -344,6 +427,21 @@ public sealed class AlphaDeviceExecutionTests
         Assert.Contains("RIGOL,DS1054Z,TRACE-001,00.04", session.StepTree.Single(step => step.Name == "Explicit identity").KeyValue);
         Assert.Equal(2, broker.Closes);
         Assert.Equal(new[] { ":WAVeform:SOURce CHAN1", ":WAVeform:FORMat ASCii", ":OUTP OFF" }, broker.Writes);
+    }
+
+    [Fact]
+    public async Task Limits_on_an_operation_without_one_value_never_pass()
+    {
+        using var root = new TempDataDirectory();
+        var session = new OpenTapSession(new() { UseMockVisa = true, DataDirectory = root.Path }, visaBroker: new TranscriptBroker());
+        var scope = new RegisteredInstrument { Name = "Rigol scope", DriverId = "rigol.ds1054z", VisaAddress = "MOCK::SCOPE" };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Name = "Explicit identity", Instrument = scope, Operation = "QueryIdentity", LimitHigh = 1 });
+        var path = Path.Combine(root.Path, "identity.TapPlan"); plan.Save(path);
+        await session.LoadPlanAsync(path);
+        var result = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.True(result.Result == RunResult.Failed, result.ErrorMessage);
+        Assert.Contains("RIGOL,DS1054Z,TRACE-001,00.04", Assert.Single(session.StepTree).KeyValue);
     }
 
     private sealed class TranscriptBroker : IVisaBroker

@@ -55,4 +55,5 @@ public static class StepStatusFilter
     public const string Attention = "Attention";
     public const string Error = "Error";
     public const string Cancelled = "Cancelled";
+    public const string Skipped = "Skipped";
 }

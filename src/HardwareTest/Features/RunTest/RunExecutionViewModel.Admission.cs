@@ -240,6 +240,8 @@ public sealed partial class RunExecutionViewModel
     private void VerifyAdmission(ProgramItemViewModel program, StationHealthGateResult? initial)
     {
         var current = EvaluateHealth(program);
+        if (_host is RunTestViewModel board && !board.SlotAssignmentsMatch(program))
+            throw new InvalidOperationException("Station assignments changed. Check the bindings before starting again.");
         if (initial?.Level != current?.Level || initial?.Evidence != current?.Evidence
             || initial?.Verdict != current?.Verdict || _programs.SelectedProgram != program)
         {

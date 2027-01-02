@@ -6,6 +6,20 @@ using OpenTap;
 
 namespace HardwareTest.OpenTap.Host;
 
+// Timeout provenance belongs to each logical slot. All other effective
+// binding fields and the execution policy must match for a shared owner.
+internal readonly record struct DeviceSharingKey
+{
+    internal DeviceSharingKey(DeviceBinding binding, DeviceExecutionPolicy policy)
+    {
+        Binding = binding with { IoTimeoutSource = BindingSettingSource.Unspecified };
+        Policy = policy;
+    }
+
+    internal DeviceBinding Binding { get; }
+    internal DeviceExecutionPolicy Policy { get; }
+}
+
 /// <summary>A validated, temporary execution view. Disposal belongs to the actual
 /// engine owner after result consumers and resource close, never a canceled waiter.</summary>
 internal sealed class PlanDeviceOverlay : IDisposable
@@ -113,15 +127,13 @@ internal sealed class PlanDeviceOverlay : IDisposable
             FrozenDictionary<string, BindingSettingSource> TimeoutSources)>();
         foreach (var group in references.GroupBy(item => item.Binding!.Address, StringComparer.Ordinal))
         {
-            var first = group.First(); var policy = ((RegisteredInstrument)first.Resource).ExecutionPolicy;
-            // Timeout provenance belongs to a logical slot. Sharing still requires the
-            // same effective transfer budget and every other binding and policy field.
+            var first = group.First();
+            var key = new DeviceSharingKey(first.Binding!, ((RegisteredInstrument)first.Resource).ExecutionPolicy);
             var sources = new Dictionary<string, BindingSettingSource>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in group)
             {
                 var binding = item.Binding!;
-                if (binding with { IoTimeoutSource = first.Binding!.IoTimeoutSource } != first.Binding
-                    || ((RegisteredInstrument)item.Resource).ExecutionPolicy != policy
+                if (new DeviceSharingKey(binding, ((RegisteredInstrument)item.Resource).ExecutionPolicy) != key
                     || (sources.TryGetValue(item.Slot, out var previous) && previous != binding.IoTimeoutSource))
                 {
                     throw new InvalidOperationException($"Effective endpoint '{group.Key}' has incompatible per-slot device declarations.");

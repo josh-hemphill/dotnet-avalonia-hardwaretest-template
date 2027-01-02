@@ -1,4 +1,4 @@
-#import "lib/sample-chart.typ": evaluated-results, instrument-results
+#import "lib/sample-chart.typ": evaluated-results, instrument-results, observation-summary
 #import "lib/plot/report-plots.typ": report-plots
 #import "lib/spectrum-acceptance.typ": spectrum-acceptance
 
@@ -27,6 +27,8 @@
 - *Sample count:* #sys.inputs.sampleCount
 - *Software:* #sys.inputs.appVersion (#sys.inputs.appCommit)
 
+#observation-summary(json("run.json"))
+
 == Notes
 #sys.inputs.notes
 
@@ -43,10 +45,17 @@
   Dependent reference acceptance was not evaluated. This is not production acceptance.
 ] else if sys.inputs.at("stationHealthVariance", default: "") == "pending" [
   *EXPIRED STATION HEALTH — engineering variance review pending*
+] else if sys.inputs.result == "Skipped" [
+  #text(fill: orange)[*SKIPPED*]
 ] else if sys.inputs.result == "Passed" [
   #text(fill: green)[*PASS*]
 ] else [
   #text(fill: red)[*FAIL*]
+]
+
+#if sys.inputs.at("timedWaits", default: "") != "" [
+  == Timed waits
+  #sys.inputs.timedWaits
 ]
 
 #if sys.inputs.includeReferenceEvidence == "true" [

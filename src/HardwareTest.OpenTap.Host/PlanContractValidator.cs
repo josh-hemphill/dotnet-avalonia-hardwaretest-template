@@ -88,6 +88,11 @@ public static class PlanContractValidator
         public const string ReferenceRules = "REFERENCE_RULES";
         public const string ReferenceGuard = "REFERENCE_RUNTIME_GUARD";
         public const string StationSerialBinding = "STATION_SERIAL_BINDING";
+        public const string ExpressionOnLimit = "EXPRESSION_ON_LIMIT";
+        public const string ExpressionOnEnabled = "EXPRESSION_ON_ENABLED";
+        public const string ExpressionOnSetting = "EXPRESSION_ON_SETTING";
+        public const string SidecarExpressionOnEnabled = "SIDECAR_EXPRESSION_ON_ENABLED";
+        public const string ExpressionsNotLoaded = "EXPRESSIONS_NOT_LOADED";
     }
 
     private static readonly HashSet<string> ExecutionBlockingCodes = new(StringComparer.Ordinal)
@@ -219,6 +224,15 @@ public static class PlanContractValidator
                     return new PlanContractReport { TargetPath = tapPlanPath, Findings = findings };
                 }
             }
+            if (options.ValidateNativeInventory && options.Settings is { NativeGpibSimulation.IsMapped: true } scripted)
+            {
+                var profile = scripted.NativeGpibSimulation;
+                var selected = profile.Select(Path.GetFileNameWithoutExtension(tapPlanPath));
+                if (selected.Scenario != sidecar?.NativeGpibSimulationScenario)
+                    throw new InvalidDataException($"Program '{selected.ProgramId}' must declare native GPIB scenario '{selected.Scenario}'.");
+                _ = OpenTapHostCatalog.LoadSimulation(scripted, profile with { Scenarios = [selected] },
+                    Worker.WorkerStartupConfiguration.CanonicalRoutes(scripted.NativeGpibEndpoints));
+            }
             // Load-only: do not Register a VISA broker. Typed instrument XML deserializes
             // without Open(); registering would leak into the serial OpenTapSerial suite.
             var catalog = new OpenTapHostCatalog(
@@ -243,6 +257,7 @@ public static class PlanContractValidator
                 }
             }
             var plan = TestPlan.Load(tapPlanPath);
+            using (var planFile = File.OpenRead(tapPlanPath)) PlanExpressionChecks.Analyze(planFile, plan, sidecar, executing: false, findings);
             if (options.ValidateNativeInventory) LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
             if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, context, findings);
             AnalyzePlan(plan, includeCleanup, sidecar, findings, context, planId, options.ValidateNativeInventory);
@@ -574,8 +589,8 @@ public static class PlanContractValidator
             }
             foreach (var instrument in devices)
             {
-                var state = order.GetValueOrDefault(instrument, (LastOperation: -1, LastShutdown: -1));
-                order[instrument] = shutdown ? (state.LastOperation, index) : (index, state.LastShutdown);
+                var (LastOperation, LastShutdown) = order.GetValueOrDefault(instrument, (LastOperation: -1, LastShutdown: -1));
+                order[instrument] = shutdown ? (LastOperation, index) : (index, LastShutdown);
             }
         }
 
