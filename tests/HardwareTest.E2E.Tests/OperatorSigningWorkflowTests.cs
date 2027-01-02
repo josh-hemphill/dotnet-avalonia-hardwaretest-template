@@ -113,6 +113,8 @@ public sealed class OperatorSigningWorkflowTests
             Assert.Empty((await store.LoadAsync(run.RunId))!.Attestations);
 
             OperatorWorkflowUiTests.Click(exportButton);
+            await E2EHarness.WaitUntilAsync(() => results.ShowAttestationPrompt,
+                failureMessage: "Export did not open the signing prompt again.");
             OperatorWorkflowUiTests.Click(ByName<Button>(view, "Sign and continue"));
             await E2EHarness.WaitUntilAsync(() => results.ShowAttestationPin && !results.IsCapturingAttestation);
             var pin = ByName<TextBox>(view, "Badge PIN");

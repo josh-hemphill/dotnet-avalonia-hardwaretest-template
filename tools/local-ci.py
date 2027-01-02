@@ -259,6 +259,8 @@ def build_windows_up_command(
         f"CPU_CORES={cpu_cores}",
         "-e",
         f"DISK_SIZE={disk_size}",
+        "-e",
+        "USER_PORTS=22",  # Rootless engines forward only RDP to Windows unless SSH is named here.
         "-v",
         f"{storage_volume}:/storage",
         "-v",

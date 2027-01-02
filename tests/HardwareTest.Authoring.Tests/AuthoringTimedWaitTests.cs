@@ -250,6 +250,49 @@ public sealed class AuthoringTimedWaitTests : IDisposable
     }
 
     [Theory]
+    [InlineData(AuthoringFunctionIds.BasicAcquireVoltage, "SampleCount")]
+    [InlineData(AuthoringFunctionIds.BasicBitSweepAcquire, "BitCount")]
+    public void Total_counts_an_acquisition_that_a_file_stores_as_an_algorithm(string function, string count)
+    {
+        var settings = new Dictionary<string, string> { [count] = "11", ["IntervalMs"] = "10000" };
+        static ProgramDraft With(MetricSource source)
+        {
+            return Program() with { Setup = [], Measure = [new MetricNode(new("Acquire", "VDC", "Series", "V", null, null, source)), new WaitNode(new("Soak", "Soaking", 1_750))] };
+        }
+
+        var expected = AuthoringWaits.TotalIssue(With(new MeasureSource("DMM", function, settings)))!.Value.Message;
+        Assert.Contains("take 1850 s", expected, StringComparison.Ordinal);
+        Assert.Equal(expected, AuthoringWaits.TotalIssue(With(new AlgorithmSource(function, [], settings) { InstrumentSlot = "DMM" }))!.Value.Message);
+    }
+
+    [Fact]
+    public void Total_blames_the_acquisitions_when_no_shorter_wait_can_help()
+    {
+        static MetricNode Acquire(int samples)
+        {
+            return new(new("Acquire", "VDC", "Series", "V", null, null, new MeasureSource("DMM", AuthoringFunctionIds.BasicAcquireVoltage,
+                new Dictionary<string, string> { ["SampleCount"] = samples.ToString(System.Globalization.CultureInfo.InvariantCulture), ["IntervalMs"] = "10000" })));
+        }
+
+        var (shorter, longer) = (Acquire(31), Acquire(61));
+        ProgramDraft With(int times)
+        {
+            return Program() with { Setup = [], Measure = [shorter, new RepeatNode(times, [longer]), new WaitNode(new("Soak", "Soaking", 60))] };
+        }
+
+        // 300 s and twice 600 s leave room for the wait. A third time takes more than the limit without it.
+        Assert.Null(AuthoringWaits.TotalIssue(With(2)));
+        var issue = Assert.Single(AuthoringIssueService.GetIssues(With(3)), issue => issue.Code == AuthoringCompileCodes.WaitTotal);
+        Assert.Equal(longer.NodeId, issue.NodeId);
+        Assert.Null(issue.Field);
+        Assert.Contains("Timed acquisitions alone take 2100 s", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("Take fewer samples", issue.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Shorten a wait", issue.Message, StringComparison.Ordinal);
+        // The acquisitions fit, so a shorter wait is still the answer.
+        Assert.Contains("Shorten a wait", AuthoringWaits.TotalIssue(With(2) with { Measure = [shorter, longer, longer, new WaitNode(new("Soak", "Soaking", 600))] })!.Value.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("SampleCount", "")]
     [InlineData("SampleCount", "10001")]
     [InlineData("IntervalMs", "-1")]

@@ -66,7 +66,7 @@ internal static partial class ProcedureVerification
             using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
             await worker.LoadPlanAsync(plan, token);
             await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
-                new DutIdentity("EXAMPLE-01", null, null, "demo"), token);
+                Dut, token);
 
             leak["nominal"] = 0.5;
             File.WriteAllText(stationPath, station.ToJsonString());

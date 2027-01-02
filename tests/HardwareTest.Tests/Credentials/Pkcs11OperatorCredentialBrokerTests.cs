@@ -137,7 +137,9 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
         });
 
         Assert.Equal(1, loads);
-        Assert.False(File.Exists(sealedPath));
+        Assert.StartsWith("/proc/self/fd/", sealedPath, StringComparison.Ordinal);
+        // The path cannot tell: a parallel test may already own the same descriptor number.
+        Assert.False(trust.Image!.Content.CanRead);
         _ = Assert.Throws<Pkcs11ModuleApprovalException>(() =>
             Pkcs11ModuleResolver.OpenApproved(policy, trust, _ => ++loads));
         Assert.Equal(1, loads);
@@ -192,6 +194,7 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
     // Real retained descriptor and sealing. The media fixtures substitute the mount metadata and sysfs.
     private sealed class FixtureFileTrust(string? sys = null) : IMachineTrustProvider
     {
+        internal ITrustedNativeModuleLease? Image { get; private set; }
         public ITrustedFileLease OpenRead(string path) => new FileLease(path);
         public ITrustedNativeModuleLease OpenNativeModule(string root, string path, string expectedSha256)
         {
@@ -203,7 +206,7 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
                         ((FileStream)lease.Content).SafeFileHandle), 0xEF53, sys);
             }
             catch { lease.Dispose(); throw; }
-            return PlatformMachineTrustProvider.LinuxTrust.SealValidatedSource(lease, expectedSha256);
+            return Image = PlatformMachineTrustProvider.LinuxTrust.SealValidatedSource(lease, expectedSha256);
         }
 
         private sealed class FileLease(string path) : ITrustedFileLease

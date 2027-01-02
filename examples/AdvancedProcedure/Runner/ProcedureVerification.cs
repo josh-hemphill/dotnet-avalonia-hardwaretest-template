@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
@@ -8,6 +9,12 @@ using HardwareTest.OpenTap.Plugins.Basic;
 
 internal static partial class ProcedureVerification
 {
+    // The Worker checks the program's required session fields in simulation too. Operator asks the technician for them.
+    private static DutIdentity Dut { get; } = new("EXAMPLE-01", null, null, "demo")
+    {
+        SessionFields = new Dictionary<string, JsonElement> { ["jobOrderNumber"] = JsonElement.Parse("\"00042\"") },
+    };
+
     public static async Task RunAsync(string appDirectory, string dataDirectory)
     {
         var programPath = Path.GetFullPath(Path.Combine(appDirectory, "Programs", ProcedurePlan.PlanName));
@@ -33,7 +40,7 @@ internal static partial class ProcedureVerification
         Check(worker.InstrumentSlots.Count == 2 && worker.InstrumentSlots.Count(slot => slot.ResourceName == "MOCK::SERIAL") == 1,
             "Expected a single serial resource and a single identity meter.");
         await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
-            new DutIdentity("EXAMPLE-01", null, null, "demo"), timeout.Token);
+            Dut, timeout.Token);
 
         var selector = worker.StepTree.SelectMany(Flatten).Single(step => step.Name == "Decode dual-generator digitizer capture");
         var rejected = await worker.RunSelectionAsync(selector.Path, cancellationToken: timeout.Token);
@@ -56,7 +63,7 @@ internal static partial class ProcedureVerification
 
         await worker.LoadPlanAsync(programPath, timeout.Token);
         await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
-            new DutIdentity("EXAMPLE-01", null, null, "demo"), timeout.Token);
+            Dut, timeout.Token);
         var choices = new[] { "invalid", "Crossed", "Crossed", "Terminated", "Loopback" };
         var liveCapture = new List<MeasurementSampleEvent>();
         var full = await RespondAsync(worker, choices, cancelAtConfiguration: false, timeout.Token, liveCapture: liveCapture);
@@ -139,7 +146,7 @@ internal static partial class ProcedureVerification
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await worker.LoadPlanAsync(programPath, timeout.Token);
         await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
-            new DutIdentity("EXAMPLE-01", null, null, "demo"), timeout.Token);
+            Dut, timeout.Token);
         var run = await RespondAsync(worker, responses, cancelAtConfiguration: false, timeout.Token);
         Console.WriteLine($"{run.Result} · {run.ErrorMessage}");
         foreach (var row in run.Samples.Where(row => row.RowVerdict == "Fail"))
@@ -346,7 +353,7 @@ internal static partial class ProcedureVerification
             SetMeasurementSetting(plan, "config-crossed", nameof(HardwareTest.Examples.AdvancedProcedure.ConfigurationMeasurementStep.SimulatedSettleMilliseconds), 10000);
             await worker.LoadPlanAsync(plan, cancellationToken);
             await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
-                new DutIdentity("EXAMPLE-01", null, null, "demo"), cancellationToken);
+                Dut, cancellationToken);
             return await RespondAsync(worker, ["Crossed"], cancelAtConfiguration: false, cancellationToken, abortAfterConfigurationStarts: true);
         }
         finally

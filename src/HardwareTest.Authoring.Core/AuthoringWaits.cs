@@ -109,6 +109,14 @@ public static class AuthoringWaits
             return (milliseconds / 1_000).ToString("0.###", CultureInfo.InvariantCulture);
         }
 
+        // No shorter wait can help when the acquisitions are over the limit by themselves.
+        var acquisitions = parts.Where(part => !part.IsWait).ToArray();
+        if (acquisitions.Sum(part => part.Milliseconds) is var acquired && acquired > Limit)
+        {
+            return (acquisitions.MaxBy(part => part.Milliseconds).NodeId, false,
+                $"Timed acquisitions alone take {Seconds(acquired)} s in one run, repeats included. Operator refuses to run a program above {Seconds(Limit)} s, waits included. Take fewer samples, shorten the interval or repeat them less often.");
+        }
+
         // An imported step has no wait form, so prefer a wait that the author can shorten here.
         var (nodeId, _, editable, _) = parts.Where(part => part.IsWait).MaxBy(part => (part.Editable, part.Milliseconds));
         return (nodeId, editable,
@@ -140,21 +148,28 @@ public static class AuthoringWaits
         => node switch
         {
             RawStepNode raw => ImportedDwell.GetValue(raw.XmlFragment, _ => Of(() => PlanCompiler.PreviewRawStep(raw))),
-            MetricNode { Metric.Source: MeasureSource { FunctionId: AuthoringFunctionIds.BasicAcquireVoltage } source }
-                => Timed(source, nameof(AcquireVoltageStep.SampleCount), AcquireDefaults.Value),
-            MetricNode { Metric.Source: MeasureSource { FunctionId: AuthoringFunctionIds.BasicBitSweepAcquire } source }
-                => Timed(source, nameof(BitSweepAcquireStep.BitCount), SweepDefaults.Value),
+            // The compiler builds the same step from either kind of source. Only a file edited by hand stores an acquisition as an algorithm.
+            MetricNode { Metric.Source: MeasureSource source } => Timed(source.FunctionId, source.Settings),
+            MetricNode { Metric.Source: AlgorithmSource source } => Timed(source.AlgorithmId, source.Settings),
+            _ => null,
+        };
+
+    private static StepDwell? Timed(string functionId, IReadOnlyDictionary<string, string> settings)
+        => functionId switch
+        {
+            AuthoringFunctionIds.BasicAcquireVoltage => Timed(settings, nameof(AcquireVoltageStep.SampleCount), AcquireDefaults.Value),
+            AuthoringFunctionIds.BasicBitSweepAcquire => Timed(settings, nameof(BitSweepAcquireStep.BitCount), SweepDefaults.Value),
             _ => null, // No other function takes time that the host counts.
         };
 
     /// Every edit adds up the whole program, so this reads the settings that take time and builds no step.
     /// Null for a setting that cannot be used, which is reported by its own check.
-    private static StepDwell? Timed(MeasureSource source, string countName, (int Count, int IntervalMs) defaults)
+    private static StepDwell? Timed(IReadOnlyDictionary<string, string> settings, string countName, (int Count, int IntervalMs) defaults)
     {
         // The compiler applies the settings in order and ignores the case of their names.
         string? Setting(string name)
         {
-            return source.Settings.LastOrDefault(pair => pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+            return settings.LastOrDefault(pair => pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
         }
 
         bool Number(string name, int fallback, out int value)
