@@ -187,6 +187,14 @@ public static class CrashHandler
                 sessionSnapshot = _sessionSnapshot;
             }
 
+            // The safe stop comes first. It must not depend on whether a dossier is wanted or can be written.
+            var observation = new SafetyAttemptObservation();
+            var safeStopOutcome = SafeStopOutcome.NotAttempted;
+            if (isFatal)
+            {
+                safeStopOutcome = TrySafeStop(safeStop, safeStopWithEvidence, observation);
+            }
+
             if (store is not null && !store.AppSettings.CrashEnabled)
             {
                 return null;
@@ -215,13 +223,6 @@ public static class CrashHandler
                 }
 
                 _lastRecoverableWriteUtc = now;
-            }
-
-            var observation = new SafetyAttemptObservation();
-            var safeStopOutcome = SafeStopOutcome.NotAttempted;
-            if (isFatal)
-            {
-                safeStopOutcome = TrySafeStop(safeStop, safeStopWithEvidence, observation);
             }
 
             string? runId = null;
